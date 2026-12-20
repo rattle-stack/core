@@ -56,7 +56,10 @@ Use the pinned development container on x86-64 Linux with AVX2 and at least 16 G
 ```sh
 bash verify.sh
 bash examples/standalone/check.sh
+bash examples/standalone/negative.sh
 ```
+
+The last command checks a deliberately incorrect consumer. It reads a big-endian field as little-endian. The check requires the open `returns-clause-wire` goal for `wrong_order`. A setup error or a silent pass fails this control.
 
 For incremental checks of the two libraries and two examples, run `bash verify.sh --trial`. Set `RATTLE_JOBS=1` to reduce the number of concurrent Bazel actions. The proof checker can still use multiple threads and requires substantial RAM.
 
