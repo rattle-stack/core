@@ -34,6 +34,34 @@ rattle_library(
 
 Now `src/lib.rt` can import `use stack_bytes::read_be;`. A module checkout contains all the source, but the dependency graph of this target excludes `stack_spans`. These packages currently share the repository revision. The [standalone example](examples/standalone/) demonstrates this layout.
 
+### Pin Core from GitHub
+
+To avoid a neighboring checkout, put this in your application's `MODULE.bazel`. This example pins the library sources to [ec8375f](https://github.com/rattle-stack/core/commit/ec8375ff845f7bfd73c39ee9ccd85a288578ce96). If you change the revision, review the code and update the digest and archive prefix together.
+
+```python
+module(name = "consumer")
+
+bazel_dep(name = "rattle")
+bazel_dep(name = "rattlestack_core")
+archive_override(
+    module_name = "rattlestack_core",
+    urls = ["https://github.com/rattle-stack/core/archive/ec8375ff845f7bfd73c39ee9ccd85a288578ce96.tar.gz"],
+    sha256 = "b29f75ade633229427dbcdeac8472ff1c08f58a67d0f666626bcf0498001c11d",
+    strip_prefix = "core-ec8375ff845f7bfd73c39ee9ccd85a288578ce96",
+)
+```
+
+Use the same dependency label as in the local example. Bazel fetches the full source archive. Selecting `@rattlestack_core//bytes:stack_bytes` builds the bytes crate and its prerequisites. The independent spans crate is outside that dependency graph.
+
+To inspect a consumer named `consumer`, run:
+
+```sh
+bazel query --override_module="rattle=$RATTLE_HOME/rattle" --noimplicit_deps 'deps(//:consumer)'
+bazel build --override_module="rattle=$RATTLE_HOME/rattle" //:consumer
+```
+
+The standalone [BUILD.bazel](examples/standalone/BUILD.bazel), [consumer code](examples/standalone/src/lib.rt) and [proof configuration](examples/standalone/proofs/Lib.antt) form a minimal example. Copy them into an empty project alongside the module file above.
+
 ## What the contracts promise
 
 The byte-order API takes two `u8` values and returns a `u16`, or takes a word and returns the two encoded bytes. For example, `read_be(0x12, 0x34)` yields 4660. The round-trip consumer asks Rattle to prove both decoding-after-encoding identities for every word.
