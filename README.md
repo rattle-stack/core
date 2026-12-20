@@ -1,3 +1,5 @@
+<a href="https://github.com/rattle-stack"><img src=".github/brand/rattlestack.png" width="88" height="88" alt="RattleStack"></a>
+
 # RattleStack Core
 
 Small Rattle libraries for binary protocols. Depend on one target or compose both. Each library has its own contracts and automatic proof configuration.
@@ -98,3 +100,8 @@ bazel run --override_module="rattle=$RATTLE_HOME/rattle" //bytes:stack_bytes.dev
 ```
 
 An incremental trial checks local goals. Complete builds also check dependencies. See [Rattle's trust model](https://github.com/anthropics/rattle#security-considerations). Use the preview only for reviewed research code.
+
+## License
+
+RattleStack Core is available under the [Apache License 2.0](LICENSE).
+See [NOTICE](NOTICE) for attribution. The compiler and container image are separate dependencies.
