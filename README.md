@@ -10,7 +10,7 @@ Independent [Rattle](https://github.com/anthropics/rattle) libraries for numeric
 | `//bytes:stack_bytes` | [stack_bytes](bytes/src/lib.rt) | Read and write 16-bit unsigned words in wire order |
 | `//spans:stack_spans` | [stack_spans](spans/src/lib.rt) | Clip ranges, consume complete frames and split bounded byte spans |
 
-All three libraries are independent. [The frame example](examples/frame/src/lib.rt) combines them. [The round-trip example](examples/roundtrip/src/lib.rt) uses only bytes.
+All three libraries are independent. [The frame example](examples/frame/src/lib.rt) combines bytes and spans. [The round-trip example](examples/roundtrip/src/lib.rt) uses only bytes.
 
 ## Try inverse square root
 
@@ -62,7 +62,7 @@ archive_override(
 )
 ```
 
-Use `@rattlestack_core//math:stack_math` for just the math functions, or the byte-order label from the local example. Bazel fetches the full source archive. Selecting `@rattlestack_core//bytes:stack_bytes` builds the bytes crate and its prerequisites. The independent spans crate is outside that dependency graph.
+Use `@rattlestack_core//math:stack_math` for just the math functions, or the byte-order label from the local example. Bazel fetches the full source archive. Selecting `@rattlestack_core//bytes:stack_bytes` builds the bytes crate and its prerequisites. The spans and math crates stay outside that dependency graph.
 
 To inspect a consumer named `consumer`, run:
 
