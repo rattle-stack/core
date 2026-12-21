@@ -6,8 +6,8 @@ cd "$(dirname "$0")"
 flags=("--override_module=rattle=$RATTLE_HOME/rattle")
 deps=$(bazel --ignore_all_rc_files query "${flags[@]}" 'deps(//:consumer)' --noimplicit_deps)
 grep -Fq '//bytes:stack_bytes' <<<"$deps"
-if grep -Fq '//spans:stack_spans' <<<"$deps"; then
-    echo 'Unexpected dependency on stack_spans' >&2
+if grep -Eq '//(spans:stack_spans|math:stack_math)' <<<"$deps"; then
+    echo 'Unexpected dependency on spans or math' >&2
     exit 1
 fi
 bazel --ignore_all_rc_files build "${flags[@]}" --jobs=3 //:consumer

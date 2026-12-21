@@ -2,14 +2,23 @@
 
 # RattleStack Core
 
-Small Rattle libraries for binary protocols. Depend on one target or compose both. Each library has its own contracts and automatic proof configuration.
+Independent [Rattle](https://github.com/anthropics/rattle) libraries for numeric code and binary protocols. Each target has its own contracts and proof configuration.
 
 | Bazel target | Rattle crate | Purpose |
 | --- | --- | --- |
+| `//math:stack_math` | [stack_math](math/) | IEEE reciprocal square roots for f32 and f64, plus a two-step binary32 approximation |
 | `//bytes:stack_bytes` | [stack_bytes](bytes/src/lib.rt) | Read and write 16-bit unsigned words in wire order |
 | `//spans:stack_spans` | [stack_spans](spans/src/lib.rt) | Clip ranges, consume complete frames and split bounded byte spans |
 
-Neither library depends on the other. [The frame example](examples/frame/src/lib.rt) combines them. [The round-trip example](examples/roundtrip/src/lib.rt) uses only bytes.
+All three libraries are independent. [The frame example](examples/frame/src/lib.rt) combines them. [The round-trip example](examples/roundtrip/src/lib.rt) uses only bytes.
+
+## Try inverse square root
+
+```rust
+use stack_math::{rsqrt_f32, rsqrt_f64, rsqrt_approx_f32};
+```
+
+For example, `rsqrt_f32(4.0)` returns 0.5. The reference operation rounds the square root and then the reciprocal. The approximation uses a bit estimate followed by two Newton updates on positive normal inputs. [Read the edge-case policy, accuracy evidence and proof limits](math/README.md).
 
 ## Use just one library
 
@@ -38,7 +47,7 @@ Now `src/lib.rt` can import `use stack_bytes::read_be;`. A module checkout conta
 
 ### Pin Core from GitHub
 
-To avoid a neighboring checkout, put this in your application's `MODULE.bazel`. This example pins the library sources to [ec8375f](https://github.com/rattle-stack/core/commit/ec8375ff845f7bfd73c39ee9ccd85a288578ce96). If you change the revision, review the code and update the digest and archive prefix together.
+To avoid a neighboring checkout, put this in your application's `MODULE.bazel`. This example pins the library sources to [f861c21](https://github.com/rattle-stack/core/commit/f861c21765cb0bb075af0cecc78931a61abccccd). If you change the revision, review the code and update the digest and archive prefix together.
 
 ```python
 module(name = "consumer")
@@ -47,13 +56,13 @@ bazel_dep(name = "rattle")
 bazel_dep(name = "rattlestack_core")
 archive_override(
     module_name = "rattlestack_core",
-    urls = ["https://github.com/rattle-stack/core/archive/ec8375ff845f7bfd73c39ee9ccd85a288578ce96.tar.gz"],
-    sha256 = "b29f75ade633229427dbcdeac8472ff1c08f58a67d0f666626bcf0498001c11d",
-    strip_prefix = "core-ec8375ff845f7bfd73c39ee9ccd85a288578ce96",
+    urls = ["https://github.com/rattle-stack/core/archive/f861c21765cb0bb075af0cecc78931a61abccccd.tar.gz"],
+    sha256 = "b5128f5e973c76538dfe88544f1ec8817ec5ba22996d210566c68a9fa0779181",
+    strip_prefix = "core-f861c21765cb0bb075af0cecc78931a61abccccd",
 )
 ```
 
-Use the same dependency label as in the local example. Bazel fetches the full source archive. Selecting `@rattlestack_core//bytes:stack_bytes` builds the bytes crate and its prerequisites. The independent spans crate is outside that dependency graph.
+Use `@rattlestack_core//math:stack_math` for just the math functions, or the byte-order label from the local example. Bazel fetches the full source archive. Selecting `@rattlestack_core//bytes:stack_bytes` builds the bytes crate and its prerequisites. The independent spans crate is outside that dependency graph.
 
 To inspect a consumer named `consumer`, run:
 
@@ -85,13 +94,14 @@ Use the pinned development container on x86-64 Linux with AVX2 and at least 16 G
 
 ```sh
 bash verify.sh
+bash math/tests/negative.sh
 bash examples/standalone/check.sh
 bash examples/standalone/negative.sh
 ```
 
-The last command checks a deliberately incorrect consumer. It reads a big-endian field as little-endian. The check requires the open `returns-clause-wire` goal for `wrong_order`. A setup error or a silent pass fails this control.
+The first command includes a compiled test of the three reciprocal square root functions. The second checks that dropping the reciprocal fails its named proof obligation. The last command checks a deliberately incorrect consumer. It reads a big-endian field as little-endian. The check requires the open `returns-clause-wire` goal for `wrong_order`. A setup error or a silent pass fails this control.
 
-For incremental checks of the two libraries and two examples, run `bash verify.sh --trial`. Set `RATTLE_JOBS=1` to reduce the number of concurrent Bazel actions. The proof checker can still use multiple threads and requires substantial RAM.
+For incremental checks of the libraries and example targets, run `bash verify.sh --trial`. Set `RATTLE_JOBS=1` to reduce the number of concurrent Bazel actions. The proof checker can still use multiple threads and requires substantial RAM.
 
 For fast feedback on one crate, run:
 
