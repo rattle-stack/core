@@ -1,0 +1,71 @@
+//! Reciprocal square roots for scalar binary32 and binary64 inputs.
+//! The reference paths use two rounded operations. NaN payloads are unspecified.
+
+use core::num::MaybeNan;
+
+ghost { from RattleIeee.Float use binary32, binary64, canonicalize };
+ghost { from RattleIeee.Arithmetic use sqrt };
+ghost { from Rattle.core.specs.Numbers.F64.Plain use reciprocal };
+ghost { from Rattle.core.specs.Numbers.Bits use of_f32 };
+
+/// Compute 1.0f32 / sqrt(x), including signed zeros, infinities and NaNs.
+#[total]
+pub fn rsqrt_f32(x: f32) -> f32
+    ensures ieee { canonicalize result ≡ reciprocal binary32 (sqrt binary32 (canonicalize x)) }
+{
+    let one: MaybeNan<f32> = 1.0;
+    let y = one / MaybeNan::<f32>::new(x).sqrt();
+    f32::from_bits(y.to_bits())
+}
+
+/// Compute 1.0f64 / sqrt(x), with the same special-value policy.
+#[total]
+pub fn rsqrt_f64(x: f64) -> f64
+    ensures ieee { canonicalize result ≡ reciprocal binary64 (sqrt binary64 (canonicalize x)) }
+{
+    let one: MaybeNan<f64> = 1.0;
+    let y = one / MaybeNan::<f64>::new(x).sqrt();
+    f64::from_bits(y.to_bits())
+}
+
+/// The initial binary32 estimate has positive, normal bits.
+#[total]
+fn seed(bits: u32) -> u32
+    requires { 8388608 ≤ bits × bits < 2139095040 }
+    ensures affine { result ≡ 1597463007 - bits / 2 }
+    ensures normal { 8388608 ≤ result × result < 2139095040 }
+{
+    0x5f37_59df - bits / 2
+}
+
+// Multiply x by y first. Squaring y first can underflow on large x.
+#[total]
+fn refine(x: MaybeNan<f32>, y: MaybeNan<f32>) -> MaybeNan<f32>
+    ensures update { result ≡ specs.refine x y }
+{
+    let half: MaybeNan<f32> = 0.5;
+    let three_halves: MaybeNan<f32> = 1.5;
+    y * (three_halves - half * ((x * y) * y))
+}
+
+/// Two binary32 Newton updates for positive normals. Other inputs use rsqrt_f32.
+/// Accuracy on the approximation path is tested separately.
+#[total]
+pub fn rsqrt_approx_f32(x: f32) -> f32
+    ensures estimate { 8388608 ≤ of_f32 x → of_f32 x < 2139095040 → canonicalize result ≡ specs.estimate x }
+    ensures tiny { of_f32 x < 8388608 → canonicalize result ≡ reciprocal binary32 (sqrt binary32 (canonicalize x)) }
+    ensures special { 2139095040 ≤ of_f32 x → canonicalize result ≡ reciprocal binary32 (sqrt binary32 (canonicalize x)) }
+{
+    let bits = x.to_bits();
+    if bits < 0x0080_0000 {
+        rsqrt_f32(x)
+    } else if bits >= 0x7f80_0000 {
+        rsqrt_f32(x)
+    } else {
+        let value = MaybeNan::<f32>::new(x);
+        let y = MaybeNan::<f32>::new(f32::from_bits(seed(bits)));
+        let first = refine(value, y);
+        let second = refine(value, first);
+        f32::from_bits(second.to_bits())
+    }
+}
