@@ -1,0 +1,83 @@
+//! Read one big-endian word at a bounded cursor, or fail without moving it.
+//! This models cursor accounting only. The caller passes the two bytes it
+//! already fetched, and no buffer is dereferenced.
+
+use stack_bytes::read_be;
+use stack_spans::take_exact;
+
+/// Returns (next cursor, word, read succeeded).
+/// A short read keeps the cursor, returns word 0 and reports failure.
+#[total]
+pub fn read_word(first: u8, second: u8, cursor: u32, size: u32) -> (u32, u16, bool)
+    requires { cursor ≤ size }
+    ensures bounded { result.0 ≤ size }
+    ensures advance { cursor + 2 ≤ size → result.0 ≡ cursor + 2 }
+    ensures word { cursor + 2 ≤ size → result.1 ≡ first * 256 + second }
+    ensures ok { cursor + 2 ≤ size → result.2 ≡ true }
+    ensures kept { size < cursor + 2 → result.0 ≡ cursor }
+    ensures failed { size < cursor + 2 → result.2 ≡ false }
+{
+    let (next, taken) = take_exact(cursor, 2, size);
+    if taken == 2 {
+        (next, read_be(first, second), true)
+    } else {
+        (cursor, 0, false)
+    }
+}
+
+/// An empty buffer rejects the read.
+#[total]
+pub fn empty_buffer() -> (u32, u16, bool)
+    ensures cursor { result.0 ≡ 0 }
+    ensures failed { result.2 ≡ false }
+{
+    read_word(18, 52, 0, 0)
+}
+
+/// One remaining byte is a short read, so the cursor stays at 9.
+#[total]
+pub fn one_byte_left() -> (u32, u16, bool)
+    ensures cursor { result.0 ≡ 9 }
+    ensures failed { result.2 ≡ false }
+{
+    read_word(18, 52, 9, 10)
+}
+
+/// Two remaining bytes fit exactly. 0x12 0x34 decodes to 4660.
+#[total]
+pub fn exact_fit() -> (u32, u16, bool)
+    ensures cursor { result.0 ≡ 10 }
+    ensures word { result.1 ≡ 4660 }
+    ensures ok { result.2 ≡ true }
+{
+    read_word(18, 52, 8, 10)
+}
+
+/// A zero word succeeds. Callers must check the flag, not the word.
+#[total]
+pub fn zero_word() -> (u32, u16, bool)
+    ensures cursor { result.0 ≡ 2 }
+    ensures word { result.1 ≡ 0 }
+    ensures ok { result.2 ≡ true }
+{
+    read_word(0, 0, 0, 2)
+}
+
+/// The last two bytes of a 4 GiB space fit, ending at u32::MAX.
+#[total]
+pub fn last_word() -> (u32, u16, bool)
+    ensures cursor { result.0 ≡ 4294967295 }
+    ensures word { result.1 ≡ 65535 }
+    ensures ok { result.2 ≡ true }
+{
+    read_word(255, 255, 4294967293, 4294967295)
+}
+
+/// One byte before u32::MAX is short. cursor + 2 would wrap in u32 arithmetic.
+#[total]
+pub fn near_overflow() -> (u32, u16, bool)
+    ensures cursor { result.0 ≡ 4294967294 }
+    ensures failed { result.2 ≡ false }
+{
+    read_word(255, 255, 4294967294, 4294967295)
+}
