@@ -46,9 +46,10 @@ virtual environment. The [Bazel-only setup](../../README.md#pin-core-from-github
 works without the CLI too.
 
 ```sh
-python3 -m pip install "rattle-init==0.2.0"
+python3 -m pip install "rattle-init==0.3.0"
 rattle-init messages --with binary
 cd messages
+rattle-lock --check
 rattle-check --dry-run
 ```
 

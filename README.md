@@ -19,15 +19,17 @@ Five [Rattle](https://github.com/anthropics/rattle) libraries for binary protoco
 Install the [RattleStack command-line tools](https://github.com/rattle-stack/tools/tree/main/init) into a Python 3.11+ virtual environment. Creating and previewing a project works offline after installation.
 
 ```sh
-python3 -m pip install "rattle-init==0.2.0"
+python3 -m pip install "rattle-init==0.3.0"
 rattle-init --list
 rattle-init packets --with binary
 cd packets
-rattle-add --check
+rattle-lock
 rattle-check --dry-run
 ```
 
 The example depends on `binary`, which pulls in `bytes`. Try `rattle-add spans --dry-run` to preview adding another library. On [Linux with the toolchain](#build-and-check), run `rattle-check` in the project to fetch the pinned source and check the library. For an existing Bazel project, [add the pin directly](#pin-core-from-github).
+
+The generated `rattle.lock` records your direct selection, the libraries it uses and the archive pin. Commit it alongside the Bazel files. After the first full build, commit `MODULE.bazel.lock` too. Use `rattle-check --locked` in CI to detect dependency changes. The [lockfile guide](https://github.com/rattle-stack/tools/blob/rattle-init-v0.3.0/init/CHECK.md#check-locked-dependencies) explains the scope of each check.
 
 ## Read a packet
 
@@ -107,7 +109,14 @@ archive_override(
 
 Use `@rattlestack_core//binary:stack_binary` to depend on the readers or `@rattlestack_core//linear:stack_linear` for vectors. The ZIP contains all five crates but only selected targets and their dependencies enter the build. The [machine-readable catalog](https://github.com/rattle-stack/core/releases/download/v0.1.0/core.json) records targets, dependencies and source digests. Use the named ZIP rather than the automatic GitHub repository archives. Their contents and checksums differ.
 
-For project generation and the optional diagnostic tools, see [RattleStack Tools](https://github.com/rattle-stack/tools). Downloading the source alone does not run any compiler checks.
+To compare the release catalog with an existing generated project, download [core.json](https://github.com/rattle-stack/core/releases/download/v0.1.0/core.json) alongside `packets/`. Run these commands from the directory containing both.
+
+```sh
+rattle-add --catalog core.json --print binary
+rattle-lock --project packets --check --catalog core.json
+```
+
+These commands inspect local data. Run the compiler for a proof verdict. The same tools work with [independently published modules](https://github.com/rattle-stack/tools/blob/rattle-init-v0.3.0/init/PACKAGES.md).
 
 To inspect a consumer named `consumer`, run:
 
