@@ -2,15 +2,41 @@
 
 # RattleStack Core
 
-Independent [Rattle](https://github.com/anthropics/rattle) libraries for numeric code and binary protocols. Each target has its own contracts and proof configuration.
+[![Verify libraries](https://github.com/rattle-stack/core/actions/workflows/verify.yml/badge.svg)](https://github.com/rattle-stack/core/actions/workflows/verify.yml)
 
-| Bazel target | Rattle crate | Purpose |
+Five [Rattle](https://github.com/anthropics/rattle) libraries for binary protocols and numerical work. Choose only the targets you use. Each includes its public contracts, source and AnTT proofs.
+
+| Bazel target | Use it for | Other Core dependencies |
 | --- | --- | --- |
-| `//math:stack_math` | [stack_math](math/) | IEEE reciprocal square roots for f32 and f64, plus a two-step binary32 approximation |
-| `//bytes:stack_bytes` | [stack_bytes](bytes/src/lib.rt) | Read and write 16-bit unsigned words in wire order |
-| `//spans:stack_spans` | [stack_spans](spans/src/lib.rt) | Clip ranges, consume complete frames and split bounded byte spans |
+| [`//binary:stack_binary`](binary/) | Read 16-bit words from real byte slices without advancing on a short read | bytes |
+| [`//linear:stack_linear`](linear/) | 2D and 3D dot products, cross products, squared lengths and normalization | math |
+| [`//math:stack_math`](math/) | IEEE reciprocal square roots for f32 and f64, with a two-step f32 approximation | None |
+| [`//bytes:stack_bytes`](bytes/src/lib.rt) | Encode and decode words from individual wire bytes | None |
+| [`//spans:stack_spans`](spans/src/lib.rt) | Clip ranges, consume complete frames and split bounded spans | None |
 
-All three libraries are independent. [The frame example](examples/frame/src/lib.rt) combines bytes and spans. [The round-trip example](examples/roundtrip/src/lib.rt) uses only bytes. [The cursor example](examples/cursor/src/lib.rt) reads one big-endian word at a bounded cursor and leaves the cursor unchanged on a short read, including next to `u32::MAX`. It models cursor accounting only and does not read a buffer. Its [wrong-boundary twin](examples/cursor/wrong/src/lib.rt) must fail verification.
+## Read a packet
+
+```rust
+use stack_binary::{read_u16_be, read_u16_le};
+
+let packet = [0xa5u8, 0x12, 0x34, 0xcd, 0xab];
+let (next, id, ok) = read_u16_be(&packet, 1);       // (3, 4660, true)
+let (end, count, complete) = read_u16_le(&packet, next); // (5, 43981, true)
+```
+
+A truncated word returns the original cursor, zero and `false`. A zero word can be valid, so check the flag. The [compiled example](binary/tests/src/main.rt) also covers empty slices and a cursor at `usize::MAX`.
+
+## Normalize a direction
+
+```rust
+use stack_linear::normalize2_f32;
+
+let direction = normalize2_f32((3.0, 4.0)); // approximately (0.6, 0.8)
+```
+
+Normalization widens its intermediates to binary64 so even extreme finite binary32 inputs work. A zero or nonfinite input gives a zero vector. See the [operation and error checks](linear/README.md).
+
+[The frame example](examples/frame/src/lib.rt) combines bytes and spans. The [round-trip example](examples/roundtrip/src/lib.rt) needs only bytes. The earlier [cursor example](examples/cursor/src/lib.rt) assumes the caller already fetched the bytes. Use `stack_binary` to read the buffer itself.
 
 ## Try inverse square root
 
@@ -47,22 +73,24 @@ Now `src/lib.rt` can import `use stack_bytes::read_be;`. A module checkout conta
 
 ### Pin Core from GitHub
 
-To avoid a neighboring checkout, put this in your application's `MODULE.bazel`. This example pins the library sources to [f861c21](https://github.com/rattle-stack/core/commit/f861c21765cb0bb075af0cecc78931a61abccccd). If you change the revision, review the code and update the digest and archive prefix together.
+Core is distributed as a [versioned source archive](https://github.com/rattle-stack/core/releases/tag/v0.1.0). Add the pin to the **root application’s** `MODULE.bazel`. Bazel ignores overrides in transitive modules.
 
 ```python
 module(name = "consumer")
 
 bazel_dep(name = "rattle")
-bazel_dep(name = "rattlestack_core")
+bazel_dep(name = "rattlestack_core", version = "0.1.0")
 archive_override(
     module_name = "rattlestack_core",
-    urls = ["https://github.com/rattle-stack/core/archive/f861c21765cb0bb075af0cecc78931a61abccccd.tar.gz"],
-    sha256 = "b5128f5e973c76538dfe88544f1ec8817ec5ba22996d210566c68a9fa0779181",
-    strip_prefix = "core-f861c21765cb0bb075af0cecc78931a61abccccd",
+    urls = ["https://github.com/rattle-stack/core/releases/download/v0.1.0/rattlestack-core-0.1.0.zip"],
+    sha256 = "322c1cbb7606de90dec6f8cd5158f713c3e6b6c4832065e3f16f61c2567eb514",
+    strip_prefix = "rattlestack-core-0.1.0",
 )
 ```
 
-Use `@rattlestack_core//math:stack_math` for just the math functions, or the byte-order label from the local example. Bazel fetches the full source archive. Selecting `@rattlestack_core//bytes:stack_bytes` builds the bytes crate and its prerequisites. The spans and math crates stay outside that dependency graph.
+Use `@rattlestack_core//binary:stack_binary` to depend on the readers or `@rattlestack_core//linear:stack_linear` for vectors. The ZIP contains all five crates but only selected targets and their dependencies enter the build. The [machine-readable catalog](https://github.com/rattle-stack/core/releases/download/v0.1.0/core.json) records targets, dependencies and source digests. Use the named ZIP rather than the automatic GitHub repository archives. Their contents and checksums differ.
+
+For project generation and the optional diagnostic tools, see [RattleStack Tools](https://github.com/rattle-stack/tools). Downloading the source alone does not run any compiler checks.
 
 To inspect a consumer named `consumer`, run:
 
@@ -95,11 +123,15 @@ Use the pinned development container on x86-64 Linux with AVX2 and at least 16 G
 ```sh
 bash verify.sh
 bash math/tests/negative.sh
+bash binary/tests/negative.sh
+bash linear/tests/negative.sh
 bash examples/standalone/check.sh
 bash examples/standalone/negative.sh
 ```
 
-The first command includes a compiled test of the three reciprocal square root functions. The second checks that dropping the reciprocal fails its named proof obligation. The last command checks a deliberately incorrect consumer. It reads a big-endian field as little-endian. The check requires the open `returns-clause-wire` goal for `wrong_order`. A setup error or a silent pass fails this control.
+The full check builds all five targets and runs the math, binary and vector test programs. Negative controls exercise a missing reciprocal, a stale cursor, a reversed determinant and a swapped byte order. They require the expected proof diagnostic. A toolchain failure cannot substitute for that evidence.
+
+To reproduce the source release with Python 3.11+, run `python3 ci/package.py /path/to/new-directory`. The packer refuses existing destinations. `python3 ci/check_archive.py` uses Linux and Bazel to build a fresh consumer from the packaged ZIP, check all five dependency closures and reject the wrong wire order.
 
 For incremental checks of the libraries and example targets, run `bash verify.sh --trial`. Set `RATTLE_JOBS=1` to reduce the number of concurrent Bazel actions. The proof checker can still use multiple threads and requires substantial RAM.
 

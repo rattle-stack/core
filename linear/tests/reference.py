@@ -129,9 +129,9 @@ def check_direction(source, result):
     d, e = 1 << 149, 1 << (149 - 24)
     # In these units the target is D*a/||a||. Expand its squared distance
     # from y and compare positive sides after multiplying by ||a||.
-    lhs = dot(y, y) + d * d - e * e
-    rhs = 2 * d * dot(a, y)
-    if rhs <= 0 or lhs * lhs * dot(a, a) >= rhs * rhs:
+    lhs = sum(x * x for x in y) + d * d - e * e
+    rhs = 2 * d * sum(x * z for x, z in zip(a, y))
+    if rhs <= 0 or lhs * lhs * sum(x * x for x in a) >= rhs * rhs:
         raise ValueError(f"direction error at least 2**-24 for {source}: {result}")
 
 
