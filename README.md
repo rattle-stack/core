@@ -10,7 +10,7 @@ Independent [Rattle](https://github.com/anthropics/rattle) libraries for numeric
 | `//bytes:stack_bytes` | [stack_bytes](bytes/src/lib.rt) | Read and write 16-bit unsigned words in wire order |
 | `//spans:stack_spans` | [stack_spans](spans/src/lib.rt) | Clip ranges, consume complete frames and split bounded byte spans |
 
-All three libraries are independent. [The frame example](examples/frame/src/lib.rt) combines bytes and spans. [The round-trip example](examples/roundtrip/src/lib.rt) uses only bytes.
+All three libraries are independent. [The frame example](examples/frame/src/lib.rt) combines bytes and spans. [The round-trip example](examples/roundtrip/src/lib.rt) uses only bytes. [The cursor example](examples/cursor/src/lib.rt) reads one big-endian word at a bounded cursor and leaves the cursor unchanged on a short read, including next to `u32::MAX`. It models cursor accounting only and does not read a buffer. Its [wrong-boundary twin](examples/cursor/wrong/src/lib.rt) must fail verification.
 
 ## Try inverse square root
 
