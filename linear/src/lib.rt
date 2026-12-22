@@ -1,0 +1,130 @@
+//! Binary32 vectors. Products, sums and normalization use binary64 internally.
+//! A zero or nonfinite input has no direction and normalizes to positive zeros.
+#![total]
+
+use core::num::MaybeNan;
+use core::num::casts::FloatCast;
+use stack_math::rsqrt_f64;
+
+ghost { from RattleIeee.Float use canonicalize };
+
+fn widen(x: f32) -> MaybeNan<f64>
+    ensures ieee { result ≡ specs.widen x }
+{
+    MaybeNan::<f32>::new(x).cast()
+}
+
+fn narrow(x: MaybeNan<f64>) -> f32
+    ensures ieee { canonicalize result ≡ specs.narrow x }
+{
+    let y: MaybeNan<f32> = x.cast();
+    f32::from_bits(y.to_bits())
+}
+
+fn dot2_wide(a: (f32, f32), b: (f32, f32)) -> MaybeNan<f64>
+    ensures ieee { result ≡ specs.dot2 a.0 a.1 b.0 b.1 }
+{
+    widen(a.0) * widen(b.0) + widen(a.1) * widen(b.1)
+}
+
+fn dot3_wide(a: (f32, f32, f32), b: (f32, f32, f32)) -> MaybeNan<f64>
+    ensures ieee { result ≡ specs.dot3 a.0 a.1 a.2 b.0 b.1 b.2 }
+{
+    dot2_wide((a.0, a.1), (b.0, b.1)) + widen(a.2) * widen(b.2)
+}
+
+/// Dot product with binary64 products and sum.
+pub fn dot2_f32(a: (f32, f32), b: (f32, f32)) -> f32
+    ensures ieee { canonicalize result ≡ specs.narrow (specs.dot2 a.0 a.1 b.0 b.1) }
+{
+    narrow(dot2_wide(a, b))
+}
+
+/// Dot product, accumulating x and y before adding z.
+pub fn dot3_f32(a: (f32, f32, f32), b: (f32, f32, f32)) -> f32
+    ensures ieee { canonicalize result ≡ specs.narrow (specs.dot3 a.0 a.1 a.2 b.0 b.1 b.2) }
+{
+    narrow(dot3_wide(a, b))
+}
+
+/// Squared length rounded to binary32. The final rounding may give zero or infinity.
+pub fn norm_squared2_f32(a: (f32, f32)) -> f32
+    ensures ieee { canonicalize result ≡ specs.narrow (specs.dot2 a.0 a.1 a.0 a.1) }
+{
+    dot2_f32(a, a)
+}
+
+/// Squared length rounded to binary32. The final rounding may give zero or infinity.
+pub fn norm_squared3_f32(a: (f32, f32, f32)) -> f32
+    ensures ieee { canonicalize result ≡ specs.narrow (specs.dot3 a.0 a.1 a.2 a.0 a.1 a.2) }
+{
+    dot3_f32(a, a)
+}
+
+/// Signed determinant x₁y₂ − y₁x₂.
+pub fn cross2_f32(a: (f32, f32), b: (f32, f32)) -> f32
+    ensures ieee { canonicalize result ≡ specs.det a.0 a.1 b.0 b.1 }
+{
+    narrow(widen(a.0) * widen(b.1) - widen(a.1) * widen(b.0))
+}
+
+/// Right-handed cross product.
+pub fn cross3_f32(a: (f32, f32, f32), b: (f32, f32, f32)) -> (f32, f32, f32)
+    ensures x { canonicalize result.0 ≡ specs.det a.1 a.2 b.1 b.2 }
+    ensures y { canonicalize result.1 ≡ specs.det a.2 a.0 b.2 b.0 }
+    ensures z { canonicalize result.2 ≡ specs.det a.0 a.1 b.0 b.1 }
+{
+    (
+        cross2_f32((a.1, a.2), (b.1, b.2)),
+        cross2_f32((a.2, a.0), (b.2, b.0)),
+        cross2_f32((a.0, a.1), (b.0, b.1)),
+    )
+}
+
+fn inverse_length(square: MaybeNan<f64>) -> MaybeNan<f64>
+    ensures ieee { result ≡ specs.inverse_length square }
+{
+    MaybeNan::<f64>::new(rsqrt_f64(f64::from_bits(square.to_bits())))
+}
+
+/// Unit direction for finite nonzero vectors, (0, 0) otherwise.
+pub fn normalize2_f32(a: (f32, f32)) -> (f32, f32)
+    ensures invalid { specs.valid2 a.0 a.1 ≡ false → result.0 ≡ specs.zero × result.1 ≡ specs.zero }
+    ensures x { specs.valid2 a.0 a.1 ≡ true → canonicalize result.0 ≡ specs.component a.0 (specs.dot2 a.0 a.1 a.0 a.1) }
+    ensures y { specs.valid2 a.0 a.1 ≡ true → canonicalize result.1 ≡ specs.component a.1 (specs.dot2 a.0 a.1 a.0 a.1) }
+{
+    let valid = a.0.is_finite() & a.1.is_finite() & !((a.0 == 0.0) & (a.1 == 0.0));
+    if !valid {
+        return (0.0, 0.0);
+    }
+    let scale = inverse_length(dot2_wide(a, a));
+    (narrow(widen(a.0) * scale), narrow(widen(a.1) * scale))
+}
+
+/// Unit direction for finite nonzero vectors, (0, 0, 0) otherwise.
+pub fn normalize3_f32(a: (f32, f32, f32)) -> (f32, f32, f32)
+    ensures invalid {
+        specs.valid3 a.0 a.1 a.2 ≡ false →
+        result.0 ≡ specs.zero × result.1 ≡ specs.zero × result.2 ≡ specs.zero
+    }
+    ensures x {
+        specs.valid3 a.0 a.1 a.2 ≡ true →
+        canonicalize result.0 ≡ specs.component a.0 (specs.dot3 a.0 a.1 a.2 a.0 a.1 a.2)
+    }
+    ensures y {
+        specs.valid3 a.0 a.1 a.2 ≡ true →
+        canonicalize result.1 ≡ specs.component a.1 (specs.dot3 a.0 a.1 a.2 a.0 a.1 a.2)
+    }
+    ensures z {
+        specs.valid3 a.0 a.1 a.2 ≡ true →
+        canonicalize result.2 ≡ specs.component a.2 (specs.dot3 a.0 a.1 a.2 a.0 a.1 a.2)
+    }
+{
+    let valid = a.0.is_finite() & a.1.is_finite() & a.2.is_finite()
+        & !((a.0 == 0.0) & (a.1 == 0.0) & (a.2 == 0.0));
+    if !valid {
+        return (0.0, 0.0, 0.0);
+    }
+    let scale = inverse_length(dot3_wide(a, a));
+    (narrow(widen(a.0) * scale), narrow(widen(a.1) * scale), narrow(widen(a.2) * scale))
+}

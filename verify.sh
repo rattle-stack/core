@@ -6,16 +6,23 @@ cd "$(dirname "$0")"
 : "${RATTLE_HOME:?Set RATTLE_HOME to the directory containing rattle/MODULE.bazel}"
 module=$(cd "$RATTLE_HOME/rattle" && pwd)
 flags=("--jobs=${RATTLE_JOBS:-3}" "--override_module=rattle=$module")
-targets=(//bytes:stack_bytes //spans:stack_spans //math:stack_math //examples/roundtrip:roundtrip //examples/frame:frame //examples/cursor:cursor)
+targets=(
+    //bytes:stack_bytes //spans:stack_spans //math:stack_math
+    //binary:stack_binary //linear:stack_linear
+    //examples/roundtrip:roundtrip //examples/frame:frame //examples/cursor:cursor
+)
+executables=(//math/tests:rsqrt_vectors //binary/tests:binary_vectors //linear/tests:linear_vectors)
 
 case "${1:-full}" in
     full)
-        bazel --ignore_all_rc_files build "${flags[@]}" "${targets[@]}"
-        bazel --ignore_all_rc_files run "${flags[@]}" //math/tests:rsqrt_vectors
-        echo "Passed 28 binary32 and 17 binary64 inputs across three reciprocal square root functions."
+        bazel --ignore_all_rc_files build --keep_going "${flags[@]}" "${targets[@]}" "${executables[@]}"
+        for test in "${executables[@]}"; do
+            bazel --ignore_all_rc_files run "${flags[@]}" "$test"
+            echo "Passed $test"
+        done
         ;;
     --trial)
-        for target in "${targets[@]}" //math/tests:rsqrt_vectors; do
+        for target in "${targets[@]}" "${executables[@]}"; do
             bazel --ignore_all_rc_files run "${flags[@]}" "$target.dev"
         done
         echo "Incremental checks finished. Run bash verify.sh for the full verdict."
