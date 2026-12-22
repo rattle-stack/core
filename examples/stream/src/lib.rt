@@ -1,0 +1,38 @@
+//! Parse one frame from a byte stream without consuming a partial message.
+//! A two-byte big-endian length counts payload bytes only.
+
+use stack_binary::read_u16_be;
+
+ghost { from native.List use get_or };
+
+/// Return (next cursor, payload length, complete).
+/// On success the payload occupies [cursor + 2, next). Retry at the same
+/// cursor when the header or payload is incomplete.
+#[total]
+pub fn read_frame(data: &[u8], cursor: usize) -> (usize, u16, bool)
+    ensures complete {
+        cursor + 2 + get_or data.now cursor 0 * 256 + get_or data.now (cursor + 1) 0 ≤ length data.now →
+            result.2 ≡ true
+    }
+    ensures partial {
+        length data.now < cursor + 2 + get_or data.now cursor 0 * 256 + get_or data.now (cursor + 1) 0 →
+            result.2 ≡ false
+    }
+    ensures size {
+        result.2 ≡ true →
+            result.1 ≡ get_or data.now cursor 0 * 256 + get_or data.now (cursor + 1) 0
+    }
+    ensures exact { result.2 ≡ true → result.0 ≡ cursor + 2 + result.1 }
+    ensures bounded { result.2 ≡ true → result.0 ≤ length data.now }
+    ensures retry { result.2 ≡ false → result.0 ≡ cursor × result.1 ≡ 0 }
+{
+    let (start, size, header) = read_u16_be(data, cursor);
+    if !header {
+        return (cursor, 0, false);
+    }
+    // Check remaining capacity before adding, even at the largest offset.
+    if size as usize > data.len() - start {
+        return (cursor, 0, false);
+    }
+    (start + size as usize, size, true)
+}

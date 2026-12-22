@@ -14,6 +14,21 @@ Five [Rattle](https://github.com/anthropics/rattle) libraries for binary protoco
 | [`//bytes:stack_bytes`](bytes/src/lib.rt) | Encode and decode words from individual wire bytes | None |
 | [`//spans:stack_spans`](spans/src/lib.rt) | Clip ranges, consume complete frames and split bounded spans | None |
 
+## Start a project
+
+Install the [RattleStack command-line tools](https://github.com/rattle-stack/tools/tree/main/init) into a Python 3.11+ virtual environment. Creating and previewing a project works offline after installation.
+
+```sh
+python3 -m pip install "rattle-init==0.2.0"
+rattle-init --list
+rattle-init packets --with binary
+cd packets
+rattle-add --check
+rattle-check --dry-run
+```
+
+The example depends on `binary`, which pulls in `bytes`. Try `rattle-add spans --dry-run` to preview adding another library. On [Linux with the toolchain](#build-and-check), run `rattle-check` in the project to fetch the pinned source and check the library. For an existing Bazel project, [add the pin directly](#pin-core-from-github).
+
 ## Read a packet
 
 ```rust
@@ -25,6 +40,8 @@ let (end, count, complete) = read_u16_le(&packet, next); // (5, 43981, true)
 ```
 
 A truncated word returns the original cursor, zero and `false`. A zero word can be valid, so check the flag. The [compiled example](binary/tests/src/main.rt) also covers empty slices and a cursor at `usize::MAX`.
+
+[Retry a split frame](examples/stream/) shows how to preserve a length header when a message arrives in pieces. The example reads a real slice and handles consecutive frames, empty payloads and short reads.
 
 ## Normalize a direction
 
@@ -123,15 +140,17 @@ Use the pinned development container on x86-64 Linux with AVX2 and at least 16 G
 ```sh
 bash verify.sh
 bash math/tests/negative.sh
+bash examples/cursor/negative.sh
 bash binary/tests/negative.sh
 bash linear/tests/negative.sh
+bash examples/stream/negative.sh
 bash examples/standalone/check.sh
 bash examples/standalone/negative.sh
 ```
 
-The full check builds all five targets and runs the math, binary and vector test programs. Negative controls exercise a missing reciprocal, a stale cursor, a reversed determinant and a swapped byte order. They require the expected proof diagnostic. A toolchain failure cannot substitute for that evidence.
+The full check builds all five targets and runs the math, binary, vector and streaming test programs. Negative controls exercise a missing reciprocal, cursor boundary errors, a stale cursor, an incorrect retry position, a reversed determinant and swapped byte order. They require the expected proof diagnostic. A toolchain failure cannot substitute for that evidence.
 
-To reproduce the source release with Python 3.11+, run `python3 ci/package.py /path/to/new-directory`. The packer refuses existing destinations. `python3 ci/check_archive.py` uses Linux and Bazel to build a fresh consumer from the packaged ZIP, check all five dependency closures and reject the wrong wire order.
+To reproduce the source release with Python 3.11+, run `python3 ci/package.py /path/to/new-directory`. The packer refuses existing destinations. `python3 ci/check_archive.py` uses Linux and Bazel to build a fresh consumer from the packaged ZIP, check all five dependency closures and reject the wrong wire order. Successful [verification runs](https://github.com/rattle-stack/core/actions/workflows/verify.yml) retain the tested ZIP, catalog and checksum as the **rattlestack-core-source** artifact.
 
 For incremental checks of the libraries and example targets, run `bash verify.sh --trial`. Set `RATTLE_JOBS=1` to reduce the number of concurrent Bazel actions. The proof checker can still use multiple threads and requires substantial RAM.
 

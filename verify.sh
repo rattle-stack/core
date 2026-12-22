@@ -10,8 +10,12 @@ targets=(
     //bytes:stack_bytes //spans:stack_spans //math:stack_math
     //binary:stack_binary //linear:stack_linear
     //examples/roundtrip:roundtrip //examples/frame:frame //examples/cursor:cursor
+    //examples/stream:stream
 )
-executables=(//math/tests:rsqrt_vectors //binary/tests:binary_vectors //linear/tests:linear_vectors)
+executables=(
+    //math/tests:rsqrt_vectors //binary/tests:binary_vectors //linear/tests:linear_vectors
+    //examples/stream/tests:stream_cases
+)
 
 case "${1:-full}" in
     full)

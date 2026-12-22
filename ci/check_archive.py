@@ -1,4 +1,5 @@
 """Exercise the release artifact from a separate, throwaway application module."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -11,14 +12,15 @@ import tempfile
 from package import ROOT, package
 
 
-def run() -> None:
+def run(output: Path | None = None) -> None:
     module = Path(os.environ["RATTLE_HOME"]).resolve() / "rattle"
     dest = Path(tempfile.mkdtemp(prefix="rattlestack-core-consumer-"))
-    info = package(dest / "dist")
+    dist = output.resolve() if output else dest / "dist"
+    info = package(dist)
     repeated = package(dest / "repeat")
     if repeated != info:
         raise ValueError("non-reproducible package")
-    archive = dest / "dist" / (info["strip_prefix"] + ".zip")
+    archive = dist / (info["strip_prefix"] + ".zip")
     consumer = dest / "consumer"
     # Reuse the reviewed positive and negative standalone examples.
     shutil.copytree(ROOT / "examples/standalone", consumer,
@@ -50,4 +52,6 @@ def run() -> None:
 
 
 if __name__ == "__main__":
-    run()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, help="new directory for the verified distribution")
+    run(parser.parse_args().output)

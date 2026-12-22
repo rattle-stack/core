@@ -1,0 +1,36 @@
+//! Each nonzero exit code identifies a different broken behavior.
+#![total]
+
+use stream::read_frame;
+
+fn check(data: &[u8], cursor: usize, end: usize, size: u16, ok: bool) -> bool {
+    let (next, len, complete) = read_frame(data, cursor);
+    (next == end) & (len == size) & (complete == ok)
+}
+
+fn main() -> u8 {
+    // The first message contains AB. The second has an empty payload.
+    let bytes = [0u8, 2, 65, 66, 0, 0, 0, 1, 67];
+    let (next, n, first) = read_frame(&bytes, 0);
+    if !first || next != 4 || n != 2 { return 1; }
+    let (end, m, second) = read_frame(&bytes, next);
+    if !second || end != 6 || m != 0 { return 2; }
+    if !check(&bytes, end, 9, 1, true) { return 3; }
+    if !check(&bytes, 9, 9, 0, false) { return 4; }
+
+    // A single tag precedes a fragmented message. Retry with more bytes.
+    let (retry, empty, done) = read_frame(&[99, 0, 2, 65], 1);
+    if done || retry != 1 || empty != 0 { return 5; }
+    if !check(&[99, 0, 2, 65, 66], retry, 5, 2, true) { return 6; }
+
+    if !check(&[], 0, 0, 0, false) { return 7; }
+    if !check(&[0], 0, 0, 0, false) { return 8; }
+    if !check(&[0, 1], 0, 0, 0, false) { return 9; }
+    if !check(&[0, 0], 0, 2, 0, true) { return 10; }
+    if !check(&[1, 0, 9], 0, 0, 0, false) { return 11; }
+    if !check(&[255, 255, 1], 0, 0, 0, false) { return 12; }
+    if !check(&bytes, 10, 10, 0, false) { return 13; }
+    if !check(&bytes, usize::MAX - 1, usize::MAX - 1, 0, false) { return 14; }
+    if !check(&bytes, usize::MAX, usize::MAX, 0, false) { return 15; }
+    0
+}
