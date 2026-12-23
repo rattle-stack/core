@@ -1,0 +1,54 @@
+//! A cross-crate FIFO example. The first failed case is the process exit code.
+#![total]
+
+mod cases;
+
+use stack_queue::{peek_byte, pop_byte, push_byte};
+
+/// Start at the last slot of any buffer of at least two bytes. The second
+/// push wraps to zero. Pop both bytes and recover their original order.
+fn wrap_pair(storage: &mut [u8], first: u8, second: u8) -> (u8, u8)
+    requires { 2 ≤ length storage.old }
+    ensures oldest { result.0 ≡ first }
+    ensures newest { result.1 ≡ second }
+{
+    let last = storage.len() - 1;
+    let (head, one, _) = push_byte(storage, last, 0, first);
+    let (front, two, _) = push_byte(storage, head, one, second);
+    let (next, remaining, a, _) = pop_byte(storage, front, two);
+    let (_, _, b, _) = pop_byte(storage, next, remaining);
+    (a, b)
+}
+
+fn check(
+    storage: &mut [u8], head: usize, used: usize, byte: u8, offset: usize,
+    peeked: (u8, bool), popped: (usize, usize, u8, bool),
+    pushed: (usize, usize, bool), expected: &[u8],
+) -> bool {
+    // Peek and pop only borrow the storage. Test push against the original state too.
+    let (item, found) = peek_byte(storage, head, used, offset);
+    let (next, remaining, first, read) = pop_byte(storage, head, used);
+    let (front, size, written) = push_byte(storage, head, used, byte);
+    let actual: &[u8] = storage;
+    (item == peeked.0) & (found == peeked.1)
+        & (next == popped.0) & (remaining == popped.1) & (first == popped.2) & (read == popped.3)
+        & (front == pushed.0) & (size == pushed.1) & (written == pushed.2) & (actual == expected)
+}
+
+fn main() -> u8 {
+    let mut pair = [0x11u8, 0x22];
+    let (a, b) = wrap_pair(&mut pair, 0, 255);
+    if a != 0 || b != 255 || pair[0] != 255 || pair[1] != 0 { return 1; }
+
+    // A full ring holds A, B, C in logical order. Reject D, pop A, then retry.
+    let mut storage = [b'B', b'C', b'A'];
+    let (head, used, full) = push_byte(&mut storage, 2, 3, b'D');
+    if full || head != 2 || used != 3 { return 2; }
+    let (front, left, oldest, popped) = pop_byte(&storage, head, used);
+    if !popped || oldest != b'A' || front != 0 || left != 2 { return 3; }
+    let (next, count, accepted) = push_byte(&mut storage, front, left, b'D');
+    if !accepted || next != 0 || count != 3 { return 4; }
+    let (last, found) = peek_byte(&storage, next, count, 2);
+    if !found || last != b'D' || storage[0] != b'B' || storage[1] != b'C' { return 5; }
+    cases::run()
+}

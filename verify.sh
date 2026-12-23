@@ -8,13 +8,14 @@ module=$(cd "$RATTLE_HOME/rattle" && pwd)
 flags=("--jobs=${RATTLE_JOBS:-3}" "--override_module=rattle=$module")
 targets=(
     //ascii:stack_ascii //bytes:stack_bytes //spans:stack_spans //math:stack_math
-    //binary:stack_binary //linear:stack_linear //text:stack_text
+    //binary:stack_binary //linear:stack_linear //text:stack_text //queue:stack_queue
     //examples/roundtrip:roundtrip //examples/frame:frame //examples/cursor:cursor
     //examples/stream:stream
 )
 executables=(
     //ascii/tests:ascii_vectors //math/tests:rsqrt_vectors //binary/tests:binary_vectors //linear/tests:linear_vectors
     //binary/tests/writer:writer_vectors //examples/stream/tests:stream_cases //text/tests:text_vectors
+    //queue/tests:queue_vectors
 )
 
 case "${1:-full}" in

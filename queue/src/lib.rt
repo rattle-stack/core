@@ -1,0 +1,93 @@
+//! A bounded FIFO over a caller-owned ring of bytes. Start with (head, used) = (0, 0).
+//! Head identifies the oldest item. Used counts occupied slots, so every slot is usable.
+//! Carry the returned head and count into the next operation on the same buffer.
+
+ghost { from native.List use get_or, set };
+
+/// Translate a logical offset without ever forming an overflowing sum.
+#[total]
+fn slot(capacity: usize, head: usize, offset: usize) -> usize
+    requires { head < capacity × offset < capacity }
+    ensures bounded { result < capacity }
+    ensures direct { head + offset < capacity → result ≡ head + offset }
+    ensures wrapped { capacity ≤ head + offset → result ≡ head + offset - capacity }
+{
+    let remaining = capacity - head;
+    if offset < remaining { head + offset } else { offset - remaining }
+}
+
+/// Append a byte. Return (head, used, success). A full queue rejects the
+/// append without replacing the oldest byte. Invalid state is preserved.
+#[total]
+pub fn push_byte(storage: &mut [u8], head: usize, used: usize, byte: u8) -> (usize, usize, bool)
+    ensures size { length storage.new ≡ length storage.old }
+    ensures front { result.0 ≡ head }
+    ensures space { head < length storage.old → used < length storage.old → result.2 ≡ true }
+    ensures valid { result.2 ≡ true → head < length storage.old × used < length storage.old }
+    ensures count { result.2 ≡ true → result.1 ≡ used + 1 }
+    ensures direct {
+        result.2 ≡ true → head + used < length storage.old →
+            storage.new ≡ set storage.old (head + used) byte
+    }
+    ensures wrapped {
+        result.2 ≡ true → length storage.old ≤ head + used →
+            storage.new ≡ set storage.old (head + used - length storage.old) byte
+    }
+    ensures kept { result.2 ≡ false → result.1 ≡ used × storage.new ≡ storage.old }
+{
+    let capacity = storage.len();
+    if head >= capacity || used >= capacity {
+        return (head, used, false);
+    }
+    let tail = slot(capacity, head, used);
+    storage[tail] = byte;
+    (head, used + 1, true)
+}
+
+/// Remove the oldest byte logically. Return (head, used, byte, success).
+/// The caller keeps the storage. A removed byte stays there until overwritten.
+#[total]
+pub fn pop_byte(storage: &[u8], head: usize, used: usize) -> (usize, usize, u8, bool)
+    ensures available {
+        head < length storage.now → 0 < used → used ≤ length storage.now → result.3 ≡ true
+    }
+    ensures valid { result.3 ≡ true → head < length storage.now × 0 < used × used ≤ length storage.now }
+    ensures value { result.3 ≡ true → result.2 ≡ get_or storage.now head 0 }
+    ensures count { result.3 ≡ true → result.1 + 1 ≡ used }
+    ensures direct { result.3 ≡ true → head + 1 < length storage.now → result.0 ≡ head + 1 }
+    ensures wrapped { result.3 ≡ true → head + 1 ≡ length storage.now → result.0 ≡ 0 }
+    ensures bounded { result.3 ≡ true → result.0 < length storage.now }
+    ensures kept { result.3 ≡ false → result.0 ≡ head × result.1 ≡ used × result.2 ≡ 0 }
+{
+    if head >= storage.len() || used == 0 || used > storage.len() {
+        return (head, used, 0, false);
+    }
+    let next = if head + 1 == storage.len() { 0 } else { head + 1 };
+    (next, used - 1, storage[head], true)
+}
+
+/// Inspect the byte at a zero-based offset from the oldest item. A failed
+/// lookup returns (0, false), even if the unused slot contains a stale byte.
+#[total]
+pub fn peek_byte(storage: &[u8], head: usize, used: usize, offset: usize) -> (u8, bool)
+    ensures available {
+        head < length storage.now → used ≤ length storage.now → offset < used → result.1 ≡ true
+    }
+    ensures valid { result.1 ≡ true → head < length storage.now × used ≤ length storage.now × offset < used }
+    ensures direct {
+        result.1 ≡ true → head + offset < length storage.now →
+            result.0 ≡ get_or storage.now (head + offset) 0
+    }
+    ensures wrapped {
+        result.1 ≡ true → length storage.now ≤ head + offset →
+            result.0 ≡ get_or storage.now (head + offset - length storage.now) 0
+    }
+    ensures empty { result.1 ≡ false → result.0 ≡ 0 }
+{
+    let capacity = storage.len();
+    if head >= capacity || used > capacity || offset >= used {
+        return (0, false);
+    }
+    let index = slot(capacity, head, offset);
+    (storage[index], true)
+}
