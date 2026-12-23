@@ -1,5 +1,8 @@
 """Exercise the release artifact from a separate, throwaway application module."""
 import argparse
+from functools import partial
+from hashlib import sha256
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
@@ -8,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from threading import Thread
 
 from package import ROOT, package
 from registry import stage
@@ -55,6 +59,12 @@ def run(output: Path | None = None) -> None:
     check_registry(dist, dest, module)
 
 
+class RegistryHandler(SimpleHTTPRequestHandler):
+    def log_message(self, format, *args):
+        # Expected 404s from fallback lookups would swamp the test output.
+        pass
+
+
 def check_registry(dist: Path, dest: Path, module: Path) -> None:
     """Load by name from a scratch Bazel registry. No Core path or archive override."""
     registry = dest / "registry"
@@ -68,7 +78,28 @@ def check_registry(dist: Path, dest: Path, module: Path) -> None:
         f'bazel_dep(name = "rattlestack_core", version = "{info["version"]}")\n',
         encoding="utf-8",
     )
-    flags = [f"--registry={registry.resolve().as_uri()}", "--registry=https://bcr.bazel.build",
+    # Bazel deliberately omits file:// registries from registryFileHashes.
+    # Serve only the staged metadata and tarball, on an ephemeral loopback port.
+    handler = partial(RegistryHandler, directory=str(registry))
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        base = f"http://127.0.0.1:{server.server_port}"
+        artifact = dist / (info["strip_prefix"] + ".tar.gz")
+        shutil.copyfile(artifact, registry / artifact.name)
+        entry = registry / "modules" / info["module"] / info["version"]
+        data = json.loads((entry / "source.json").read_bytes())
+        data["url"] = base + "/" + artifact.name
+        (entry / "source.json").write_text(json.dumps(data) + "\n", encoding="utf-8")
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            check_locked_build(consumer, module, info, registry, base)
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+def check_locked_build(consumer: Path, module: Path, info: dict, registry: Path, base: str) -> None:
+    flags = [f"--registry={base}", "--registry=https://bcr.bazel.build",
              "--override_module=rattle=" + str(module), "--noshow_progress"]
     bazel = ["bazel", "--ignore_all_rc_files"]
     targets = [v["label"] for v in info["libraries"].values()]
@@ -76,8 +107,11 @@ def check_registry(dist: Path, dest: Path, module: Path) -> None:
            "//:consumer", *targets]
     subprocess.run(cmd, cwd=consumer, check=True)
     lock = (consumer / "MODULE.bazel.lock").read_bytes()
-    if b"/modules/rattlestack_core/" not in lock or b"/source.json" not in lock:
-        raise ValueError("Core registry resolution was not recorded")
+    hashes = json.loads(lock)["registryFileHashes"]
+    for filename in ("MODULE.bazel", "source.json"):
+        relative = f"modules/{info['module']}/{info['version']}/{filename}"
+        if hashes.get(f"{base}/{relative}") != sha256((registry / relative).read_bytes()).hexdigest():
+            raise ValueError(f"Bazel did not pin the expected {relative}")
     subprocess.run([*cmd, "--lockfile_mode=error"], cwd=consumer, check=True)
     if (consumer / "MODULE.bazel.lock").read_bytes() != lock:
         raise ValueError("Locked registry replay changed the Bazel lock")
