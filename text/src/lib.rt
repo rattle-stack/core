@@ -1,0 +1,61 @@
+//! Search only within [start, end). Invalid windows and misses preserve start.
+//! Positions count bytes in the original slice. No UTF-8 assumptions are made.
+
+ghost { from native.List use drop, get_or, take };
+ghost { from Rattle.core.specs.Text.Bytes use Lacks };
+
+/// Return the first matching offset and true, or (start, false).
+/// A window extending beyond the slice is rejected without searching any prefix.
+#[total]
+pub fn find_byte(bytes: &[u8], start: usize, end: usize, needle: u8) -> (usize, bool)
+    ensures bounds {
+        result.1 ≡ true → start ≤ result.0 × result.0 < end × end ≤ length bytes.now
+    }
+    ensures hit { result.1 ≡ true → get_or bytes.now result.0 0 ≡ needle }
+    ensures first { result.1 ≡ true → Lacks bytes.now needle start result.0 }
+    ensures absent { result.1 ≡ false → end ≤ length bytes.now → Lacks bytes.now needle start end }
+    ensures kept { result.1 ≡ false → result.0 ≡ start }
+{
+    if end > bytes.len() {
+        return (start, false);
+    }
+    let mut index = start;
+    while index < end {
+        if bytes[index] == needle {
+            return (index, true);
+        }
+        index += 1;
+    }
+    (start, false)
+}
+
+/// Advance over a matching prefix within the window. An empty prefix succeeds
+/// at any valid start, including the exclusive end.
+#[total]
+pub fn consume_prefix(bytes: &[u8], start: usize, end: usize, prefix: &[u8]) -> (usize, bool)
+    ensures advance { result.1 ≡ true → result.0 ≡ start + length prefix.now }
+    ensures bounds { result.1 ≡ true → result.0 ≤ end × end ≤ length bytes.now }
+    ensures matched {
+        result.1 ≡ true → take (length prefix.now) (drop start bytes.now) ≡ prefix.now
+    }
+    ensures complete {
+        start + length prefix.now ≤ end → end ≤ length bytes.now →
+            take (length prefix.now) (drop start bytes.now) ≡ prefix.now → result.1 ≡ true
+    }
+    ensures kept { result.1 ≡ false → result.0 ≡ start }
+{
+    if start > end || end > bytes.len() {
+        return (start, false);
+    }
+    // Subtract only after ordering the endpoints. Add only after checking capacity.
+    if prefix.len() > end - start {
+        return (start, false);
+    }
+    let tail = bytes.split_at(start).1;
+    let candidate = tail.split_at(prefix.len()).0;
+    if candidate == prefix {
+        (start + prefix.len(), true)
+    } else {
+        (start, false)
+    }
+}

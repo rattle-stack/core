@@ -20,6 +20,7 @@ TARGETS = {
     "linear": ["math"],
     "math": [],
     "spans": [],
+    "text": [],
 }
 
 
