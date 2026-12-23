@@ -1,6 +1,6 @@
 <a href="https://github.com/rattle-stack"><img src=".github/brand/banner.png" width="100%" alt="RattleStack Core · Rattle libraries for binary data and vector math"></a>
 
-[**Find a library**](https://rattle-stack.github.io/registry/#/?kind=library) · [Examples](examples/) · [Build](#build-and-check) · [Contribute](CONTRIBUTING.md)
+[**Find a library**](https://rattle-stack.github.io/registry/#/?kind=library) · [Examples](examples/) · [Build](#build-and-check) · [Roadmap](https://github.com/rattle-stack/core/issues/9) · [Contribute](CONTRIBUTING.md)
 
 # RattleStack Core
 

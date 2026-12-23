@@ -14,7 +14,7 @@ targets=(
 )
 executables=(
     //ascii/tests:ascii_vectors //math/tests:rsqrt_vectors //binary/tests:binary_vectors //linear/tests:linear_vectors
-    //examples/stream/tests:stream_cases
+    //binary/tests/writer:writer_vectors //examples/stream/tests:stream_cases
 )
 
 case "${1:-full}" in

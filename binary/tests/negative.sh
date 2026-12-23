@@ -21,3 +21,4 @@ require_single_goal() {
 
 require_single_goal //binary/tests/wrong:wrong stale_cursor returns-clause-count
 require_single_goal //binary/tests/partial:partial consume_half returns-then-not-second-clause-kept
+require_single_goal //binary/tests/early:early write_too_early returns-clause-unchanged

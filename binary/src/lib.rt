@@ -1,10 +1,10 @@
-//! Read unsigned 16-bit and 32-bit words directly from a byte slice.
-//! Each reader returns (next cursor, word, success) for every usize cursor.
-//! On failure the cursor is unchanged and the word is zero.
+//! Read unsigned 16-bit and 32-bit words or write a 16-bit field in place.
+//! Short operations leave the cursor and every byte unchanged.
+//! A failed read returns zero. Check the success flag for a valid zero.
 
-use stack_bytes::{read_be, read_le};
+use stack_bytes::{read_be, read_le, write_be, write_le};
 
-ghost { from native.List use get_or };
+ghost { from native.List use get_or, set };
 
 /// Read a big-endian word at a byte offset. A zero word can succeed.
 #[total]
@@ -90,4 +90,59 @@ pub fn read_u32_le(bytes: &[u8], cursor: usize) -> (usize, u32, bool)
     let low = read_le(bytes[cursor], bytes[cursor + 1]);
     let high = read_le(bytes[cursor + 2], bytes[cursor + 3]);
     (cursor + 4, (high as u32) * 65536 + (low as u32), true)
+}
+
+/// Write the high byte first. Return (next cursor, success) for any offset.
+#[total]
+pub fn write_u16_be(bytes: &mut [u8], cursor: usize, word: u16) -> (usize, bool)
+    ensures size { length bytes.new ≡ length bytes.old }
+    ensures advance { cursor + 2 ≤ length bytes.old → result.0 ≡ cursor + 2 }
+    ensures ok { cursor + 2 ≤ length bytes.old → result.1 ≡ true }
+    ensures packet {
+        cursor + 2 ≤ length bytes.old →
+            bytes.new ≡ set (set bytes.old cursor (word / 256)) (cursor + 1) (word % 256)
+    }
+    ensures readable {
+        cursor + 2 ≤ length bytes.old →
+            get_or bytes.new cursor 0 * 256 + get_or bytes.new (cursor + 1) 0 ≡ word
+    }
+    ensures kept { length bytes.old < cursor + 2 → result.0 ≡ cursor }
+    ensures failed { length bytes.old < cursor + 2 → result.1 ≡ false }
+    ensures unchanged { length bytes.old < cursor + 2 → bytes.new ≡ bytes.old }
+{
+    // Prove that both bytes fit before computing either new offset or storing anything.
+    if cursor > bytes.len() || bytes.len() - cursor < 2 {
+        return (cursor, false);
+    }
+    let (first, second) = write_be(word);
+    bytes[cursor] = first;
+    bytes[cursor + 1] = second;
+    (cursor + 2, true)
+}
+
+/// Write the low byte first. Return (next cursor, success) for any offset.
+#[total]
+pub fn write_u16_le(bytes: &mut [u8], cursor: usize, word: u16) -> (usize, bool)
+    ensures size { length bytes.new ≡ length bytes.old }
+    ensures advance { cursor + 2 ≤ length bytes.old → result.0 ≡ cursor + 2 }
+    ensures ok { cursor + 2 ≤ length bytes.old → result.1 ≡ true }
+    ensures packet {
+        cursor + 2 ≤ length bytes.old →
+            bytes.new ≡ set (set bytes.old cursor (word % 256)) (cursor + 1) (word / 256)
+    }
+    ensures readable {
+        cursor + 2 ≤ length bytes.old →
+            get_or bytes.new (cursor + 1) 0 * 256 + get_or bytes.new cursor 0 ≡ word
+    }
+    ensures kept { length bytes.old < cursor + 2 → result.0 ≡ cursor }
+    ensures failed { length bytes.old < cursor + 2 → result.1 ≡ false }
+    ensures unchanged { length bytes.old < cursor + 2 → bytes.new ≡ bytes.old }
+{
+    if cursor > bytes.len() || bytes.len() - cursor < 2 {
+        return (cursor, false);
+    }
+    let (first, second) = write_le(word);
+    bytes[cursor] = first;
+    bytes[cursor + 1] = second;
+    (cursor + 2, true)
 }
