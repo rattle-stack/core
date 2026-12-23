@@ -27,7 +27,7 @@ def files() -> dict[str, bytes]:
     for name, uses in TARGETS.items():
         crate = ROOT / name
         rule = crate / "BUILD.bazel"
-        text = rule.read_text(encoding="utf-8", newline="\n")
+        text = rule.read_text(encoding="utf-8")
         if (f'name = "stack_{name}"' not in text or '"//visibility:public"' not in text
                 or sorted(re.findall(r'"(//[^":]+:[^"]+)"', text.replace('"//visibility:public"', "")))
                 != sorted(f"//{other}:stack_{other}" for other in uses)):
