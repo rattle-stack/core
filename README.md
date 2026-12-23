@@ -1,4 +1,6 @@
-<a href="https://github.com/rattle-stack"><img src=".github/brand/rattlestack.png" width="88" height="88" alt="RattleStack"></a>
+<a href="https://github.com/rattle-stack"><img src=".github/brand/banner.png" width="100%" alt="RattleStack Core · Rattle libraries for binary data and vector math"></a>
+
+[**Find a library**](https://rattle-stack.github.io/registry/#/?kind=library) · [Examples](examples/) · [Build](#build-and-check) · [Contribute](CONTRIBUTING.md)
 
 # RattleStack Core
 
@@ -22,8 +24,7 @@ The [v0.2.0 release](https://github.com/rattle-stack/core/releases/tag/v0.2.0) i
 Install the [RattleStack command-line tools](https://github.com/rattle-stack/tools/tree/main/init) into a Python 3.11+ virtual environment. Creating and previewing a project works offline after installation.
 
 ```sh
-python3 -m pip install "rattle-init==0.3.0"
-# This older CLI bundles Core 0.1.0 for the 16-bit example. See the 0.2.0 pin below for 32-bit reads.
+python3 -m pip install "rattle-init==0.4.0"
 rattle-init --list
 rattle-init packets --with binary
 cd packets
@@ -33,7 +34,7 @@ rattle-check --dry-run
 
 The example depends on `binary`, which pulls in `bytes`. Try `rattle-add spans --dry-run` to preview adding another library. On [Linux with the toolchain](#build-and-check), run `rattle-check` in the project to fetch the pinned source and check the library. For an existing Bazel project, [add the pin directly](#pin-core-from-github).
 
-The generated `rattle.lock` records your direct selection, the libraries it uses and the archive pin. Commit it alongside the Bazel files. After the first full build, commit `MODULE.bazel.lock` too. Use `rattle-check --locked` in CI to detect dependency changes. The [lockfile guide](https://github.com/rattle-stack/tools/blob/rattle-init-v0.3.0/init/CHECK.md#check-locked-dependencies) explains the scope of each check.
+The generated `rattle.lock` records your direct selection, the libraries it uses and the archive pin. Commit it alongside the Bazel files. After the first full build, commit `MODULE.bazel.lock` too. Use `rattle-check --locked` in CI to detect dependency changes. The [lockfile guide](https://github.com/rattle-stack/tools/blob/rattle-init-v0.4.0/init/CHECK.md#check-locked-dependencies) explains the scope of each check.
 
 ## Read a packet
 
@@ -50,6 +51,17 @@ A truncated word returns the original cursor, zero and `false`. A zero word can 
 [Read a 16-bit message type and a 32-bit sequence number](binary/README.md) in this checkout. The 32-bit readers first shipped in Core 0.2.0.
 
 [Retry a split frame](examples/stream/) shows how to preserve a length header when a message arrives in pieces. The example reads a real slice and handles consecutive frames, empty payloads and short reads.
+
+## Keep a decimal length on overflow
+
+An incoming length has reached `429496729`. Appending the digit 5 gives the largest unsigned 32-bit number. Appending 6 would exceed it. The [ASCII library](ascii/) preserves the previous value so the caller can report the bad field.
+
+```rust
+use stack_ascii::push_decimal_u32;
+
+let (limit, ok) = push_decimal_u32(429496729, 53);  // (4294967295, true)
+let (kept, valid) = push_decimal_u32(429496729, 54); // (429496729, false)
+```
 
 ## Normalize a direction
 
@@ -122,7 +134,7 @@ rattle-add --catalog core.json --print binary
 rattle-lock --project packets --check --catalog core.json
 ```
 
-These commands inspect local data. Run the compiler for a proof verdict. The same tools work with [independently published modules](https://github.com/rattle-stack/tools/blob/rattle-init-v0.3.0/init/PACKAGES.md).
+These commands inspect local data. Run the compiler for a proof verdict. The same tools work with [independently published modules](https://github.com/rattle-stack/tools/blob/rattle-init-v0.4.0/init/PACKAGES.md).
 
 To inspect a consumer named `consumer`, run:
 
