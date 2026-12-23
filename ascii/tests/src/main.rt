@@ -1,0 +1,74 @@
+//! Consume stack_ascii as a separate crate. The exit code is the first failed case.
+#![total]
+
+mod cases;
+
+use stack_ascii::{decimal_digit, hex_digit, push_decimal_u32};
+
+/// Append a two-byte decimal field as a unit. If either byte is rejected,
+/// callers can retry with the original prefix. The ASCII offset is 48 * 11.
+fn append_pair(prefix: u32, first: u8, second: u8) -> (u32, bool)
+    ensures fits {
+        48 ≤ first → first ≤ 57 → 48 ≤ second → second ≤ 57 →
+            prefix * 100 + first * 10 + second ≤ 4294967295 + 528 → result.1 ≡ true
+    }
+    ensures kept { result.1 ≡ false → result.0 ≡ prefix }
+    ensures exact { result.1 ≡ true → result.0 + 528 ≡ prefix * 100 + first * 10 + second }
+{
+    let (middle, ok) = push_decimal_u32(prefix, first);
+    if !ok {
+        return (prefix, false);
+    }
+    let (next, done) = push_decimal_u32(middle, second);
+    if !done {
+        return (prefix, false);
+    }
+    (next, true)
+}
+
+/// A byte written as two hex characters. The bound in hex_digit's contract
+/// lets the caller combine the two nibbles using only u8 arithmetic.
+fn hex_byte(high: u8, low: u8) -> (u8, bool)
+    ensures rejected { result.1 ≡ false → result.0 ≡ 0 }
+{
+    let (hi, a) = hex_digit(high);
+    let (lo, b) = hex_digit(low);
+    if !a || !b {
+        return (0, false);
+    }
+    (hi * 16 + lo, true)
+}
+
+fn check_digits(byte: u8, decimal: u8, dec_ok: bool, hex: u8, hex_ok: bool) -> bool {
+    let (a, b) = decimal_digit(byte);
+    let (c, d) = hex_digit(byte);
+    (a == decimal) & (b == dec_ok) & (c == hex) & (d == hex_ok)
+}
+
+fn check_push(prefix: u32, byte: u8, expected: u32, valid: bool) -> bool {
+    let (value, ok) = push_decimal_u32(prefix, byte);
+    (value == expected) & (ok == valid)
+}
+
+fn main() -> u8 {
+    // A decimal length of "42" and the equivalent hex byte "2A".
+    let (length, complete) = append_pair(0, b'4', b'2');
+    if !complete || length != 42 { return 1; }
+    let (size, valid) = hex_byte(b'2', b'A');
+    if !valid || size as u32 != length { return 2; }
+    let (mixed, pair) = hex_byte(b'f', b'F');
+    if !pair || mixed != 255 { return 3; }
+    let (bad, accepted) = hex_byte(b'0', b'g');
+    if accepted || bad != 0 { return 4; }
+
+    // The second byte overflows. Roll back both bytes and try the exact limit.
+    let (retry, full) = append_pair(42949672, b'9', b'6');
+    if full || retry != 42949672 { return 5; }
+    let (maximum, fits) = append_pair(retry, b'9', b'5');
+    if !fits || maximum != u32::MAX { return 6; }
+    let (same, partial) = append_pair(7, b'3', b',');
+    if partial || same != 7 { return 7; }
+    let (unchanged, signed) = append_pair(7, b'+', b'1');
+    if signed || unchanged != 7 { return 8; }
+    cases::run()
+}

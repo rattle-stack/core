@@ -1,0 +1,67 @@
+//! Decode individual ASCII digits and build a decimal length across reads.
+//! The success flag distinguishes a valid zero from a rejected byte.
+
+/// Return the value of '0' through '9', or (0, false) for any other byte.
+#[total]
+pub fn decimal_digit(byte: u8) -> (u8, bool)
+    ensures bound { result.0 ≤ 9 }
+    ensures digit { 48 ≤ byte → byte ≤ 57 → result.1 ≡ true }
+    ensures value { result.1 ≡ true → result.0 + 48 ≡ byte }
+    ensures below { byte < 48 → result.0 ≡ 0 × result.1 ≡ false }
+    ensures above { 57 < byte → result.0 ≡ 0 × result.1 ≡ false }
+{
+    if byte < b'0' || byte > b'9' {
+        return (0, false);
+    }
+    (byte - b'0', true)
+}
+
+/// Decode a single hex digit, accepting both 'a' through 'f' and 'A' through 'F'.
+#[total]
+pub fn hex_digit(byte: u8) -> (u8, bool)
+    ensures bound { result.0 ≤ 15 }
+    ensures digit { 48 ≤ byte → byte ≤ 57 → result.0 + 48 ≡ byte × result.1 ≡ true }
+    ensures upper { 65 ≤ byte → byte ≤ 70 → result.0 + 55 ≡ byte × result.1 ≡ true }
+    ensures lower { 97 ≤ byte → byte ≤ 102 → result.0 + 87 ≡ byte × result.1 ≡ true }
+    ensures below { byte < 48 → result.0 ≡ 0 × result.1 ≡ false }
+    ensures punctuation { 57 < byte → byte < 65 → result.0 ≡ 0 × result.1 ≡ false }
+    ensures between { 70 < byte → byte < 97 → result.0 ≡ 0 × result.1 ≡ false }
+    ensures above { 102 < byte → result.0 ≡ 0 × result.1 ≡ false }
+{
+    if byte <= b'9' {
+        return decimal_digit(byte);
+    }
+    if byte >= b'A' && byte <= b'F' {
+        return (byte - b'A' + 10, true);
+    }
+    if byte >= b'a' && byte <= b'f' {
+        return (byte - b'a' + 10, true);
+    }
+    (0, false)
+}
+
+/// Append one decimal digit to a u32 prefix. Invalid bytes and overflow
+/// leave the prefix intact. In the clauses, adding 48 to both sides
+/// accounts for the ASCII code of '0' without a subtraction on bad input.
+#[total]
+pub fn push_decimal_u32(prefix: u32, byte: u8) -> (u32, bool)
+    ensures below { byte < 48 → result.1 ≡ false }
+    ensures above { 57 < byte → result.1 ≡ false }
+    ensures fits {
+        48 ≤ byte → byte ≤ 57 → prefix * 10 + byte ≤ 4294967295 + 48 → result.1 ≡ true
+    }
+    ensures overflow { 4294967295 + 48 < prefix * 10 + byte → result.1 ≡ false }
+    ensures exact { result.1 ≡ true → result.0 + 48 ≡ prefix * 10 + byte }
+    ensures kept { result.1 ≡ false → result.0 ≡ prefix }
+{
+    let (digit, valid) = decimal_digit(byte);
+    if !valid {
+        return (prefix, false);
+    }
+    // The largest candidate is 42,949,672,959, which fits in u64.
+    let candidate = (prefix as u64) * 10 + (digit as u64);
+    if candidate > u32::MAX as u64 {
+        return (prefix, false);
+    }
+    (candidate as u32, true)
+}

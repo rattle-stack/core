@@ -14,6 +14,7 @@ from zipfile import ZIP_STORED, ZipFile, ZipInfo
 ROOT = Path(__file__).resolve().parents[1]
 MODULE = "rattlestack_core"
 TARGETS = {
+    "ascii": [],
     "binary": ["bytes"],
     "bytes": [],
     "linear": ["math"],

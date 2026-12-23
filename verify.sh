@@ -7,13 +7,13 @@ cd "$(dirname "$0")"
 module=$(cd "$RATTLE_HOME/rattle" && pwd)
 flags=("--jobs=${RATTLE_JOBS:-3}" "--override_module=rattle=$module")
 targets=(
-    //bytes:stack_bytes //spans:stack_spans //math:stack_math
+    //ascii:stack_ascii //bytes:stack_bytes //spans:stack_spans //math:stack_math
     //binary:stack_binary //linear:stack_linear
     //examples/roundtrip:roundtrip //examples/frame:frame //examples/cursor:cursor
     //examples/stream:stream
 )
 executables=(
-    //math/tests:rsqrt_vectors //binary/tests:binary_vectors //linear/tests:linear_vectors
+    //ascii/tests:ascii_vectors //math/tests:rsqrt_vectors //binary/tests:binary_vectors //linear/tests:linear_vectors
     //examples/stream/tests:stream_cases
 )
 

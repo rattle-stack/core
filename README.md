@@ -4,10 +4,11 @@
 
 [![Verify libraries](https://github.com/rattle-stack/core/actions/workflows/verify.yml/badge.svg)](https://github.com/rattle-stack/core/actions/workflows/verify.yml)
 
-Five [Rattle](https://github.com/anthropics/rattle) libraries for binary protocols and numerical work. Choose only the targets you use. Each includes its public contracts, source and AnTT proofs.
+Six [Rattle](https://github.com/anthropics/rattle) libraries for binary protocols and numerical work. Choose only the targets you use. Each includes its public contracts, source and AnTT proofs.
 
 | Bazel target | Use it for | Other Core dependencies |
 | --- | --- | --- |
+| [`//ascii:stack_ascii`](ascii/) | Parse decimal and hexadecimal digits and keep the last valid number on overflow | None |
 | [`//binary:stack_binary`](binary/) | Read 16-bit and 32-bit words from byte slices without advancing on a short read | bytes |
 | [`//linear:stack_linear`](linear/) | 2D and 3D dot products, cross products, squared lengths and normalization | math |
 | [`//math:stack_math`](math/) | IEEE reciprocal square roots for f32 and f64, with a two-step f32 approximation | None |
@@ -107,12 +108,12 @@ bazel_dep(name = "rattlestack_core", version = "0.2.0")
 archive_override(
     module_name = "rattlestack_core",
     urls = ["https://github.com/rattle-stack/core/releases/download/v0.2.0/rattlestack-core-0.2.0.zip"],
-    sha256 = "74f2a6630d1fc05d72cd4ced2c370ea21a7dbc1dc37e3f53050fbb3c341d8c0f",
+    sha256 = "6046e01d4efeeabf5bd38f8178f42a146f124529d7e615aabcec6f14aa5064d1",
     strip_prefix = "rattlestack-core-0.2.0",
 )
 ```
 
-Use `@rattlestack_core//binary:stack_binary` to depend on the readers or `@rattlestack_core//linear:stack_linear` for vectors. The ZIP contains all five crates but only selected targets and their dependencies enter the build. The [machine-readable catalog](https://github.com/rattle-stack/core/releases/download/v0.2.0/core.json) records targets, dependencies and source digests. Use the named ZIP rather than the automatic GitHub repository archives. Their contents and checksums differ.
+Use `@rattlestack_core//binary:stack_binary` to depend on the readers or `@rattlestack_core//linear:stack_linear` for vectors. The ZIP contains all six crates but only selected targets and their dependencies enter the build. The [machine-readable catalog](https://github.com/rattle-stack/core/releases/download/v0.2.0/core.json) records targets, dependencies and source digests. Use the named ZIP rather than the automatic GitHub repository archives. Their contents and checksums differ.
 
 To compare the release catalog with an existing generated project, download [core.json](https://github.com/rattle-stack/core/releases/download/v0.2.0/core.json) alongside `packets/`. Run these commands from the directory containing both.
 
@@ -162,9 +163,9 @@ bash examples/standalone/check.sh
 bash examples/standalone/negative.sh
 ```
 
-The full check builds all five targets and runs the math, binary, vector and streaming test programs. Negative controls exercise a missing reciprocal, cursor boundary errors, a stale cursor, a partially consumed word, an incorrect retry position, a reversed determinant and swapped byte order. They require the expected proof diagnostic. A toolchain failure cannot substitute for that evidence.
+The full check builds all six targets and runs the ASCII, math, binary, vector and streaming test programs. Negative controls exercise a missing reciprocal, cursor boundary errors, a stale cursor, a partially consumed word, an incorrect retry position, a reversed determinant and swapped byte order. They require the expected proof diagnostic. A toolchain failure cannot substitute for that evidence.
 
-To reproduce the source release with Python 3.11+, run `python3 ci/package.py /path/to/new-directory`. The packer refuses existing destinations. `python3 ci/check_archive.py` uses Linux and Bazel to build a fresh consumer from the packaged ZIP, check all five dependency closures, reject the wrong wire order and repeat a locked build through a scratch Bazel registry. Successful [verification runs](https://github.com/rattle-stack/core/actions/workflows/verify.yml) retain both archives, the catalog and their checksums as the **rattlestack-core-source** artifact.
+To reproduce the source release with Python 3.11+, run `python3 ci/package.py /path/to/new-directory`. The packer refuses existing destinations. `python3 ci/check_archive.py` uses Linux and Bazel to build a fresh consumer from the packaged ZIP, check all six dependency closures, reject the wrong wire order and repeat a locked build through a scratch Bazel registry. Successful [verification runs](https://github.com/rattle-stack/core/actions/workflows/verify.yml) retain both archives, the catalog and their checksums as the **rattlestack-core-source** artifact.
 
 For incremental checks of the libraries and example targets, run `bash verify.sh --trial`. Set `RATTLE_JOBS=1` to reduce the number of concurrent Bazel actions. The proof checker can still use multiple threads and requires substantial RAM.
 

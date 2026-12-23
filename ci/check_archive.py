@@ -55,7 +55,7 @@ def run(output: Path | None = None) -> None:
                    cwd=consumer, check=True)
     subprocess.run(["bash", "check.sh"], cwd=consumer, check=True)
     subprocess.run(["bash", "negative.sh"], cwd=consumer, check=True)
-    print("All five targets loaded from the release archive.", flush=True)
+    print(f"All {len(libraries)} targets loaded from the release archive.", flush=True)
     check_registry(dist, dest, module)
 
 
