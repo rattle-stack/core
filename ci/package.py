@@ -22,6 +22,7 @@ TARGETS = {
     "math": [],
     "matrix": ["linear"],
     "queue": [],
+    "rle": [],
     "spans": [],
     "text": [],
 }

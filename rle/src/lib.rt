@@ -1,0 +1,138 @@
+//! Byte runs use two bytes per record, a count from 1 to 255 followed by its value.
+//! A zero count is invalid. Split longer runs into adjacent records.
+//! Check the flag before advancing. A failed operation preserves the caller's state.
+
+ghost { from native.List use get_or, set };
+
+/// Write exactly one record at a byte offset. Reject zero, oversized counts
+/// and short destinations without storing either byte.
+#[total]
+pub fn write_run(wire: &mut [u8], cursor: usize, count: usize, value: u8) -> (usize, bool)
+    ensures size { length wire.new ≡ length wire.old }
+    ensures fits {
+        0 < count → count ≤ 255 → cursor + 2 ≤ length wire.old → result.1 ≡ true
+    }
+    ensures valid {
+        result.1 ≡ true → 0 < count × count ≤ 255 × cursor + 2 ≤ length wire.old
+    }
+    ensures advance { result.1 ≡ true → result.0 ≡ cursor + 2 }
+    ensures record_bytes {
+        result.1 ≡ true → wire.new ≡ set (set wire.old cursor count) (cursor + 1) value
+    }
+    ensures readable {
+        result.1 ≡ true → get_or wire.new cursor 0 ≡ count × get_or wire.new (cursor + 1) 0 ≡ value
+    }
+    ensures kept { result.1 ≡ false → result.0 ≡ cursor × wire.new ≡ wire.old }
+{
+    if count == 0 || count > 255 || cursor > wire.len() || wire.len() - cursor < 2 {
+        return (cursor, false);
+    }
+    wire[cursor] = count as u8;
+    wire[cursor + 1] = value;
+    (cursor + 2, true)
+}
+
+/// Read one complete record as (next cursor, count, value, success).
+/// A lone count byte is incomplete. A zero value is ordinary data.
+#[total]
+pub fn read_run(wire: &[u8], cursor: usize) -> (usize, u8, u8, bool)
+    ensures complete {
+        cursor + 2 ≤ length wire.now → 0 < get_or wire.now cursor 0 → result.3 ≡ true
+    }
+    ensures valid { result.3 ≡ true → cursor + 2 ≤ length wire.now × 0 < result.1 }
+    ensures advance { result.3 ≡ true → result.0 ≡ cursor + 2 }
+    ensures run_count { result.3 ≡ true → result.1 ≡ get_or wire.now cursor 0 }
+    ensures run_byte { result.3 ≡ true → result.2 ≡ get_or wire.now (cursor + 1) 0 }
+    ensures kept { result.3 ≡ false → result.0 ≡ cursor × result.1 ≡ 0 × result.2 ≡ 0 }
+{
+    if cursor > wire.len() || wire.len() - cursor < 2 || wire[cursor] == 0 {
+        return (cursor, 0, 0, false);
+    }
+    (cursor + 2, wire[cursor], wire[cursor + 1], true)
+}
+
+/// Compress one input byte into a stream beginning at wire[0].
+/// Start with used = 0 and keep the returned length with the same buffer.
+/// A matching tail can grow in a full buffer. A saturated run needs a new record.
+#[total]
+pub fn push_byte(wire: &mut [u8], used: usize, value: u8) -> (usize, bool)
+    ensures size { length wire.new ≡ length wire.old }
+    ensures bounds {
+        result.1 ≡ true → used % 2 ≡ 0 × used ≤ result.0 × result.0 ≤ length wire.old
+    }
+    ensures first { used ≡ 0 → 2 ≤ length wire.old → result.1 ≡ true }
+    ensures space {
+        2 ≤ used → used % 2 ≡ 0 → 0 < get_or wire.old (used - 2) 0 →
+        used + 2 ≤ length wire.old → result.1 ≡ true
+    }
+    ensures extend {
+        2 ≤ used → used ≤ length wire.old → used % 2 ≡ 0 →
+        0 < get_or wire.old (used - 2) 0 → get_or wire.old (used - 2) 0 < 255 →
+        get_or wire.old (used - 1) 0 ≡ value → result.1 ≡ true × result.0 ≡ used
+    }
+    ensures matched {
+        result.1 ≡ true → result.0 ≡ used →
+            2 ≤ used × 0 < get_or wire.old (used - 2) 0 × get_or wire.old (used - 2) 0 < 255
+            × get_or wire.old (used - 1) 0 ≡ value
+    }
+    ensures merged {
+        result.1 ≡ true → result.0 ≡ used →
+            wire.new ≡ set wire.old (used - 2) (get_or wire.old (used - 2) 0 + 1)
+    }
+    ensures appended {
+        used < result.0 → result.0 ≡ used + 2 × wire.new ≡ set (set wire.old used 1) (used + 1) value
+    }
+    ensures malformed {
+        2 ≤ used → get_or wire.old (used - 2) 0 ≡ 0 → result.1 ≡ false
+    }
+    ensures kept { result.1 ≡ false → result.0 ≡ used × wire.new ≡ wire.old }
+{
+    if used > wire.len() || used % 2 != 0 {
+        return (used, false);
+    }
+    if used >= 2 {
+        let count = wire[used - 2];
+        if count == 0 {
+            return (used, false);
+        }
+        if count < 255 && wire[used - 1] == value {
+            wire[used - 2] = count + 1;
+            return (used, true);
+        }
+    }
+    write_run(wire, used, 1, value)
+}
+
+/// Expand a single byte without allocating a destination. Start at (0, 0).
+/// The first two outputs are the next record offset and the number of bytes
+/// already delivered from that record. Return to offset zero within each new run.
+#[total]
+pub fn next_byte(wire: &[u8], cursor: usize, consumed: u8) -> (usize, u8, u8, bool)
+    ensures available {
+        cursor + 2 ≤ length wire.now → consumed < get_or wire.now cursor 0 → result.3 ≡ true
+    }
+    ensures valid {
+        result.3 ≡ true → cursor + 2 ≤ length wire.now × consumed < get_or wire.now cursor 0
+    }
+    ensures value { result.3 ≡ true → result.2 ≡ get_or wire.now (cursor + 1) 0 }
+    ensures inside {
+        result.3 ≡ true → consumed + 1 < get_or wire.now cursor 0 →
+            result.0 ≡ cursor × result.1 ≡ consumed + 1
+    }
+    ensures boundary {
+        result.3 ≡ true → consumed + 1 ≡ get_or wire.now cursor 0 →
+            result.0 ≡ cursor + 2 × result.1 ≡ 0
+    }
+    ensures kept { result.3 ≡ false → result.0 ≡ cursor × result.1 ≡ consumed × result.2 ≡ 0 }
+{
+    let (end, count, byte, ok) = read_run(wire, cursor);
+    if !ok || consumed >= count {
+        return (cursor, consumed, 0, false);
+    }
+    let next = consumed + 1;
+    if next == count {
+        (end, 0, byte, true)
+    } else {
+        (cursor, next, byte, true)
+    }
+}

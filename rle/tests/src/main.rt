@@ -1,0 +1,79 @@
+//! Each failing case returns a distinct process exit code.
+#![total]
+
+mod cases;
+
+use stack_rle::{next_byte, push_byte, read_run, write_run};
+
+/// Recover every nonempty byte run at any offset with room for a whole record.
+fn recover(wire: &mut [u8], cursor: usize, count: u8, value: u8) -> (usize, u8, u8, bool)
+    requires { cursor + 2 ≤ length wire.old × 0 < count }
+    ensures position { result.0 ≡ cursor + 2 }
+    ensures repetitions { result.1 ≡ count }
+    ensures byte { result.2 ≡ value }
+    ensures accepted { result.3 ≡ true }
+{
+    let (_, _) = write_run(wire, cursor, count as usize, value);
+    read_run(wire, cursor)
+}
+
+fn check_write(
+    wire: &mut [u8], cursor: usize, count: usize, value: u8, append: bool,
+    expected: &[u8], end: usize, success: bool,
+) -> bool {
+    let (next, ok) = if append {
+        push_byte(wire, cursor, value)
+    } else {
+        write_run(wire, cursor, count, value)
+    };
+    let actual: &[u8] = wire;
+    (actual == expected) & (next == end) & (ok == success)
+}
+
+fn check_read(
+    wire: &[u8], cursor: usize, consumed: u8,
+    expected: (usize, u8, u8, bool), step: (usize, u8, u8, bool),
+) -> bool {
+    let (end, count, value, valid) = read_run(wire, cursor);
+    let (next, offset, byte, ok) = next_byte(wire, cursor, consumed);
+    (end == expected.0) & (count == expected.1) & (value == expected.2) & (valid == expected.3)
+        & (next == step.0) & (offset == step.1) & (byte == step.2) & (ok == step.3)
+}
+
+fn encode_pair(wire: &mut [u8]) -> bool {
+    let (a, first) = push_byte(wire, 0, b'A');
+    let (b, second) = push_byte(wire, a, b'A');
+    let (c, third) = push_byte(wire, b, b'A');
+    let (d, fourth) = push_byte(wire, c, 0);
+    // The fourth byte filled the last slot. An equal fifth byte still fits.
+    let (e, fifth) = push_byte(wire, d, 0);
+    first & second & third & fourth & fifth & (e == 4)
+}
+
+fn decode_pair(wire: &[u8]) -> bool {
+    let (p, a, first, ok1) = next_byte(wire, 0, 0);
+    let (q, b, second, ok2) = next_byte(wire, p, a);
+    let (r, c, third, ok3) = next_byte(wire, q, b);
+    let (s, d, fourth, ok4) = next_byte(wire, r, c);
+    let (t, e, fifth, ok5) = next_byte(wire, s, d);
+    ok1 & ok2 & ok3 & ok4 & ok5 & (first == b'A') & (second == b'A') & (third == b'A')
+        & (fourth == 0) & (fifth == 0) & (t == 4) & (e == 0)
+}
+
+fn main() -> u8 {
+    let mut wire = [0u8, 0, 0, 0];
+    if !encode_pair(&mut wire) { return 1; }
+    // Check the wire bytes independently so matching codec mistakes cannot cancel.
+    if wire[0] != 3 || wire[1] != b'A' || wire[2] != 2 || wire[3] != 0 { return 2; }
+    if !decode_pair(&wire) { return 3; }
+
+    let (end, count, value, read) = recover(&mut wire, 0, 255, 0xff);
+    if !read || end != 2 || count != 255 || value != 0xff { return 4; }
+    let (size, written) = push_byte(&mut wire, end, value);
+    if !written || size != 4 || wire[0] != 255 || wire[2] != 1 { return 5; }
+    let (p, used, last, ok) = next_byte(&wire, 0, 254);
+    if !ok || last != 0xff || p != 2 || used != 0 { return 6; }
+    let (q, offset, extra, more) = next_byte(&wire, p, used);
+    if !more || extra != 0xff || q != 4 || offset != 0 { return 7; }
+    cases::run()
+}
