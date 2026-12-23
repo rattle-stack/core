@@ -27,7 +27,7 @@ def files() -> dict[str, bytes]:
     for name, uses in TARGETS.items():
         crate = ROOT / name
         rule = crate / "BUILD.bazel"
-        text = rule.read_text(encoding="utf-8")
+        text = rule.read_text(encoding="utf-8", newline="\n")
         if (f'name = "stack_{name}"' not in text or '"//visibility:public"' not in text
                 or sorted(re.findall(r'"(//[^":]+:[^"]+)"', text.replace('"//visibility:public"', "")))
                 != sorted(f"//{other}:stack_{other}" for other in uses)):
@@ -37,7 +37,7 @@ def files() -> dict[str, bytes]:
             paths.extend(p for p in (crate / folder).rglob("*") if p.is_file()
                          and p.suffix in (".rt", ".antt"))
     members = {}
-    for path in sorted(paths):
+    for path in sorted(paths, key=lambda p: p.relative_to(ROOT).as_posix()):
         if not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(ROOT):
             raise ValueError(f"Invalid input {path}")
         members[path.relative_to(ROOT).as_posix()] = path.read_bytes()
@@ -103,8 +103,8 @@ def package(destination: Path):
         },
         "files": {k: sha256(v).hexdigest() for k, v in members.items()},
     }
-    (destination / "core.json").write_text(json.dumps(catalog, indent=2) + "\n", encoding="utf-8")
-    (destination / "SHA256SUMS").write_text(f"{digest}  {path.name}\n", encoding="ascii")
+    (destination / "core.json").write_text(json.dumps(catalog, indent=2) + "\n", encoding="utf-8", newline="\n")
+    (destination / "SHA256SUMS").write_text(f"{digest}  {path.name}\n", encoding="ascii", newline="\n")
     print(f"{len(members)} files · {path.name} · {digest}")
     return catalog
 

@@ -68,4 +68,4 @@ Each negative control must leave exactly one proof obligation open.
 * [Reusing a stale cursor](tests/wrong/src/lib.rt) reads the first field
   twice and fails `returns-clause-count`.
 * [Consuming half a word](tests/partial/src/lib.rt) advances two bytes
-  when only two or three remain and fails `returns-clause-kept`.
+  when only two or three remain and fails `returns-then-not-second-clause-kept`.

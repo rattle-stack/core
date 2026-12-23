@@ -6,18 +6,18 @@ cd "$(dirname "$0")/../.."
 module=$(cd "$RATTLE_HOME/rattle" && pwd)
 
 require_single_goal() {
-    local target=$1 fn=$2 clause=$3 output status=0
+    local target=$1 fn=$2 goal=$3 output status=0
     output=$(bazel --ignore_all_rc_files run --jobs=1 --color=no --noshow_progress \
         "--override_module=rattle=$module" "$target.dev" 2>&1) || status=$?
     if ! grep -Fq "error: \`$fn\` has goals" <<<"$output" ||
-       ! grep -Eq "^ *goal returns-clause-$clause," <<<"$output" ||
+       ! grep -Eq "^ *goal $goal," <<<"$output" ||
        [[ $(grep -c '^ *goal ' <<<"$output") -ne 1 ]]; then
         printf '%s\n' "$output" >&2
-        echo "Expected only $fn's $clause postcondition to be open. Bazel status $status." >&2
+        echo "Expected only $fn's $goal postcondition to be open. Bazel status $status." >&2
         exit 1
     fi
-    echo "Rejected $fn at returns-clause-$clause."
+    echo "Rejected $fn at $goal."
 }
 
-require_single_goal //binary/tests/wrong:wrong stale_cursor count
-require_single_goal //binary/tests/partial:partial consume_half kept
+require_single_goal //binary/tests/wrong:wrong stale_cursor returns-clause-count
+require_single_goal //binary/tests/partial:partial consume_half returns-then-not-second-clause-kept
