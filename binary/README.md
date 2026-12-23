@@ -2,9 +2,8 @@
 
 Add `//binary:stack_binary` to a Rattle target's dependencies. From a different
 Bazel module, use `@rattlestack_core//binary:stack_binary`. The only other Core
-crate it uses is [stack_bytes](../bytes/src/lib.rt). For the new 16-bit
-and 32-bit writers, use [this checkout](../README.md#use-just-one-library). Core
-v0.2.0 includes all four readers.
+crate it uses is [stack_bytes](../bytes/src/lib.rt). Core [0.3.0](../README.md#pin-core-from-github)
+includes the 16-bit and 32-bit writers. Core v0.2.0 includes all four readers.
 
 ## Write a field without disturbing its neighbors
 
