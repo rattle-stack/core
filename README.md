@@ -16,6 +16,8 @@ Five [Rattle](https://github.com/anthropics/rattle) libraries for binary protoco
 
 ## Start a project
 
+The [v0.1.0 release](https://github.com/rattle-stack/core/releases/tag/v0.1.0) is the source of record. The ZIP supplies the pin used by Rattle Init. The matching `.tar.gz` is for Bazel registries that require a tarball. Each archive contains the same source, proofs, license and attribution. Use the checksum for the format you download.
+
 Install the [RattleStack command-line tools](https://github.com/rattle-stack/tools/tree/main/init) into a Python 3.11+ virtual environment. Creating and previewing a project works offline after installation.
 
 ```sh

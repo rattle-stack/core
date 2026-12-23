@@ -1,11 +1,14 @@
-"""Build a deterministic, source-only Core archive and its Bazel import metadata."""
+"""Build matching Core ZIP and registry archives from the same source files."""
 
 import argparse
+import gzip
 from hashlib import sha256
+from io import BytesIO
 import json
 from pathlib import Path
 import re
 import stat
+import tarfile
 from zipfile import ZIP_STORED, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -45,9 +48,27 @@ def files() -> dict[str, bytes]:
     return members
 
 
+def registry_tarball(destination: Path, prefix: str, members: dict[str, bytes]) -> Path:
+    """Create a portable source tarball without filesystem-specific metadata."""
+    path = destination / (prefix + ".tar.gz")
+    with path.open("xb") as raw:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0, compresslevel=9) as gz:
+            with tarfile.open(fileobj=gz, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+                for name, data in sorted(members.items()):
+                    info = tarfile.TarInfo(f"{prefix}/{name}")
+                    info.mode = 0o644
+                    info.size = len(data)
+                    tar.addfile(info, BytesIO(data))
+    # Preserve the original ZIP catalog and SHA256SUMS for existing pins.
+    with (destination / (path.name + ".sha256")).open("x", encoding="ascii", newline="\n") as out:
+        out.write(f"{sha256(path.read_bytes()).hexdigest()}  {path.name}\n")
+    return path
+
+
 def package(destination: Path):
     members = files()
-    match = re.search(rb'version = "(\d+\.\d+\.\d+)"', members["MODULE.bazel"])
+    match = re.search(rb'^module\(name = "rattlestack_core", version = "(\d+\.\d+\.\d+)"\)$',
+                      members["MODULE.bazel"], re.M)
     if not match:
         raise ValueError("Set the Core module version")
     version = match[1].decode()
@@ -66,6 +87,7 @@ def package(destination: Path):
         for key, data in members.items():
             if archive.read(prefix + "/" + key) != data:
                 raise ValueError(f"Archive changed {key}")
+    registry_tarball(destination, prefix, members)
     digest = sha256(path.read_bytes()).hexdigest()
     url = f"https://github.com/rattle-stack/core/releases/download/v{version}/{path.name}"
     catalog = {

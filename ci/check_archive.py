@@ -10,6 +10,7 @@ import sys
 import tempfile
 
 from package import ROOT, package
+from registry import stage
 
 
 def run(output: Path | None = None) -> None:
@@ -18,7 +19,9 @@ def run(output: Path | None = None) -> None:
     dist = output.resolve() if output else dest / "dist"
     info = package(dist)
     repeated = package(dest / "repeat")
-    if repeated != info:
+    if repeated != info or any(
+        path.read_bytes() != (dest / "repeat" / path.name).read_bytes() for path in dist.iterdir()
+    ):
         raise ValueError("non-reproducible package")
     archive = dist / (info["strip_prefix"] + ".zip")
     consumer = dest / "consumer"
@@ -49,6 +52,36 @@ def run(output: Path | None = None) -> None:
     subprocess.run(["bash", "check.sh"], cwd=consumer, check=True)
     subprocess.run(["bash", "negative.sh"], cwd=consumer, check=True)
     print("All five targets loaded from the release archive.", flush=True)
+    check_registry(dist, dest, module)
+
+
+def check_registry(dist: Path, dest: Path, module: Path) -> None:
+    """Load by name from a scratch Bazel registry. No Core path or archive override."""
+    registry = dest / "registry"
+    info = stage(dist, registry)
+    consumer = dest / "registry-consumer"
+    shutil.copytree(ROOT / "examples/standalone", consumer,
+                    ignore=shutil.ignore_patterns("bazel-*", "MODULE.bazel", "MODULE.bazel.lock"))
+    (consumer / "MODULE.bazel").write_text(
+        'module(name = "registry_consumer")\n'
+        'bazel_dep(name = "rattle")\n'
+        f'bazel_dep(name = "rattlestack_core", version = "{info["version"]}")\n',
+        encoding="utf-8",
+    )
+    flags = [f"--registry={registry.resolve().as_uri()}", "--registry=https://bcr.bazel.build",
+             "--override_module=rattle=" + str(module), "--noshow_progress"]
+    bazel = ["bazel", "--ignore_all_rc_files"]
+    targets = [v["label"] for v in info["libraries"].values()]
+    cmd = [*bazel, "build", *flags, "--jobs=" + os.environ.get("RATTLE_JOBS", "3"),
+           "//:consumer", *targets]
+    subprocess.run(cmd, cwd=consumer, check=True)
+    lock = (consumer / "MODULE.bazel.lock").read_bytes()
+    if b"/modules/rattlestack_core/" not in lock or b"/source.json" not in lock:
+        raise ValueError("Core registry resolution was not recorded")
+    subprocess.run([*cmd, "--lockfile_mode=error"], cwd=consumer, check=True)
+    if (consumer / "MODULE.bazel.lock").read_bytes() != lock:
+        raise ValueError("Locked registry replay changed the Bazel lock")
+    print(f"Registry consumer and {len(targets)} library targets verified.", flush=True)
 
 
 if __name__ == "__main__":
