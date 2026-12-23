@@ -8,7 +8,7 @@ Five [Rattle](https://github.com/anthropics/rattle) libraries for binary protoco
 
 | Bazel target | Use it for | Other Core dependencies |
 | --- | --- | --- |
-| [`//binary:stack_binary`](binary/) | Read 16-bit words from real byte slices without advancing on a short read | bytes |
+| [`//binary:stack_binary`](binary/) | Read 16-bit and 32-bit words from byte slices without advancing on a short read | bytes |
 | [`//linear:stack_linear`](linear/) | 2D and 3D dot products, cross products, squared lengths and normalization | math |
 | [`//math:stack_math`](math/) | IEEE reciprocal square roots for f32 and f64, with a two-step f32 approximation | None |
 | [`//bytes:stack_bytes`](bytes/src/lib.rt) | Encode and decode words from individual wire bytes | None |
@@ -16,12 +16,13 @@ Five [Rattle](https://github.com/anthropics/rattle) libraries for binary protoco
 
 ## Start a project
 
-The [v0.1.0 release](https://github.com/rattle-stack/core/releases/tag/v0.1.0) is the source of record. The ZIP supplies the pin used by Rattle Init. The matching `.tar.gz` is for Bazel registries that require a tarball. Each archive contains the same source, proofs, license and attribution. Use the checksum for the format you download.
+The [v0.2.0 release](https://github.com/rattle-stack/core/releases/tag/v0.2.0) is the source of record. The ZIP supplies the pin below. The matching `.tar.gz` is for Bazel registries that require a tarball. Each archive contains the same source, proofs, license and attribution. Use the checksum for the format you download.
 
 Install the [RattleStack command-line tools](https://github.com/rattle-stack/tools/tree/main/init) into a Python 3.11+ virtual environment. Creating and previewing a project works offline after installation.
 
 ```sh
 python3 -m pip install "rattle-init==0.3.0"
+# This older CLI bundles Core 0.1.0 for the 16-bit example. See the 0.2.0 pin below for 32-bit reads.
 rattle-init --list
 rattle-init packets --with binary
 cd packets
@@ -44,6 +45,8 @@ let (end, count, complete) = read_u16_le(&packet, next); // (5, 43981, true)
 ```
 
 A truncated word returns the original cursor, zero and `false`. A zero word can be valid, so check the flag. The [compiled example](binary/tests/src/main.rt) also covers empty slices and a cursor at `usize::MAX`.
+
+[Read a 16-bit message type and a 32-bit sequence number](binary/README.md) in this checkout. The 32-bit readers first shipped in Core 0.2.0.
 
 [Retry a split frame](examples/stream/) shows how to preserve a length header when a message arrives in pieces. The example reads a real slice and handles consecutive frames, empty payloads and short reads.
 
@@ -94,24 +97,24 @@ Now `src/lib.rt` can import `use stack_bytes::read_be;`. A module checkout conta
 
 ### Pin Core from GitHub
 
-Core is distributed as a [versioned source archive](https://github.com/rattle-stack/core/releases/tag/v0.1.0). Add the pin to the **root application’s** `MODULE.bazel`. Bazel ignores overrides in transitive modules.
+Core is distributed as a [versioned source archive](https://github.com/rattle-stack/core/releases/tag/v0.2.0). Add the pin to the **root application’s** `MODULE.bazel`. Bazel ignores overrides in transitive modules.
 
 ```python
 module(name = "consumer")
 
 bazel_dep(name = "rattle")
-bazel_dep(name = "rattlestack_core", version = "0.1.0")
+bazel_dep(name = "rattlestack_core", version = "0.2.0")
 archive_override(
     module_name = "rattlestack_core",
-    urls = ["https://github.com/rattle-stack/core/releases/download/v0.1.0/rattlestack-core-0.1.0.zip"],
-    sha256 = "322c1cbb7606de90dec6f8cd5158f713c3e6b6c4832065e3f16f61c2567eb514",
-    strip_prefix = "rattlestack-core-0.1.0",
+    urls = ["https://github.com/rattle-stack/core/releases/download/v0.2.0/rattlestack-core-0.2.0.zip"],
+    sha256 = "74f2a6630d1fc05d72cd4ced2c370ea21a7dbc1dc37e3f53050fbb3c341d8c0f",
+    strip_prefix = "rattlestack-core-0.2.0",
 )
 ```
 
-Use `@rattlestack_core//binary:stack_binary` to depend on the readers or `@rattlestack_core//linear:stack_linear` for vectors. The ZIP contains all five crates but only selected targets and their dependencies enter the build. The [machine-readable catalog](https://github.com/rattle-stack/core/releases/download/v0.1.0/core.json) records targets, dependencies and source digests. Use the named ZIP rather than the automatic GitHub repository archives. Their contents and checksums differ.
+Use `@rattlestack_core//binary:stack_binary` to depend on the readers or `@rattlestack_core//linear:stack_linear` for vectors. The ZIP contains all five crates but only selected targets and their dependencies enter the build. The [machine-readable catalog](https://github.com/rattle-stack/core/releases/download/v0.2.0/core.json) records targets, dependencies and source digests. Use the named ZIP rather than the automatic GitHub repository archives. Their contents and checksums differ.
 
-To compare the release catalog with an existing generated project, download [core.json](https://github.com/rattle-stack/core/releases/download/v0.1.0/core.json) alongside `packets/`. Run these commands from the directory containing both.
+To compare the release catalog with an existing generated project, download [core.json](https://github.com/rattle-stack/core/releases/download/v0.2.0/core.json) alongside `packets/`. Run these commands from the directory containing both.
 
 ```sh
 rattle-add --catalog core.json --print binary
@@ -159,9 +162,9 @@ bash examples/standalone/check.sh
 bash examples/standalone/negative.sh
 ```
 
-The full check builds all five targets and runs the math, binary, vector and streaming test programs. Negative controls exercise a missing reciprocal, cursor boundary errors, a stale cursor, an incorrect retry position, a reversed determinant and swapped byte order. They require the expected proof diagnostic. A toolchain failure cannot substitute for that evidence.
+The full check builds all five targets and runs the math, binary, vector and streaming test programs. Negative controls exercise a missing reciprocal, cursor boundary errors, a stale cursor, a partially consumed word, an incorrect retry position, a reversed determinant and swapped byte order. They require the expected proof diagnostic. A toolchain failure cannot substitute for that evidence.
 
-To reproduce the source release with Python 3.11+, run `python3 ci/package.py /path/to/new-directory`. The packer refuses existing destinations. `python3 ci/check_archive.py` uses Linux and Bazel to build a fresh consumer from the packaged ZIP, check all five dependency closures and reject the wrong wire order. Successful [verification runs](https://github.com/rattle-stack/core/actions/workflows/verify.yml) retain the tested ZIP, catalog and checksum as the **rattlestack-core-source** artifact.
+To reproduce the source release with Python 3.11+, run `python3 ci/package.py /path/to/new-directory`. The packer refuses existing destinations. `python3 ci/check_archive.py` uses Linux and Bazel to build a fresh consumer from the packaged ZIP, check all five dependency closures, reject the wrong wire order and repeat a locked build through a scratch Bazel registry. Successful [verification runs](https://github.com/rattle-stack/core/actions/workflows/verify.yml) retain both archives, the catalog and their checksums as the **rattlestack-core-source** artifact.
 
 For incremental checks of the libraries and example targets, run `bash verify.sh --trial`. Set `RATTLE_JOBS=1` to reduce the number of concurrent Bazel actions. The proof checker can still use multiple threads and requires substantial RAM.
 

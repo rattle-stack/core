@@ -1,7 +1,9 @@
 //! Cross-crate example. The exit code identifies the first failed case.
 #![total]
 
-use stack_binary::{read_u16_be, read_u16_le};
+mod cases;
+
+use stack_binary::{read_u16_be, read_u16_le, read_u32_be, read_u32_le};
 
 ghost { from native.List use get_or };
 
@@ -18,9 +20,31 @@ fn read_fields(packet: &[u8]) -> (usize, u16, u16)
     (end, id, count)
 }
 
+/// Decode a big-endian message type followed by a little-endian sequence number.
+fn read_header(packet: &[u8]) -> (usize, u16, u32)
+    requires { 6 ≤ length packet.now }
+    ensures end { result.0 ≡ 6 }
+    ensures kind { result.1 ≡ get_or packet.now 0 0 * 256 + get_or packet.now 1 0 }
+    ensures sequence {
+        result.2 ≡ (get_or packet.now 5 0 * 256 + get_or packet.now 4 0) * 65536
+                 + (get_or packet.now 3 0 * 256 + get_or packet.now 2 0)
+    }
+{
+    let (next, kind, _) = read_u16_be(packet, 0);
+    let (end, sequence, _) = read_u32_le(packet, next);
+    (end, kind, sequence)
+}
+
 fn check(bytes: &[u8], cursor: usize, end: usize, be: u16, le: u16, ok: bool) -> bool {
     let (next_be, word_be, ok_be) = read_u16_be(bytes, cursor);
     let (next_le, word_le, ok_le) = read_u16_le(bytes, cursor);
+    (next_be == end) & (word_be == be) & (ok_be == ok)
+        & (next_le == end) & (word_le == le) & (ok_le == ok)
+}
+
+fn check32(bytes: &[u8], cursor: usize, end: usize, be: u32, le: u32, ok: bool) -> bool {
+    let (next_be, word_be, ok_be) = read_u32_be(bytes, cursor);
+    let (next_le, word_le, ok_le) = read_u32_le(bytes, cursor);
     (next_be == end) & (word_be == be) & (ok_be == ok)
         & (next_le == end) & (word_le == le) & (ok_le == ok)
 }
@@ -43,5 +67,15 @@ fn main() -> u8 {
     if !check(&packet, 6, 6, 0, 0, false) { return 11; }
     if !check(&packet, usize::MAX - 1, usize::MAX - 1, 0, 0, false) { return 12; }
     if !check(&packet, usize::MAX, usize::MAX, 0, 0, false) { return 13; }
-    0
+
+    let header = [0x01u8, 0xff, 0x78, 0x56, 0x34, 0x12];
+    let (after, kind, sequence) = read_header(&header);
+    if (after != 6) | (kind != 0x01ff) | (sequence != 0x12345678) { return 14; }
+
+    // Only half of the sequence number arrived. Retry from the returned offset.
+    let (retry, partial, ready) = read_u32_le(&[0x01, 0xff, 0x78, 0x56], 2);
+    if ready || retry != 2 || partial != 0 { return 15; }
+    let (next, value, done) = read_u32_le(&header, retry);
+    if !done || next != 6 || value != sequence { return 16; }
+    cases::run()
 }
