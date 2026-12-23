@@ -9,14 +9,14 @@ flags=("--jobs=${RATTLE_JOBS:-3}" "--override_module=rattle=$module")
 targets=(
     //ascii:stack_ascii //bytes:stack_bytes //spans:stack_spans //math:stack_math
     //binary:stack_binary //linear:stack_linear //text:stack_text //queue:stack_queue
-    //matrix:stack_matrix
+    //matrix:stack_matrix //frames:stack_frames
     //examples/roundtrip:roundtrip //examples/frame:frame //examples/cursor:cursor
     //examples/stream:stream
 )
 executables=(
     //ascii/tests:ascii_vectors //math/tests:rsqrt_vectors //binary/tests:binary_vectors //linear/tests:linear_vectors
     //binary/tests/writer:writer_vectors //examples/stream/tests:stream_cases //text/tests:text_vectors
-    //queue/tests:queue_vectors //matrix/tests:matrix_vectors
+    //queue/tests:queue_vectors //matrix/tests:matrix_vectors //frames/tests:frame_vectors
 )
 
 case "${1:-full}" in

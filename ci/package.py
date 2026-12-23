@@ -17,6 +17,7 @@ TARGETS = {
     "ascii": [],
     "binary": ["bytes"],
     "bytes": [],
+    "frames": ["binary"],
     "linear": ["math"],
     "math": [],
     "matrix": ["linear"],

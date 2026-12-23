@@ -1,0 +1,65 @@
+//! Encode a length, retry a fragmented frame and consume consecutive frames.
+#![total]
+
+mod cases;
+
+use stack_frames::{
+    COMPLETE, END_OF_STREAM, INVALID_CURSOR, NEED_MORE, OVERSIZED, TRUNCATED, read_frame, write_header,
+};
+
+/// The caller already holds the payload bytes after the two-byte header slot.
+fn roundtrip(data: &mut [u8], cursor: usize, size: u16, limit: u16) -> (usize, u16, u8)
+    requires { size ≤ limit × cursor + 2 + size ≤ length data.old }
+    ensures complete { result.2 ≡ 0 }
+    ensures advertised { result.1 ≡ size }
+    ensures next { result.0 ≡ cursor + 2 + size }
+{
+    let (_, _) = write_header(data, cursor, size as usize, limit);
+    read_frame(data, cursor, limit, true)
+}
+
+fn check_read(
+    data: &[u8], cursor: usize, limit: u16, eof: bool,
+    expected: usize, size: u16, status: u8,
+) -> bool {
+    let (next, actual, code) = read_frame(data, cursor, limit, eof);
+    (next == expected) & (actual == size) & (code == status)
+}
+
+fn check_write(
+    data: &mut [u8], cursor: usize, size: usize, limit: u16,
+    expected: &[u8], end: usize, ok: bool,
+) -> bool {
+    let (next, written) = write_header(data, cursor, size, limit);
+    let packet: &[u8] = data;
+    (packet == expected) & (next == end) & (written == ok)
+}
+
+fn main() -> u8 {
+    // The tag precedes a two-byte payload, an empty frame and a one-byte payload.
+    let mut data = [0xaau8, 0, 0, b'A', b'B', 0, 0, 0, 1, b'C'];
+    let (end, size, ok) = roundtrip(&mut data, 1, 2, 2);
+    if ok != COMPLETE || size != 2 || end != 5 { return 1; }
+    if data[0] != 0xaa || data[1] != 0 || data[2] != 2 || data[3] != b'A' || data[4] != b'B' {
+        return 2;
+    }
+
+    let (retry, announced, short) = read_frame(&data[..4], 1, 2, false);
+    if short != NEED_MORE || retry != 1 || announced != 2 { return 3; }
+    if !check_read(&data[..4], retry, 2, true, 1, 2, TRUNCATED) { return 4; }
+    if !check_read(&data[..4], retry, 1, false, 1, 2, OVERSIZED) { return 5; }
+
+    let (next, first, complete) = read_frame(&data, retry, 2, false);
+    if complete != COMPLETE || next != 5 || first != 2 { return 6; }
+    let (last, empty, second) = read_frame(&data, next, 2, true);
+    if second != COMPLETE || last != 7 || empty != 0 { return 7; }
+    let (stop, one, third) = read_frame(&data, last, 2, true);
+    if third != COMPLETE || stop != 10 || one != 1 { return 8; }
+    if !check_read(&data, stop, 2, true, 10, 0, END_OF_STREAM) { return 9; }
+    if !check_read(&data, usize::MAX, 2, true, usize::MAX, 0, INVALID_CURSOR) { return 10; }
+    // A high length byte is required for 256 payload bytes.
+    let mut wide = [0u8; 258];
+    let (after, length, code) = roundtrip(&mut wide, 0, 256, 256);
+    if code != COMPLETE || after != 258 || length != 256 || wide[0] != 1 || wide[1] != 0 { return 11; }
+    cases::run()
+}

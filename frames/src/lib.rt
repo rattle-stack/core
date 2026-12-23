@@ -1,0 +1,97 @@
+//! Two-byte big-endian payload lengths. The size excludes the header.
+//! A parser advances only after receiving a full frame within the application limit.
+
+use stack_binary::{read_u16_be, write_u16_be};
+
+ghost { from native.List use get_or, set };
+
+/// A complete frame, including a valid zero-length payload.
+pub const COMPLETE: u8 = 0;
+/// More bytes may arrive. Keep the header and retry at the same cursor.
+pub const NEED_MORE: u8 = 1;
+/// The advertised size exceeds the caller's limit, even if the payload is incomplete.
+pub const OVERSIZED: u8 = 2;
+/// The stream ended inside a header or payload.
+pub const TRUNCATED: u8 = 3;
+/// The stream ended exactly at the supplied cursor.
+pub const END_OF_STREAM: u8 = 4;
+/// The cursor lies beyond the retained bytes.
+pub const INVALID_CURSOR: u8 = 5;
+
+/// Write only the length header. The header may be in a separate buffer from the payload.
+/// A length outside u16 or above the application limit leaves the entire slice unchanged.
+#[total]
+pub fn write_header(data: &mut [u8], cursor: usize, size: usize, limit: u16) -> (usize, bool)
+    ensures length_kept { length data.new ≡ length data.old }
+    ensures fits { size ≤ limit → cursor + 2 ≤ length data.old → result.1 ≡ true }
+    ensures valid { result.1 ≡ true → size ≤ limit × cursor + 2 ≤ length data.old }
+    ensures next { result.1 ≡ true → result.0 ≡ cursor + 2 }
+    ensures packet {
+        result.1 ≡ true → data.new ≡ set (set data.old cursor (size / 256)) (cursor + 1) (size % 256)
+    }
+    ensures value {
+        result.1 ≡ true → get_or data.new cursor 0 * 256 + get_or data.new (cursor + 1) 0 ≡ size
+    }
+    ensures kept { result.1 ≡ false → result.0 ≡ cursor × data.new ≡ data.old }
+{
+    if size > limit as usize {
+        return (cursor, false);
+    }
+    write_u16_be(data, cursor, size as u16)
+}
+
+/// Return (next cursor, advertised payload size or zero without a full header, status).
+/// Signal eof only when no more bytes can arrive. A complete frame always takes priority
+/// over the end signal. The payload of a COMPLETE frame occupies [cursor + 2, next).
+#[total]
+pub fn read_frame(data: &[u8], cursor: usize, limit: u16, eof: bool) -> (usize, u16, u8)
+    ensures size {
+        cursor + 2 ≤ length data.now →
+            result.1 ≡ get_or data.now cursor 0 * 256 + get_or data.now (cursor + 1) 0
+    }
+    ensures no_header { length data.now < cursor + 2 → result.1 ≡ 0 }
+    ensures complete {
+        result.1 ≤ limit → cursor + 2 + result.1 ≤ length data.now → result.2 ≡ 0
+    }
+    ensures consumed {
+        result.2 ≡ 0 → result.0 ≡ cursor + 2 + result.1 × result.0 ≤ length data.now × result.1 ≤ limit
+    }
+    ensures waiting {
+        eof ≡ false → cursor ≤ length data.now → result.1 ≤ limit →
+            length data.now < cursor + 2 + result.1 → result.2 ≡ 1
+    }
+    ensures oversized { limit < result.1 → result.2 ≡ 2 }
+    ensures truncated {
+        eof ≡ true → cursor < length data.now → result.1 ≤ limit →
+            length data.now < cursor + 2 + result.1 → result.2 ≡ 3
+    }
+    ensures exhausted { eof ≡ true → cursor ≡ length data.now → result.2 ≡ 4 }
+    ensures invalid { length data.now < cursor → result.2 ≡ 5 }
+    ensures retry { result.2 ≢ 0 → result.0 ≡ cursor }
+    ensures status { result.2 ≤ 5 }
+{
+    if cursor > data.len() {
+        return (cursor, 0, INVALID_CURSOR);
+    }
+    let (start, size, header) = read_u16_be(data, cursor);
+    if !header {
+        if !eof {
+            return (cursor, 0, NEED_MORE);
+        }
+        if cursor == data.len() {
+            return (cursor, 0, END_OF_STREAM);
+        }
+        return (cursor, 0, TRUNCATED);
+    }
+    if size > limit {
+        return (cursor, size, OVERSIZED);
+    }
+    // Check remaining space before adding the advertised length.
+    if size as usize > data.len() - start {
+        if eof {
+            return (cursor, size, TRUNCATED);
+        }
+        return (cursor, size, NEED_MORE);
+    }
+    (start + size as usize, size, COMPLETE)
+}
