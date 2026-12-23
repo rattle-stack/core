@@ -1,0 +1,42 @@
+//! Decode adjacent scalars of different widths and retry a split sequence.
+#![total]
+
+mod cases;
+
+use stack_text::decode_utf8;
+
+/// A client with room for one UTF-16 code unit must keep supplementary
+/// characters for a wider reader. The decoder already excludes surrogates.
+fn read_bmp(bytes: &[u8], cursor: usize) -> (usize, u16, bool)
+    ensures scalar { 55296 ≤ result.1 → 57344 ≤ result.1 }
+    ensures bounded { result.2 ≡ true → cursor < result.0 × result.0 ≤ length bytes.now }
+    ensures kept { result.2 ≡ false → result.0 ≡ cursor × result.1 ≡ 0 }
+{
+    let (next, value, valid) = decode_utf8(bytes, cursor);
+    if !valid || value > 65535 {
+        return (cursor, 0, false);
+    }
+    (next, value as u16, true)
+}
+
+fn check(bytes: &[u8], cursor: usize, end: usize, expected: u32, ok: bool) -> bool {
+    let (next, value, valid) = decode_utf8(bytes, cursor);
+    (next == end) & (value == expected) & (valid == ok)
+}
+
+fn main() -> u8 {
+    // A, cent sign, euro sign and U+1F642. Only the last needs two UTF-16 units.
+    let bytes = [0x41u8, 0xc2, 0xa2, 0xe2, 0x82, 0xac, 0xf0, 0x9f, 0x99, 0x82];
+    let (one, a, first) = read_bmp(&bytes, 0);
+    if !first || one != 1 || a != 0x41 { return 1; }
+    let (two, cent, second) = read_bmp(&bytes, one);
+    if !second || two != 3 || cent != 0xa2 { return 2; }
+    let (three, euro, third) = read_bmp(&bytes, two);
+    if !third || three != 6 || euro != 0x20ac { return 3; }
+    let (same, zero, small) = read_bmp(&bytes, three);
+    if small || same != 6 || zero != 0 { return 4; }
+    let (retry, missing, short) = decode_utf8(&bytes[..9], same);
+    if short || retry != 6 || missing != 0 { return 5; }
+    if !check(&bytes, retry, 10, 0x1f642, true) { return 6; }
+    cases::run()
+}

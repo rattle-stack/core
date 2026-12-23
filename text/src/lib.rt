@@ -1,5 +1,5 @@
-//! Search only within [start, end). Invalid windows and misses preserve start.
-//! Positions count bytes in the original slice. No UTF-8 assumptions are made.
+//! Bounded byte search, exact prefix matching and single-scalar UTF-8 decoding.
+//! Positions count bytes in the original slice. Failures preserve the starting offset.
 
 ghost { from native.List use drop, get_or, take };
 ghost { from Rattle.core.specs.Text.Bytes use Lacks };
@@ -58,4 +58,69 @@ pub fn consume_prefix(bytes: &[u8], start: usize, end: usize, prefix: &[u8]) -> 
     } else {
         (start, false)
     }
+}
+
+/// Decode one canonical UTF-8 scalar. Return (next offset, code point, success).
+/// Malformed or incomplete sequences return (cursor, 0, false). A NUL succeeds.
+#[total]
+pub fn decode_utf8(bytes: &[u8], cursor: usize) -> (usize, u32, bool)
+    ensures one { specs.One bytes.now cursor → result ≡ (cursor + 1, get_or bytes.now cursor 0, true) }
+    ensures two { specs.Two bytes.now cursor → result ≡ (cursor + 2, specs.value2 bytes.now cursor, true) }
+    ensures three { specs.Three bytes.now cursor → result ≡ (cursor + 3, specs.value3 bytes.now cursor, true) }
+    ensures four { specs.Four bytes.now cursor → result ≡ (cursor + 4, specs.value4 bytes.now cursor, true) }
+    ensures valid_one { result.0 ≡ cursor + 1 → specs.One bytes.now cursor }
+    ensures valid_two { result.0 ≡ cursor + 2 → specs.Two bytes.now cursor }
+    ensures valid_three { result.0 ≡ cursor + 3 → specs.Three bytes.now cursor }
+    ensures valid_four { result.0 ≡ cursor + 4 → specs.Four bytes.now cursor }
+    ensures bounded {
+        result.2 ≡ true → cursor < result.0 × result.0 ≤ cursor + 4 × result.0 ≤ length bytes.now
+    }
+    ensures scalar { result.1 ≤ 1114111 × (55296 ≤ result.1 → 57344 ≤ result.1) }
+    ensures kept { result.2 ≡ false → result.0 ≡ cursor × result.1 ≡ 0 }
+{
+    if cursor >= bytes.len() {
+        return (cursor, 0, false);
+    }
+    let lead = bytes[cursor];
+    if lead < 128 {
+        return (cursor + 1, lead as u32, true);
+    }
+    let remaining = bytes.len() - cursor;
+    // Reject a lone continuation, overlong two-byte leads C0/C1 and leads above F4.
+    if lead < 194 || lead > 244 || remaining < 2 {
+        return (cursor, 0, false);
+    }
+    let second = bytes[cursor + 1];
+    if second < 128 || second >= 192 {
+        return (cursor, 0, false);
+    }
+    let x = (second - 128) as u32;
+    if lead < 224 {
+        return (cursor + 2, ((lead - 192) as u32) * 64 + x, true);
+    }
+    if remaining < 3 {
+        return (cursor, 0, false);
+    }
+    let third = bytes[cursor + 2];
+    if third < 128 || third >= 192 {
+        return (cursor, 0, false);
+    }
+    let y = (third - 128) as u32;
+    if lead < 240 {
+        // E0 starts at U+0800. ED stops before the surrogate range.
+        if (lead == 224 && second < 160) || (lead == 237 && second >= 160) {
+            return (cursor, 0, false);
+        }
+        return (cursor + 3, ((lead - 224) as u32) * 4096 + x * 64 + y, true);
+    }
+    // F0 starts at U+10000. F4 stops at U+10FFFF.
+    if remaining < 4 || (lead == 240 && second < 144) || (lead == 244 && second >= 144) {
+        return (cursor, 0, false);
+    }
+    let fourth = bytes[cursor + 3];
+    if fourth < 128 || fourth >= 192 {
+        return (cursor, 0, false);
+    }
+    let z = (fourth - 128) as u32;
+    (cursor + 4, ((lead - 240) as u32) * 262144 + x * 4096 + y * 64 + z, true)
 }
