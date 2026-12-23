@@ -9,9 +9,17 @@ import unittest
 
 from package import files, package
 from registry import stage, validate
+from check_archive import dependency_closure
 
 
 class RegistryTest(unittest.TestCase):
+    def test_independent_transitive_closures(self):
+        libraries = self.info["libraries"]
+        self.assertEqual(libraries["matrix"]["uses"], ["linear"])
+        self.assertEqual(dependency_closure(libraries, "matrix"), {"matrix", "linear", "math"})
+        self.assertEqual(dependency_closure(libraries, "queue"), {"queue"})
+        self.assertEqual(dependency_closure(libraries, "binary"), {"binary", "bytes"})
+
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)

@@ -19,6 +19,7 @@ TARGETS = {
     "bytes": [],
     "linear": ["math"],
     "math": [],
+    "matrix": ["linear"],
     "queue": [],
     "spans": [],
     "text": [],

@@ -17,6 +17,17 @@ from package import ROOT, package
 from registry import stage
 
 
+def dependency_closure(libraries, start):
+    """Return direct and transitive dependencies, keeping catalog edges direct."""
+    seen, pending = set(), [start]
+    while pending:
+        name = pending.pop()
+        if name not in seen:
+            seen.add(name)
+            pending.extend(libraries[name]["uses"])
+    return seen
+
+
 def run(output: Path | None = None) -> None:
     module = Path(os.environ["RATTLE_HOME"]).resolve() / "rattle"
     dest = Path(tempfile.mkdtemp(prefix="rattlestack-core-consumer-"))
@@ -46,7 +57,7 @@ def run(output: Path | None = None) -> None:
         query = [*bazel, "query", *flags, "--noimplicit_deps", f'deps({entry["label"]})']
         output = subprocess.check_output(query, cwd=consumer, text=True)
         found = set(re.findall(r"//[a-z_]+:stack_([a-z_]+)$", output, re.M))
-        expected = {name, *entry["uses"]}
+        expected = dependency_closure(libraries, name)
         if found != expected:
             sys.exit(f"{name} dependency closure {found} differs from {expected}")
         print(name, sorted(found), flush=True)
