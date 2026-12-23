@@ -1,5 +1,9 @@
 # Contributing to RattleStack Core
 
+Start with the [roadmap](https://github.com/rattle-stack/core/issues/9) or
+[an issue for new contributors](https://github.com/rattle-stack/core/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22).
+If a task already has an owner, an independent example or review can still help.
+
 A useful first contribution can be a single input. What should a packet
 reader return when the last byte is missing? Try the
 [split-frame example](examples/stream/README.md) and tell us where the
@@ -14,6 +18,13 @@ to your change.
 | --- | --- |
 | [ASCII parsing](ascii/README.md) | `python3 -B ascii/tests/reference.py` |
 | [Binary readers](binary/README.md) | `python3 -B binary/tests/reference.py` |
+| [Packet writers](binary/README.md) | `python3 -B binary/tests/writer/reference.py` |
+| [Bounded search](text/README.md) | `python3 -B text/tests/reference.py` |
+| [UTF-8](text/README.md) | `python3 -B text/tests/utf8/reference.py` |
+| [Frame boundaries](frames/README.md) | `python3 -B frames/tests/reference.py` |
+| [Byte queues](queue/README.md) | `python3 -B queue/tests/reference.py` |
+| [Run-length encoding](rle/README.md) | `python3 -B rle/tests/reference.py` |
+| [Matrix transforms](matrix/README.md) | `python3 -B matrix/tests/reference.py` |
 | [Vector math](linear/README.md) | `python3 -B linear/tests/reference.py` |
 | [Reciprocal square root](math/README.md) | `python3 -B math/tests/reference.py` |
 | [Source archives and registry metadata](ci/test_registry.py) | `python3 -B -m unittest discover -s ci` |

@@ -19,6 +19,8 @@ class RegistryTest(unittest.TestCase):
         self.assertEqual(dependency_closure(libraries, "matrix"), {"matrix", "linear", "math"})
         self.assertEqual(dependency_closure(libraries, "frames"), {"frames", "binary", "bytes"})
         self.assertEqual(dependency_closure(libraries, "queue"), {"queue"})
+        self.assertEqual(dependency_closure(libraries, "rle"), {"rle"})
+        self.assertEqual(dependency_closure(libraries, "text"), {"text"})
         self.assertEqual(dependency_closure(libraries, "binary"), {"binary", "bytes"})
 
     def setUp(self):
