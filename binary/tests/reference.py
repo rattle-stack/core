@@ -23,6 +23,11 @@ CASES = (
     (PACKET, len(PACKET)),
     (PACKET, len(PACKET) + 1),
     *((PACKET, MAX - n) for n in (3, 2, 1, 0)),
+    # Unaligned field after a type, both sides of the u16 carry and an exact fit.
+    (bytes.fromhex("aa 01 ff 78 56 34 12 bb"), 3),
+    (bytes.fromhex("00 00 ff ff"), 0),
+    (bytes.fromhex("00 01 00 01"), 0),
+    (bytes.fromhex("ff 10 20 30 40"), 1),
 )
 
 

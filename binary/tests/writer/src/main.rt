@@ -3,7 +3,10 @@
 
 mod cases;
 
-use stack_binary::{read_u16_be, read_u16_le, write_u16_be, write_u16_le};
+use stack_binary::{
+    read_u16_be, read_u16_le, read_u32_be, read_u32_le,
+    write_u16_be, write_u16_le, write_u32_be, write_u32_le,
+};
 
 fn roundtrip_be(bytes: &mut [u8], cursor: usize, word: u16) -> (usize, bool, usize, u16, bool)
     ensures position { result.0 ≡ result.2 }
@@ -27,6 +30,33 @@ fn roundtrip_le(bytes: &mut [u8], cursor: usize, word: u16) -> (usize, bool, usi
     (next, written, end, value, read)
 }
 
+fn roundtrip32(bytes: &mut [u8], cursor: usize, word: u32, little: bool) -> (usize, bool, usize, u32, bool)
+    ensures position { result.0 ≡ result.2 }
+    ensures status { result.1 ≡ result.4 }
+    ensures complete { cursor + 4 ≤ length bytes.old → result.4 ≡ true }
+    ensures recovered { cursor + 4 ≤ length bytes.old → result.3 ≡ word }
+{
+    if little {
+        let (next, written) = write_u32_le(bytes, cursor, word);
+        let (end, value, read) = read_u32_le(bytes, cursor);
+        return (next, written, end, value, read);
+    }
+    let (next, written) = write_u32_be(bytes, cursor, word);
+    let (end, value, read) = read_u32_be(bytes, cursor);
+    (next, written, end, value, read)
+}
+
+fn agrees(
+    packet: &[u8], expected: &[u8], observed: (usize, bool, usize, u32, bool),
+    word: u32, expected_end: usize, ok: bool,
+) -> bool {
+    // The raw packet check catches a matching byte-order mistake in both functions.
+    let (next, written, end, value, read) = observed;
+    let expected_word = if ok { word } else { 0 };
+    (packet == expected) & (next == expected_end) & (written == ok)
+        & (end == expected_end) & (value == expected_word) & (read == ok)
+}
+
 fn check(
     packet: &mut [u8], cursor: usize, word: u16, little: bool,
     expected: &[u8], expected_end: usize, ok: bool,
@@ -36,11 +66,15 @@ fn check(
     } else {
         roundtrip_be(packet, cursor, word)
     };
-    // The raw packet check catches a matching byte-order mistake in both functions.
-    let actual: &[u8] = packet;
-    let expected_word = if ok { word } else { 0 };
-    (actual == expected) & (next == expected_end) & (written == ok)
-        & (end == expected_end) & (value == expected_word) & (read == ok)
+    agrees(packet, expected, (next, written, end, value as u32, read), word as u32, expected_end, ok)
+}
+
+fn check32(
+    packet: &mut [u8], cursor: usize, word: u32, little: bool,
+    expected: &[u8], expected_end: usize, ok: bool,
+) -> bool {
+    let observed = roundtrip32(packet, cursor, word, little);
+    agrees(packet, expected, observed, word, expected_end, ok)
 }
 
 fn main() -> u8 {

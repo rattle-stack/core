@@ -1,4 +1,4 @@
-//! Read unsigned 16-bit and 32-bit words or write a 16-bit field in place.
+//! Read and write unsigned 16-bit and 32-bit fields in place.
 //! Short operations leave the cursor and every byte unchanged.
 //! A failed read returns zero. Check the success flag for a valid zero.
 
@@ -145,4 +145,63 @@ pub fn write_u16_le(bytes: &mut [u8], cursor: usize, word: u16) -> (usize, bool)
     bytes[cursor] = first;
     bytes[cursor + 1] = second;
     (cursor + 2, true)
+}
+
+/// Write both big-endian halves together, most significant half first.
+#[total]
+pub fn write_u32_be(bytes: &mut [u8], cursor: usize, word: u32) -> (usize, bool)
+    ensures size { length bytes.new ≡ length bytes.old }
+    ensures advance { cursor + 4 ≤ length bytes.old → result.0 ≡ cursor + 4 }
+    ensures ok { cursor + 4 ≤ length bytes.old → result.1 ≡ true }
+    ensures packet {
+        cursor + 4 ≤ length bytes.old →
+            bytes.new ≡ set (set (set (set bytes.old cursor ((word / 65536) / 256))
+                (cursor + 1) ((word / 65536) % 256))
+                (cursor + 2) ((word % 65536) / 256))
+                (cursor + 3) ((word % 65536) % 256)
+    }
+    ensures readable {
+        cursor + 4 ≤ length bytes.old →
+            (get_or bytes.new cursor 0 * 256 + get_or bytes.new (cursor + 1) 0) * 65536
+          + (get_or bytes.new (cursor + 2) 0 * 256 + get_or bytes.new (cursor + 3) 0) ≡ word
+    }
+    ensures kept { length bytes.old < cursor + 4 → result.0 ≡ cursor }
+    ensures failed { length bytes.old < cursor + 4 → result.1 ≡ false }
+    ensures unchanged { length bytes.old < cursor + 4 → bytes.new ≡ bytes.old }
+{
+    // Check four bytes before writing the first half. Both 16-bit writes then fit.
+    if cursor > bytes.len() || bytes.len() - cursor < 4 {
+        return (cursor, false);
+    }
+    let (middle, _) = write_u16_be(bytes, cursor, (word / 65536) as u16);
+    write_u16_be(bytes, middle, (word % 65536) as u16)
+}
+
+/// Write both little-endian halves together, least significant half first.
+#[total]
+pub fn write_u32_le(bytes: &mut [u8], cursor: usize, word: u32) -> (usize, bool)
+    ensures size { length bytes.new ≡ length bytes.old }
+    ensures advance { cursor + 4 ≤ length bytes.old → result.0 ≡ cursor + 4 }
+    ensures ok { cursor + 4 ≤ length bytes.old → result.1 ≡ true }
+    ensures packet {
+        cursor + 4 ≤ length bytes.old →
+            bytes.new ≡ set (set (set (set bytes.old cursor ((word % 65536) % 256))
+                (cursor + 1) ((word % 65536) / 256))
+                (cursor + 2) ((word / 65536) % 256))
+                (cursor + 3) ((word / 65536) / 256)
+    }
+    ensures readable {
+        cursor + 4 ≤ length bytes.old →
+            (get_or bytes.new (cursor + 3) 0 * 256 + get_or bytes.new (cursor + 2) 0) * 65536
+          + (get_or bytes.new (cursor + 1) 0 * 256 + get_or bytes.new cursor 0) ≡ word
+    }
+    ensures kept { length bytes.old < cursor + 4 → result.0 ≡ cursor }
+    ensures failed { length bytes.old < cursor + 4 → result.1 ≡ false }
+    ensures unchanged { length bytes.old < cursor + 4 → bytes.new ≡ bytes.old }
+{
+    if cursor > bytes.len() || bytes.len() - cursor < 4 {
+        return (cursor, false);
+    }
+    let (middle, _) = write_u16_le(bytes, cursor, (word % 65536) as u16);
+    write_u16_le(bytes, middle, (word / 65536) as u16)
 }
