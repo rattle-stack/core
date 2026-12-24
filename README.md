@@ -69,6 +69,18 @@ A truncated word returns the original cursor, zero and `false`. A zero word can 
 
 [Retry a split frame](examples/stream/) shows how to preserve a length header when a message arrives in pieces. The example reads a real slice and handles consecutive frames, empty payloads and short reads.
 
+## Receive compressed telemetry
+
+A field logger sends three samples of 65 followed by two samples of 66.
+The six bytes `00 04 03 41 02 42` contain a length and two runs. The
+[standalone receiver](examples/compressed_receiver/) first checks the whole
+payload and its expanded size. An output buffer with four slots keeps all
+its previous bytes. Retry with five slots to get `41 41 41 42 42`.
+
+The example combines two independently selectable libraries from Core
+0.3.0. [Build it against the published archive](examples/compressed_receiver/README.md#try-the-public-release-in-a-separate-project)
+or [inspect the failure cases](examples/compressed_receiver/tests/src/main.rt).
+
 ## Keep a decimal length on overflow
 
 An incoming length has reached `429496729`. Appending the digit 5 gives the largest unsigned 32-bit number. Appending 6 would exceed it. The [ASCII library](ascii/) preserves the previous value so the caller can report the bad field.
@@ -194,6 +206,7 @@ bash frames/tests/negative.sh
 bash rle/tests/negative.sh
 bash linear/tests/negative.sh
 bash examples/stream/negative.sh
+bash examples/compressed_receiver/negative.sh
 bash examples/standalone/check.sh
 bash examples/standalone/negative.sh
 ```

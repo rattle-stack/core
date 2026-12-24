@@ -1,0 +1,48 @@
+//! A field logger sends mode samples in separate length-prefixed RLE batches.
+#![total]
+
+mod cases;
+
+use compressed_receiver::{COMPLETE, END_OF_STREAM, MALFORMED, NEED_MORE, OUTPUT_LIMIT, receive};
+
+fn check(
+    wire: &[u8], cursor: usize, limit: u16, eof: bool, destination: &mut [u8],
+    expected_end: usize, expected_count: usize, expected_status: u8, expected: &[u8],
+) -> bool {
+    let (end, count, status) = receive(wire, cursor, limit, eof, destination);
+    let actual: &[u8] = destination;
+    (end == expected_end) & (count == expected_count) & (status == expected_status) & (actual == expected)
+}
+
+fn main() -> u8 {
+    // The next batch holds two zero samples. The third is an empty heartbeat.
+    let wire = [0u8, 4, 3, b'A', 2, b'B', 0, 2, 2, 0, 0, 0];
+    let mut samples = [0xccu8; 6];
+    let (retry, empty, waiting) = receive(&wire[..4], 0, 4, false, &mut samples);
+    if waiting != NEED_MORE || retry != 0 || empty != 0 || samples != [0xccu8; 6] { return 1; }
+
+    // Four compressed bytes encode five samples. A four-byte output must stay pristine.
+    let (again, none, full) = receive(&wire, retry, 4, true, &mut samples[..4]);
+    if full != OUTPUT_LIMIT || again != 0 || none != 0 || samples != [0xccu8; 6] { return 2; }
+    let (next, first, ready) = receive(&wire, again, 4, true, &mut samples);
+    if ready != COMPLETE || next != 6 || first != 5 { return 3; }
+    if samples != [b'A', b'A', b'A', b'B', b'B', 0xcc] { return 4; }
+
+    let (after, second, zeros) = receive(&wire, next, 4, true, &mut samples);
+    if zeros != COMPLETE || after != 10 || second != 2 { return 5; }
+    if samples != [0u8, 0, b'A', b'B', b'B', 0xcc] { return 6; }
+    let (stop, count, heartbeat) = receive(&wire, after, 4, true, &mut samples);
+    if heartbeat != COMPLETE || stop != 12 || count != 0 { return 7; }
+    if !check(&wire, stop, 4, true, &mut samples, 12, 0, END_OF_STREAM,
+              &[0u8, 0, b'A', b'B', b'B', 0xcc]) { return 8; }
+
+    // No value in the following frame can complete an orphan count.
+    if !check(&[0u8, 3, 1, 88, 1, 0, 0], 0, 4, true, &mut [77u8; 3],
+              0, 0, MALFORMED, &[77u8; 3]) { return 9; }
+
+    // Adjacent runs carry a sequence longer than one maximum run.
+    let long = [0u8, 4, 255, 7, 1, 7];
+    if !check(&long, 0, 4, true, &mut [0xccu8; 255], 0, 0, OUTPUT_LIMIT, &[0xccu8; 255]) { return 10; }
+    if !check(&long, 0, 4, true, &mut [0xccu8; 256], 6, 256, COMPLETE, &[7u8; 256]) { return 11; }
+    cases::run()
+}
