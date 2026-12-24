@@ -1,0 +1,126 @@
+//! Accept a single length-prefixed batch of run-length encoded telemetry.
+//! A record is a nonzero count followed by the one-byte sample to repeat.
+//! The caller's writable slice is an independent cap on the expanded sample count.
+#![total]
+
+use stack_frames::read_frame;
+pub use stack_frames::{COMPLETE, END_OF_STREAM, INVALID_CURSOR, NEED_MORE, OVERSIZED, TRUNCATED};
+use stack_rle::read_run;
+
+/// The complete wire payload has an orphan byte or a zero run count.
+pub const MALFORMED: u8 = 6;
+/// A complete run would exceed the caller's output capacity.
+pub const OUTPUT_LIMIT: u8 = 7;
+
+/// Check all records before borrowing the destination for any writes.
+fn measure(wire: &[u8], start: usize, runs: usize, limit: usize) -> (usize, u8)
+    requires { start + runs * 2 ≤ length wire.now }
+    ensures size { result.0 ≤ limit }
+    ensures exact { result.1 ≡ 0 → result.0 ≡ specs.expanded wire.now start runs }
+    ensures valid { result.1 ≡ 0 → specs.Checked wire.now start runs limit }
+    ensures accepts { specs.Checked wire.now start runs limit → result.1 ≡ 0 }
+    ensures bounded { result.1 ≤ 7 }
+{
+    let mut i = 0usize;
+    let mut used = 0usize;
+    while i < runs {
+        let (_, count, _, valid) = read_run(wire, start + i * 2);
+        if !valid {
+            return (0, MALFORMED);
+        }
+        if count as usize > limit - used {
+            return (0, OUTPUT_LIMIT);
+        }
+        used += count as usize;
+        i += 1;
+    }
+    (used, COMPLETE)
+}
+
+/// Fill exactly one run. The first pass has already established that it fits.
+fn emit_run(samples: &mut [u8], base: usize, value: u8, count: usize)
+    requires { base + count ≤ length samples.old }
+    ensures size { length samples.new ≡ length samples.old }
+    ensures contents { samples.new ≡ specs.put samples.old base value count }
+{
+    let mut n = 0usize;
+    while n < count {
+        samples[base + n] = value;
+        n += 1;
+    }
+}
+
+fn expand(wire: &[u8], start: usize, runs: usize, samples: &mut [u8])
+    requires bounds { start + runs * 2 ≤ length wire.now }
+    requires checked { specs.Checked wire.now start runs (length samples.old) }
+    ensures size { length samples.new ≡ length samples.old }
+    ensures contents { samples.new ≡ specs.decoded wire.now start samples.old runs }
+{
+    let mut i = 0usize;
+    let mut used = 0usize;
+    while i < runs {
+        let (_, count, value, _) = read_run(wire, start + i * 2);
+        emit_run(samples, used, value, count as usize);
+        used += count as usize;
+        i += 1;
+    }
+}
+
+/// Return (next wire offset, samples written, status). Only COMPLETE advances.
+/// Keep the same cursor and all buffered bytes while waiting for a fragmented frame.
+pub fn receive(
+    wire: &[u8], cursor: usize, wire_limit: u16, eof: bool, samples: &mut [u8],
+) -> (usize, usize, u8)
+    ensures kept {
+        result.2 ≢ 0 → result.0 ≡ cursor × result.1 ≡ 0 × samples.new ≡ samples.old
+    }
+    ensures capacity { result.1 ≤ length samples.old × length samples.new ≡ length samples.old }
+    ensures consumed {
+        result.2 ≡ 0 → result.0 ≡ cursor + 2 + specs.payload wire.now cursor
+            × result.0 ≤ length wire.now × specs.payload wire.now cursor ≤ wire_limit
+            × specs.payload wire.now cursor % 2 ≡ 0
+    }
+    ensures valid {
+        result.2 ≡ 0 →
+            specs.Checked wire.now (cursor + 2) (specs.payload wire.now cursor / 2) (length samples.old)
+    }
+    ensures count {
+        result.2 ≡ 0 →
+            result.1 ≡ specs.expanded wire.now (cursor + 2) (specs.payload wire.now cursor / 2)
+    }
+    ensures contents {
+        result.2 ≡ 0 →
+            samples.new ≡ specs.decoded wire.now (cursor + 2) samples.old (specs.payload wire.now cursor / 2)
+    }
+    ensures accepts {
+        cursor + 2 + specs.payload wire.now cursor ≤ length wire.now →
+            specs.payload wire.now cursor ≤ wire_limit → specs.payload wire.now cursor % 2 ≡ 0 →
+            specs.Checked wire.now (cursor + 2) (specs.payload wire.now cursor / 2) (length samples.old) →
+                result.2 ≡ 0
+    }
+    ensures oversized {
+        cursor + 2 ≤ length wire.now → wire_limit < specs.payload wire.now cursor → result.2 ≡ 2
+    }
+    ensures waiting {
+        cursor ≤ length wire.now → eof ≡ false → specs.payload wire.now cursor ≤ wire_limit →
+            length wire.now < cursor + 2 + specs.payload wire.now cursor → result.2 ≡ 1
+    }
+    ensures status { result.2 ≤ 7 }
+{
+    let (next, size, status) = read_frame(wire, cursor, wire_limit, eof);
+    if status != COMPLETE {
+        return (cursor, 0, status);
+    }
+    // Never borrow a missing value byte from the next frame.
+    if size % 2 != 0 {
+        return (cursor, 0, MALFORMED);
+    }
+    let start = cursor + 2;
+    let runs = (size as usize) / 2;
+    let (needed, check) = measure(wire, start, runs, samples.len());
+    if check != COMPLETE {
+        return (cursor, 0, check);
+    }
+    expand(wire, start, runs, samples);
+    (next, needed, COMPLETE)
+}

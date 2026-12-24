@@ -11,7 +11,7 @@ targets=(
     //binary:stack_binary //linear:stack_linear //text:stack_text //queue:stack_queue
     //matrix:stack_matrix //frames:stack_frames //rle:stack_rle
     //examples/roundtrip:roundtrip //examples/frame:frame //examples/cursor:cursor
-    //examples/stream:stream
+    //examples/stream:stream //examples/compressed_receiver:compressed_receiver
 )
 executables=(
     //ascii/tests:ascii_vectors //math/tests:rsqrt_vectors //binary/tests:binary_vectors //linear/tests:linear_vectors
