@@ -1,0 +1,170 @@
+//! Each failing case returns a distinct process exit code. Zero means that every case passed.
+//! Cases 1 to 6 are here, and the rest are in cases.rt.
+#![total]
+
+mod cases;
+
+use stack_bits::{
+    align_down, align_up, clear_bit, extract_bits, get_bit, insert_bits, low_mask, set_bit, toggle_bit,
+};
+
+ghost { from Rattle.core.specs.Numbers.Unsigned use IsPowerOfTwo };
+ghost { from Rattle.core.specs.Numbers.Bits use count_ones };
+
+// ---- Laws that follow from the contracts alone. The compiler proves each for every input.
+
+/// A bit that was set reads as set.
+fn set_then_get(x: u32, k: u32) -> bool
+    requires { k < 32 }
+    ensures { result ≡ true }
+{
+    let (y, _) = set_bit(x, k);
+    get_bit(y, k)
+}
+
+/// A bit that was cleared reads as clear.
+fn clear_then_get(x: u32, k: u32) -> bool
+    requires { k < 32 }
+    ensures { result ≡ false }
+{
+    let (y, _) = clear_bit(x, k);
+    get_bit(y, k)
+}
+
+/// Flipping a bit changes what it reads as, and leaves every other bit.
+fn toggle_then_get(x: u32, k: u32, j: u32) -> (bool, bool, bool, bool)
+    requires { k < 32 × j ≢ k }
+    ensures flipped { result.1 ≡ not result.0 }
+    ensures other { result.3 ≡ result.2 }
+{
+    let (y, _) = toggle_bit(x, k);
+    (get_bit(x, k), get_bit(y, k), get_bit(x, j), get_bit(y, j))
+}
+
+/// A field that was written reads back, whatever the word held before.
+fn insert_then_extract(x: u32, start: u32, count: u32, value: u32) -> (u32, bool)
+    requires { start + count ≤ 32 × value < 2 ^ count }
+    ensures { result.0 ≡ value × result.1 ≡ true }
+{
+    let (y, _) = insert_bits(x, start, count, value);
+    extract_bits(y, start, count)
+}
+
+/// What `align_up` returns is aligned, so `align_down` leaves it as it is.
+fn up_then_down(x: u32, alignment: u32) -> (u32, u32, bool)
+    ensures same { result.2 ≡ true → result.0 ≡ result.1 }
+{
+    let (up, ok) = align_up(x, alignment);
+    if !ok {
+        return (x, x, false);
+    }
+    let (down, _) = align_down(up, alignment);
+    (up, down, true)
+}
+
+// ---- One case for each function, settled by the contracts alone. No run is needed to know that this returns 0.
+
+fn pinned() -> u8
+    ensures { result ≡ 0 }
+{
+    let (down, down_ok) = align_down(13, 8);
+    if !down_ok || down != 8 { return 1; }
+    let (up, up_ok) = align_up(13, 8);
+    if !up_ok || up != 16 { return 2; }
+    if !get_bit(5, 2) { return 3; }
+    let (set, set_ok) = set_bit(5, 1);
+    if !set_ok || set != 7 { return 4; }
+    let (clear, clear_ok) = clear_bit(5, 2);
+    if !clear_ok || clear != 1 { return 5; }
+    let (toggle, toggle_ok) = toggle_bit(5, 0);
+    if !toggle_ok || toggle != 4 { return 6; }
+    let (mask, mask_ok) = low_mask(8);
+    if !mask_ok || mask != 255 { return 7; }
+    let (field, field_ok) = extract_bits(0xabcd, 4, 8);
+    if !field_ok || field != 0xbc { return 8; }
+    let (word, word_ok) = insert_bits(0xabcd, 4, 8, 0);
+    if !word_ok || word != 0xa00d { return 9; }
+    0
+}
+
+// ---- The standard library's methods for what this crate leaves out, with the contracts they give.
+
+fn std_power_of_two(x: u32) -> bool
+    ensures yes { result ≡ true → IsPowerOfTwo x }
+    ensures no { result ≡ false → ¬ IsPowerOfTwo x }
+{
+    x.is_power_of_two()
+}
+
+fn std_floor_log2(x: u32) -> (u32, bool)
+    ensures found { result.1 ≡ true → 2 ^ result.0 ≤ x × x < 2 ^ result.0 * 2 }
+    ensures zero { result.1 ≡ false → x ≡ 0 × result.0 ≡ 0 }
+{
+    match x.checked_ilog2() {
+        Some(k) => (k, true),
+        None => (0, false),
+    }
+}
+
+fn std_next_power_of_two(x: u32) -> (u32, bool)
+    ensures found { result.1 ≡ true → IsPowerOfTwo result.0 × x ≤ result.0 × result.0 / 2 < max 1 x }
+    ensures overflow { result.1 ≡ false → 2 ^ 31 < x × result.0 ≡ 0 }
+{
+    match x.checked_next_power_of_two() {
+        Some(power) => (power, true),
+        None => (0, false),
+    }
+}
+
+fn std_count_ones(x: u32) -> u32
+    ensures value { result ≡ count_ones 32 x }
+    ensures bound { result ≤ 32 }
+{
+    x.count_ones()
+}
+
+// ---- Concrete cases, checked when the program runs. The expected values come from tests/reference.py.
+
+fn check_align(x: u32, alignment: u32, down: (u32, bool), up: (u32, bool)) -> bool {
+    let (d, d_ok) = align_down(x, alignment);
+    let (u, u_ok) = align_up(x, alignment);
+    (d == down.0) & (d_ok == down.1) & (u == up.0) & (u_ok == up.1)
+}
+
+fn check_bit(x: u32, k: u32, is_set: bool, set: (u32, bool), clear: (u32, bool), toggle: (u32, bool)) -> bool {
+    let (s, s_ok) = set_bit(x, k);
+    let (c, c_ok) = clear_bit(x, k);
+    let (t, t_ok) = toggle_bit(x, k);
+    (get_bit(x, k) == is_set) & (s == set.0) & (s_ok == set.1) & (c == clear.0) & (c_ok == clear.1)
+        & (t == toggle.0) & (t_ok == toggle.1)
+}
+
+fn check_field(
+    x: u32, start: u32, count: u32, value: u32,
+    mask: (u32, bool), extract: (u32, bool), insert: (u32, bool),
+) -> bool {
+    let (m, m_ok) = low_mask(count);
+    let (e, e_ok) = extract_bits(x, start, count);
+    let (i, i_ok) = insert_bits(x, start, count, value);
+    (m == mask.0) & (m_ok == mask.1) & (e == extract.0) & (e_ok == extract.1) & (i == insert.0) & (i_ok == insert.1)
+}
+
+fn check_std(x: u32, power: bool, log2: (u32, bool), next: (u32, bool), ones: u32) -> bool {
+    let (l, l_ok) = std_floor_log2(x);
+    let (n, n_ok) = std_next_power_of_two(x);
+    (std_power_of_two(x) == power) & (l == log2.0) & (l_ok == log2.1) & (n == next.0) & (n_ok == next.1)
+        & (std_count_ones(x) == ones)
+}
+
+fn main() -> u8 {
+    if !set_then_get(0, 31) { return 1; }
+    if clear_then_get(0xffff_ffff, 0) { return 2; }
+    let (before, after, other_before, other_after) = toggle_then_get(0x8000_0001, 31, 0);
+    if !before || after || !other_before || !other_after { return 3; }
+    let (field, read) = insert_then_extract(0xffff_ffff, 4, 8, 0xa5);
+    if !read || field != 0xa5 { return 4; }
+    let (up, down, aligned) = up_then_down(4097, 4096);
+    if !aligned || up != 8192 || down != 8192 { return 5; }
+    if pinned() != 0 { return 6; }
+    cases::run()
+}

@@ -1,0 +1,101 @@
+//! Encode, decode and compare. The first nonzero exit code names a failed case.
+#![total]
+
+mod cases;
+
+use stack_hex::{all_hex, decode, decode_nibble, encode, encode_nibble};
+
+ghost { from native.List use take };
+
+/// Encode into `text`, then decode those digits into `back`.
+/// With room in both buffers this never fails, and the bytes come back.
+fn there_and_back(input: &[u8], text: &mut [u8], back: &mut [u8]) -> (usize, bool)
+    requires { 2 * length input.now ≤ length text.old × length input.now ≤ length back.old }
+    ensures accepted { result ≡ (length input.now, true) }
+    ensures same { take (length input.now) back.new ≡ input.now }
+{
+    let (digits, _) = encode(input, text);
+    let written: &[u8] = text;
+    decode(written.split_at(digits).0, back)
+}
+
+/// One digit out and in again gives the low four bits back.
+fn digit_and_back(value: u8) -> (u8, bool)
+    ensures { result ≡ (value % 16, true) }
+{
+    decode_nibble(encode_nibble(value))
+}
+
+/// Proved, and not only run: the text of de ad is "dead", and it reads back as de ad.
+fn dead(text: &mut [u8], back: &mut [u8]) -> bool
+    requires { length text.old ≡ 4 × length back.old ≡ 2 }
+    ensures spelled { text.new ≡ [ 100, 101, 97, 100 ] }
+    ensures read { back.new ≡ [ 222, 173 ] }
+    ensures passes { result ≡ true }
+{
+    let (digits, fits) = encode(&[0xde, 0xad], text);
+    let written: &[u8] = text;
+    let (bytes, valid) = decode(written, back);
+    fits & valid & (digits == 4) & (bytes == 2)
+}
+
+fn same(actual: &[u8], expected: &[u8]) -> bool {
+    actual == expected
+}
+
+fn check_digit(value: u8, digit: u8) -> bool {
+    encode_nibble(value) == digit
+}
+
+fn check_value(byte: u8, value: u8, ok: bool) -> bool {
+    let (read, accepted) = decode_nibble(byte);
+    (read == value) & (accepted == ok)
+}
+
+fn check_all_hex(text: &[u8], expected: bool) -> bool {
+    all_hex(text) == expected
+}
+
+fn check_encode(input: &[u8], output: &mut [u8], expected: &[u8], count: usize, ok: bool) -> bool {
+    let (written, fits) = encode(input, output);
+    let actual: &[u8] = output;
+    (actual == expected) & (written == count) & (fits == ok)
+}
+
+fn check_decode(input: &[u8], output: &mut [u8], expected: &[u8], count: usize, ok: bool) -> bool {
+    let (written, valid) = decode(input, output);
+    let actual: &[u8] = output;
+    (actual == expected) & (written == count) & (valid == ok)
+}
+
+fn main() -> u8 {
+    let mut text = [b'.', b'.', b'.', b'.', b'.', b'.', b'.', b'.', b'.'];
+    let mut back = [0xeeu8, 0xee, 0xee, 0xee, 0xee];
+    let (count, ok) = there_and_back(&[0x00, 0x7f, 0x80, 0xff], &mut text, &mut back);
+    if !ok || count != 4 { return 1; }
+    // Check the digits themselves, so that matching mistakes in both directions cannot cancel.
+    if !same(&text, &[b'0', b'0', b'7', b'f', b'8', b'0', b'f', b'f', b'.']) { return 2; }
+    if !same(&back, &[0x00, 0x7f, 0x80, 0xff, 0xee]) { return 3; }
+
+    // Upper case reads the same as lower case.
+    let (upper, read) = decode(&[b'7', b'F', b'8', b'0'], &mut back);
+    if !read || upper != 2 { return 4; }
+    if !same(&back, &[0x7f, 0x80, 0x80, 0xff, 0xee]) { return 5; }
+
+    // A bad digit in the last place is found before the first write.
+    let (none, bad) = decode(&[b'0', b'0', b'1', b'1', b'2', b'x'], &mut back);
+    if bad || none != 0 { return 6; }
+    if !same(&back, &[0x7f, 0x80, 0x80, 0xff, 0xee]) { return 7; }
+
+    // A buffer one digit short takes nothing.
+    let mut short = [b'.', b'.', b'.'];
+    let (zero, fits) = encode(&[0xab, 0xcd], &mut short);
+    if fits || zero != 0 { return 8; }
+    if !same(&short, &[b'.', b'.', b'.']) { return 9; }
+    let mut word = [0u8, 0, 0, 0];
+    let mut pair = [0u8, 0];
+    if !dead(&mut word, &mut pair) { return 10; }
+    let (low, digit) = digit_and_back(0xb7);
+    if !digit || low != 7 { return 11; }
+    cases::run()
+}

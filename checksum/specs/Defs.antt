@@ -1,0 +1,90 @@
+from RattleGenerated.Prelude use Bool, List, [], cond, not, true, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌∷◌
+
+-- The sum of a list of numbers.
+abbrev pub sum : List ℕ → ℕ
+sum [] = 0
+sum (x ∷ rest) = x + sum rest
+
+-- The sum of the running sums of a list, counted from `start`:
+-- (start + x1) + (start + x1 + x2) + .. with one term for each element.
+abbrev pub running : ℕ → List ℕ → ℕ
+running _ [] = 0
+running start (x ∷ rest) = (start + x) + running (start + x) rest
+
+-- A pair of sums modulo m, continued over more numbers. The first grows by the numbers,
+-- and the second by each value that the first passes through. Nothing is reduced before the end.
+abbrev pub two_sums : ℕ → ℕ × ℕ → List ℕ → ℕ × ℕ
+two_sums m state xs = ((state.0 + sum xs) % m, (state.1 + running state.0 xs) % m)
+
+-- Adler-32 (RFC 1950). `a` is one plus the sum of the bytes, and `b` is the sum of the values
+-- that `a` takes after each byte, both modulo 65521, the largest prime below 2^16.
+abbrev pub adler_a : List ℕ → ℕ
+adler_a bytes = (1 + sum bytes) % 65521
+
+abbrev pub adler_b : List ℕ → ℕ
+adler_b bytes = running 1 bytes % 65521
+
+abbrev pub adler_state : List ℕ → ℕ × ℕ
+adler_state bytes = (adler_a bytes, adler_b bytes)
+
+-- The checksum as one 32-bit number, `b` in the high half.
+abbrev pub adler32 : List ℕ → ℕ
+adler32 bytes = adler_b bytes * 65536 + adler_a bytes
+
+-- The state (a, b) after more bytes.
+abbrev pub adler_update : ℕ × ℕ → List ℕ → ℕ × ℕ
+adler_update = two_sums 65521
+
+-- Fletcher-16. `c0` is the sum of the bytes, and `c1` is the sum of the values that `c0` takes
+-- after each byte, both modulo 255.
+abbrev pub fletcher_c0 : List ℕ → ℕ
+fletcher_c0 bytes = sum bytes % 255
+
+abbrev pub fletcher_c1 : List ℕ → ℕ
+fletcher_c1 bytes = running 0 bytes % 255
+
+abbrev pub fletcher_state : List ℕ → ℕ × ℕ
+fletcher_state bytes = (fletcher_c0 bytes, fletcher_c1 bytes)
+
+-- The checksum as one 16-bit number, `c1` in the high byte.
+abbrev pub fletcher16 : List ℕ → ℕ
+fletcher16 bytes = fletcher_c1 bytes * 256 + fletcher_c0 bytes
+
+-- The state (c0, c1) after more bytes.
+abbrev pub fletcher_update : ℕ × ℕ → List ℕ → ℕ × ℕ
+fletcher_update = two_sums 255
+
+-- The Internet checksum (RFC 1071). The bytes are read as big-endian 16-bit words,
+-- and a last byte with no partner counts as the high byte of a word whose low byte is zero.
+abbrev pub be_words : List ℕ → ℕ
+be_words [] = 0
+be_words (hi ∷ []) = hi * 256
+be_words (hi ∷ lo ∷ rest) = hi * 256 + lo + be_words rest
+
+-- The same sum one byte at a time. `high` says whether the first byte is the high byte of its word.
+abbrev pub word_sum : Bool → List ℕ → ℕ
+word_sum _ [] = 0
+word_sum high (x ∷ rest) = cond high (x * 256) x + word_sum (not high) rest
+
+-- Whether the byte after these is a high byte.
+abbrev pub next_high : Bool → List ℕ → Bool
+next_high high [] = high
+next_high high (_ ∷ rest) = next_high (not high) rest
+
+-- The 16-bit one's-complement sum of words whose plain sum is n: n less the largest multiple
+-- of 65535 that leaves it positive. It is 0 only for 0, and otherwise (n - 1) % 65535 + 1,
+-- which is what adding with end-around carry gives.
+abbrev pub ones_fold : ℕ → ℕ
+ones_fold n = n - (n - 1) / 65535 * 65535
+
+-- The checksum: the complement of the one's-complement sum of the words.
+abbrev pub inet_checksum : List ℕ → ℕ
+inet_checksum bytes = 65535 - ones_fold (be_words bytes)
+
+-- The state after all of `bytes`: the folded sum, and whether the next byte is a high byte.
+abbrev pub inet_state : List ℕ → ℕ × Bool
+inet_state bytes = (ones_fold (word_sum true bytes), next_high true bytes)
+
+-- The state after more bytes.
+abbrev pub inet_update : ℕ × Bool → List ℕ → ℕ × Bool
+inet_update state bytes = (ones_fold (state.0 + word_sum state.1 bytes), next_high state.1 bytes)

@@ -1,0 +1,94 @@
+-- The Internet checksum: facts about the one's-complement fold, and computing in pieces.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.stack_checksum.specs.Defs use
+    be_words, inet_checksum, inet_state, inet_update, next_high, ones_fold, word_sum
+from Rattle.stack_checksum.specs.Lemmas.Sums use pair-eq
+from RattleGenerated.Prelude use Bool, List, [], cond, false, not, true, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The fold is a 16-bit number.
+pub ones_fold-le : (n : ℕ) → ones_fold n ≤ 65535
+ones_fold-le n = omega
+
+-- A 16-bit number is its own fold.
+pub ones_fold-small : (n : ℕ) → n ≤ 65535 → ones_fold n ≡ n
+ones_fold-small n le = omega
+
+-- The fold of a positive number is its remainder modulo 65535, with 65535 in place of 0.
+pub ones_fold-pos : (n : ℕ) → 0 < n → ones_fold n ≡ (n - 1) % 65535 + 1
+ones_fold-pos n lt = omega
+
+-- Only zero folds to zero.
+pub ones_fold-zero : (n : ℕ) → ones_fold n ≡ 0 → n ≡ 0
+ones_fold-zero n e = omega
+
+-- Taking 65535 from a number above it keeps the fold. This is the end-around carry.
+pub ones_fold-carry : (n k : ℕ) → 65535 < n → ones_fold (n - 65535 + k) ≡ ones_fold (n + k)
+ones_fold-carry n k lt = omega
+
+-- Folding part of a sum early changes nothing.
+pub ones_fold-absorb : (n k : ℕ) → ones_fold (ones_fold n + k) ≡ ones_fold (n + k)
+ones_fold-absorb n k = omega
+
+pub ones_fold-idem : (n : ℕ) → ones_fold (ones_fold n) ≡ ones_fold n
+ones_fold-idem n = omega
+
+-- Read from a high byte, the byte-at-a-time sum is the sum of the big-endian words.
+pub word_sum-words : (bytes : List ℕ) → word_sum true bytes ≡ be_words bytes
+word_sum-words [] = refl
+word_sum-words (hi ∷ []) = omega
+word_sum-words (hi ∷ lo ∷ rest) = omega (word_sum-words rest)
+
+pub next_high-append : (high : Bool) (xs ys : List ℕ) →
+    next_high high (xs ++ ys) ≡ next_high (next_high high xs) ys
+next_high-append high [] ys = refl
+next_high-append high (x ∷ xs) ys = next_high-append (not high) xs ys
+
+pub word_sum-append : (high : Bool) (xs ys : List ℕ) →
+    word_sum high (xs ++ ys) ≡ word_sum high xs + word_sum (next_high high xs) ys
+word_sum-append high [] ys = omega
+word_sum-append high (x ∷ xs) ys = omega (word_sum-append (not high) xs ys)
+
+-- The splitting law: updating with xs ++ ys is updating with xs and then with ys.
+pub inet_update-append : (state : ℕ × Bool) (xs ys : List ℕ) →
+    inet_update state (xs ++ ys) ≡ inet_update (inet_update state xs) ys
+inet_update-append state xs ys =
+  let split : state.0 + word_sum state.1 (xs ++ ys)
+      ≡ (state.0 + word_sum state.1 xs) + word_sum (next_high state.1 xs) ys =
+    omega (word_sum-append state.1 xs ys) in
+  pair-eq _ _ _ _
+    (ap ones_fold split
+      ∙ sym (ones_fold-absorb (state.0 + word_sum state.1 xs) (word_sum (next_high state.1 xs) ys)))
+    (next_high-append state.1 xs ys)
+
+-- Updating the starting state (0, true) gives the state of the definition.
+pub inet_update-start : (bytes : List ℕ) → inet_update (0, true) bytes ≡ inet_state bytes
+inet_update-start bytes =
+  let e : 0 + word_sum true bytes ≡ word_sum true bytes = omega in
+  pair-eq _ _ _ _ (ap ones_fold e) refl
+
+-- Updating the state of `before` gives the state of `before ++ bytes`.
+pub inet_update-state : (before bytes : List ℕ) →
+    inet_update (inet_state before) bytes ≡ inet_state (before ++ bytes)
+inet_update-state before bytes =
+  ap (λ s. inet_update s bytes) (sym (inet_update-start before))
+  ∙ sym (inet_update-append (0, true) before bytes)
+  ∙ inet_update-start (before ++ bytes)
+
+-- The complement of a state's sum is the checksum of the definition.
+pub inet_state-checksum : (bytes : List ℕ) →
+    65535 - ones_fold (inet_state bytes).0 ≡ inet_checksum bytes
+inet_state-checksum bytes =
+  ap (λ k. 65535 - k) (ones_fold-idem (word_sum true bytes) ∙ ap ones_fold (word_sum-words bytes))
+
+-- A message of even length followed by its own checksum, high byte first, has checksum zero.
+-- That is how a receiver checks a packet.
+pub inet_checksum-verifies : (bytes : List ℕ) → next_high true bytes ≡ true →
+    inet_checksum (bytes ++ [ inet_checksum bytes / 256, inet_checksum bytes % 256 ]) ≡ 0
+inet_checksum-verifies bytes even =
+  let check : ℕ = inet_checksum bytes in
+  let tail : List ℕ = [ check / 256, check % 256 ] in
+  let placed : word_sum (next_high true bytes) tail ≡ word_sum true tail = ap (λ h. word_sum h tail) even in
+  let value : word_sum true tail ≡ check / 256 * 256 + (check % 256 + 0) = refl in
+  omega (word_sum-words (bytes ++ tail), word_sum-append true bytes tail, placed, value, word_sum-words bytes)

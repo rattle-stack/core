@@ -1,0 +1,146 @@
+//! CRC-32 (zlib, PNG, Ethernet) and CRC-16/CCITT-FALSE over byte slices.
+//! Every function is proved equal to the bit-by-bit definition in `specs/Defs.antt`,
+//! including the CRC-32 functions that use a table of sixteen entries.
+
+/// One bit step of the register: shift right, and xor in the polynomial 0xEDB88320
+/// if the bit shifted out was 1.
+#[total]
+pub fn crc32_bit(reg: u32) -> u32
+    ensures step { result ≡ specs.step_bit reg }
+{
+    if reg & 1 == 1 { (reg >> 1) ^ 0xEDB8_8320 } else { reg >> 1 }
+}
+
+/// Feed one byte to the register: xor it into the low bits, then eight bit steps.
+#[total]
+pub fn crc32_byte(reg: u32, byte: u8) -> u32
+    ensures step { result ≡ specs.step_byte reg byte }
+{
+    let r0 = reg ^ (byte as u32);
+    let r1 = crc32_bit(r0);
+    let r2 = crc32_bit(r1);
+    let r3 = crc32_bit(r2);
+    let r4 = crc32_bit(r3);
+    let r5 = crc32_bit(r4);
+    let r6 = crc32_bit(r5);
+    let r7 = crc32_bit(r6);
+    crc32_bit(r7)
+}
+
+/// Feed a slice of bytes to the register, first byte first, and return the new register.
+/// No initial value or final xor is applied, so a message can be fed in pieces:
+/// `crc32_update(crc32_update(s, a), b)` is the register after `a` followed by `b`.
+#[total]
+pub fn crc32_update(state: u32, bytes: &[u8]) -> u32
+    ensures register { result ≡ specs.update state bytes.now }
+{
+    let mut reg = state;
+    for &b in bytes {
+        reg = crc32_byte(reg, b);
+    }
+    reg
+}
+
+/// The CRC-32 of a whole message: start from 0xFFFFFFFF, feed the bytes, xor with 0xFFFFFFFF.
+/// The empty message gives 0, and b"123456789" gives 0xCBF43926.
+#[total]
+pub fn crc32(bytes: &[u8]) -> u32
+    ensures value { result ≡ specs.crc32 bytes.now }
+{
+    crc32_update(0xFFFF_FFFF, bytes) ^ 0xFFFF_FFFF
+}
+
+/// One bit step of the CRC-16/CCITT-FALSE register: shift left within sixteen bits,
+/// and xor in the polynomial 0x1021 if the bit shifted out was 1.
+#[total]
+pub fn crc16_ccitt_bit(reg: u16) -> u16
+    ensures step { result ≡ specs.ccitt_step_bit reg }
+{
+    if reg & 0x8000 == 0x8000 { (reg << 1) ^ 0x1021 } else { reg << 1 }
+}
+
+/// Feed one byte to the CRC-16/CCITT-FALSE register: xor it into the high bits, then eight bit steps.
+#[total]
+pub fn crc16_ccitt_byte(reg: u16, byte: u8) -> u16
+    ensures step { result ≡ specs.ccitt_step_byte reg byte }
+{
+    let r0 = reg ^ ((byte as u16) << 8);
+    let r1 = crc16_ccitt_bit(r0);
+    let r2 = crc16_ccitt_bit(r1);
+    let r3 = crc16_ccitt_bit(r2);
+    let r4 = crc16_ccitt_bit(r3);
+    let r5 = crc16_ccitt_bit(r4);
+    let r6 = crc16_ccitt_bit(r5);
+    let r7 = crc16_ccitt_bit(r6);
+    crc16_ccitt_bit(r7)
+}
+
+/// Feed a slice of bytes to the CRC-16/CCITT-FALSE register, first byte first.
+/// A message can be fed in pieces, as with `crc32_update`.
+#[total]
+pub fn crc16_ccitt_update(state: u16, bytes: &[u8]) -> u16
+    ensures register { result ≡ specs.ccitt_update state bytes.now }
+{
+    let mut reg = state;
+    for &b in bytes {
+        reg = crc16_ccitt_byte(reg, b);
+    }
+    reg
+}
+
+/// The CRC-16/CCITT-FALSE of a whole message: start from 0xFFFF and feed the bytes.
+/// The empty message gives 0xFFFF, and b"123456789" gives 0x29B1.
+#[total]
+pub fn crc16_ccitt(bytes: &[u8]) -> u16
+    ensures value { result ≡ specs.crc16_ccitt bytes.now }
+{
+    crc16_ccitt_update(0xFFFF, bytes)
+}
+
+/// Entry `n` is the register after four bit steps started from `n`, for `n` from 0 to 15.
+const NIBBLE: [u32; 16] = [
+    0x0000_0000, 0x1DB7_1064, 0x3B6E_20C8, 0x26D9_30AC,
+    0x76DC_4190, 0x6B6B_51F4, 0x4DB2_6158, 0x5005_713C,
+    0xEDB8_8320, 0xF00F_9344, 0xD6D6_A3E8, 0xCB61_B38C,
+    0x9B64_C2B0, 0x86D3_D2D4, 0xA00A_E278, 0xBDBD_F21C,
+];
+
+/// Four bit steps of the register at once, by one lookup in a table of sixteen entries.
+#[total]
+pub fn crc32_nibble(reg: u32) -> u32
+    ensures step { result ≡ specs.step_nibble reg }
+{
+    (reg >> 4) ^ NIBBLE[(reg & 15) as usize]
+}
+
+/// Feed one byte to the register with two table lookups. Same result as `crc32_byte`.
+#[total]
+pub fn crc32_byte_nibbles(reg: u32, byte: u8) -> u32
+    ensures step { result ≡ specs.step_byte reg byte }
+{
+    let r0 = reg ^ (byte as u32);
+    let r4 = crc32_nibble(r0);
+    crc32_nibble(r4)
+}
+
+/// Feed a slice of bytes to the register with two table lookups a byte.
+/// Same contract as `crc32_update`, so the two return the same value on every input.
+#[total]
+pub fn crc32_update_nibbles(state: u32, bytes: &[u8]) -> u32
+    ensures register { result ≡ specs.update state bytes.now }
+{
+    let mut reg = state;
+    for &b in bytes {
+        reg = crc32_byte_nibbles(reg, b);
+    }
+    reg
+}
+
+/// The CRC-32 of a whole message with two table lookups a byte.
+/// Same contract as `crc32`, so the two return the same value on every input.
+#[total]
+pub fn crc32_nibbles(bytes: &[u8]) -> u32
+    ensures value { result ≡ specs.crc32 bytes.now }
+{
+    crc32_update_nibbles(0xFFFF_FFFF, bytes) ^ 0xFFFF_FFFF
+}

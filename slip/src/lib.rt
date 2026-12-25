@@ -1,0 +1,215 @@
+//! SLIP framing (RFC 1055), the byte stuffing used on serial links.
+//! END (0xC0) closes a frame. Inside a frame, END is sent as ESC ESC_END
+//! and ESC (0xDB) as ESC ESC_ESC. All buffers belong to the caller.
+
+/// Closes a frame.
+pub const END: u8 = 0xC0;
+/// Starts a two-byte escape.
+pub const ESC: u8 = 0xDB;
+/// After ESC, stands for END.
+pub const ESC_END: u8 = 0xDC;
+/// After ESC, stands for ESC.
+pub const ESC_ESC: u8 = 0xDD;
+
+/// Status: one whole frame was read.
+pub const COMPLETE: u8 = 0;
+/// Status: the input has no END yet.
+pub const NEED_MORE: u8 = 1;
+/// Status: the frame has an ESC that is not followed by ESC_END or ESC_ESC.
+pub const BAD_ESCAPE: u8 = 2;
+/// Status: the frame is sound, but its bytes don't fit the output.
+pub const OUTPUT_SHORT: u8 = 3;
+
+/// The length of the stuffed body of `input`, without the closing END.
+/// The flag is false only when that length doesn't fit a `usize`.
+/// A byte slice is shorter than half the address space, so the flag is in fact always true.
+#[total]
+pub fn stuffed_len(input: &[u8]) -> (usize, bool)
+    ensures fits { result.1 ≡ true → result.0 ≡ length (specs.stuff input.now) }
+    ensures always_fits { result.1 ≡ true }
+    ensures overflow {
+        result.1 ≡ false → result.0 ≡ 0 × 2 ^ usize_bits ≤ length (specs.stuff input.now)
+    }
+{
+    let mut n: usize = 0;
+    for &x in input {
+        let add: usize = if x == END || x == ESC { 2 } else { 1 };
+        match n.checked_add(add) {
+            Some(sum) => n = sum,
+            None => return (0, false),
+        }
+    }
+    (n, true)
+}
+
+/// Write one frame: the stuffed body of `input`, then END.
+/// Returns the number of bytes written and true, or (0, false) when `output` is too short.
+/// A failed call writes nothing.
+#[total]
+pub fn encode(input: &[u8], output: &mut [u8]) -> (usize, bool)
+    ensures size { length output.new ≡ length output.old }
+    ensures fits { length (specs.stuff input.now) < length output.old → result.1 ≡ true }
+    ensures count {
+        result.1 ≡ true → result.0 ≡ length (specs.stuff input.now) + 1 × result.0 ≤ length output.old
+    }
+    ensures frame {
+        result.1 ≡ true → output.new ≡ specs.stuff input.now ++ (192 ∷ drop result.0 output.old)
+    }
+    ensures kept {
+        result.1 ≡ false →
+            result.0 ≡ 0 × output.new ≡ output.old × length output.old ≤ length (specs.stuff input.now)
+    }
+{
+    let (n, ok) = stuffed_len(input);
+    if !ok || n >= output.len() {
+        return (0, false);
+    }
+    let mut pos: usize = 0;
+    for &x in input {
+        if x == END {
+            output[pos] = ESC;
+            output[pos + 1] = ESC_END;
+            pos += 2;
+        } else if x == ESC {
+            output[pos] = ESC;
+            output[pos + 1] = ESC_ESC;
+            pos += 2;
+        } else {
+            output[pos] = x;
+            pos += 1;
+        }
+    }
+    output[pos] = END;
+    (pos + 1, true)
+}
+
+/// The byte that an escape pair stands for, given its second byte.
+#[total]
+fn unescape(x: u8) -> u8
+    ensures { result ≡ specs.unescape x }
+{
+    if x == ESC_END {
+        END
+    } else if x == ESC_ESC {
+        ESC
+    } else {
+        x
+    }
+}
+
+/// Measure the first frame of `input` without writing anything.
+/// Returns (bytes consumed, decoded length, status).
+/// COMPLETE: the frame, with its END, takes the first number of bytes and decodes to the second.
+/// NEED_MORE: there is no END yet. BAD_ESCAPE: the first number still spans the bad frame
+/// and its END, so the caller can skip it.
+#[total]
+pub fn decoded_len(input: &[u8]) -> (usize, usize, u8)
+    ensures status { result.2 ≤ 2 }
+    ensures complete {
+        result.2 ≡ 0 →
+            specs.has_end input.now ≡ true
+            × specs.well_formed (specs.body input.now) ≡ true
+            × result.0 ≡ length (specs.body input.now) + 1
+            × result.1 ≡ length (specs.unstuff (specs.body input.now))
+    }
+    ensures need_more { result.2 ≡ 1 → specs.NoEnd input.now × result.0 ≡ 0 × result.1 ≡ 0 }
+    ensures bad_escape {
+        result.2 ≡ 2 →
+            specs.has_end input.now ≡ true
+            × specs.well_formed (specs.body input.now) ≡ false
+            × result.0 ≡ length (specs.body input.now) + 1
+            × result.1 ≡ 0
+    }
+{
+    let mut used: usize = 0;
+    let mut n: usize = 0;
+    let mut esc = false;
+    let mut bad = false;
+    for &x in input {
+        if x == END {
+            if bad || esc {
+                return (used + 1, 0, BAD_ESCAPE);
+            }
+            return (used + 1, n, COMPLETE);
+        }
+        used += 1;
+        if esc {
+            if x != ESC_END && x != ESC_ESC {
+                bad = true;
+            }
+            esc = false;
+            n += 1;
+        } else if x == ESC {
+            esc = true;
+        } else {
+            n += 1;
+        }
+    }
+    (0, 0, NEED_MORE)
+}
+
+/// Read one frame from the start of `input`, up to and including its END.
+/// Returns (bytes consumed, bytes written, status).
+/// COMPLETE: the decoded body is at the start of `output`, and the rest of `output` is unchanged.
+/// Any other status leaves `output` unchanged and writes nothing.
+/// BAD_ESCAPE consumes the bad frame and its END. NEED_MORE and OUTPUT_SHORT consume nothing.
+#[total]
+pub fn decode(input: &[u8], output: &mut [u8]) -> (usize, usize, u8)
+    ensures size { length output.new ≡ length output.old }
+    ensures status { result.2 ≤ 3 }
+    ensures complete {
+        result.2 ≡ 0 →
+            specs.has_end input.now ≡ true
+            × specs.well_formed (specs.body input.now) ≡ true
+            × result.0 ≡ length (specs.body input.now) + 1
+            × result.1 ≡ length (specs.unstuff (specs.body input.now))
+            × output.new ≡ specs.unstuff (specs.body input.now) ++ drop result.1 output.old
+    }
+    ensures need_more {
+        result.2 ≡ 1 → specs.NoEnd input.now × result.0 ≡ 0 × result.1 ≡ 0 × output.new ≡ output.old
+    }
+    ensures bad_escape {
+        result.2 ≡ 2 →
+            specs.has_end input.now ≡ true
+            × specs.well_formed (specs.body input.now) ≡ false
+            × result.0 ≡ length (specs.body input.now) + 1
+            × result.1 ≡ 0
+            × output.new ≡ output.old
+    }
+    ensures output_short {
+        result.2 ≡ 3 →
+            specs.has_end input.now ≡ true
+            × specs.well_formed (specs.body input.now) ≡ true
+            × length output.old < length (specs.unstuff (specs.body input.now))
+            × result.0 ≡ 0
+            × result.1 ≡ 0
+            × output.new ≡ output.old
+    }
+{
+    let (used, n, status) = decoded_len(input);
+    if status != COMPLETE {
+        return (used, 0, status);
+    }
+    if n > output.len() {
+        return (0, 0, OUTPUT_SHORT);
+    }
+    let mut pos: usize = 0;
+    let mut esc = false;
+    for &x in input {
+        if x == END {
+            return (used, pos, COMPLETE);
+        }
+        if esc {
+            output[pos] = unescape(x);
+            pos += 1;
+            esc = false;
+        } else if x == ESC {
+            esc = true;
+        } else {
+            output[pos] = x;
+            pos += 1;
+        }
+    }
+    // Not reached: `decoded_len` found an END, and the loop returns there.
+    (0, 0, NEED_MORE)
+}

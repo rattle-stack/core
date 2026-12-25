@@ -1,0 +1,93 @@
+//! Known checksums, computed whole and in two pieces. The first nonzero exit code names the case that failed.
+#![total]
+
+mod cases;
+
+use stack_checksum::{
+    adler32, adler32_finish, adler32_start, adler32_update, fletcher16, fletcher16_finish,
+    fletcher16_start, fletcher16_update, inet_checksum, inet_finish, inet_start, inet_update,
+};
+
+ghost { from Rattle.stack_checksum.specs.Defs use adler32 as adler32_of };
+ghost { from Rattle.stack_checksum.specs.Defs use fletcher16 as fletcher16_of };
+ghost { from Rattle.stack_checksum.specs.Defs use inet_checksum as inet_checksum_of };
+
+/// Adler-32 of a slice taken in two pieces. The pieces give the checksum of the whole.
+fn adler32_in_two(bytes: &[u8], split: usize) -> u32
+    requires { split ≤ length bytes.now }
+    ensures whole { result ≡ adler32_of bytes.now }
+{
+    let (front, back) = bytes.split_at(split);
+    let state = adler32_update(adler32_start(), front);
+    adler32_finish(adler32_update(state, back))
+}
+
+/// Fletcher-16 of a slice taken in two pieces.
+fn fletcher16_in_two(bytes: &[u8], split: usize) -> u16
+    requires { split ≤ length bytes.now }
+    ensures whole { result ≡ fletcher16_of bytes.now }
+{
+    let (front, back) = bytes.split_at(split);
+    let state = fletcher16_update(fletcher16_start(), front);
+    fletcher16_finish(fletcher16_update(state, back))
+}
+
+/// The Internet checksum of a slice taken in two pieces. The first piece may have an odd length.
+fn inet_in_two(bytes: &[u8], split: usize) -> u16
+    requires { split ≤ length bytes.now }
+    ensures whole { result ≡ inet_checksum_of bytes.now }
+{
+    let (front, back) = bytes.split_at(split);
+    let state = inet_update(inet_start(), front);
+    inet_finish(inet_update(state, back))
+}
+
+fn check_adler(bytes: &[u8], split: usize, expected: u32) -> bool {
+    if split > bytes.len() {
+        return false;
+    }
+    (adler32(bytes) == expected) & (adler32_in_two(bytes, split) == expected)
+}
+
+fn check_fletcher(bytes: &[u8], split: usize, expected: u16) -> bool {
+    if split > bytes.len() {
+        return false;
+    }
+    (fletcher16(bytes) == expected) & (fletcher16_in_two(bytes, split) == expected)
+}
+
+fn check_inet(bytes: &[u8], split: usize, expected: u16) -> bool {
+    if split > bytes.len() {
+        return false;
+    }
+    (inet_checksum(bytes) == expected) & (inet_in_two(bytes, split) == expected)
+}
+
+fn main() -> u8 {
+    // The checksums of nothing.
+    if adler32(&[]) != 1 { return 1; }
+    if fletcher16(&[]) != 0 { return 2; }
+    if inet_checksum(&[]) != 0xffff { return 3; }
+    // The example of RFC 1071, section 3: words 0001 f203 f4f5 f6f7 sum to ddf2.
+    let packet = [0x00u8, 0x01, 0xf2, 0x03, 0xf4, 0xf5, 0xf6, 0xf7];
+    let (sum, high) = inet_update(inet_start(), &packet);
+    if sum != 0xddf2 || !high { return 4; }
+    // A state that isn't reduced is reduced on the way in.
+    let (a, b) = adler32_update((65521 + 1, 65521), &[]);
+    if a != 1 || b != 0 { return 5; }
+    let (c0, c1) = fletcher16_update((255, 510), &[]);
+    if c0 != 0 || c1 != 0 { return 6; }
+    let (folded, _) = inet_update((0x1fffe, true), &[]);
+    if folded != 0xffff { return 7; }
+    // The README's examples, as it writes them.
+    let state = adler32_update(adler32_start(), b"Wiki");
+    if adler32(b"Wikipedia") != 0x11e60398 { return 8; }
+    if adler32_finish(adler32_update(state, b"pedia")) != 0x11e60398 { return 9; }
+    let state = fletcher16_update(fletcher16_start(), b"ab");
+    if fletcher16(b"abcde") != 0xc8f0 { return 10; }
+    if fletcher16_finish(fletcher16_update(state, b"cde")) != 0xc8f0 { return 11; }
+    let state = inet_update(inet_start(), &packet[..3]);
+    if inet_checksum(&packet) != 0x220d { return 12; }
+    if inet_finish(inet_update(state, &packet[3..])) != 0x220d { return 13; }
+    cases::run()
+}

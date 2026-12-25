@@ -1,0 +1,31 @@
+//! A copy of the 32-bit reader's loop without the check on the fifth byte.
+
+ghost { from native.List use drop };
+ghost { from Rattle.stack_varint.specs.Defs use Fits, decode, span };
+
+#[total]
+pub fn read_u32_loose(bytes: &[u8], cursor: usize) -> (usize, u32, bool)
+    ensures accept { result.2 ≡ true → Fits 5 32 (drop cursor bytes.now) }
+    ensures advance { result.2 ≡ true → result.0 ≡ cursor + span (drop cursor bytes.now) }
+    ensures value { result.2 ≡ true → result.1 ≡ decode (drop cursor bytes.now) }
+    ensures kept { result.2 ≡ false → result.0 ≡ cursor × result.1 ≡ 0 }
+{
+    let mut at = cursor;
+    let mut sum: u32 = 0;
+    let mut scale: u32 = 1;
+    while at < bytes.len() {
+        let byte = bytes[at] as u32;
+        if byte < 128 {
+            // Wrong for ff ff ff ff 7f. The fifth byte has room for four bits only, so this
+            // product and this sum leave 32 bits, and the value is not below 2 ^ 32.
+            return (at + 1, sum + byte * scale, true);
+        }
+        if scale == 268435456 {
+            return (cursor, 0, false);
+        }
+        sum = sum + (byte - 128) * scale;
+        scale = scale * 128;
+        at += 1;
+    }
+    (cursor, 0, false)
+}

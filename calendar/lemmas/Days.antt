@@ -1,0 +1,81 @@
+-- Day numbers name dates one to one: a later date has a larger number.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.stack_calendar.specs.Defs use
+    ValidDate, ValidDay, day_number, days_before_month, days_in_years, month_length, ordinal, year_length
+from Rattle.stack_calendar.specs.Lemmas.Years use closed_form, days_in_years-closed
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- More whole months have no fewer days.
+pub months-mono : (y a b : ℕ) → a ≤ b → days_before_month y a ≤ days_before_month y b
+months-mono y a zero h = grind
+months-mono y a (suc b) h =
+  let cases : (a ≤ b) ⊎ (a ≡ suc b) = omega in
+  elim cases [ inl le ↦ omega (months-mono y a b le) | inr same ↦ grind ]
+
+-- Twelve months are the whole year.
+pub months-year : (y : ℕ) → days_before_month y 12 ≡ year_length y
+months-year y = grind
+
+-- Within one year, with months counted from 0: the same position is the same month and day.
+pub position-injective : (y k d k' d' : ℕ) → 1 ≤ d → d ≤ month_length y (suc k) → 1 ≤ d' → d' ≤ month_length y (suc k') →
+  days_before_month y k + d ≡ days_before_month y k' + d' → (k ≡ k') × (d ≡ d')
+position-injective y k d k' d' lo hi lo' hi' same =
+  let cases : (k < k') ⊎ ((k ≡ k') ⊎ (k' < k)) = omega in
+  elim cases
+    [ inl lt ↦ absurd (omega (months-mono y (suc k) k' lt))
+    | inr rest ↦
+        elim rest
+          [ inl eq ↦ let days : d ≡ d' = grind in (eq, days)
+          | inr gt ↦ absurd (omega (months-mono y (suc k') k gt))
+          ]
+    ]
+
+-- A day of a year is at a position from 1 to the length of the year.
+pub ordinal-bounds : (y m d : ℕ) → ValidDay y m d → (1 ≤ ordinal y m d) × (ordinal y m d ≤ year_length y)
+ordinal-bounds y zero d v = absurd (omega v.0)
+ordinal-bounds y (suc k) d v =
+  let top : days_before_month y (suc k) ≤ year_length y = omega (months-mono y (suc k) 12 v.1, months-year y) in
+  grind
+
+-- Within one year, the same position is the same month and day.
+pub ordinal-injective : (y m d m' d' : ℕ) → ValidDay y m d → ValidDay y m' d' →
+  ordinal y m d ≡ ordinal y m' d' → (m ≡ m') × (d ≡ d')
+ordinal-injective y zero d m' d' v v' same = absurd (omega v.0)
+ordinal-injective y (suc k) d zero d' v v' same = absurd (omega v'.0)
+ordinal-injective y (suc k) d (suc k') d' v v' same =
+  let moved : days_before_month y k + d ≡ days_before_month y k' + d' = grind in
+  let both = position-injective y k d k' d' v.2 v.3 v'.2 v'.3 moved in
+  (ap suc both.0, both.1)
+
+-- The days before a year and the days of that year come before any later year.
+pub year-gap : (y y' : ℕ) → 1 ≤ y → y < y' → closed_form (y - 1) + year_length y ≤ closed_form (y' - 1)
+year-gap y y' lo lt = grind
+
+-- A date of an earlier year has a smaller day number.
+pub day_number-increasing : (y m d y' m' d' : ℕ) → ValidDate y m d → ValidDate y' m' d' → y < y' →
+  day_number y m d < day_number y' m' d'
+day_number-increasing y m d y' m' d' v v' lt =
+  let here = ordinal-bounds y m d v.2 in
+  let there = ordinal-bounds y' m' d' v'.2 in
+  omega (year-gap y y' v.0 lt, days_in_years-closed (y - 1), days_in_years-closed (y' - 1), here.1, there.0)
+
+-- Two valid dates with the same day number are the same date.
+pub day_number-injective : (y m d y' m' d' : ℕ) → ValidDate y m d → ValidDate y' m' d' →
+  day_number y m d ≡ day_number y' m' d' → (y ≡ y') × (m ≡ m') × (d ≡ d')
+day_number-injective y m d y' m' d' v v' same =
+  let cases : (y < y') ⊎ ((y ≡ y') ⊎ (y' < y)) = omega in
+  elim cases
+    [ inl lt ↦ absurd (omega (day_number-increasing y m d y' m' d' v v' lt))
+    | inr rest ↦
+        elim rest
+          [ inl eq ↦
+              let there : ValidDay y m' d' = subst (λ z. ValidDay z m' d') (sym eq) v'.2 in
+              let moved : day_number y m d ≡ day_number y m' d' = same ∙ ap (λ z. day_number z m' d') (sym eq) in
+              let position : ordinal y m d ≡ ordinal y m' d' = omega in
+              let both = ordinal-injective y m d m' d' v.2 there position in
+              (eq, both.0, both.1)
+          | inr gt ↦ absurd (omega (day_number-increasing y' m' d' y m d v' v gt))
+          ]
+    ]

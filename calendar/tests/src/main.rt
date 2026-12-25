@@ -1,0 +1,91 @@
+//! Each failing case returns a distinct process exit code.
+#![total]
+
+mod cases;
+
+use stack_calendar::{
+    civil_from_days, day_of_year, days_before_year, days_from_civil, days_in_month, is_leap_year,
+    is_valid_date, weekday,
+};
+
+ghost { from Rattle.stack_calendar.specs use ValidDate, max_day };
+
+/// Proved for every accepted date: its day number leads back to the same date.
+fn date_round_trip(year: u32, month: u8, day: u8) -> (u32, u8, u8, bool)
+    requires valid { ValidDate year month day }
+    ensures same_year { result.0 ≡ year }
+    ensures same_month { result.1 ≡ month }
+    ensures same_day { result.2 ≡ day }
+    ensures accepted { result.3 ≡ true }
+{
+    let (number, _) = days_from_civil(year, month, day);
+    civil_from_days(number)
+}
+
+/// Proved for every accepted day number: its date leads back to the same number.
+fn number_round_trip(number: u32) -> (u32, bool)
+    requires range { 1 ≤ number × number ≤ max_day }
+    ensures same_number { result.0 ≡ number }
+    ensures accepted { result.1 ≡ true }
+{
+    let (year, month, day, _) = civil_from_days(number);
+    days_from_civil(year, month, day)
+}
+
+/// Proved: 0001-01-01 is day 1 and a Monday.
+fn first_day() -> (u32, u8)
+    ensures number { result.0 ≡ 1 }
+    ensures monday { result.1 ≡ 0 }
+{
+    let (number, _) = days_from_civil(1, 1, 1);
+    (number, weekday(number))
+}
+
+fn check_year(year: u32, leap: bool, february: u8) -> bool {
+    let (days, ok) = days_in_month(year, 2);
+    (is_leap_year(year) == leap) & (days == february) & ok
+}
+
+fn check_start(year: u32, days: u32) -> bool
+    requires range { 1 ≤ year × year ≤ 400000 }
+{
+    days_before_year(year) == days
+}
+
+fn check_month(year: u32, month: u8, expected: (u8, bool)) -> bool {
+    let (days, ok) = days_in_month(year, month);
+    (days == expected.0) & (ok == expected.1)
+}
+
+/// `position` is the expected result of `day_of_year` and `number` that of `days_from_civil`.
+/// A date with a number must also come back from `civil_from_days`.
+fn check_date(
+    year: u32, month: u8, day: u8, position: (u16, bool), number: (u32, bool), day_of_week: u8,
+) -> bool {
+    let (ordinal, in_year) = day_of_year(year, month, day);
+    let (count, valid) = days_from_civil(year, month, day);
+    let (y, m, d, back) = civil_from_days(count);
+    let forward = (ordinal == position.0) & (in_year == position.1)
+        & (count == number.0) & (valid == number.1) & (is_valid_date(year, month, day) == number.1);
+    if valid {
+        forward & back & (y == year) & (m == month) & (d == day) & (weekday(count) == day_of_week)
+    } else {
+        forward & !back
+    }
+}
+
+fn check_day(number: u32, expected: (u32, u8, u8, bool), day_of_week: u8) -> bool {
+    let (year, month, day, ok) = civil_from_days(number);
+    (year == expected.0) & (month == expected.1) & (day == expected.2) & (ok == expected.3)
+        & (weekday(number) == day_of_week)
+}
+
+fn main() -> u8 {
+    let (number, monday) = first_day();
+    if number != 1 || monday != 0 { return 1; }
+    let (year, month, day, ok) = date_round_trip(2024, 2, 29);
+    if !ok || year != 2024 || month != 2 || day != 29 { return 2; }
+    let (back, found) = number_round_trip(146097000);
+    if !found || back != 146097000 { return 3; }
+    cases::run()
+}

@@ -1,0 +1,221 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Lemmas.Auto use with_powers
+from RattleGenerated.Prelude use
+    Bool, bit_and, bit_or, bit_xor, cond, eqb, false, inl, inr, leb, ltb, not, refl, true, ℕ, ⊤,
+    ◌%◌, ◌&&◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌↔◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Numbers.Integers.Bits use low_bit, one_shifted
+from native.Bits use
+    bit_and-bit_not-add, bit_and-le_left, bit_and-two-pow, bit_laws, bit_not, bit_not_of_lt,
+    bit_or-add-bit_and, bit_xor-add-bit_and, digit_laws, eq_of_test_bit-eq, mul-two-pow-lt-two-pow, test_bit,
+    test_bit_def,
+    test_bit-two-pow-sub-one, test_bit_of_lt-two-pow, two-pow-le-two-pow, two-pow-lt-two-pow, two-pow-pos
+from native.Nat use div-eq_of_lt, mod-add-div, mod-eq_of_lt, mod-lt, mod_self, mul-mod_right
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- What is left of `x` after its remainder is taken off is a multiple of `a`. Also at `a ≡ 0`, where `x % 0` is `x`.
+pub sub-mod_self : (x a : ℕ) → (x - x % a) % a ≡ 0
+sub-mod_self x a =
+    let whole : x - x % a ≡ a * (x / a) = omega (mod-add-div x a) in
+    ap (λ n. n % a) whole ∙ mul-mod_right a (x / a)
+
+-- The gap to the next multiple of `a`: nothing at a multiple, and `a - x % a` elsewhere.
+pub gap_at_multiple : (x a : ℕ) → x % a ≡ 0 → (a - x % a) % a ≡ 0
+gap_at_multiple x a none = grind (mod_self a)
+
+pub gap_elsewhere : (x a : ℕ) → 0 < x % a → 0 < a → (a - x % a) % a ≡ a - x % a
+gap_elsewhere x a some pos = mod-eq_of_lt omega
+
+-- `x` and its gap make a multiple of `a`.
+pub add-gap-mod : (x a : ℕ) → 0 < a → (x + (a - x % a) % a) % a ≡ 0
+add-gap-mod x a pos =
+    let parts = mod-add-div x a in
+    let cases : (x % a ≡ 0) ⊎ (0 < x % a) = omega in
+    elim cases [
+      | inl none ↦
+          let gap = gap_at_multiple x a none in
+          let whole : x + (a - x % a) % a ≡ a * (x / a) = omega in
+          ap (λ n. n % a) whole ∙ mul-mod_right a (x / a)
+      | inr some ↦
+          let gap = gap_elsewhere x a some pos in
+          let below = mod-lt x pos in
+          let whole : x + (a - x % a) % a ≡ a * (x / a + 1) = omega in
+          ap (λ n. n % a) whole ∙ mul-mod_right a (x / a + 1)
+    ]
+
+-- ---- one digit
+
+-- A number below `2 ^ w` has no digit from `w` up.
+pub digit_above : (w k x : ℕ) → x < 2 ^ w → w ≤ k → x / 2 ^ k ≡ 0
+digit_above w k x fits above = div-eq_of_lt (omega (two-pow-le-two-pow w k above))
+
+-- From `test_bit`, which the library's laws speak of, to the digit as a number.
+pub digit_of_test_bit : (a b i j : ℕ) → test_bit a i ≡ test_bit b j → a / 2 ^ i % 2 ≡ b / 2 ^ j % 2
+unfolding test_bit
+digit_of_test_bit a b i j same = grind
+
+pub digit-one : (a i : ℕ) → test_bit a i ≡ true → a / 2 ^ i % 2 ≡ 1
+unfolding test_bit
+digit-one a i on = grind
+
+pub digit-zero : (a i : ℕ) → test_bit a i ≡ false → a / 2 ^ i % 2 ≡ 0
+unfolding test_bit
+digit-zero a i off = grind
+
+-- `x | (1 << k)`
+pub set_value : (k x : ℕ) → bit_or x (2 ^ k) ≡ x + (1 - x / 2 ^ k % 2) * 2 ^ k
+set_value k x =
+    let sum = bit_or-add-bit_and x (2 ^ k) in
+    let mask = bit_and-two-pow k x in
+    let digit = test_bit_def x k in
+    let cases : (x / 2 ^ k % 2 ≡ 0) ⊎ (x / 2 ^ k % 2 ≡ 1) = omega in
+    elim cases [
+      | inl clear ↦ grind
+      | inr set ↦ grind
+    ]
+
+pub set_same : (k x : ℕ) → bit_or x (2 ^ k) / 2 ^ k % 2 ≡ 1
+set_same k x =
+    let on : test_bit (bit_or x (2 ^ k)) k ≡ true = simp digit_laws grind_qf in
+    digit-one (bit_or x (2 ^ k)) k on
+
+pub set_other : (k x j : ℕ) → j ≢ k → bit_or x (2 ^ k) / 2 ^ j % 2 ≡ x / 2 ^ j % 2
+set_other k x j apart =
+    let same : test_bit (bit_or x (2 ^ k)) j ≡ test_bit x j = simp digit_laws grind_qf in
+    digit_of_test_bit (bit_or x (2 ^ k)) x j j same
+
+-- `x & !(1 << k)` at `w` digits, where `!m` is `2 ^ w - 1 - m`
+pub clear_digits : (w k x j : ℕ) → k < w → x < 2 ^ w
+    → test_bit (bit_and x (2 ^ w - 1 - 2 ^ k)) j ≡ (test_bit x j && not (eqb j k))
+clear_digits w k x j inside fits =
+    let mask : bit_not w (2 ^ k) ≡ 2 ^ w - 1 - 2 ^ k = bit_not_of_lt w (2 ^ k) (two-pow-lt-two-pow k w inside) in
+    let cases : (j < w) ⊎ (w ≤ j) = omega in
+    elim cases [
+      | inl below ↦ rw (← mask) (simp digit_laws grind_qf)
+      | inr above ↦ rw (← mask) (simp digit_laws (grind_qf (test_bit_of_lt-two-pow w x j fits above)))
+    ]
+
+pub clear_value : (w k x : ℕ) → k < w → x < 2 ^ w → bit_and x (2 ^ w - 1 - 2 ^ k) ≡ x - x / 2 ^ k % 2 * 2 ^ k
+clear_value w k x inside fits =
+    let mask : bit_not w (2 ^ k) ≡ 2 ^ w - 1 - 2 ^ k = bit_not_of_lt w (2 ^ k) (two-pow-lt-two-pow k w inside) in
+    let parts = bit_and-bit_not-add w x (2 ^ k) in
+    let low = bit_and-le_left x (2 ^ k) in
+    let first : bit_and x (2 ^ k) % 2 ^ w ≡ bit_and x (2 ^ k) = mod-eq_of_lt omega in
+    let second : x % 2 ^ w ≡ x = mod-eq_of_lt fits in
+    let taken = bit_and-two-pow k x in
+    let digit = test_bit_def x k in
+    let cases : (x / 2 ^ k % 2 ≡ 0) ⊎ (x / 2 ^ k % 2 ≡ 1) = omega in
+    elim cases [
+      | inl clear ↦ grind
+      | inr set ↦ grind
+    ]
+
+pub clear_same : (w k x : ℕ) → k < w → x < 2 ^ w → bit_and x (2 ^ w - 1 - 2 ^ k) / 2 ^ k % 2 ≡ 0
+clear_same w k x inside fits =
+    let off : test_bit (bit_and x (2 ^ w - 1 - 2 ^ k)) k ≡ false = grind_qf (clear_digits w k x k inside fits) in
+    digit-zero (bit_and x (2 ^ w - 1 - 2 ^ k)) k off
+
+pub clear_other : (w k x j : ℕ) → k < w → x < 2 ^ w → j ≢ k
+    → bit_and x (2 ^ w - 1 - 2 ^ k) / 2 ^ j % 2 ≡ x / 2 ^ j % 2
+clear_other w k x j inside fits apart =
+    let same : test_bit (bit_and x (2 ^ w - 1 - 2 ^ k)) j ≡ test_bit x j = grind_qf (clear_digits w k x j inside fits) in
+    digit_of_test_bit (bit_and x (2 ^ w - 1 - 2 ^ k)) x j j same
+
+-- The same three as a `u32` computes them, with `1 << k` and `!` written out.
+pub clear_value32 : (k x : ℕ) → k < 32 → x < 2 ^ 32
+    → bit_and x (2 ^ 32 - 1 - 1 * 2 ^ k % 2 ^ 32) ≡ x - x / 2 ^ k % 2 * 2 ^ k
+clear_value32 k x inside fits = rw (one_shifted k 32 inside) (clear_value 32 k x inside fits)
+
+pub clear_same32 : (k x : ℕ) → k < 32 → x < 2 ^ 32
+    → bit_and x (2 ^ 32 - 1 - 1 * 2 ^ k % 2 ^ 32) / 2 ^ k % 2 ≡ 0
+clear_same32 k x inside fits = rw (one_shifted k 32 inside) (clear_same 32 k x inside fits)
+
+pub clear_other32 : (k x j : ℕ) → k < 32 → x < 2 ^ 32 → j ≢ k
+    → bit_and x (2 ^ 32 - 1 - 1 * 2 ^ k % 2 ^ 32) / 2 ^ j % 2 ≡ x / 2 ^ j % 2
+clear_other32 k x j inside fits apart = rw (one_shifted k 32 inside) (clear_other 32 k x j inside fits apart)
+
+-- `x ^ (1 << k)`
+pub toggle_value : (k x : ℕ) → bit_xor x (2 ^ k) + 2 * (x / 2 ^ k % 2) * 2 ^ k ≡ x + 2 ^ k
+toggle_value k x =
+    let sum = bit_xor-add-bit_and x (2 ^ k) in
+    let mask = bit_and-two-pow k x in
+    let digit = test_bit_def x k in
+    let cases : (x / 2 ^ k % 2 ≡ 0) ⊎ (x / 2 ^ k % 2 ≡ 1) = omega in
+    elim cases [
+      | inl clear ↦ grind
+      | inr set ↦ grind
+    ]
+
+pub toggle_same : (k x : ℕ) → bit_xor x (2 ^ k) / 2 ^ k % 2 ≡ 1 - x / 2 ^ k % 2
+toggle_same k x =
+    let flipped : test_bit (bit_xor x (2 ^ k)) k ≡ not (test_bit x k) = simp digit_laws grind_qf in
+    let after = test_bit_def (bit_xor x (2 ^ k)) k in
+    let before = test_bit_def x k in
+    grind
+
+pub toggle_other : (k x j : ℕ) → j ≢ k → bit_xor x (2 ^ k) / 2 ^ j % 2 ≡ x / 2 ^ j % 2
+toggle_other k x j apart =
+    let same : test_bit (bit_xor x (2 ^ k)) j ≡ test_bit x j = simp digit_laws grind_qf in
+    digit_of_test_bit (bit_xor x (2 ^ k)) x j j same
+
+-- ---- runs of digits
+
+-- `2 ^ k - 1` has the `k` low digits and no other.
+pub mask_digit : (k j : ℕ) → (2 ^ k - 1) / 2 ^ j % 2 ≡ cond (ltb j k) 1 0
+mask_digit k j =
+    let low : test_bit (2 ^ k - 1) j ≡ ltb j k = test_bit-two-pow-sub-one k j in
+    let digit = test_bit_def (2 ^ k - 1) j in
+    grind
+
+pub mask_digit32 : (k j : ℕ) → k < 32 → (1 * 2 ^ k % 2 ^ 32 - 1) / 2 ^ j % 2 ≡ cond (ltb j k) 1 0
+mask_digit32 k j inside = rw (one_shifted k 32 inside) (mask_digit k j)
+
+-- Digit `j` of the field of `c` digits at `s` is digit `s + j` of the whole.
+pub field_digit : (s c x j : ℕ) → j < c → x / 2 ^ s % 2 ^ c / 2 ^ j % 2 ≡ x / 2 ^ (s + j) % 2
+field_digit s c x j inside =
+    let same : test_bit (x / 2 ^ s % 2 ^ c) j ≡ test_bit x (s + j) = simp digit_laws grind_qf in
+    digit_of_test_bit (x / 2 ^ s % 2 ^ c) x j (s + j) same
+
+pub field_bound : (s c x : ℕ) → x / 2 ^ s % 2 ^ c < 2 ^ c
+field_bound s c x = mod-lt (x / 2 ^ s) (two-pow-pos c)
+
+-- `(x & !(mask << s)) | (v << s)` at `w` digits: the field reads back, and the digits on either side stay.
+pub insert_field : (w x s c v : ℕ) → s + c ≤ w → v < 2 ^ c
+    → bit_or (bit_and x (bit_not w ((2 ^ c - 1) * 2 ^ s))) (v * 2 ^ s) / 2 ^ s % 2 ^ c ≡ v
+insert_field w x s c v inside small =
+    rw (← mod-eq_of_lt small) (eq_of_test_bit-eq _ _ λ i. simp digit_laws grind_qf)
+
+pub insert_below : (w x s c v : ℕ) → s + c ≤ w
+    → bit_or (bit_and x (bit_not w ((2 ^ c - 1) * 2 ^ s))) (v * 2 ^ s) % 2 ^ s ≡ x % 2 ^ s
+insert_below w x s c v inside = eq_of_test_bit-eq _ _ λ i. simp digit_laws grind_qf
+
+pub insert_above : (w x s c v : ℕ) → s + c ≤ w → v < 2 ^ c → x < 2 ^ w
+    → bit_or (bit_and x (bit_not w ((2 ^ c - 1) * 2 ^ s))) (v * 2 ^ s) / 2 ^ (s + c) ≡ x / 2 ^ (s + c)
+insert_above w x s c v inside small fits =
+    rw (← mod-eq_of_lt small, ← mod-eq_of_lt fits) (eq_of_test_bit-eq _ _ λ i. simp digit_laws grind_qf)
+
+-- The same three as a `u32` computes them, where `m` is the mask of `c` digits.
+pub insert_field32 : (x s c v m : ℕ) → s + c ≤ 32 → v < 2 ^ c → m ≡ 2 ^ c - 1
+    → bit_or (bit_and x (2 ^ 32 - 1 - m * 2 ^ s % 2 ^ 32)) (v * 2 ^ s % 2 ^ 32) / 2 ^ s % 2 ^ c ≡ v
+insert_field32 x s c v m inside small is =
+    let whole : v * 2 ^ s % 2 ^ 32 ≡ v * 2 ^ s = mod-eq_of_lt (mul-two-pow-lt-two-pow c s 32 v small omega) in
+    rw (whole, is) (insert_field 32 x s c v inside small)
+
+pub insert_below32 : (x s c v m : ℕ) → s + c ≤ 32 → v < 2 ^ c → m ≡ 2 ^ c - 1
+    → bit_or (bit_and x (2 ^ 32 - 1 - m * 2 ^ s % 2 ^ 32)) (v * 2 ^ s % 2 ^ 32) % 2 ^ s ≡ x % 2 ^ s
+insert_below32 x s c v m inside small is =
+    let whole : v * 2 ^ s % 2 ^ 32 ≡ v * 2 ^ s = mod-eq_of_lt (mul-two-pow-lt-two-pow c s 32 v small omega) in
+    rw (whole, is) (insert_below 32 x s c v inside)
+
+pub insert_above32 : (x s c v m : ℕ) → s + c ≤ 32 → v < 2 ^ c → m ≡ 2 ^ c - 1 → x < 2 ^ 32
+    → bit_or (bit_and x (2 ^ 32 - 1 - m * 2 ^ s % 2 ^ 32)) (v * 2 ^ s % 2 ^ 32) / 2 ^ (s + c) ≡ x / 2 ^ (s + c)
+insert_above32 x s c v m inside small is fits =
+    let whole : v * 2 ^ s % 2 ^ 32 ≡ v * 2 ^ s = mod-eq_of_lt (mul-two-pow-lt-two-pow c s 32 v small omega) in
+    rw (whole, is) (insert_above 32 x s c v inside small fits)
+
+pub ruleset default_tactic = (with_powers, bit_laws, sub-mod_self, gap_at_multiple, gap_elsewhere, add-gap-mod,
+    low_bit, digit_above, set_value, set_same, set_other, clear_value32, clear_same32, clear_other32, toggle_value,
+    toggle_same, toggle_other, mask_digit, mask_digit32, field_digit, field_bound, insert_field32, insert_below32,
+    insert_above32)

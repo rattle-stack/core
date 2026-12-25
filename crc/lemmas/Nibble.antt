@@ -1,0 +1,73 @@
+-- Four bit steps at once: the high 28 bits move down, and the low four bits choose what is xored in.
+-- This is the fact that makes a table of sixteen entries correct.
+
+from Prim.Native.Nat use bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.stack_crc.specs.Defs use poly, step_bit, step_nibble
+from native.Bits use bit_xor_assoc, bit_xor_step, digit_laws, eq_of_test_bit-eq, mul-two-pow-bit_xor
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- A shut copy of step_bit, so that a tactic sees a step as an unknown where its definition isn't wanted.
+s : ℕ → ℕ
+s r = step_bit r
+
+-- Two ways to regroup three xors.
+swap_last : (a b p : ℕ) → bit_xor (bit_xor a b) p ≡ bit_xor (bit_xor a p) b
+swap_last a b p = eq_of_test_bit-eq _ _ λ i. simp digit_laws grind_qf
+
+cancel_both : (a b p : ℕ) → bit_xor a b ≡ bit_xor (bit_xor a p) (bit_xor b p)
+cancel_both a b p = eq_of_test_bit-eq _ _ λ i. simp digit_laws grind_qf
+
+-- A step is linear over xor.
+s-xor : (a b : ℕ) → s (bit_xor a b) ≡ bit_xor (s a) (s b)
+unfolding s
+s-xor a b =
+  let split : bit_xor a b ≡ bit_xor (a / 2) (b / 2) * 2 + (a % 2 + b % 2) % 2 = bit_xor_step a b in
+  let half : bit_xor a b / 2 ≡ bit_xor (a / 2) (b / 2) = omega in
+  let low : bit_xor a b % 2 ≡ (a % 2 + b % 2) % 2 = omega in
+  let ca : (a % 2 ≡ 0) ⊎ (a % 2 ≡ 1) = omega in
+  let cb : (b % 2 ≡ 0) ⊎ (b % 2 ≡ 1) = omega in
+  elim ca [
+    inl a0 ↦ elim cb [
+      inl b0 ↦ grind only (half, low, a0, b0)
+    | inr b1 ↦ grind only (half, low, a0, b1, bit_xor_assoc (a / 2) (b / 2) poly)
+    ]
+  | inr a1 ↦ elim cb [
+      inl b0 ↦ grind only (half, low, a1, b0, swap_last (a / 2) (b / 2) poly)
+    | inr b1 ↦ grind only (half, low, a1, b1, cancel_both (a / 2) (b / 2) poly)
+    ]
+  ]
+
+-- A step of an even number halves it.
+s-double : (m : ℕ) → s (m * 2) ≡ m
+unfolding s
+s-double m =
+  let low : m * 2 % 2 ≡ 0 = omega in
+  let half : m * 2 / 2 ≡ m = omega in
+  grind only (low, half)
+
+s4-xor : (a b : ℕ) → s (s (s (s (bit_xor a b)))) ≡ bit_xor (s (s (s (s a)))) (s (s (s (s b))))
+s4-xor a b =
+  ap (λ z. s (s (s z))) (s-xor a b) ∙ ap (λ z. s (s z)) (s-xor (s a) (s b))
+    ∙ ap s (s-xor (s (s a)) (s (s b))) ∙ s-xor (s (s (s a))) (s (s (s b)))
+
+s4-high : (h : ℕ) → s (s (s (s (h * 16)))) ≡ h
+s4-high h =
+  let e3 : h * 16 ≡ h * 8 * 2 = omega in
+  let e2 : h * 8 ≡ h * 4 * 2 = omega in
+  let e1 : h * 4 ≡ h * 2 * 2 = omega in
+  ap (λ z. s (s (s (s z)))) e3 ∙ ap (λ z. s (s (s z))) (s-double (h * 8))
+    ∙ ap (λ z. s (s (s z))) e2 ∙ ap (λ z. s (s z)) (s-double (h * 4))
+    ∙ ap (λ z. s (s z)) e1 ∙ ap s (s-double (h * 2)) ∙ s-double h
+
+-- Four steps of r are r / 16, xored with four steps of the low four bits alone.
+pub step_nibble-split : (r : ℕ) → step_nibble r ≡ bit_xor (r / 16) (step_nibble (r % 16))
+unfolding s
+step_nibble-split r =
+  let lt : r % 16 < 2 ^ 4 = omega in
+  let join : bit_xor (r / 16 * 2 ^ 4) (r % 16) ≡ r / 16 * 2 ^ 4 + r % 16 =
+    mul-two-pow-bit_xor 4 (r / 16) (r % 16) lt in
+  let sum : r / 16 * 16 + r % 16 ≡ r = omega in
+  let whole : bit_xor (r / 16 * 16) (r % 16) ≡ r = join ∙ sum in
+  ap (λ z. s (s (s (s z)))) (sym whole) ∙ s4-xor (r / 16 * 16) (r % 16)
+    ∙ ap (λ z. bit_xor z (s (s (s (s (r % 16)))))) (s4-high (r / 16))

@@ -1,0 +1,75 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.stack_varint.crate.given use scan_u32-given, scan_u64-given, write_u32-given, write_u64-given
+from Rattle.stack_varint.specs.Defs use decode, encode, ends, span
+from RattleGenerated.Prelude use drop, length, take, ℕ, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+
+-- The bytes before `at` are the original prefix and the groups written so far, which with the
+-- encoding of `rest` make the whole encoding. The bytes from `at` on are untouched. Each step
+-- shrinks `rest`.
+abbrev pub write_u32 {𝓁} : write_u32-given {𝓁, _}
+write_u32 = record {
+  loop-rest = λ now.
+    (length now.bytes.old ≡ length now.args.bytes.old)
+    × (now.args.cursor ≤ now.at)
+    × (now.at + length (encode now.rest) ≡ now.args.cursor + length (encode now.args.value))
+    × (now.args.cursor + length (encode now.args.value) ≤ length now.args.bytes.old)
+    × (take now.at now.bytes.old ++ encode now.rest ≡ take now.args.cursor now.args.bytes.old ++ encode now.args.value)
+    × (drop now.at now.bytes.old ≡ drop now.at now.args.bytes.old);
+  loop-rest-measure = λ now. now.rest;
+}
+
+-- After `count` bytes the scale is 128 to that power. A u32 reader passes at most four bytes
+-- before the last one, so the five cases are written out and all arithmetic stays linear.
+abbrev pub Steps32 : ℕ → ℕ → Type 0
+Steps32 count scale =
+  ((count ≡ 0) × (scale ≡ 1)) ⊎ ((count ≡ 1) × (scale ≡ 128)) ⊎ ((count ≡ 2) × (scale ≡ 16384))
+  ⊎ ((count ≡ 3) × (scale ≡ 2097152)) ⊎ ((count ≡ 4) × (scale ≡ 268435456))
+
+-- The bytes passed all had the high bit set, and `sum` holds their groups: the value from the
+-- cursor is `sum` plus `scale` times the value from `at`. Each step moves `at` toward the end.
+abbrev pub scan_u32 {𝓁} : scan_u32-given {𝓁, _}
+scan_u32 = record {
+  loop-at = λ now.
+    (now.args.cursor ≤ now.at)
+    × Steps32 (now.at - now.args.cursor) now.scale
+    × (now.sum < now.scale)
+    × (decode (drop now.args.cursor now.bytes.now) ≡ now.sum + now.scale * decode (drop now.at now.bytes.now))
+    × (span (drop now.args.cursor now.bytes.now) ≡ now.at - now.args.cursor + span (drop now.at now.bytes.now))
+    × (ends (drop now.args.cursor now.bytes.now) ≡ ends (drop now.at now.bytes.now));
+  loop-at-measure = λ now. length now.bytes - now.at;
+}
+
+-- The 64-bit functions follow the 32-bit ones, with ten bytes in place of five.
+
+abbrev pub write_u64 {𝓁} : write_u64-given {𝓁, _}
+write_u64 = record {
+  loop-rest = λ now.
+    (length now.bytes.old ≡ length now.args.bytes.old)
+    × (now.args.cursor ≤ now.at)
+    × (now.at + length (encode now.rest) ≡ now.args.cursor + length (encode now.args.value))
+    × (now.args.cursor + length (encode now.args.value) ≤ length now.args.bytes.old)
+    × (take now.at now.bytes.old ++ encode now.rest ≡ take now.args.cursor now.args.bytes.old ++ encode now.args.value)
+    × (drop now.at now.bytes.old ≡ drop now.at now.args.bytes.old);
+  loop-rest-measure = λ now. now.rest;
+}
+
+abbrev pub Steps64 : ℕ → ℕ → Type 0
+Steps64 count scale =
+  Steps32 count scale
+  ⊎ ((count ≡ 5) × (scale ≡ 34359738368)) ⊎ ((count ≡ 6) × (scale ≡ 4398046511104))
+  ⊎ ((count ≡ 7) × (scale ≡ 562949953421312)) ⊎ ((count ≡ 8) × (scale ≡ 72057594037927936))
+  ⊎ ((count ≡ 9) × (scale ≡ 9223372036854775808))
+
+abbrev pub scan_u64 {𝓁} : scan_u64-given {𝓁, _}
+scan_u64 = record {
+  loop-at = λ now.
+    (now.args.cursor ≤ now.at)
+    × Steps64 (now.at - now.args.cursor) now.scale
+    × (now.sum < now.scale)
+    × (decode (drop now.args.cursor now.bytes.now) ≡ now.sum + now.scale * decode (drop now.at now.bytes.now))
+    × (span (drop now.args.cursor now.bytes.now) ≡ now.at - now.args.cursor + span (drop now.at now.bytes.now))
+    × (ends (drop now.args.cursor now.bytes.now) ≡ ends (drop now.at now.bytes.now));
+  loop-at-measure = λ now. length now.bytes - now.at;
+}

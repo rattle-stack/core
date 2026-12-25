@@ -1,0 +1,99 @@
+# stack_crc
+
+Cyclic redundancy checks over byte slices. Each function is proved equal to a definition that
+works one bit at a time on natural numbers. Nothing allocates and nothing can panic.
+
+Two checks are here:
+
+| Check | Polynomial | First value | Final xor | Register | "123456789" |
+|---|---|---|---|---|---|
+| CRC-32 (zlib, PNG, Ethernet) | 0xEDB88320 (reflected) | 0xFFFFFFFF | 0xFFFFFFFF | low bit leaves first | 0xCBF43926 |
+| CRC-16/CCITT-FALSE | 0x1021 | 0xFFFF | none | bit 15 leaves first | 0x29B1 |
+
+## The definition
+
+`specs/Defs.antt` defines each check in four steps.
+
+- `step_bit r`: one bit. For CRC-32 this is `r / 2`, xored with the polynomial if `r` is odd.
+- `step_byte r b`: xor the byte `b` into the register, then eight bit steps.
+- `update r bytes`: `step_byte` for each byte, first byte first.
+- `crc32 bytes`: `update` from 0xFFFFFFFF, then xor with 0xFFFFFFFF.
+
+The CRC-16 names are `ccitt_step_bit`, `ccitt_step_byte`, `ccitt_update` and `crc16_ccitt`.
+Its bit step doubles the register within sixteen bits and xors the polynomial in if bit 15 was set.
+Its byte step xors the byte into the high eight bits.
+
+## Functions
+
+```rattle
+use stack_crc::{crc32, crc32_update, crc32_nibbles, crc16_ccitt};
+
+let whole = crc32(message);                          // 0xCBF43926 for b"123456789"
+let reg = crc32_update(0xFFFF_FFFF, first_part);     // the same message in two pieces
+let pieces = crc32_update(reg, second_part) ^ 0xFFFF_FFFF;
+let fast = crc32_nibbles(message);                   // the same value, by table lookups
+let short = crc16_ccitt(message);                    // 0x29B1 for b"123456789"
+```
+
+| Function | Contract |
+|---|---|
+| `crc32_bit(reg: u32) -> u32` | `result ≡ specs.step_bit reg` |
+| `crc32_byte(reg: u32, byte: u8) -> u32` | `result ≡ specs.step_byte reg byte` |
+| `crc32_update(state: u32, bytes: &[u8]) -> u32` | `result ≡ specs.update state bytes.now` |
+| `crc32(bytes: &[u8]) -> u32` | `result ≡ specs.crc32 bytes.now` |
+| `crc32_nibble(reg: u32) -> u32` | `result ≡ specs.step_nibble reg`, which is four bit steps |
+| `crc32_byte_nibbles(reg: u32, byte: u8) -> u32` | `result ≡ specs.step_byte reg byte` |
+| `crc32_update_nibbles(state: u32, bytes: &[u8]) -> u32` | `result ≡ specs.update state bytes.now` |
+| `crc32_nibbles(bytes: &[u8]) -> u32` | `result ≡ specs.crc32 bytes.now` |
+| `crc16_ccitt_bit(reg: u16) -> u16` | `result ≡ specs.ccitt_step_bit reg` |
+| `crc16_ccitt_byte(reg: u16, byte: u8) -> u16` | `result ≡ specs.ccitt_step_byte reg byte` |
+| `crc16_ccitt_update(state: u16, bytes: &[u8]) -> u16` | `result ≡ specs.ccitt_update state bytes.now` |
+| `crc16_ccitt(bytes: &[u8]) -> u16` | `result ≡ specs.crc16_ccitt bytes.now` |
+
+The plain CRC-32 functions do eight conditional shift-and-xor steps a byte. The `nibble` functions
+do two lookups a byte in a table of sixteen `u32` entries. They carry the same contracts as the
+plain ones, so the two families return the same value on every input.
+
+`crc32_update` and `crc16_ccitt_update` apply no first value and no final xor. To check a message
+that arrives in pieces, start from the first value, feed each piece to the register that the last
+call returned, and apply the final xor at the end.
+
+## Lemmas
+
+Other crates may import these from `Rattle.stack_crc.specs.Lemmas`.
+
+| Lemma | Statement |
+|---|---|
+| `Append.update-append` | `update r (xs ++ ys) ≡ update (update r xs) ys` |
+| `Append.ccitt_update-append` | the same for `ccitt_update` |
+| `Check.crc32-nil` | `crc32 [] ≡ 0` |
+| `Check.crc32-digits` | `crc32` of the bytes of "123456789" is 3421780262 (0xCBF43926) |
+| `Check.residue-digits` | `update ones` of "123456789" followed by its CRC, low byte first, is 0xDEBB20E3 |
+| `Check.crc16_ccitt-nil` | `crc16_ccitt [] ≡ 65535` |
+| `Check.crc16_ccitt-digits` | `crc16_ccitt` of the bytes of "123456789" is 10673 (0x29B1) |
+| `Nibble.step_nibble-split` | `step_nibble r ≡ bit_xor (r / 16) (step_nibble (r % 16))` |
+
+The `Check` lemmas are proved by computation: the checker runs the bit-by-bit definition on the
+input. So the definition agrees with the published check values at those inputs.
+
+## What the contracts do not say
+
+- The definition is the bit-by-bit algorithm. Nothing here proves that it equals the remainder of
+  a polynomial division, or that a CRC detects any class of errors. `tests/reference.py` compares
+  the algorithm with a long-division model, zlib and binascii, but that is a test, not a proof.
+- The residue lemma is one instance. The general fact, that every message followed by its CRC
+  leaves 0xDEBB20E3, is not proved.
+- There is no table version of CRC-16, and no table of 256 entries.
+- Nothing is said about speed or about running time that is independent of the data.
+  The table functions index by data, so they are not constant-time.
+
+## Tests
+
+`tests/` builds `crc_vectors`, which returns 0 or the number of the first failing case.
+`tests/src/cases.rt` is generated by `tests/reference.py --emit`. Run without arguments, the
+script checks that the file is current and compares its models with each other.
+Five functions in `tests/src/main.rt` have contracts of their own, proved from the lemmas above:
+the build shows that `crc32` returns 0xCBF43926 on "123456789" before the program ever runs.
+
+`tests/wrong/` is a negative control. It copies `crc32_bit` with the unreflected polynomial
+0x04C11DB7, and its trial must fail at the `step` clause. `tests/negative.sh` checks that.

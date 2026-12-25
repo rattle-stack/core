@@ -1,0 +1,131 @@
+//! Hexadecimal text to bytes and back, in buffers that the caller owns.
+//! Nothing is allocated. A failed call writes nothing.
+
+ghost { from native.List use drop, take };
+
+/// The lowercase ASCII digit of the low four bits of `value`:
+/// '0' to '9' for 0 to 9, 'a' to 'f' for 10 to 15.
+#[total]
+pub fn encode_nibble(value: u8) -> u8
+    ensures digit { result ≡ specs.digit (value % 16) }
+    ensures round_trip { specs.is_hex result ≡ true × specs.value result ≡ value % 16 }
+{
+    let low = value % 16;
+    if low < 10 {
+        low + b'0'
+    } else {
+        low + 87
+    }
+}
+
+/// The value of one hex digit and true, or (0, false) for any other byte.
+/// Accepts '0' to '9', 'a' to 'f' and 'A' to 'F'.
+#[total]
+pub fn decode_nibble(byte: u8) -> (u8, bool)
+    ensures value { result.0 ≡ specs.value byte }
+    ensures accepted { result.1 ≡ specs.is_hex byte }
+    ensures bound { result.0 ≤ 15 }
+    ensures rejected { result.1 ≡ false → result.0 ≡ 0 }
+    ensures round_trip { result.1 ≡ true → (97 ≤ byte) ⊎ (byte ≤ 57) → specs.digit result.0 ≡ byte }
+{
+    if byte >= b'0' && byte <= b'9' {
+        return (byte - b'0', true);
+    }
+    if byte >= b'A' && byte <= b'F' {
+        return (byte - 55, true);
+    }
+    if byte >= b'a' && byte <= b'f' {
+        return (byte - 87, true);
+    }
+    (0, false)
+}
+
+/// Write the text of `input` at the start of `output`: two lowercase digits for
+/// each byte, the high half first. Returns (digits written, true).
+/// If `output` is shorter than twice the input, writes nothing and returns (0, false).
+#[total]
+pub fn encode(input: &[u8], output: &mut [u8]) -> (usize, bool)
+    ensures size { length output.new ≡ length output.old }
+    ensures fits { 2 * length input.now ≤ length output.old → result.1 ≡ true }
+    ensures valid {
+        result.1 ≡ true → result.0 ≡ 2 * length input.now × result.0 ≤ length output.old
+    }
+    ensures text { result.1 ≡ true → take result.0 output.new ≡ specs.encode input.now }
+    ensures rest { result.1 ≡ true → drop result.0 output.new ≡ drop result.0 output.old }
+    ensures kept { result.1 ≡ false → result.0 ≡ 0 × output.new ≡ output.old }
+    ensures round_trip {
+        result.1 ≡ true → specs.decode (take result.0 output.new) ≡ Some input.now
+    }
+{
+    prove! { specs.Bytes input.now };
+    if input.len() > output.len() / 2 {
+        return (0, false);
+    }
+    let mut at = 0;
+    for &byte in input {
+        output[at] = encode_nibble(byte / 16);
+        output[at + 1] = encode_nibble(byte % 16);
+        at += 2;
+    }
+    (at, true)
+}
+
+/// Whether every byte of `input` is a hex digit. An empty input gives true.
+#[total]
+pub fn all_hex(input: &[u8]) -> bool
+    ensures { result ≡ specs.all_hex input.now }
+{
+    for &byte in input {
+        let (_, ok) = decode_nibble(byte);
+        if !ok {
+            return false;
+        }
+    }
+    true
+}
+
+/// Read the text `input` into the start of `output`: one byte for each two digits,
+/// the high half first. Digits may be upper or lower case. Returns (bytes written, true).
+/// An odd length, a byte that is no hex digit, or an `output` shorter than half the
+/// input gives (0, false), and then nothing is written.
+#[total]
+pub fn decode(input: &[u8], output: &mut [u8]) -> (usize, bool)
+    ensures size { length output.new ≡ length output.old }
+    ensures accepts {
+        length input.now % 2 ≡ 0 → specs.all_hex input.now ≡ true →
+            length input.now ≤ 2 * length output.old → result.1 ≡ true
+    }
+    ensures valid {
+        result.1 ≡ true →
+            2 * result.0 ≡ length input.now × specs.all_hex input.now ≡ true
+            × result.0 ≤ length output.old
+    }
+    ensures bytes { result.1 ≡ true → take result.0 output.new ≡ specs.bytes_of input.now }
+    ensures rest { result.1 ≡ true → drop result.0 output.new ≡ drop result.0 output.old }
+    ensures kept { result.1 ≡ false → result.0 ≡ 0 × output.new ≡ output.old }
+    ensures meaning {
+        result.1 ≡ true → specs.decode input.now ≡ Some (take result.0 output.new)
+    }
+    ensures round_trip {
+        (bytes : List ℕ) → specs.Bytes bytes → input.now ≡ specs.encode bytes →
+            length bytes ≤ length output.old →
+            result ≡ (length bytes, true) × take (length bytes) output.new ≡ bytes
+    }
+{
+    let count = input.len() / 2;
+    if input.len() % 2 != 0 || count > output.len() {
+        return (0, false);
+    }
+    // Check every digit before the first write, so that a bad one leaves `output` alone.
+    if !all_hex(input) {
+        return (0, false);
+    }
+    let mut at = 0;
+    while at < count {
+        let (high, _) = decode_nibble(input[2 * at]);
+        let (low, _) = decode_nibble(input[2 * at + 1]);
+        output[at] = high * 16 + low;
+        at += 1;
+    }
+    (count, true)
+}

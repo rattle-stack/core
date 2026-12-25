@@ -1,0 +1,78 @@
+-- Facts about sums and running sums that hold for any modulus.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌
+from Rattle.stack_checksum.specs.Defs use running, sum, two_sums
+from RattleGenerated.Prelude use List, [], ◌++◌, ◌∷◌
+from native.Nat use add-mod, add-mod-mod, mod-add-mod, mod-eq_of_lt, mod-mod
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub sum-append : (xs ys : List ℕ) → sum (xs ++ ys) ≡ sum xs + sum ys
+sum-append [] ys = omega
+sum-append (x ∷ xs) ys = omega (sum-append xs ys)
+
+-- The running sums of the second part start from where the first part ended.
+pub running-append : (start : ℕ) (xs ys : List ℕ) →
+    running start (xs ++ ys) ≡ running start xs + running (start + sum xs) ys
+running-append start [] ys = grind
+running-append start (x ∷ xs) ys = grind (running-append (start + x) xs ys)
+
+-- Sums of numbers with equal remainders have equal remainders.
+pub add-cong : (m a a' b b' : ℕ) → a % m ≡ a' % m → b % m ≡ b' % m → (a + b) % m ≡ (a' + b') % m
+add-cong m a a' b b' ea eb = cc (add-mod a b m, add-mod a' b' m, ea, eb)
+
+-- Only the remainder of the starting value matters to the remainder of the running sums.
+pub running-cong : (m start start' : ℕ) (xs : List ℕ) → start % m ≡ start' % m →
+    running start xs % m ≡ running start' xs % m
+running-cong m start start' [] e = refl
+running-cong m start start' (x ∷ xs) e =
+  let step : (start + x) % m ≡ (start' + x) % m = add-cong m start start' x x e refl in
+  add-cong m (start + x) (start' + x) (running (start + x) xs) (running (start' + x) xs) step
+    (running-cong m (start + x) (start' + x) xs step)
+
+-- Pairs with equal parts are equal.
+pub pair-eq : {A B : Type 0} (a a' : A) (b b' : B) → a ≡ a' → b ≡ b' → ◌≡◌ {A = A × B} (a, b) (a', b')
+pair-eq a a' b b' p q = cc (p, q)
+
+-- States with equal remainders continue to the same state.
+pub two_sums-cong : (m : ℕ) (s t : ℕ × ℕ) (xs : List ℕ) → s.0 % m ≡ t.0 % m → s.1 % m ≡ t.1 % m →
+    two_sums m s xs ≡ two_sums m t xs
+two_sums-cong m s t xs e0 e1 =
+  pair-eq _ _ _ _
+    (add-cong m s.0 t.0 (sum xs) (sum xs) e0 refl)
+    (add-cong m s.1 t.1 (running s.0 xs) (running t.0 xs) e1 (running-cong m s.0 t.0 xs e0))
+
+-- The splitting law: continuing over xs ++ ys is continuing over xs and then over ys.
+pub two_sums-append : (m : ℕ) (s : ℕ × ℕ) (xs ys : List ℕ) →
+    two_sums m s (xs ++ ys) ≡ two_sums m (two_sums m s xs) ys
+two_sums-append m s xs ys =
+  let split0 : s.0 + sum (xs ++ ys) ≡ (s.0 + sum xs) + sum ys = omega (sum-append xs ys) in
+  let split1 : s.1 + running s.0 (xs ++ ys) ≡ (s.1 + running s.0 xs) + running (s.0 + sum xs) ys =
+    omega (running-append s.0 xs ys) in
+  pair-eq _ _ _ _
+    (ap (λ k. k % m) split0 ∙ sym (mod-add-mod (s.0 + sum xs) m (sum ys)))
+    (ap (λ k. k % m) split1
+      ∙ add-cong m (s.1 + running s.0 xs) ((s.1 + running s.0 xs) % m)
+          (running (s.0 + sum xs) ys) (running ((s.0 + sum xs) % m) ys)
+          (sym (mod-mod (s.1 + running s.0 xs) m))
+          (running-cong m (s.0 + sum xs) ((s.0 + sum xs) % m) ys (sym (mod-mod (s.0 + sum xs) m))))
+
+-- Reducing a state first changes nothing.
+pub two_sums-reduce : (m : ℕ) (s : ℕ × ℕ) (xs : List ℕ) → two_sums m (s.0 % m, s.1 % m) xs ≡ two_sums m s xs
+two_sums-reduce m s xs = two_sums-cong m (s.0 % m, s.1 % m) s xs (mod-mod s.0 m) (mod-mod s.1 m)
+
+-- One step of a loop that reduces after every number.
+pub two_sums-step : (m a b x : ℕ) (xs : List ℕ) →
+    two_sums m ((a + x) % m, (b + (a + x) % m) % m) xs ≡ two_sums m (a, b) (x ∷ xs)
+two_sums-step m a b x xs =
+  let e0 : (a + x) + sum xs ≡ a + (x + sum xs) = omega in
+  let e1 : (b + (a + x)) + running (a + x) xs ≡ b + ((a + x) + running (a + x) xs) = omega in
+  two_sums-cong m ((a + x) % m, (b + (a + x) % m) % m) (a + x, b + (a + x)) xs
+    (mod-mod (a + x) m) (mod-mod (b + (a + x) % m) m ∙ add-mod-mod b (a + x) m)
+  ∙ pair-eq _ _ _ _ (ap (λ k. k % m) e0) (ap (λ k. k % m) e1)
+
+-- A reduced state continued over nothing is itself.
+pub two_sums-nil : (m a b : ℕ) → a < m → b < m → two_sums m (a, b) [] ≡ (a, b)
+two_sums-nil m a b la lb =
+  let e0 : a + 0 ≡ a = omega in
+  let e1 : b + 0 ≡ b = omega in
+  pair-eq _ _ _ _ (ap (λ k. k % m) e0 ∙ mod-eq_of_lt la) (ap (λ k. k % m) e1 ∙ mod-eq_of_lt lb)

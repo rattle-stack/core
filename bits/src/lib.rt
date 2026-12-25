@@ -1,0 +1,170 @@
+//! Bit helpers on `u32`, each proved against plain arithmetic.
+//! Nothing here allocates or panics. A `bool` in the result reports failure.
+//! Bit 0 is the lowest, and `specs.bit x k` is the digit `x / 2 ^ k % 2`.
+//!
+//! The standard library already proves `is_power_of_two`, `checked_ilog2`,
+//! `checked_next_power_of_two` and `count_ones` on `u32`. They are not repeated here.
+
+ghost { from Rattle.core.specs.Numbers.Unsigned use IsPowerOfTwo, next_multiple_of };
+
+/// Round `x` down to a multiple of `alignment`, which must be a power of two.
+/// Returns `(x, false)` for any other alignment, zero included.
+#[total]
+pub fn align_down(x: u32, alignment: u32) -> (u32, bool)
+    ensures valid { result.1 ≡ true → IsPowerOfTwo alignment }
+    ensures accepts { IsPowerOfTwo alignment → result.1 ≡ true }
+    ensures value { result.1 ≡ true → result.0 ≡ x - x % alignment }
+    ensures multiple { result.1 ≡ true → result.0 % alignment ≡ 0 }
+    ensures near { result.1 ≡ true → result.0 ≤ x × x < result.0 + alignment }
+    ensures kept { result.1 ≡ false → result.0 ≡ x }
+{
+    if !alignment.is_power_of_two() {
+        return (x, false);
+    }
+    let rest = x & (alignment - 1);
+    (x - rest, true)
+}
+
+/// Round `x` up to a multiple of `alignment`, which must be a power of two.
+/// Returns `(x, false)` for any other alignment, and when the multiple does not fit in a `u32`.
+#[total]
+pub fn align_up(x: u32, alignment: u32) -> (u32, bool)
+    ensures valid { result.1 ≡ true → IsPowerOfTwo alignment × next_multiple_of x alignment < 2 ^ 32 }
+    ensures accepts { IsPowerOfTwo alignment → next_multiple_of x alignment < 2 ^ 32 → result.1 ≡ true }
+    ensures value { result.1 ≡ true → result.0 ≡ next_multiple_of x alignment }
+    ensures multiple { result.1 ≡ true → result.0 % alignment ≡ 0 }
+    ensures near { result.1 ≡ true → x ≤ result.0 × result.0 < x + alignment }
+    ensures kept { result.1 ≡ false → result.0 ≡ x }
+{
+    if !alignment.is_power_of_two() {
+        return (x, false);
+    }
+    let rest = x & (alignment - 1);
+    if rest == 0 {
+        return (x, true);
+    }
+    let gap = alignment - rest;
+    if x > u32::MAX - gap {
+        return (x, false);
+    }
+    (x + gap, true)
+}
+
+/// Whether bit `k` of `x` is set. Bit 0 is the lowest.
+/// A `u32` has no bit 32 or higher, so the answer there is `false`.
+#[total]
+pub fn get_bit(x: u32, k: u32) -> bool
+    ensures value { result ≡ eqb (specs.bit x k) 1 }
+    ensures outside { 32 ≤ k → result ≡ false }
+{
+    if k >= 32 {
+        return false;
+    }
+    (x >> k) & 1 == 1
+}
+
+/// Set bit `k` of `x`. Returns `(x, false)` when `k` is 32 or more.
+#[total]
+pub fn set_bit(x: u32, k: u32) -> (u32, bool)
+    ensures valid { result.1 ≡ ltb k 32 }
+    ensures value { result.1 ≡ true → result.0 ≡ x + (1 - specs.bit x k) * 2 ^ k }
+    ensures set { result.1 ≡ true → specs.bit result.0 k ≡ 1 }
+    ensures others { result.1 ≡ true → (j : ℕ) → j ≢ k → specs.bit result.0 j ≡ specs.bit x j }
+    ensures kept { result.1 ≡ false → result.0 ≡ x }
+{
+    if k >= 32 {
+        return (x, false);
+    }
+    (x | (1 << k), true)
+}
+
+/// Clear bit `k` of `x`. Returns `(x, false)` when `k` is 32 or more.
+#[total]
+pub fn clear_bit(x: u32, k: u32) -> (u32, bool)
+    ensures valid { result.1 ≡ ltb k 32 }
+    ensures value { result.1 ≡ true → result.0 ≡ x - specs.bit x k * 2 ^ k }
+    ensures cleared { result.1 ≡ true → specs.bit result.0 k ≡ 0 }
+    ensures others { result.1 ≡ true → (j : ℕ) → j ≢ k → specs.bit result.0 j ≡ specs.bit x j }
+    ensures kept { result.1 ≡ false → result.0 ≡ x }
+{
+    if k >= 32 {
+        return (x, false);
+    }
+    (x & !(1 << k), true)
+}
+
+/// Flip bit `k` of `x`. Returns `(x, false)` when `k` is 32 or more.
+#[total]
+pub fn toggle_bit(x: u32, k: u32) -> (u32, bool)
+    ensures valid { result.1 ≡ ltb k 32 }
+    ensures value { result.1 ≡ true → result.0 + 2 * specs.bit x k * 2 ^ k ≡ x + 2 ^ k }
+    ensures flipped { result.1 ≡ true → specs.bit result.0 k ≡ 1 - specs.bit x k }
+    ensures others { result.1 ≡ true → (j : ℕ) → j ≢ k → specs.bit result.0 j ≡ specs.bit x j }
+    ensures kept { result.1 ≡ false → result.0 ≡ x }
+{
+    if k >= 32 {
+        return (x, false);
+    }
+    (x ^ (1 << k), true)
+}
+
+/// The word whose `count` low bits are set, which is `2 ^ count - 1`.
+/// Returns `(0, false)` when `count` is more than 32.
+#[total]
+pub fn low_mask(count: u32) -> (u32, bool)
+    ensures valid { result.1 ≡ leb count 32 }
+    ensures value { result.1 ≡ true → result.0 ≡ 2 ^ count - 1 }
+    ensures digits { result.1 ≡ true → (j : ℕ) → specs.bit result.0 j ≡ cond (ltb j count) 1 0 }
+    ensures kept { result.1 ≡ false → result.0 ≡ 0 }
+{
+    if count > 32 {
+        return (0, false);
+    }
+    if count == 32 {
+        return (u32::MAX, true);
+    }
+    ((1 << count) - 1, true)
+}
+
+/// Read the `count` bits of `x` from bit `start` up, as a number.
+/// Returns `(0, false)` unless `start + count ≤ 32`.
+#[total]
+pub fn extract_bits(x: u32, start: u32, count: u32) -> (u32, bool)
+    ensures valid { result.1 ≡ leb (start + count) 32 }
+    ensures value { result.1 ≡ true → result.0 ≡ x / 2 ^ start % 2 ^ count }
+    ensures digits { result.1 ≡ true → (j : ℕ) → j < count → specs.bit result.0 j ≡ specs.bit x (start + j) }
+    ensures bound { result.1 ≡ true → result.0 < 2 ^ count }
+    ensures kept { result.1 ≡ false → result.0 ≡ 0 }
+{
+    if start > 32 || count > 32 - start {
+        return (0, false);
+    }
+    if count == 0 {
+        return (0, true);
+    }
+    let (mask, _) = low_mask(count);
+    ((x >> start) & mask, true)
+}
+
+/// Write `value` into the `count` bits of `x` from bit `start` up. The other bits stay.
+/// Returns `(x, false)` unless `start + count ≤ 32` and `value < 2 ^ count`.
+#[total]
+pub fn insert_bits(x: u32, start: u32, count: u32, value: u32) -> (u32, bool)
+    ensures valid { result.1 ≡ (leb (start + count) 32 && ltb value (2 ^ count)) }
+    ensures field { result.1 ≡ true → result.0 / 2 ^ start % 2 ^ count ≡ value }
+    ensures below { result.1 ≡ true → result.0 % 2 ^ start ≡ x % 2 ^ start }
+    ensures above { result.1 ≡ true → result.0 / 2 ^ (start + count) ≡ x / 2 ^ (start + count) }
+    ensures kept { result.1 ≡ false → result.0 ≡ x }
+{
+    if start > 32 || count > 32 - start {
+        return (x, false);
+    }
+    let (mask, _) = low_mask(count);
+    if value > mask {
+        return (x, false);
+    }
+    if count == 0 {
+        return (x, true);
+    }
+    ((x & !(mask << start)) | (value << start), true)
+}

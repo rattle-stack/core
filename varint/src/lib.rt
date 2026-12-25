@@ -1,0 +1,245 @@
+//! Unsigned LEB128 variable-length integers, as used by Protocol Buffers, WebAssembly and DWARF.
+//! Each byte carries seven bits, low group first. The high bit is set on every byte but the last.
+//! Functions read from and write into a caller-owned slice at a cursor. A failed call returns the
+//! cursor it was given and changes nothing.
+
+ghost { from native.List use drop, take };
+
+/// The number of bytes that `write_u32` needs for this value, from 1 to 5.
+#[total]
+pub fn encoded_len_u32(value: u32) -> usize
+    ensures exact { result ≡ length (specs.encode value) }
+    ensures canonical { 1 ≤ result × result ≤ 5 }
+{
+    if value < 128 {
+        1
+    } else if value < 16384 {
+        2
+    } else if value < 2097152 {
+        3
+    } else if value < 268435456 {
+        4
+    } else {
+        5
+    }
+}
+
+/// Write the bytes of `value` at `cursor` and return the next cursor and true.
+/// If the buffer is too short, or the cursor is past its end, write nothing and return
+/// `(cursor, false)`.
+#[total]
+pub fn write_u32(bytes: &mut [u8], cursor: usize, value: u32) -> (usize, bool)
+    ensures size { length bytes.new ≡ length bytes.old }
+    ensures fits { cursor + length (specs.encode value) ≤ length bytes.old → result.1 ≡ true }
+    ensures room { cursor + 5 ≤ length bytes.old → result.1 ≡ true }
+    ensures valid { result.1 ≡ true → cursor + length (specs.encode value) ≤ length bytes.old }
+    ensures advance { result.1 ≡ true → result.0 ≡ cursor + length (specs.encode value) }
+    ensures stored {
+        result.1 ≡ true →
+            bytes.new ≡ take cursor bytes.old ++ specs.encode value ++ drop result.0 bytes.old
+    }
+    ensures readable {
+        result.1 ≡ true →
+            take (length (specs.encode value)) (drop cursor bytes.new) ≡ specs.encode value
+    }
+    ensures kept { result.1 ≡ false → result.0 ≡ cursor × bytes.new ≡ bytes.old }
+{
+    let need = encoded_len_u32(value);
+    if cursor > bytes.len() || bytes.len() - cursor < need {
+        return (cursor, false);
+    }
+    let mut rest = value;
+    let mut at = cursor;
+    while rest >= 128 {
+        bytes[at] = (rest % 128 + 128) as u8;
+        rest = rest / 128;
+        at += 1;
+    }
+    bytes[at] = rest as u8;
+    (at + 1, true)
+}
+
+/// The reader's loop. `scale` is 128 to the number of bytes passed, and `sum` holds their groups.
+#[total]
+fn scan_u32(bytes: &[u8], cursor: usize) -> (usize, u32, bool)
+    ensures accept { result.2 ≡ true → specs.Fits 5 32 (drop cursor bytes.now) }
+    ensures complete { specs.Fits 5 32 (drop cursor bytes.now) → result.2 ≡ true }
+    ensures advance { result.2 ≡ true → result.0 ≡ cursor + specs.span (drop cursor bytes.now) }
+    ensures value { result.2 ≡ true → result.1 ≡ specs.decode (drop cursor bytes.now) }
+    ensures bounds {
+        result.2 ≡ true → cursor < result.0 × result.0 ≤ cursor + 5 × result.0 ≤ length bytes.now
+    }
+    ensures kept { result.2 ≡ false → result.0 ≡ cursor × result.1 ≡ 0 }
+{
+    let mut at = cursor;
+    let mut sum: u32 = 0;
+    let mut scale: u32 = 1;
+    while at < bytes.len() {
+        let byte = bytes[at] as u32;
+        if byte < 128 {
+            // The fifth byte has room for four bits only.
+            if scale == 268435456 && byte > 15 {
+                return (cursor, 0, false);
+            }
+            return (at + 1, sum + byte * scale, true);
+        }
+        // Five bytes were not enough.
+        if scale == 268435456 {
+            return (cursor, 0, false);
+        }
+        sum = sum + (byte - 128) * scale;
+        scale = scale * 128;
+        at += 1;
+    }
+    (cursor, 0, false)
+}
+
+/// Read one value at `cursor` and return the next cursor, the value and true.
+/// Return `(cursor, 0, false)` if the bytes end before the value does, if it takes more than
+/// five bytes, or if it has bits beyond 32.
+#[total]
+pub fn read_u32(bytes: &[u8], cursor: usize) -> (usize, u32, bool)
+    ensures accept { result.2 ≡ true → specs.Fits 5 32 (drop cursor bytes.now) }
+    ensures complete { specs.Fits 5 32 (drop cursor bytes.now) → result.2 ≡ true }
+    ensures advance { result.2 ≡ true → result.0 ≡ cursor + specs.span (drop cursor bytes.now) }
+    ensures value { result.2 ≡ true → result.1 ≡ specs.decode (drop cursor bytes.now) }
+    ensures bounds {
+        result.2 ≡ true → cursor < result.0 × result.0 ≤ cursor + 5 × result.0 ≤ length bytes.now
+    }
+    ensures round_trip {
+        (n : ℕ) → n < 2 ^ 32 →
+            take (length (specs.encode n)) (drop cursor bytes.now) ≡ specs.encode n →
+            result ≡ (cursor + length (specs.encode n), n, true)
+    }
+    ensures kept { result.2 ≡ false → result.0 ≡ cursor × result.1 ≡ 0 }
+{
+    scan_u32(bytes, cursor)
+}
+
+/// The number of bytes that `write_u64` needs for this value, from 1 to 10.
+#[total]
+pub fn encoded_len_u64(value: u64) -> usize
+    ensures exact { result ≡ length (specs.encode value) }
+    ensures canonical { 1 ≤ result × result ≤ 10 }
+{
+    if value < 128 {
+        return 1;
+    }
+    if value < 16384 {
+        return 2;
+    }
+    if value < 2097152 {
+        return 3;
+    }
+    if value < 268435456 {
+        return 4;
+    }
+    if value < 34359738368 {
+        return 5;
+    }
+    if value < 4398046511104 {
+        return 6;
+    }
+    if value < 562949953421312 {
+        return 7;
+    }
+    if value < 72057594037927936 {
+        return 8;
+    }
+    if value < 9223372036854775808 {
+        return 9;
+    }
+    10
+}
+
+/// Write the bytes of `value` at `cursor` and return the next cursor and true.
+/// If the buffer is too short, or the cursor is past its end, write nothing and return
+/// `(cursor, false)`.
+#[total]
+pub fn write_u64(bytes: &mut [u8], cursor: usize, value: u64) -> (usize, bool)
+    ensures size { length bytes.new ≡ length bytes.old }
+    ensures fits { cursor + length (specs.encode value) ≤ length bytes.old → result.1 ≡ true }
+    ensures room { cursor + 10 ≤ length bytes.old → result.1 ≡ true }
+    ensures valid { result.1 ≡ true → cursor + length (specs.encode value) ≤ length bytes.old }
+    ensures advance { result.1 ≡ true → result.0 ≡ cursor + length (specs.encode value) }
+    ensures stored {
+        result.1 ≡ true →
+            bytes.new ≡ take cursor bytes.old ++ specs.encode value ++ drop result.0 bytes.old
+    }
+    ensures readable {
+        result.1 ≡ true →
+            take (length (specs.encode value)) (drop cursor bytes.new) ≡ specs.encode value
+    }
+    ensures kept { result.1 ≡ false → result.0 ≡ cursor × bytes.new ≡ bytes.old }
+{
+    let need = encoded_len_u64(value);
+    if cursor > bytes.len() || bytes.len() - cursor < need {
+        return (cursor, false);
+    }
+    let mut rest = value;
+    let mut at = cursor;
+    while rest >= 128 {
+        bytes[at] = (rest % 128 + 128) as u8;
+        rest = rest / 128;
+        at += 1;
+    }
+    bytes[at] = rest as u8;
+    (at + 1, true)
+}
+
+/// The 64-bit reader's loop. `scale` is 128 to the number of bytes passed.
+#[total]
+fn scan_u64(bytes: &[u8], cursor: usize) -> (usize, u64, bool)
+    ensures accept { result.2 ≡ true → specs.Fits 10 64 (drop cursor bytes.now) }
+    ensures complete { specs.Fits 10 64 (drop cursor bytes.now) → result.2 ≡ true }
+    ensures advance { result.2 ≡ true → result.0 ≡ cursor + specs.span (drop cursor bytes.now) }
+    ensures value { result.2 ≡ true → result.1 ≡ specs.decode (drop cursor bytes.now) }
+    ensures bounds {
+        result.2 ≡ true → cursor < result.0 × result.0 ≤ cursor + 10 × result.0 ≤ length bytes.now
+    }
+    ensures kept { result.2 ≡ false → result.0 ≡ cursor × result.1 ≡ 0 }
+{
+    let mut at = cursor;
+    let mut sum: u64 = 0;
+    let mut scale: u64 = 1;
+    while at < bytes.len() {
+        let byte = bytes[at] as u64;
+        if byte < 128 {
+            // The tenth byte has room for one bit only.
+            if scale == 9223372036854775808 && byte > 1 {
+                return (cursor, 0, false);
+            }
+            return (at + 1, sum + byte * scale, true);
+        }
+        // Ten bytes were not enough.
+        if scale == 9223372036854775808 {
+            return (cursor, 0, false);
+        }
+        sum = sum + (byte - 128) * scale;
+        scale = scale * 128;
+        at += 1;
+    }
+    (cursor, 0, false)
+}
+
+/// Read one value at `cursor` and return the next cursor, the value and true.
+/// Return `(cursor, 0, false)` if the bytes end before the value does, if it takes more than
+/// ten bytes, or if it has bits beyond 64.
+#[total]
+pub fn read_u64(bytes: &[u8], cursor: usize) -> (usize, u64, bool)
+    ensures accept { result.2 ≡ true → specs.Fits 10 64 (drop cursor bytes.now) }
+    ensures complete { specs.Fits 10 64 (drop cursor bytes.now) → result.2 ≡ true }
+    ensures advance { result.2 ≡ true → result.0 ≡ cursor + specs.span (drop cursor bytes.now) }
+    ensures value { result.2 ≡ true → result.1 ≡ specs.decode (drop cursor bytes.now) }
+    ensures bounds {
+        result.2 ≡ true → cursor < result.0 × result.0 ≤ cursor + 10 × result.0 ≤ length bytes.now
+    }
+    ensures round_trip {
+        (n : ℕ) → n < 2 ^ 64 →
+            take (length (specs.encode n)) (drop cursor bytes.now) ≡ specs.encode n →
+            result ≡ (cursor + length (specs.encode n), n, true)
+    }
+    ensures kept { result.2 ≡ false → result.0 ≡ cursor × result.1 ≡ 0 }
+{
+    scan_u64(bytes, cursor)
+}

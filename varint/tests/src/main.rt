@@ -1,0 +1,83 @@
+//! Each failing case returns a distinct process exit code.
+#![total]
+
+mod cases;
+
+use stack_varint::{
+    encoded_len_u32, encoded_len_u64, read_u32, read_u64, write_u32, write_u64,
+};
+
+ghost { from Rattle.stack_varint.specs.Defs use encode };
+
+/// Whatever is written is read back, at any cursor with five bytes of room.
+/// This follows from the two contracts alone.
+fn recover_u32(bytes: &mut [u8], cursor: usize, value: u32) -> (usize, u32, bool)
+    requires { cursor + 5 ≤ length bytes.old }
+    ensures position { result.0 ≡ cursor + length (encode value) }
+    ensures same { result.1 ≡ value }
+    ensures accepted { result.2 ≡ true }
+{
+    let (_, _) = write_u32(bytes, cursor, value);
+    read_u32(bytes, cursor)
+}
+
+/// The same for 64 bits, with ten bytes of room.
+fn recover_u64(bytes: &mut [u8], cursor: usize, value: u64) -> (usize, u64, bool)
+    requires { cursor + 10 ≤ length bytes.old }
+    ensures position { result.0 ≡ cursor + length (encode value) }
+    ensures same { result.1 ≡ value }
+    ensures accepted { result.2 ≡ true }
+{
+    let (_, _) = write_u64(bytes, cursor, value);
+    read_u64(bytes, cursor)
+}
+
+fn check_len(value: u64, narrow: usize, wide: usize) -> bool {
+    // A value that does not fit in 32 bits has no narrow length. The case gives 0 for it.
+    let short = if value <= 4294967295 { encoded_len_u32(value as u32) } else { 0 };
+    (short == narrow) & (encoded_len_u64(value) == wide)
+}
+
+fn check_write_u32(
+    wire: &mut [u8], cursor: usize, value: u32, expected: &[u8], end: usize, success: bool,
+) -> bool {
+    let (next, ok) = write_u32(wire, cursor, value);
+    let actual: &[u8] = wire;
+    (actual == expected) & (next == end) & (ok == success)
+}
+
+fn check_write_u64(
+    wire: &mut [u8], cursor: usize, value: u64, expected: &[u8], end: usize, success: bool,
+) -> bool {
+    let (next, ok) = write_u64(wire, cursor, value);
+    let actual: &[u8] = wire;
+    (actual == expected) & (next == end) & (ok == success)
+}
+
+fn check_read(
+    wire: &[u8], cursor: usize, narrow: (usize, u32, bool), wide: (usize, u64, bool),
+) -> bool {
+    let (end, value, ok) = read_u32(wire, cursor);
+    let (far, long, fine) = read_u64(wire, cursor);
+    (end == narrow.0) & (value == narrow.1) & (ok == narrow.2)
+        & (far == wide.0) & (long == wide.1) & (fine == wide.2)
+}
+
+fn main() -> u8 {
+    let mut wire = [0xaau8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xbb];
+    // 300 is the example in the Protocol Buffers documentation: ac 02.
+    let (end, value, read) = recover_u32(&mut wire, 1, 300);
+    if !read || end != 3 || value != 300 { return 1; }
+    // Check the wire bytes independently so matching codec mistakes cannot cancel.
+    if wire[0] != 0xaa || wire[1] != 0xac || wire[2] != 0x02 || wire[3] != 0 { return 2; }
+    let (end, value, read) = recover_u32(&mut wire, 1, 4294967295);
+    if !read || end != 6 || value != 4294967295 { return 3; }
+    if wire[1] != 0xff || wire[4] != 0xff || wire[5] != 0x0f || wire[6] != 0 { return 4; }
+    let (end, value, read) = recover_u64(&mut wire, 1, 18446744073709551615);
+    if !read || end != 11 || value != 18446744073709551615 { return 5; }
+    if wire[9] != 0xff || wire[10] != 0x01 || wire[11] != 0xbb { return 6; }
+    // The 64-bit value just written is too wide for the 32-bit reader.
+    let (end, value, read) = read_u32(&wire, 1);
+    if read || end != 1 || value != 0 { return 7; }
+    cases::run()
+}

@@ -1,0 +1,213 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, drop_next, written_next
+from Rattle.stack_varint.crate.needs use
+    encoded_len_u64-returns-clause-exact-goal,
+    encoded_len_u64-returns-then-value-lt562949953421312-clause-exact-goal,
+    encoded_len_u64-returns-then-value-lt72057594037927936-clause-exact-goal,
+    encoded_len_u64-returns-then-value-lt9223372036854775808-clause-exact-goal,
+    read_u32-returns-clause-round_trip-goal, read_u64-returns-clause-round_trip-goal,
+    write_u32-loop-rest-preserved-goal, write_u32-returns-clause-readable-goal,
+    write_u32-returns-clause-stored-goal, write_u64-loop-rest-preserved-goal,
+    write_u64-returns-clause-readable-goal, write_u64-returns-clause-stored-goal
+from Rattle.stack_varint.specs.Defs use Fits, decode, encode, ends, span
+from Rattle.stack_varint.specs.Lemmas.Encode use
+    encode-small, encode-step, length-exact, length-small, length-step, length-u32, length-u64
+from Rattle.stack_varint.specs.Lemmas.RoundTrip use
+    decode-encode-append, ends-encode-append, ends-span, span-encode-append
+from RattleGenerated.Prelude use
+    List, [], drop, length, refl, take, true, ℕ, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use
+    drop-drop, drop-set_of_lt, drop_left, drop_of_length-le, length-set, length-take_of_le, set,
+    take-append-drop, take_left
+from std.List use append_assoc
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (with_elements, length-small, length-step, drop_next, drop_of_length-le, ends-span)
+
+-- The writers' loops, as facts about lists. `cur` is the buffer now and `old` the buffer on entry.
+
+-- One more group is written: the prefix grows by the byte that `encode` puts first.
+prefix-step : (cur target : List ℕ) (at r : ℕ) → at < length cur → 128 ≤ r →
+  take at cur ++ encode r ≡ target →
+  take (at + 1) (set cur at (r % 128 + 128)) ++ encode (r / 128) ≡ target
+prefix-step cur target at r inside big so_far =
+  grind only (written_next cur at (r % 128 + 128) inside,
+    append_assoc (take at cur) [ r % 128 + 128 ] (encode (r / 128)), encode-step r big, so_far)
+
+-- A write at `at` leaves the bytes after it alone.
+suffix-step : (cur old : List ℕ) (at x : ℕ) → drop at cur ≡ drop at old →
+  drop (at + 1) (set cur at x) ≡ drop (at + 1) old
+suffix-step cur old at x same =
+  grind only (drop-set_of_lt (at + 1) cur at x omega, drop-drop 1 at cur, drop-drop 1 at old, same)
+
+-- The last byte is `r` itself, so the written prefix is the whole encoding.
+stored-last : (cur old target : List ℕ) (at r : ℕ) → at < length cur → r < 128 →
+  take at cur ++ encode r ≡ target → drop at cur ≡ drop at old →
+  set cur at r ≡ target ++ drop (at + 1) old
+stored-last cur old target at r inside small so_far same =
+  let last : encode r ≡ [ r ] = encode-small r small in
+  let front : take (at + 1) (set cur at r) ≡ take at cur ++ [ r ] = written_next cur at r inside in
+  let back : drop (at + 1) (set cur at r) ≡ drop (at + 1) old = suffix-step cur old at r same in
+  let whole : take (at + 1) (set cur at r) ++ drop (at + 1) (set cur at r) ≡ set cur at r =
+    take-append-drop (at + 1) (set cur at r) in
+  grind only (last, front, back, whole, so_far)
+
+-- The stored bytes, read back as a list: after the prefix comes the encoding.
+readable-stored : (new old code back : List ℕ) (cursor : ℕ) → cursor ≤ length old →
+  new ≡ take cursor old ++ code ++ back → take (length code) (drop cursor new) ≡ code
+readable-stored new old code back cursor within stored =
+  let front : List ℕ = take cursor old in
+  let before : length front ≡ cursor = length-take_of_le cursor old within in
+  let grouped : front ++ code ++ back ≡ front ++ (code ++ back) = append_assoc front code back in
+  let dropped : drop (length front) (front ++ (code ++ back)) ≡ code ++ back = drop_left front (code ++ back) in
+  let taken : take (length code) (code ++ back) ≡ code = take_left code back in
+  grind only (stored, before, grouped, dropped, taken)
+
+-- A list that starts with the encoding of `n` is that encoding and a tail, so the round trip
+-- gives its value, its width and its end.
+starts-with : (here : List ℕ) (n : ℕ) → take (length (encode n)) here ≡ encode n →
+  (decode here ≡ n) × (span here ≡ length (encode n)) × (ends here ≡ true)
+starts-with here n written =
+  let width : ℕ = length (encode n) in
+  let tail : List ℕ = drop width here in
+  let split : encode n ++ tail ≡ here =
+    ap (λ front. front ++ tail) (sym written) ∙ take-append-drop width here in
+  ( ap decode (sym split) ∙ decode-encode-append n tail
+  , ap span (sym split) ∙ span-encode-append n tail
+  , ap ends (sym split) ∙ ends-encode-append n tail
+  )
+
+-- write_u32
+
+pub write_u32-loop-rest-preserved {𝓁} : write_u32-loop-rest-preserved-goal {𝓁}
+write_u32-loop-rest-preserved known =
+  let cur : List ℕ = known.loop-rest.bytes in
+  let at : ℕ = known.loop-rest.at in
+  let r : ℕ = known.loop-rest.rest in
+  let big : 128 ≤ r = known.loop-rest-test.is in
+  let inside : at < length cur = at_bound cur at known.element-bytes.is in
+  let moved : known.at.result ≡ at + 1 = known.at.is in
+  let less : known.rest.result ≡ r / 128 = known.rest.is in
+  ( length-set cur at (r % 128 + 128) ∙ known.loop-rest.invariant.0
+  , omega (known.loop-rest.invariant.1, moved)
+  , grind only (less, moved, known.loop-rest.invariant.2, length-step r big)
+  , known.loop-rest.invariant.3
+  , grind only (less, moved, prefix-step cur _ at r inside big known.loop-rest.invariant.4)
+  , grind only (moved, suffix-step cur known.args.bytes.old at (r % 128 + 128) known.loop-rest.invariant.5)
+  )
+
+pub write_u32-returns-clause-stored {𝓁} : write_u32-returns-clause-stored-goal {𝓁}
+write_u32-returns-clause-stored known ok =
+  let cur : List ℕ = known.loop-rest.bytes in
+  let at : ℕ = known.loop-rest.at in
+  let inside : at < length cur = at_bound cur at known.element-bytes.is in
+  known.end-bytes ∙ stored-last cur known.args.bytes.old _ at known.loop-rest.rest inside
+    known.loop-rest-test.is known.loop-rest.invariant.4 known.loop-rest.invariant.5
+
+pub write_u32-returns-clause-readable {𝓁} : write_u32-returns-clause-readable-goal {𝓁}
+write_u32-returns-clause-readable known ok =
+  let cur : List ℕ = known.loop-rest.bytes in
+  let at : ℕ = known.loop-rest.at in
+  let old : List ℕ = known.args.bytes.old in
+  let inside : at < length cur = at_bound cur at known.element-bytes.is in
+  let within : known.args.cursor ≤ length old =
+    omega (known.loop-rest.invariant.1, inside, known.loop-rest.invariant.0) in
+  readable-stored known.args.bytes.new old (encode known.args.value) (drop (at + 1) old)
+    known.args.cursor within (write_u32-returns-clause-stored known ok)
+
+-- read_u32
+
+pub read_u32-returns-clause-round_trip {𝓁} : read_u32-returns-clause-round_trip-goal {𝓁}
+read_u32-returns-clause-round_trip known n below written =
+  let here : List ℕ = drop known.args.cursor known.args.bytes.now in
+  let facts : (decode here ≡ n) × (span here ≡ length (encode n)) × (ends here ≡ true) =
+    starts-with here n written in
+  let short : length (encode n) ≤ 5 = (length-u32 n below).1 in
+  let narrow : span here ≤ 5 = omega (facts.1, short) in
+  let small : decode here < 2 ^ 32 = grind only (facts.0, below) in
+  let ok : known.scan_u32.result.2 ≡ true = known.scan_u32.ensures.complete (facts.2, narrow, small) in
+  let next : known.scan_u32.result.0 ≡ known.args.cursor + span here = known.scan_u32.ensures.advance ok in
+  let got : known.scan_u32.result.1 ≡ decode here = known.scan_u32.ensures.value ok in
+  grind only (ok, next, got, facts.0, facts.1)
+
+-- encoded_len_u64. The tactic counts the first six lengths by itself.
+
+pub encoded_len_u64-returns-then-value-lt562949953421312-clause-exact {𝓁} :
+  encoded_len_u64-returns-then-value-lt562949953421312-clause-exact-goal {𝓁}
+encoded_len_u64-returns-then-value-lt562949953421312-clause-exact known =
+  sym (length-exact 6 known.args.value (omega known.if-value-lt4398046511104.is)
+    (omega known.if-value-lt562949953421312.is))
+
+pub encoded_len_u64-returns-then-value-lt72057594037927936-clause-exact {𝓁} :
+  encoded_len_u64-returns-then-value-lt72057594037927936-clause-exact-goal {𝓁}
+encoded_len_u64-returns-then-value-lt72057594037927936-clause-exact known =
+  sym (length-exact 7 known.args.value (omega known.if-value-lt562949953421312.is)
+    (omega known.if-value-lt72057594037927936.is))
+
+pub encoded_len_u64-returns-then-value-lt9223372036854775808-clause-exact {𝓁} :
+  encoded_len_u64-returns-then-value-lt9223372036854775808-clause-exact-goal {𝓁}
+encoded_len_u64-returns-then-value-lt9223372036854775808-clause-exact known =
+  sym (length-exact 8 known.args.value (omega known.if-value-lt72057594037927936.is)
+    (omega known.if-value-lt9223372036854775808.is))
+
+pub encoded_len_u64-returns-clause-exact {𝓁} : encoded_len_u64-returns-clause-exact-goal {𝓁}
+encoded_len_u64-returns-clause-exact known =
+  sym (length-exact 9 known.args.value (omega known.if-value-lt9223372036854775808.is)
+    (omega known.ranges.value))
+
+-- write_u64
+
+pub write_u64-loop-rest-preserved {𝓁} : write_u64-loop-rest-preserved-goal {𝓁}
+write_u64-loop-rest-preserved known =
+  let cur : List ℕ = known.loop-rest.bytes in
+  let at : ℕ = known.loop-rest.at in
+  let r : ℕ = known.loop-rest.rest in
+  let big : 128 ≤ r = known.loop-rest-test.is in
+  let inside : at < length cur = at_bound cur at known.element-bytes.is in
+  let moved : known.at.result ≡ at + 1 = known.at.is in
+  let less : known.rest.result ≡ r / 128 = known.rest.is in
+  ( length-set cur at (r % 128 + 128) ∙ known.loop-rest.invariant.0
+  , omega (known.loop-rest.invariant.1, moved)
+  , grind only (less, moved, known.loop-rest.invariant.2, length-step r big)
+  , known.loop-rest.invariant.3
+  , grind only (less, moved, prefix-step cur _ at r inside big known.loop-rest.invariant.4)
+  , grind only (moved, suffix-step cur known.args.bytes.old at (r % 128 + 128) known.loop-rest.invariant.5)
+  )
+
+pub write_u64-returns-clause-stored {𝓁} : write_u64-returns-clause-stored-goal {𝓁}
+write_u64-returns-clause-stored known ok =
+  let cur : List ℕ = known.loop-rest.bytes in
+  let at : ℕ = known.loop-rest.at in
+  let inside : at < length cur = at_bound cur at known.element-bytes.is in
+  known.end-bytes ∙ stored-last cur known.args.bytes.old _ at known.loop-rest.rest inside
+    known.loop-rest-test.is known.loop-rest.invariant.4 known.loop-rest.invariant.5
+
+pub write_u64-returns-clause-readable {𝓁} : write_u64-returns-clause-readable-goal {𝓁}
+write_u64-returns-clause-readable known ok =
+  let cur : List ℕ = known.loop-rest.bytes in
+  let at : ℕ = known.loop-rest.at in
+  let old : List ℕ = known.args.bytes.old in
+  let inside : at < length cur = at_bound cur at known.element-bytes.is in
+  let within : known.args.cursor ≤ length old =
+    omega (known.loop-rest.invariant.1, inside, known.loop-rest.invariant.0) in
+  readable-stored known.args.bytes.new old (encode known.args.value) (drop (at + 1) old)
+    known.args.cursor within (write_u64-returns-clause-stored known ok)
+
+-- read_u64
+
+pub read_u64-returns-clause-round_trip {𝓁} : read_u64-returns-clause-round_trip-goal {𝓁}
+read_u64-returns-clause-round_trip known n below written =
+  let here : List ℕ = drop known.args.cursor known.args.bytes.now in
+  let facts : (decode here ≡ n) × (span here ≡ length (encode n)) × (ends here ≡ true) =
+    starts-with here n written in
+  let short : length (encode n) ≤ 10 = (length-u64 n below).1 in
+  let narrow : span here ≤ 10 = omega (facts.1, short) in
+  let small : decode here < 2 ^ 64 = grind only (facts.0, below) in
+  let ok : known.scan_u64.result.2 ≡ true = known.scan_u64.ensures.complete (facts.2, narrow, small) in
+  let next : known.scan_u64.result.0 ≡ known.args.cursor + span here = known.scan_u64.ensures.advance ok in
+  let got : known.scan_u64.result.1 ≡ decode here = known.scan_u64.ensures.value ok in
+  grind only (ok, next, got, facts.0, facts.1)

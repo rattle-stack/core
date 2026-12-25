@@ -1,0 +1,93 @@
+//! CRC known answers. Each failing case returns a distinct process exit code.
+#![total]
+
+mod cases;
+
+use stack_crc::{
+    crc16_ccitt, crc16_ccitt_bit, crc16_ccitt_byte, crc16_ccitt_update, crc32, crc32_bit, crc32_byte,
+    crc32_byte_nibbles, crc32_nibble, crc32_nibbles, crc32_update, crc32_update_nibbles,
+};
+
+ghost { from Rattle.stack_crc.specs.Defs use update };
+
+/// The empty message. The contract is proved from the lemma `crc32-nil`.
+fn empty() -> u32
+    ensures value { result ≡ 0 }
+{
+    crc32(&[])
+}
+
+/// The check value of "123456789". The contract is proved from the lemma `crc32-digits`,
+/// so the build itself shows that this call returns 0xCBF43926.
+fn digits() -> u32
+    ensures value { result ≡ 3421780262 }
+{
+    crc32(&[0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39])
+}
+
+/// The same check value from the table implementation, by the same lemma.
+fn digits_nibbles() -> u32
+    ensures value { result ≡ 3421780262 }
+{
+    crc32_nibbles(&[0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39])
+}
+
+/// The CRC-16/CCITT-FALSE check value, 0x29B1, by the lemma `crc16_ccitt-digits`.
+fn digits16() -> u16
+    ensures value { result ≡ 10673 }
+{
+    crc16_ccitt(&[0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39])
+}
+
+/// Feed a message in two pieces. By the lemma `update-append` the result is the
+/// register after the whole message.
+fn two_pieces(state: u32, head: &[u8], tail: &[u8]) -> u32
+    ensures whole { result ≡ update state (head.now ++ tail.now) }
+{
+    crc32_update(crc32_update(state, head), tail)
+}
+
+fn check_whole(bytes: &[u8], expected: u32, expected16: u16) -> bool {
+    (crc32(bytes) == expected) & (crc32_nibbles(bytes) == expected) & (crc16_ccitt(bytes) == expected16)
+}
+
+fn check_split(head: &[u8], tail: &[u8], expected: u32, expected16: u16) -> bool {
+    let bitwise = two_pieces(0xFFFF_FFFF, head, tail) ^ 0xFFFF_FFFF;
+    let table = crc32_update_nibbles(crc32_update_nibbles(0xFFFF_FFFF, head), tail) ^ 0xFFFF_FFFF;
+    let short = crc16_ccitt_update(crc16_ccitt_update(0xFFFF, head), tail);
+    (bitwise == expected) & (table == expected) & (short == expected16)
+}
+
+fn check_byte(reg: u32, byte: u8, expected: u32) -> bool {
+    (crc32_byte(reg, byte) == expected) & (crc32_byte_nibbles(reg, byte) == expected)
+}
+
+fn check_bit(reg: u32, expected: u32) -> bool {
+    crc32_bit(reg) == expected
+}
+
+fn check_nibble(reg: u32, expected: u32) -> bool {
+    crc32_nibble(reg) == expected
+}
+
+fn check_byte16(reg: u16, byte: u8, expected: u16) -> bool {
+    crc16_ccitt_byte(reg, byte) == expected
+}
+
+fn check_bit16(reg: u16, expected: u16) -> bool {
+    crc16_ccitt_bit(reg) == expected
+}
+
+fn main() -> u8 {
+    if empty() != 0 { return 1; }
+    if digits() != 0xCBF4_3926 { return 2; }
+    if digits_nibbles() != 0xCBF4_3926 { return 3; }
+    if digits16() != 0x29B1 { return 4; }
+    // The registers alone, without an initial value or a final xor.
+    if crc32_update(0x1234_5678, &[]) != 0x1234_5678 { return 5; }
+    if crc16_ccitt_update(0x1234, &[]) != 0x1234 { return 6; }
+    // A zero register stays zero on zero bytes, which is why both CRCs start from all ones.
+    if crc32_update(0, &[0, 0, 0, 0]) != 0 { return 7; }
+    if crc16_ccitt(&[]) != 0xFFFF { return 8; }
+    cases::run()
+}

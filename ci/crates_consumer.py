@@ -19,6 +19,7 @@ TESTS = [
     ("binary/tests", "binary_vectors", "binary"),
     ("binary/tests/writer", "writer_vectors", "binary"),
     ("frames/tests", "frame_vectors", "frames"),
+    ("inverse/tests", "inverse_vectors", "inverse"),
     ("linear/tests", "linear_vectors", "linear"),
     ("math/tests", "rsqrt_vectors", "math"),
     ("matrix/tests", "matrix_vectors", "matrix"),
@@ -26,6 +27,14 @@ TESTS = [
     ("rle/tests", "rle_vectors", "rle"),
     ("text/tests", "text_vectors", "text"),
     ("text/tests/utf8", "utf8_vectors", "text"),
+    ("calendar/tests", "calendar_vectors", "calendar"),
+    ("checksum/tests", "checksum_vectors", "checksum"),
+    ("slip/tests", "slip_vectors", "slip"),
+    ("hex/tests", "hex_vectors", "hex"),
+    ("crc/tests", "crc_vectors", "crc"),
+    ("varint/tests", "varint_vectors", "varint"),
+    ("numbers/tests", "numbers_vectors", "numbers"),
+    ("bits/tests", "bits_vectors", "bits"),
 ]
 FOLDERS = ("src", "specs", "lemmas", "proofs")
 MODULE = """bazel_dep(name = "rattle")

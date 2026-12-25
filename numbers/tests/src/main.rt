@@ -1,0 +1,79 @@
+//! Run gcd_u64, gcd_u32 and lcm_u64 on fixed pairs. The first nonzero exit code identifies a failed case.
+#![total]
+
+mod cases;
+
+use stack_numbers::{gcd_u32, gcd_u64, lcm_u64};
+
+ghost { from Rattle.stack_numbers.specs.Defs use lcm };
+
+/// Proved for every `a`, from the contract of `gcd_u64` and the lemma `gcd-zero_right`.
+fn with_zero_right(a: u64) -> u64
+    ensures same { result ≡ a }
+{
+    gcd_u64(a, 0)
+}
+
+/// Proved for every `b`, from the contract and `gcd-zero_left`.
+fn with_zero_left(b: u64) -> u64
+    ensures same { result ≡ b }
+{
+    gcd_u64(0, b)
+}
+
+/// Proved for every pair, from the contract and `gcd_comm`: the order of the arguments does not matter.
+fn both_orders(a: u64, b: u64) -> (u64, u64)
+    ensures symmetric { result.0 ≡ result.1 }
+{
+    (gcd_u64(a, b), gcd_u64(b, a))
+}
+
+/// Proved from the contract and `inverse_exists`: when this returns `true`, `a` has an inverse
+/// below `m`. It does not compute the inverse.
+fn has_inverse(a: u64, m: u64) -> bool
+    requires { 1 < m }
+    ensures invertible { result ≡ true → (i : ℕ) × (i < m) × (a * i % m ≡ 1) }
+{
+    gcd_u64(a, m) == 1
+}
+
+/// Proved from the contract of `lcm_u64` and `gcd_comm`: the result is also the lcm in the other
+/// order. `lcm b a` unfolds to `b * a / gcd b a`, so the tactic needs no lemma about `lcm` here.
+fn lcm_swapped(a: u64, b: u64) -> (u64, bool)
+    ensures other_order { result.1 ≡ true → result.0 ≡ lcm b a }
+{
+    lcm_u64(a, b)
+}
+
+fn check(a: u64, b: u64, expected: u64) -> bool {
+    gcd_u64(a, b) == expected
+}
+
+fn check_u32(a: u32, b: u32, expected: u32) -> bool {
+    gcd_u32(a, b) == expected
+}
+
+fn check_lcm(a: u64, b: u64, expected: u64, fits: bool) -> bool {
+    let (value, ok) = lcm_u64(a, b);
+    (value == expected) & (ok == fits)
+}
+
+fn main() -> u8 {
+    if with_zero_right(0) != 0 { return 1; }
+    if with_zero_right(u64::MAX) != u64::MAX { return 2; }
+    if with_zero_left(u64::MAX) != u64::MAX { return 3; }
+    let (forward, backward) = both_orders(48, 180);
+    if forward != 12 || backward != 12 { return 4; }
+    // 2^64 - 1 is (2^32 - 1) * (2^32 + 1), and 2^32 + 1 is 641 * 6700417.
+    let (high, low) = both_orders(u64::MAX, 4294967297);
+    if high != 4294967297 || low != 4294967297 { return 5; }
+    // 3 * 5 is 15, which is 1 modulo 7. 6 and 9 share the factor 3.
+    if !has_inverse(3, 7) { return 6; }
+    if has_inverse(6, 9) { return 7; }
+    // 2^64 - 59 is prime.
+    if !has_inverse(u64::MAX - 58, u64::MAX) { return 8; }
+    // 6 * 10^18 times 4 * 10^18 does not fit 64 bits, but their lcm 12 * 10^18 does.
+    let (multiple, fits) = lcm_swapped(6000000000000000000, 4000000000000000000);
+    if !fits || multiple != 12000000000000000000 { return 9; }
+    cases::run()
+}

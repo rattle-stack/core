@@ -16,16 +16,24 @@ MODULE = "rattlestack_core"
 TARGETS = {
     "ascii": [],
     "binary": ["bytes"],
+    "bits": [],
     "bytes": [],
+    "calendar": [],
+    "checksum": [],
+    "crc": [],
     "frames": ["binary"],
+    "hex": [],
+    "inverse": ["numbers"],
     "linear": ["math"],
     "math": [],
     "matrix": ["linear"],
     "numbers": [],
     "queue": [],
     "rle": [],
+    "slip": [],
     "spans": [],
     "text": [],
+    "varint": [],
 }
 
 

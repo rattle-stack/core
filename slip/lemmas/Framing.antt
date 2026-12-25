@@ -1,0 +1,78 @@
+-- The heart of SLIP: unstuffing undoes stuffing, and a stuffed body never holds an END,
+-- so a frame boundary can't appear inside a body.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, length, not, refl, take, true, ℕ,
+    ◌*◌, ◌&&◌, ◌++◌, ◌+◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌
+from Rattle.stack_slip.specs.Defs use
+    NoEnd, body, has_end, stuff, stuff_byte, unescape, unstuff, unstuff_from, well_formed,
+    well_formed_from
+from native.List use get_elem?
+
+-- Decoding the stuffed body gives the bytes back. It holds for every list.
+pub unstuff-stuff : (xs : List ℕ) → unstuff (stuff xs) ≡ xs
+unstuff-stuff [] = refl
+unstuff-stuff (x ∷ xs) = grind (unstuff-stuff xs)
+
+-- A stuffed body has no END byte.
+pub stuff-no_end : (xs : List ℕ) → NoEnd (stuff xs)
+stuff-no_end [] = refl
+stuff-no_end (x ∷ xs) = grind (stuff-no_end xs)
+
+-- A stuffed body has only whole escape pairs.
+pub stuff-well_formed : (xs : List ℕ) → well_formed (stuff xs) ≡ true
+stuff-well_formed [] = refl
+stuff-well_formed (x ∷ xs) = grind (stuff-well_formed xs)
+
+-- Stuffing at most doubles the length, and never shortens.
+pub length-stuff-le : (xs : List ℕ) → length (stuff xs) ≤ 2 * length xs
+length-stuff-le [] = omega
+length-stuff-le (x ∷ xs) = grind (length-stuff-le xs)
+
+pub length-le-stuff : (xs : List ℕ) → length xs ≤ length (stuff xs)
+length-le-stuff [] = omega
+length-le-stuff (x ∷ xs) = grind (length-le-stuff xs)
+
+-- Unstuffing never lengthens.
+pub length-unstuff_from-le : (esc : Bool) (xs : List ℕ) → length (unstuff_from esc xs) ≤ length xs
+length-unstuff_from-le _ [] = omega
+length-unstuff_from-le true (x ∷ xs) = grind (length-unstuff_from-le false xs)
+length-unstuff_from-le false (x ∷ xs) = grind (length-unstuff_from-le true xs, length-unstuff_from-le false xs)
+
+pub length-unstuff-le : (xs : List ℕ) → length (unstuff xs) ≤ length xs
+length-unstuff-le xs = length-unstuff_from-le false xs
+
+-- The body of a list never holds an END, and is no longer than the list.
+pub body-no_end : (xs : List ℕ) → NoEnd (body xs)
+body-no_end [] = refl
+body-no_end (x ∷ xs) = grind (body-no_end xs)
+
+pub length-body-le : (xs : List ℕ) → length (body xs) ≤ length xs
+length-body-le [] = omega
+length-body-le (x ∷ xs) = grind (length-body-le xs)
+
+-- A list with an END is its body, the END and the rest. So the body is what a frame carries.
+pub frame-splits : (xs : List ℕ) → has_end xs ≡ true
+  → xs ≡ body xs ++ (192 ∷ drop (length (body xs) + 1) xs)
+frame-splits [] found = grind
+frame-splits (x ∷ xs) found = grind (frame-splits xs)
+
+-- A body with no END, then END, then anything: the body is found again.
+pub body-frame : (b rest : List ℕ) → NoEnd b → body (b ++ (192 ∷ rest)) ≡ b
+body-frame [] rest none = grind
+body-frame (x ∷ b) rest none = grind (body-frame b rest)
+
+pub has_end-frame : (b rest : List ℕ) → has_end (b ++ (192 ∷ rest)) ≡ true
+has_end-frame [] rest = grind
+has_end-frame (x ∷ b) rest = grind (has_end-frame b rest)
+
+-- What `encode` writes is read back whole: the body found in it is the stuffed input.
+pub body-stuffed : (xs rest : List ℕ) → body (stuff xs ++ (192 ∷ rest)) ≡ stuff xs
+body-stuffed xs rest = body-frame (stuff xs) rest (stuff-no_end xs)
+
+-- NoEnd by index: no position holds 192.
+pub no_end-at : (xs : List ℕ) → NoEnd xs → (i : ℕ) → get_elem? xs i ≢ Some 192
+no_end-at [] none i found = grind
+no_end-at (x ∷ xs) none zero found = grind
+no_end-at (x ∷ xs) none (suc i) found = grind (no_end-at xs)

@@ -1,0 +1,84 @@
+-- Decoding the text of a list of bytes gives that list back, and the facts that this rests on.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.stack_hex.specs.Defs use Bytes, all_hex, bytes_of, decode, digit, encode, is_hex, value
+from RattleGenerated.Prelude use Some
+from native.List use get_elem?, length
+from std.Bool use true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, ◌≡◌
+
+-- ---- One digit
+
+-- The digit of a value below 16 is a hex digit.
+pub is_hex-digit : (v : ℕ) → v < 16 → is_hex (digit v) ≡ true
+is_hex-digit v small = grind
+
+-- Its value is the value that it was made from.
+pub value-digit : (v : ℕ) → v < 16 → value (digit v) ≡ v
+value-digit v small = grind
+
+-- No code has a value above 15.
+pub value-le : (byte : ℕ) → value byte ≤ 15
+value-le byte = grind
+
+-- ---- Encoded text
+
+pub length-encode : (bytes : List ℕ) → length (encode bytes) ≡ 2 * length bytes
+length-encode [] = refl
+length-encode (byte ∷ rest) = grind (length-encode rest)
+
+pub encode-append : (front back : List ℕ) → encode (front ++ back) ≡ encode front ++ encode back
+encode-append [] back = refl
+encode-append (byte ∷ rest) back = ap (λ later. digit (byte / 16) ∷ digit (byte % 16) ∷ later) (encode-append rest back)
+
+-- The text of bytes has only hex digits.
+pub all_hex-encode : (bytes : List ℕ) → Bytes bytes → all_hex (encode bytes) ≡ true
+all_hex-encode [] _ = refl
+all_hex-encode (byte ∷ rest) fits =
+  let high : is_hex (digit (byte / 16)) ≡ true = is_hex-digit (byte / 16) (omega only fits.0) in
+  let low : is_hex (digit (byte % 16)) ≡ true = is_hex-digit (byte % 16) omega in
+  grind only (high, low, all_hex-encode rest fits.1)
+
+join : (high low byte : ℕ) → high ≡ byte / 16 → low ≡ byte % 16 → high * 16 + low ≡ byte
+join high low byte is_high is_low = omega
+
+-- Reading the text of bytes two digits at a time gives the bytes.
+pub bytes_of-encode : (bytes : List ℕ) → Bytes bytes → bytes_of (encode bytes) ≡ bytes
+bytes_of-encode [] _ = refl
+bytes_of-encode (byte ∷ rest) fits =
+  let high : value (digit (byte / 16)) ≡ byte / 16 = value-digit (byte / 16) (omega only fits.0) in
+  let low : value (digit (byte % 16)) ≡ byte % 16 = value-digit (byte % 16) omega in
+  let first : value (digit (byte / 16)) * 16 + value (digit (byte % 16)) ≡ byte =
+    join (value (digit (byte / 16))) (value (digit (byte % 16))) byte high low in
+  grind only (first, bytes_of-encode rest fits.1)
+
+-- The round trip: decoding the text of any list of bytes succeeds and gives that list.
+pub decode-encode : (bytes : List ℕ) → Bytes bytes → decode (encode bytes) ≡ Some bytes
+decode-encode bytes fits = grind only (length-encode bytes, all_hex-encode bytes fits, bytes_of-encode bytes fits)
+
+-- ---- Decoded bytes
+
+small : (high low : ℕ) → high ≤ 15 → low ≤ 15 → high * 16 + low < 256
+small high low is_high is_low = omega
+
+-- What a text is read as is a list of bytes, whatever the text.
+pub bytes_of-bytes : (text : List ℕ) → Bytes (bytes_of text)
+bytes_of-bytes [] = tt
+bytes_of-bytes (high ∷ []) = tt
+bytes_of-bytes (high ∷ low ∷ rest) =
+  (small (value high) (value low) (value-le high) (value-le low), bytes_of-bytes rest)
+
+pub length-bytes_of : (text : List ℕ) → length (bytes_of text) ≡ length text / 2
+length-bytes_of [] = refl
+length-bytes_of (high ∷ []) = refl
+length-bytes_of (high ∷ low ∷ rest) = grind (length-bytes_of rest)
+
+-- ---- Bytes
+
+-- A list whose items are all below 256 is a list of bytes. A function's goals know this of
+-- each `&[u8]` as `EachItem`, which is the second argument here.
+pub bytes_from_items : (list : List ℕ) → ((index item : ℕ) → get_elem? list index ≡ Some item → item < 256) → Bytes list
+bytes_from_items [] _ = tt
+bytes_from_items (first ∷ rest) each =
+  (each zero first refl, bytes_from_items rest (λ index item found. each (suc index) item found))

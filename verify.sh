@@ -12,6 +12,14 @@ targets=(
     //ascii:stack_ascii //bytes:stack_bytes //spans:stack_spans //math:stack_math
     //binary:stack_binary //linear:stack_linear //text:stack_text //queue:stack_queue
     //matrix:stack_matrix //frames:stack_frames //rle:stack_rle //numbers:stack_numbers
+    //inverse:stack_inverse
+    //calendar:stack_calendar
+    //checksum:stack_checksum
+    //slip:stack_slip
+    //hex:stack_hex
+    //crc:stack_crc
+    //varint:stack_varint
+    //bits:stack_bits
     //examples/roundtrip:roundtrip //examples/frame:frame //examples/cursor:cursor
     //examples/stream:stream //examples/compressed_receiver:compressed_receiver
 )
@@ -20,7 +28,15 @@ executables=(
     //binary/tests/writer:writer_vectors //examples/stream/tests:stream_cases //text/tests:text_vectors
     //queue/tests:queue_vectors //matrix/tests:matrix_vectors //frames/tests:frame_vectors
     //rle/tests:rle_vectors //text/tests/utf8:utf8_vectors
-    //examples/compressed_receiver/tests:receiver_cases
+    //examples/compressed_receiver/tests:receiver_cases //inverse/tests:inverse_vectors
+    //calendar/tests:calendar_vectors
+    //checksum/tests:checksum_vectors
+    //slip/tests:slip_vectors
+    //hex/tests:hex_vectors
+    //crc/tests:crc_vectors
+    //varint/tests:varint_vectors
+    //numbers/tests:numbers_vectors
+    //bits/tests:bits_vectors
 )
 
 case "${1:-full}" in

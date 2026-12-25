@@ -1,0 +1,83 @@
+-- What `encode` does in one step, and how long its result is.
+
+from Prim.Native.Nat use suc, zero
+from native.Nat use one-le-pow, pow-succ'
+from Rattle.stack_varint.specs.Defs use encode, encode_fuel
+from RattleGenerated.Prelude use
+    List, [], cond, inl, inr, length, ltb, refl, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+
+-- Two budgets that both cover the number give the same bytes.
+pub fuel_enough : (k j n : ℕ) → n ≤ k → n ≤ j → encode_fuel k n ≡ encode_fuel j n
+fuel_enough zero zero n _ _ = refl
+fuel_enough zero (suc j) n hk _ = grind
+fuel_enough (suc k) zero n _ hj = grind
+fuel_enough (suc k) (suc j) n hk hj =
+  let cases : (n < 128) ⊎ (128 ≤ n) = omega in
+  elim cases [
+    inl small ↦ grind
+  | inr big ↦ grind (fuel_enough k j (n / 128) omega omega)
+  ]
+
+-- A number below 128 is its own single byte.
+pub encode-small : (n : ℕ) → n < 128 → encode n ≡ [ n ]
+encode-small zero _ = refl
+encode-small (suc m) small = grind
+
+-- A larger number gives its low seven bits with the high bit set, then the rest.
+pub encode-step : (n : ℕ) → 128 ≤ n → encode n ≡ (n % 128 + 128) ∷ encode (n / 128)
+encode-step zero big = absurd omega
+encode-step (suc m) big = grind (fuel_enough m (suc m / 128) (suc m / 128) omega omega)
+
+-- An encoding is never empty.
+pub encode-nonempty : (n : ℕ) → 1 ≤ length (encode n)
+encode-nonempty n =
+  let cases : (n < 128) ⊎ (128 ≤ n) = omega in
+  elim cases [
+    inl small ↦ grind (encode-small n small)
+  | inr big ↦ grind (encode-step n big)
+  ]
+
+-- The length, one step at a time.
+pub length-small : (n : ℕ) → n < 128 → length (encode n) ≡ 1
+length-small n small = grind (encode-small n small)
+
+pub length-step : (n : ℕ) → 128 ≤ n → length (encode n) ≡ suc (length (encode (n / 128)))
+length-step n big = grind (encode-step n big)
+
+-- The canonical length: a number below `128 ^ suc m` takes at most `suc m` bytes, and one that is
+-- at least `128 ^ m` takes no fewer.
+pub length-upper : (m n : ℕ) → n < 128 ^ suc m → length (encode n) ≤ suc m
+length-upper zero n below = omega (length-small n below)
+length-upper (suc m) n below =
+  let cases : (n < 128) ⊎ (128 ≤ n) = omega in
+  elim cases [
+    inl small ↦ omega (length-small n small)
+  | inr big ↦
+      let power : 128 ^ suc (suc m) ≡ 128 * 128 ^ suc m = pow-succ' 128 (suc m) in
+      let less : n / 128 < 128 ^ suc m = omega (power, below) in
+      omega (length-step n big, length-upper m (n / 128) less)
+  ]
+
+pub length-lower : (m n : ℕ) → 128 ^ m ≤ n → suc m ≤ length (encode n)
+length-lower zero n above = encode-nonempty n
+length-lower (suc m) n above =
+  let power : 128 ^ suc m ≡ 128 * 128 ^ m = pow-succ' 128 m in
+  let positive : 1 ≤ 128 ^ m = one-le-pow m 128 omega in
+  let big : 128 ≤ n = omega (power, positive, above) in
+  let more : 128 ^ m ≤ n / 128 = omega (power, above) in
+  omega (length-step n big, length-lower m (n / 128) more)
+
+-- So the length is fixed by the power of 128 that the number reaches.
+pub length-exact : (m n : ℕ) → 128 ^ m ≤ n → n < 128 ^ suc m → length (encode n) ≡ suc m
+length-exact m n above below = omega (length-upper m n below, length-lower m n above)
+
+-- A 32-bit number takes 1 to 5 bytes, and a 64-bit number 1 to 10.
+pub length-u32 : (n : ℕ) → n < 2 ^ 32 → (1 ≤ length (encode n)) × (length (encode n) ≤ 5)
+length-u32 n below =
+  let wide : n < 128 ^ suc 4 = omega below in
+  (encode-nonempty n, length-upper 4 n wide)
+
+pub length-u64 : (n : ℕ) → n < 2 ^ 64 → (1 ≤ length (encode n)) × (length (encode n) ≤ 10)
+length-u64 n below =
+  let wide : n < 128 ^ suc 9 = omega below in
+  (encode-nonempty n, length-upper 9 n wide)

@@ -1,0 +1,99 @@
+-- What the loop of the modular inverse keeps true, and why that gives both answers.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.stack_inverse.specs.Lemmas.Step use step
+from Rattle.stack_numbers.specs.Lemmas.Gcd use gcd-mod, gcd-zero_right
+from Rattle.stack_numbers.specs.Lemmas.Inverse use inverse_unique
+from native.Gcd use Coprime-iff_gcd-eq-one, gcd
+from native.Nat use mod-eq_of_lt, mod-lt, mod-mod, mul-mod_right, zero-mod
+from std.Logic use ◌≢◌
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+-- The state of Euclid's algorithm on (m, a % m), with a coefficient for each number.
+--   .0  the modulus is above 1
+--   .1  the pair has the gcd of a and m
+--   .2 .3 .4 .5  bounds, so that no product leaves a u64 when m is below 2 ^ 32
+--   .6 .7  a times a coefficient leaves the same remainder as that coefficient's number
+abbrev pub Euclid : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Euclid a m r0 r1 s0 s1 =
+  (1 < m) × (gcd r0 r1 ≡ gcd a m) × (r0 ≤ m) × (r1 < m) × (s0 < m) × (s1 < m)
+  × (a * s0 % m ≡ r0 % m) × (a * s1 % m ≡ r1 % m)
+
+begin : (a m : ℕ) → 1 < m → Euclid a m m (a % m) 0 1
+begin a m large =
+  ( large
+  , sym (gcd-mod a m)
+  , omega
+  , mod-lt a {m = m} omega
+  , omega
+  , large
+  , ap (λ z. z % m) by_zero ∙ zero-mod m ∙ sym (mul-mod_right m 1) ∙ ap (λ z. z % m) by_one
+  , ap (λ z. z % m) a_once ∙ sym (mod-mod a m)
+  )
+  where
+    by_zero : a * 0 ≡ 0
+    by_zero = omega
+    by_one : m * 1 ≡ m
+    by_one = omega
+    a_once : a * 1 ≡ a
+    a_once = omega
+
+-- The state before the loop, with the names that the code gives its numbers.
+pub start : (a m wide r : ℕ) → 1 < m → wide ≡ m → r ≡ a % wide → Euclid a m wide r 0 1
+start a m wide r large same_m same_r =
+  subst (λ z. Euclid a m wide z 0 1) (sym same_r)
+    (subst (λ z. Euclid a m z (a % z) 0 1) (sym same_m) (begin a m large))
+
+advance :
+  (a m r0 r1 s0 s1 : ℕ) → 0 < r1 → Euclid a m r0 r1 s0 s1
+  → Euclid a m r1 (r0 % r1) s1 ((s0 + m - r0 / r1 * s1 % m) % m)
+advance a m r0 r1 s0 s1 positive h =
+  ( h.0
+  , sym (gcd-mod r0 r1) ∙ h.1
+  , omega h.3
+  , omega (mod-lt r0 {m = r1} positive, h.3)
+  , h.5
+  , mod-lt (s0 + m - r0 / r1 * s1 % m) {m = m} (omega h.0)
+  , h.7
+  , step a m r0 r1 s0 s1 (omega h.0) h.6 h.7
+  )
+
+-- One turn of the loop, with the names that the code gives its numbers.
+pub next :
+  (a m wide r0 r1 s0 s1 q r2 s2 : ℕ)
+  → wide ≡ m → r1 ≢ 0 → q ≡ r0 / r1 → r2 ≡ r0 % r1 → s2 ≡ (s0 + wide - q * s1 % wide) % wide
+  → Euclid a m r0 r1 s0 s1 → Euclid a m r1 r2 s1 s2
+next a m wide r0 r1 s0 s1 q r2 s2 same_m not_zero same_q same_r same_s h =
+  subst (λ z. Euclid a m r1 r2 s1 z)
+    (sym
+      (same_s
+        ∙ ap (λ z. (s0 + z - q * s1 % z) % z) same_m
+        ∙ ap (λ z. (s0 + m - z * s1 % m) % m) same_q))
+    (subst (λ z. Euclid a m r1 z s1 ((s0 + m - r0 / r1 * s1 % m) % m)) (sym same_r)
+      (advance a m r0 r1 s0 s1 (omega not_zero) h))
+
+-- When the second number is 0 the first is the gcd. If it is 1, its coefficient is the inverse.
+pub found :
+  (a m r0 r1 s0 s1 : ℕ) → Euclid a m r0 r1 s0 s1 → r0 ≡ 1 → (s0 < m) × (a * s0 % m ≡ 1)
+found a m r0 r1 s0 s1 h one = (h.4, h.6 ∙ ap (λ z. z % m) one ∙ mod-eq_of_lt h.0)
+
+-- Then a and m have no common factor.
+pub coprime :
+  (a m r0 r1 s0 s1 : ℕ) → Euclid a m r0 r1 s0 s1 → r1 ≡ 0 → r0 ≡ 1 → gcd a m ≡ 1
+coprime a m r0 r1 s0 s1 h zero one =
+  sym h.1 ∙ ap (λ z. gcd r0 z) zero ∙ gcd-zero_right r0 ∙ one
+
+-- No other number below m is an inverse.
+pub only_one :
+  (a m r0 r1 s0 s1 j : ℕ) → Euclid a m r0 r1 s0 s1 → r1 ≡ 0 → r0 ≡ 1
+  → j < m → a * j % m ≡ 1 → j ≡ s0
+only_one a m r0 r1 s0 s1 j h zero one below inverse =
+  inverse_unique a m j s0
+    ((Coprime-iff_gcd-eq-one a m).1 (coprime a m r0 r1 s0 s1 h zero one))
+    below (found a m r0 r1 s0 s1 h one).0 inverse (found a m r0 r1 s0 s1 h one).1
+
+-- If it is not 1, a and m share a factor, so there is no inverse.
+pub shared :
+  (a m r0 r1 s0 s1 : ℕ) → Euclid a m r0 r1 s0 s1 → r1 ≡ 0 → r0 ≢ 1 → gcd a m ≢ 1
+shared a m r0 r1 s0 s1 h zero not_one coprime =
+  not_one (sym (gcd-zero_right r0) ∙ ap (λ z. gcd r0 z) (sym zero) ∙ h.1 ∙ coprime)

@@ -40,16 +40,24 @@ Apache-2.0. Not affiliated with Anthropic.
 ABOUT = {
     "ascii": "Decimal and hex digit values, and a decimal accumulator that reports overflow",
     "binary": "16- and 32-bit big- and little-endian reads and writes at a cursor in a byte slice",
+    "bits": "Bit fields on 32-bit words: align up and down, get, set, clear, toggle, masks, extract and insert",
     "bytes": "Join two bytes into a 16-bit word and split one, in either byte order",
+    "calendar": "Gregorian dates: leap years, month lengths, day numbers and back, weekdays",
+    "checksum": "Adler-32, Fletcher-16 and the Internet checksum, each equal to its definition, in one piece or several",
+    "crc": "CRC-32 (bitwise and nibble table) and CRC-16/CCITT-FALSE, each equal to its bit-by-bit definition",
     "frames": "Frames with a two-byte length prefix: write a header, read a frame that may be incomplete",
+    "hex": "Hexadecimal text to bytes and back, with the round trip proved",
+    "inverse": "Modular inverses for 32- and 64-bit numbers, proved correct, complete and unique",
     "linear": "2D and 3D binary32 vectors: dot, cross, squared norm and normalize",
     "math": "Reciprocal square root for binary32 and binary64",
     "matrix": "2x2 binary32 matrices: apply, multiply, transpose and determinant",
-    "numbers": "Number theory above gcd: Bezout's identity, modular inverses, lcm, and a proved gcd_u64",
+    "numbers": "Number theory above gcd: lemmas on Bezout's identity, modular inverses and lcm, with proved gcd and lcm functions",
     "queue": "A first-in, first-out byte queue in a caller-owned buffer",
     "rle": "Run-length encoding for byte streams: write and read runs, push and pull bytes",
+    "slip": "SLIP framing (RFC 1055): stuff, frame and unframe bytes; a frame end never appears inside a frame",
     "spans": "Clip, take and split ranges given as offsets and sizes",
     "text": "Find a byte, consume a prefix and decode one UTF-8 scalar from a byte slice",
+    "varint": "LEB128 variable-length integers for 32 and 64 bits, with the write-then-read round trip proved",
 }
 
 

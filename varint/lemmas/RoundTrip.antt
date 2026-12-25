@@ -1,0 +1,60 @@
+-- Decoding what `encode` gives returns the number, whatever follows it in the list.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.stack_varint.specs.Defs use decode, encode, encode_fuel, ends, span
+from RattleGenerated.Prelude use
+    List, [], cond, inl, inr, length, ltb, refl, true, ℕ, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌/◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from std.List use append-nil
+from std.Path use ap, sym, ◌∙◌
+
+decode-fuel : (k n : ℕ) (rest : List ℕ) → n ≤ k → decode (encode_fuel k n ++ rest) ≡ n
+decode-fuel zero n rest cover = grind
+decode-fuel (suc k) n rest cover =
+  let cases : (n < 128) ⊎ (128 ≤ n) = omega in
+  elim cases [
+    inl small ↦ grind
+  | inr big ↦ grind (decode-fuel k (n / 128) rest omega)
+  ]
+
+-- The round trip, with any bytes after the number.
+pub decode-encode-append : (n : ℕ) (rest : List ℕ) → decode (encode n ++ rest) ≡ n
+decode-encode-append n rest = decode-fuel n n rest omega
+
+-- The round trip: decoding the encoding of a number gives the number back.
+pub decode-encode : (n : ℕ) → decode (encode n) ≡ n
+decode-encode n = rw (← append-nil (encode n)) (decode-encode-append n [])
+
+span-fuel : (k n : ℕ) (rest : List ℕ) → n ≤ k → span (encode_fuel k n ++ rest) ≡ length (encode_fuel k n)
+span-fuel zero n rest cover = grind
+span-fuel (suc k) n rest cover =
+  let cases : (n < 128) ⊎ (128 ≤ n) = omega in
+  elim cases [
+    inl small ↦ grind
+  | inr big ↦ grind (span-fuel k (n / 128) rest omega)
+  ]
+
+-- A reader stops exactly at the end of an encoding, whatever follows it.
+pub span-encode-append : (n : ℕ) (rest : List ℕ) → span (encode n ++ rest) ≡ length (encode n)
+span-encode-append n rest = span-fuel n n rest omega
+
+ends-fuel : (k n : ℕ) (rest : List ℕ) → n ≤ k → ends (encode_fuel k n ++ rest) ≡ true
+ends-fuel zero n rest cover = grind
+ends-fuel (suc k) n rest cover =
+  let cases : (n < 128) ⊎ (128 ≤ n) = omega in
+  elim cases [
+    inl small ↦ grind
+  | inr big ↦ grind (ends-fuel k (n / 128) rest omega)
+  ]
+
+-- An encoding is a whole varint: its last byte is below 128.
+pub ends-encode-append : (n : ℕ) (rest : List ℕ) → ends (encode n ++ rest) ≡ true
+ends-encode-append n rest = ends-fuel n n rest omega
+
+-- Two numbers with the same bytes are the same number.
+pub encode-injective : (a b : ℕ) → encode a ≡ encode b → a ≡ b
+encode-injective a b same = sym (decode-encode a) ∙ ap decode same ∙ decode-encode b
+
+-- A whole varint takes at least one byte.
+pub ends-span : (list : List ℕ) → ends list ≡ true → 1 ≤ span list
+ends-span [] whole = absurd (grind_qf whole)
+ends-span (byte ∷ rest) whole = grind

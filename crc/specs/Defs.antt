@@ -1,0 +1,67 @@
+-- The definitions of CRC-32 and CRC-16/CCITT-FALSE, one bit at a time on natural numbers.
+from Prim.Native.Nat use bit_xor, ℕ, ◌%◌, ◌*◌, ◌/◌
+from native.Bool use eqb
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+
+-- CRC-32 (zlib, PNG, Ethernet). The register is reflected: the next bit to leave is the lowest one.
+
+-- The reflected polynomial 0xEDB88320.
+abbrev pub poly : ℕ
+poly = 3988292384
+
+-- The register's first value, and the value xored into the result: 0xFFFFFFFF.
+abbrev pub ones : ℕ
+ones = 4294967295
+
+-- One bit: shift right, and xor the polynomial in if the bit that left was 1.
+abbrev pub step_bit : ℕ → ℕ
+step_bit r = cond (eqb (r % 2) 1) (bit_xor (r / 2) poly) (r / 2)
+
+-- One byte: xor it into the low eight bits, then eight bit steps.
+abbrev pub step_byte : ℕ → ℕ → ℕ
+step_byte r b =
+    step_bit (step_bit (step_bit (step_bit (step_bit (step_bit (step_bit (step_bit (bit_xor r b))))))))
+
+-- Four bit steps, which is what one table lookup does in `crc32_nibble`.
+abbrev pub step_nibble : ℕ → ℕ
+step_nibble r = step_bit (step_bit (step_bit (step_bit r)))
+
+-- The register after a list of bytes, first byte first.
+abbrev pub update : ℕ → List ℕ → ℕ
+update r [] = r
+update r (b ∷ rest) = update (step_byte r b) rest
+
+-- The checksum of a whole message.
+abbrev pub crc32 : List ℕ → ℕ
+crc32 bytes = bit_xor (update ones bytes) ones
+
+-- CRC-16/CCITT-FALSE. The register is not reflected: the next bit to leave is bit 15.
+
+-- The polynomial 0x1021.
+abbrev pub ccitt_poly : ℕ
+ccitt_poly = 4129
+
+-- The register's first value: 0xFFFF. Nothing is xored into the result.
+abbrev pub ccitt_ones : ℕ
+ccitt_ones = 65535
+
+-- One bit: shift left within sixteen bits, and xor the polynomial in if the bit that left was 1.
+abbrev pub ccitt_step_bit : ℕ → ℕ
+ccitt_step_bit r =
+    cond (eqb (r / 32768 % 2) 1) (bit_xor (r * 2 % 65536) ccitt_poly) (r * 2 % 65536)
+
+-- One byte: xor it into the high eight bits, then eight bit steps.
+abbrev pub ccitt_step_byte : ℕ → ℕ → ℕ
+ccitt_step_byte r b =
+    ccitt_step_bit (ccitt_step_bit (ccitt_step_bit (ccitt_step_bit (ccitt_step_bit (ccitt_step_bit
+        (ccitt_step_bit (ccitt_step_bit (bit_xor r (b * 256)))))))))
+
+-- The register after a list of bytes, first byte first.
+abbrev pub ccitt_update : ℕ → List ℕ → ℕ
+ccitt_update r [] = r
+ccitt_update r (b ∷ rest) = ccitt_update (ccitt_step_byte r b) rest
+
+-- The checksum of a whole message.
+abbrev pub crc16_ccitt : List ℕ → ℕ
+crc16_ccitt bytes = ccitt_update ccitt_ones bytes

@@ -1,0 +1,87 @@
+//! Each failing case returns a distinct process exit code.
+#![total]
+
+mod cases;
+
+use stack_slip::{
+    BAD_ESCAPE, COMPLETE, NEED_MORE, OUTPUT_SHORT, decode, decoded_len, encode, stuffed_len,
+};
+
+/// Encode into `wire`, then decode from it. With room for twice the payload and the END,
+/// the payload always comes back, whatever its bytes are.
+fn round_trip(payload: &[u8], wire: &mut [u8], out: &mut [u8]) -> (usize, usize, bool)
+    requires { 2 * length payload.now < length wire.old × length payload.now ≤ length out.old }
+    ensures complete { result.2 ≡ true }
+    ensures count { result.1 ≡ length payload.now }
+    ensures same { out.new ≡ payload.now ++ drop (length payload.now) out.old }
+{
+    let (sent, fits) = encode(payload, wire);
+    let frame: &[u8] = wire;
+    let (used, written, status) = decode(frame, out);
+    (used, written, fits & (status == COMPLETE) & (used == sent))
+}
+
+fn check_encode(
+    payload: &[u8], wire: &mut [u8],
+    expected: &[u8], count: usize, fits: bool, body: usize,
+) -> bool {
+    let (size, sized) = stuffed_len(payload);
+    let (written, ok) = encode(payload, wire);
+    let actual: &[u8] = wire;
+    (actual == expected) & (written == count) & (ok == fits) & sized & (size == body)
+}
+
+fn check_decode(
+    wire: &[u8], out: &mut [u8],
+    expected: &[u8], measured: (usize, usize, u8), read: (usize, usize, u8),
+) -> bool {
+    let (span, size, verdict) = decoded_len(wire);
+    let (used, written, status) = decode(wire, out);
+    let actual: &[u8] = out;
+    (actual == expected)
+        & (span == measured.0) & (size == measured.1) & (verdict == measured.2)
+        & (used == read.0) & (written == read.1) & (status == read.2)
+}
+
+fn main() -> u8 {
+    // All four special bytes and two plain ones.
+    let payload = [0x01u8, 0xc0, 0xdb, 0xdc, 0xdd, 0x02];
+    let mut wire = [0xeeu8; 13];
+    let mut out = [0x77u8; 8];
+    let (used, written, ok) = round_trip(&payload, &mut wire, &mut out);
+    if !ok || used != 9 || written != 6 { return 1; }
+    // Check the wire bytes independently so matching codec mistakes cannot cancel.
+    if wire[0] != 0x01 || wire[1] != 0xdb || wire[2] != 0xdc || wire[3] != 0xdb || wire[4] != 0xdd
+        || wire[5] != 0xdc || wire[6] != 0xdd || wire[7] != 0x02 || wire[8] != 0xc0
+    {
+        return 2;
+    }
+    // Past the frame, the wire buffer is untouched. So is the output past the payload.
+    if wire[9] != 0xee || wire[12] != 0xee || out[6] != 0x77 || out[7] != 0x77 { return 3; }
+    if out[0] != 0x01 || out[1] != 0xc0 || out[2] != 0xdb || out[3] != 0xdc || out[4] != 0xdd
+        || out[5] != 0x02
+    {
+        return 4;
+    }
+
+    // A frame that arrives in pieces: nothing is consumed until its END is there.
+    let (none, _, waiting) = decode(&wire[..8], &mut out);
+    if waiting != NEED_MORE || none != 0 { return 5; }
+    let (span, size, measured) = decoded_len(&wire[..9]);
+    if measured != COMPLETE || span != 9 || size != 6 { return 6; }
+
+    // An output one byte short takes nothing and stays as it was.
+    let mut short = [0x55u8; 5];
+    let (kept, wrote, full) = decode(&wire, &mut short);
+    if full != OUTPUT_SHORT || kept != 0 || wrote != 0 || short[0] != 0x55 || short[4] != 0x55 {
+        return 7;
+    }
+
+    // A broken pair is reported with the span of its frame, and the next frame still reads.
+    let two = [0x41u8, 0xdb, 0x42, 0xc0, 0x43, 0xc0];
+    let (skip, _, broken) = decode(&two, &mut out);
+    if broken != BAD_ESCAPE || skip != 4 || out[0] != 0x01 { return 8; }
+    let (next, one, sound) = decode(&two[skip..], &mut out);
+    if sound != COMPLETE || next != 2 || one != 1 || out[0] != 0x43 || out[1] != 0xc0 { return 9; }
+    cases::run()
+}

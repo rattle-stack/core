@@ -1,0 +1,156 @@
+//! Checksums over byte slices. Each one is proved equal to a definition over the list of bytes,
+//! and each has an update function so that the data may arrive in pieces. Nothing allocates.
+
+/// The Adler-32 state before any byte: a = 1, b = 0.
+#[total]
+pub fn adler32_start() -> (u32, u32)
+    ensures { result ≡ specs.adler_state [] }
+{
+    (1, 0)
+}
+
+/// Continue an Adler-32 state (a, b) over more bytes. The sums are reduced modulo 65521
+/// after every byte, so the result is reduced whatever state comes in.
+#[total]
+pub fn adler32_update(state: (u32, u32), bytes: &[u8]) -> (u32, u32)
+    ensures updated { result ≡ specs.adler_update state bytes.now }
+    ensures bounds { result.0 < 65521 × result.1 < 65521 }
+    ensures appended {
+        (before : List ℕ) → state ≡ specs.adler_state before →
+            result ≡ specs.adler_state (before ++ bytes.now)
+    }
+{
+    let mut a = state.0 % 65521;
+    let mut b = state.1 % 65521;
+    for &x in bytes {
+        a = (a + x as u32) % 65521;
+        b = (b + a) % 65521;
+    }
+    (a, b)
+}
+
+/// Pack a state into the 32-bit checksum, b in the high half.
+#[total]
+pub fn adler32_finish(state: (u32, u32)) -> u32
+    ensures packed { result ≡ state.1 % 65521 * 65536 + state.0 % 65521 }
+    ensures checksum {
+        (bytes : List ℕ) → state ≡ specs.adler_state bytes → result ≡ specs.adler32 bytes
+    }
+{
+    (state.1 % 65521) * 65536 + state.0 % 65521
+}
+
+/// The Adler-32 checksum of a whole slice.
+#[total]
+pub fn adler32(bytes: &[u8]) -> u32
+    ensures { result ≡ specs.adler32 bytes.now }
+{
+    adler32_finish(adler32_update(adler32_start(), bytes))
+}
+
+/// The Fletcher-16 state before any byte: both sums are 0.
+#[total]
+pub fn fletcher16_start() -> (u16, u16)
+    ensures { result ≡ specs.fletcher_state [] }
+{
+    (0, 0)
+}
+
+/// Continue a Fletcher-16 state (c0, c1) over more bytes. The sums are reduced modulo 255
+/// after every byte, so the result is reduced whatever state comes in.
+#[total]
+pub fn fletcher16_update(state: (u16, u16), bytes: &[u8]) -> (u16, u16)
+    ensures updated { result ≡ specs.fletcher_update state bytes.now }
+    ensures bounds { result.0 < 255 × result.1 < 255 }
+    ensures appended {
+        (before : List ℕ) → state ≡ specs.fletcher_state before →
+            result ≡ specs.fletcher_state (before ++ bytes.now)
+    }
+{
+    let mut c0 = state.0 % 255;
+    let mut c1 = state.1 % 255;
+    for &x in bytes {
+        c0 = (c0 + x as u16) % 255;
+        c1 = (c1 + c0) % 255;
+    }
+    (c0, c1)
+}
+
+/// Pack a state into the 16-bit checksum, c1 in the high byte.
+#[total]
+pub fn fletcher16_finish(state: (u16, u16)) -> u16
+    ensures packed { result ≡ state.1 % 255 * 256 + state.0 % 255 }
+    ensures checksum {
+        (bytes : List ℕ) → state ≡ specs.fletcher_state bytes → result ≡ specs.fletcher16 bytes
+    }
+{
+    (state.1 % 255) * 256 + state.0 % 255
+}
+
+/// The Fletcher-16 checksum of a whole slice.
+#[total]
+pub fn fletcher16(bytes: &[u8]) -> u16
+    ensures { result ≡ specs.fletcher16 bytes.now }
+{
+    fletcher16_finish(fletcher16_update(fletcher16_start(), bytes))
+}
+
+/// The one's-complement fold of a 32-bit sum into 16 bits.
+#[total]
+fn fold(n: u32) -> u32
+    ensures { result ≡ specs.ones_fold n }
+{
+    if n == 0 { 0 } else { (n - 1) % 65535 + 1 }
+}
+
+/// The Internet checksum state before any byte: a zero sum, and the next byte is a high byte.
+#[total]
+pub fn inet_start() -> (u32, bool)
+    ensures { result ≡ specs.inet_state [] }
+{
+    (0, true)
+}
+
+/// Continue an Internet checksum state over more bytes. The state is the one's-complement sum
+/// so far and whether the next byte is the high byte of a word, so pieces may have odd lengths.
+/// The sum is folded after every byte, so the result is folded whatever state comes in.
+#[total]
+pub fn inet_update(state: (u32, bool), bytes: &[u8]) -> (u32, bool)
+    ensures updated { result ≡ specs.inet_update state bytes.now }
+    ensures bounds { result.0 ≤ 65535 }
+    ensures appended {
+        (before : List ℕ) → state ≡ specs.inet_state before →
+            result ≡ specs.inet_state (before ++ bytes.now)
+    }
+{
+    let mut sum = fold(state.0);
+    let mut high = state.1;
+    for &x in bytes {
+        let word = if high { (x as u32) * 256 } else { x as u32 };
+        sum += word;
+        if sum > 65535 {
+            sum -= 65535;
+        }
+        high = !high;
+    }
+    (sum, high)
+}
+
+/// Complement a state's sum into the 16-bit checksum.
+#[total]
+pub fn inet_finish(state: (u32, bool)) -> u16
+    ensures complemented { result ≡ 65535 - specs.ones_fold state.0 }
+    ensures checksum {
+        (bytes : List ℕ) → state ≡ specs.inet_state bytes → result ≡ specs.inet_checksum bytes
+    }
+{
+    (65535 - fold(state.0)) as u16
+}
+
+/// The Internet checksum of a whole slice.
+#[total]
+pub fn inet_checksum(bytes: &[u8]) -> u16
+    ensures { result ≡ specs.inet_checksum bytes.now }
+{
+    inet_finish(inet_update(inet_start(), bytes))
+}
