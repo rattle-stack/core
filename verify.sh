@@ -11,7 +11,7 @@ fi
 targets=(
     //ascii:stack_ascii //bytes:stack_bytes //spans:stack_spans //math:stack_math
     //binary:stack_binary //linear:stack_linear //text:stack_text //queue:stack_queue
-    //matrix:stack_matrix //frames:stack_frames //rle:stack_rle
+    //matrix:stack_matrix //frames:stack_frames //rle:stack_rle //numbers:stack_numbers
     //examples/roundtrip:roundtrip //examples/frame:frame //examples/cursor:cursor
     //examples/stream:stream //examples/compressed_receiver:compressed_receiver
 )

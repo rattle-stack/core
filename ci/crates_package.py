@@ -45,6 +45,7 @@ ABOUT = {
     "linear": "2D and 3D binary32 vectors: dot, cross, squared norm and normalize",
     "math": "Reciprocal square root for binary32 and binary64",
     "matrix": "2x2 binary32 matrices: apply, multiply, transpose and determinant",
+    "numbers": "Number theory above gcd: Bezout's identity, modular inverses, lcm, and a proved gcd_u64",
     "queue": "A first-in, first-out byte queue in a caller-owned buffer",
     "rle": "Run-length encoding for byte streams: write and read runs, push and pull bytes",
     "spans": "Clip, take and split ranges given as offsets and sizes",
