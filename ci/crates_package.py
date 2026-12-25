@@ -14,7 +14,7 @@ import json
 from pathlib import Path
 import re
 import stat
-from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+from zipfile import ZIP_STORED, ZipFile, ZipInfo
 
 from package import ROOT, TARGETS, files
 
@@ -103,10 +103,10 @@ def package(destination: Path, commit: str) -> dict:
     contents = members(version, commit)
     destination.mkdir(parents=True, exist_ok=False)
     path = destination / (prefix + ".zip")
-    with ZipFile(path, "x", compression=ZIP_DEFLATED, compresslevel=9) as archive:
+    # Stored, not deflated: the bytes then do not depend on the machine's zlib.
+    with ZipFile(path, "x", compression=ZIP_STORED) as archive:
         for name, data in contents.items():
             entry = ZipInfo(prefix + "/" + name)
-            entry.compress_type = ZIP_DEFLATED
             entry.create_system = 3
             entry.external_attr = (stat.S_IFREG | 0o644) << 16
             archive.writestr(entry, data)

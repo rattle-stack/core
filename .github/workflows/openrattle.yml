@@ -13,7 +13,13 @@ permissions:
 
 env:
   # The commit of openrattleorg/rattle whose validator and crates.bzl judge the package.
-  OPEN_RATTLE: 85039c6ca956e3b4fa5d3ab92443ca5730f3dad2
+  OPEN_RATTLE_TOOLS: 85039c6ca956e3b4fa5d3ab92443ca5730f3dad2
+  # The commit of openrattleorg/rattle that proves the package. It is the one Open Rattle pins for
+  # its own tests in .github/rattle-compiler.json, with the run that built its compiler and the
+  # SHA-256 that file gives for it.
+  OPEN_RATTLE: a43b4aa87c1c0a1c4d4ce4b2f973978d974b2659
+  COMPILER_RUN: '51400259030'
+  COMPILER_SHA256: 8054d3fa7b6b53818d659822abb32757b4ab36165e30b418e3785d059fa0b1ee
   # The commit of openrattleorg/crates-index that the package is added to.
   INDEX: 59b3d5ae1aad5a3b108ed1ef53c2dc574693c742
   OWNER_ID: '144313105'
@@ -31,11 +37,11 @@ jobs:
           persist-credentials: false
           path: core
 
-      - name: Check out Open Rattle at the pinned commit
+      - name: Check out Open Rattle's tools at the pinned commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: openrattleorg/rattle
-          ref: ${{ env.OPEN_RATTLE }}
+          ref: ${{ env.OPEN_RATTLE_TOOLS }}
           persist-credentials: false
           path: openrattle
 
@@ -109,3 +115,74 @@ jobs:
             new/packages/ra/rattlestack.json
             crates.txt
           if-no-files-found: error
+
+  prove:
+    name: prove the package with Open Rattle's pinned compiler
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: core
+
+      - name: Check out Open Rattle at the commit that proves the package
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: openrattleorg/rattle
+          ref: ${{ env.OPEN_RATTLE }}
+          persist-credentials: false
+          path: openrattle
+
+      - name: Fetch the archive that passed the index rules
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rattlestack-package
+          path: package
+
+      - name: Fetch the compiler that Open Rattle built from that commit
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rattle-${{ env.OPEN_RATTLE }}
+          path: compiler
+          repository: openrattleorg/rattle
+          run-id: ${{ env.COMPILER_RUN }}
+          github-token: ${{ github.token }}
+
+      - name: Require the compiler that Open Rattle pins, and put it where its build looks
+        run: |
+          echo "$COMPILER_SHA256  compiler/rattle" | sha256sum --check
+          install -D -m 0755 compiler/rattle openrattle/rattle/build/rattle
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Write a program that takes the package from its archive
+        id: consumer
+        run: |
+          zip=$(ls package/dist/*.zip)
+          grep -qF "\"rattle\": \"$OPEN_RATTLE\"" <(unzip -p "$zip" '*/Rattle.json')
+          echo "tests=$(python3 -B core/ci/crates_consumer.py consumer --archive "$zip" --rattle openrattle/rattle)" >> "$GITHUB_OUTPUT"
+
+      - name: Prove the eleven libraries and the programs that use them
+        working-directory: consumer
+        env:
+          TESTS: ${{ steps.consumer.outputs.tests }}
+        run: |
+          libraries=$(bazelisk query '@rattlestack//...' | grep -E '^@rattlestack//(rattlestack_[a-z]+):\1$')
+          echo "$libraries"
+          test "$(echo "$libraries" | wc -l)" = 11
+          # shellcheck disable=SC2086
+          bazelisk build --jobs=3 --keep_going $libraries $TESTS
+
+      - name: Run the programs
+        working-directory: consumer
+        env:
+          TESTS: ${{ steps.consumer.outputs.tests }}
+        run: |
+          for test in $TESTS; do
+            bazelisk run --jobs=3 "$test"
+            echo "Passed $test"
+          done
