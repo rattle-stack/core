@@ -174,6 +174,41 @@ bazel build --override_module="rattle=$RATTLE_HOME/rattle" //:consumer
 
 The standalone [BUILD.bazel](examples/standalone/BUILD.bazel), [consumer code](examples/standalone/src/lib.rt) and [proof configuration](examples/standalone/proofs/Lib.antt) form a minimal example. Copy them into an empty project alongside the module file above.
 
+## Use it with Open Rattle
+
+The same eleven libraries are packaged for [Open Rattle](https://github.com/openrattleorg/rattle), the community fork, as one package named `rattlestack`. Open Rattle asks that a package's crates carry its name, so `stack_frames` is `rattlestack_frames` there. The contracts and proofs are the same files.
+
+List the package in your program's `Rattle.json`:
+
+```json
+{
+  "packages": {
+    "rattlestack": {
+      "version": "0.3.0",
+      "url": "https://github.com/rattle-stack/core/releases/download/v0.3.0/rattlestack-0.3.0.zip",
+      "sha256": "114bdccaa87430d11b05a95670cb0c19c879c3d9f7814d9a2769b17692d79c6f"
+    }
+  }
+}
+```
+
+Name it in `MODULE.bazel`, then depend on the crates you need:
+
+```python
+crates = use_extension("@rattle//bazel:crates.bzl", "crates")
+crates.from_file(file = "//:Rattle.json")
+use_repo(crates, "rattlestack")
+```
+
+```python
+rattle_binary(
+    name = "receiver",
+    deps = ["@rattlestack//rattlestack_frames"],
+)
+```
+
+Building your program proves the libraries it uses again, from the archive. The [Open Rattle package](https://github.com/rattle-stack/core/actions/workflows/openrattle.yml) workflow builds that archive, runs Open Rattle's index rules on it, proves all eleven crates with the compiler that Open Rattle pins for its own tests, and runs eleven programs built against them.
+
 ## What the contracts promise
 
 The byte-order API takes two `u8` values and returns a `u16`, or takes a word and returns the two encoded bytes. For example, `read_be(0x12, 0x34)` yields 4660. The round-trip consumer asks Rattle to prove both decoding-after-encoding identities for every word.
