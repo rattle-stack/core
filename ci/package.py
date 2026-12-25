@@ -57,6 +57,14 @@ def files() -> dict[str, bytes]:
         if not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(ROOT):
             raise ValueError(f"Invalid input {path}")
         members[path.relative_to(ROOT).as_posix()] = path.read_bytes()
+    # The archive declares the module and its one dependency, and nothing else. The checkout's
+    # MODULE.bazel also says where Rattle is for a build beside a Rattle checkout; a consumer of the
+    # archive has no use for that line, and registries accept only the plain declaration.
+    match = re.search(rb'^module\(name = "' + MODULE.encode() + rb'", version = "\d+\.\d+\.\d+"\)$',
+                      members["MODULE.bazel"], re.M)
+    if not match or b'\nbazel_dep(name = "rattle")\n' not in members["MODULE.bazel"]:
+        raise ValueError("Set the Core module version and its dependency on rattle")
+    members["MODULE.bazel"] = match[0] + b'\n\nbazel_dep(name = "rattle")\n'
     for key in TARGETS:
         for file in ("src/lib.rt", "proofs/Lib.antt"):
             if f"{key}/{file}" not in members:
