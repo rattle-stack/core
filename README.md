@@ -36,7 +36,7 @@ Twenty-one [Rattle](https://github.com/anthropics/rattle) libraries for byte str
 
 ## Start a project
 
-Download [core.json](https://github.com/rattle-stack/core/releases/download/v0.3.0/core.json) from the [0.3.0 release](https://github.com/rattle-stack/core/releases/tag/v0.3.0). In a Python 3.11+ virtual environment, run these commands in the directory containing the catalog.
+Download [core.json](https://github.com/rattle-stack/core/releases/download/v0.4.0/core.json) from the [0.4.0 release](https://github.com/rattle-stack/core/releases/tag/v0.4.0). In a Python 3.11+ virtual environment, run these commands in the directory containing the catalog.
 
 ```sh
 python3 -m pip install "rattle-init>=0.4,<1"
@@ -149,24 +149,24 @@ Now `src/lib.rt` can import `use stack_bytes::read_be;`. A module checkout conta
 
 ### Pin Core from GitHub
 
-Core is distributed as a [versioned source archive](https://github.com/rattle-stack/core/releases/tag/v0.3.0). Add the pin to the **root application’s** `MODULE.bazel`. Bazel ignores overrides in transitive modules.
+Core is distributed as a [versioned source archive](https://github.com/rattle-stack/core/releases/tag/v0.4.0). Add the pin to the **root application’s** `MODULE.bazel`. Bazel ignores overrides in transitive modules.
 
 ```python
 module(name = "consumer")
 
 bazel_dep(name = "rattle")
-bazel_dep(name = "rattlestack_core", version = "0.3.0")
+bazel_dep(name = "rattlestack_core", version = "0.4.0")
 archive_override(
     module_name = "rattlestack_core",
-    urls = ["https://github.com/rattle-stack/core/releases/download/v0.3.0/rattlestack-core-0.3.0.zip"],
-    sha256 = "8678b6e46a33b085df9940ea0654d3c8785f2895918487fef89e4c2d053a7fe9",
-    strip_prefix = "rattlestack-core-0.3.0",
+    urls = ["https://github.com/rattle-stack/core/releases/download/v0.4.0/rattlestack-core-0.4.0.zip"],
+    sha256 = "bce856a223795a76093a644c73232f1986f42d41e1a077d4e74527585e513bda",
+    strip_prefix = "rattlestack-core-0.4.0",
 )
 ```
 
-Use `@rattlestack_core//binary:stack_binary` to depend on the readers or `@rattlestack_core//linear:stack_linear` for vectors. The ZIP contains all eleven crates but only selected targets and their dependencies enter the build. The [machine-readable catalog](https://github.com/rattle-stack/core/releases/download/v0.3.0/core.json) records targets, dependencies and source digests. Use the named ZIP rather than the automatic GitHub repository archives. Their contents and checksums differ.
+Use `@rattlestack_core//binary:stack_binary` to depend on the readers or `@rattlestack_core//linear:stack_linear` for vectors. The ZIP contains every crate but only selected targets and their dependencies enter the build. The [machine-readable catalog](https://github.com/rattle-stack/core/releases/download/v0.4.0/core.json) records targets, dependencies and source digests. Use the named ZIP rather than the automatic GitHub repository archives. Their contents and checksums differ.
 
-To compare the release catalog with an existing generated project, download [core.json](https://github.com/rattle-stack/core/releases/download/v0.3.0/core.json) alongside `packets/`. Run these commands from the directory containing both.
+To compare the release catalog with an existing generated project, download [core.json](https://github.com/rattle-stack/core/releases/download/v0.4.0/core.json) alongside `packets/`. Run these commands from the directory containing both.
 
 ```sh
 rattle-add --catalog core.json --print binary
@@ -186,7 +186,7 @@ The standalone [BUILD.bazel](examples/standalone/BUILD.bazel), [consumer code](e
 
 ## Use it with Open Rattle
 
-The libraries are packaged for [Open Rattle](https://github.com/openrattleorg/rattle), the community fork, as one package named `rattlestack`. Version 0.3.0 of the package holds the first eleven; the ten added since ship with the next release. Open Rattle asks that a package's crates carry its name, so `stack_frames` is `rattlestack_frames` there. The contracts and proofs are the same files.
+The libraries are packaged for [Open Rattle](https://github.com/openrattleorg/rattle), the community fork, as one package named `rattlestack`. Open Rattle asks that a package's crates carry its name, so `stack_frames` is `rattlestack_frames` there. The contracts and proofs are the same files.
 
 List the package in your program's `Rattle.json`:
 
@@ -194,9 +194,9 @@ List the package in your program's `Rattle.json`:
 {
   "packages": {
     "rattlestack": {
-      "version": "0.3.0",
-      "url": "https://github.com/rattle-stack/core/releases/download/v0.3.0/rattlestack-0.3.0.zip",
-      "sha256": "114bdccaa87430d11b05a95670cb0c19c879c3d9f7814d9a2769b17692d79c6f"
+      "version": "0.4.0",
+      "url": "https://github.com/rattle-stack/core/releases/download/v0.4.0/rattlestack-0.4.0.zip",
+      "sha256": "7b68f600cc68f008be6286c89a4ffe001563b4b604d867d56c51c27e4a24d4c7"
     }
   }
 }
