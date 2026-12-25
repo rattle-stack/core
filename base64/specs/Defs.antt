@@ -1,0 +1,80 @@
+-- What Base64 text means, on lists of natural numbers. Bytes and ASCII codes are both ℕ here.
+-- RFC 4648, standard alphabet, with = padding.
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, eqb, false, leb, length, ltb, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌,
+    ◌<◌, ◌||◌, ◌∷◌
+
+-- The character for a six-bit value: A-Z, a-z, 0-9, + and /. Values of 64 and above give 0.
+abbrev pub char : ℕ → ℕ
+char v =
+    cond (ltb v 26) (v + 65)
+    (cond (ltb v 52) (v + 71)
+    (cond (ltb v 62) (v - 4)
+    (cond (ltb v 63) 43
+    (cond (ltb v 64) 47 0))))
+
+-- Whether a byte is one of the 64 characters. The padding character = is not.
+abbrev pub is_char : ℕ → Bool
+is_char c =
+    (leb 65 c && leb c 90) || (leb 97 c && leb c 122) || (leb 48 c && leb c 57)
+    || eqb c 43 || eqb c 47
+
+-- The six-bit value of a character, and 0 for any other byte.
+abbrev pub sextet : ℕ → ℕ
+sextet c =
+    cond (leb 65 c && leb c 90) (c - 65)
+    (cond (leb 97 c && leb c 122) (c - 71)
+    (cond (leb 48 c && leb c 57) (c + 4)
+    (cond (eqb c 43) 62
+    (cond (eqb c 47) 63 0))))
+
+-- The text for a list of bytes. Three bytes make four characters. One or two bytes
+-- left at the end make two or three characters and then = up to four.
+abbrev pub encode : List ℕ → List ℕ
+encode [] = []
+encode (a ∷ []) = char (a / 4) ∷ char (a % 4 * 16) ∷ 61 ∷ 61 ∷ []
+encode (a ∷ b ∷ []) = char (a / 4) ∷ char (a % 4 * 16 + b / 16) ∷ char (b % 16 * 4) ∷ 61 ∷ []
+encode (a ∷ b ∷ c ∷ rest) =
+    char (a / 4) ∷ char (a % 4 * 16 + b / 16) ∷ char (b % 16 * 4 + c / 64) ∷ char (c % 64)
+    ∷ encode rest
+
+-- The bytes of one group of four characters: three bytes, or two if the group ends
+-- in one =, or one if it ends in two. Defined for any four bytes.
+abbrev pub quad : ℕ → ℕ → ℕ → ℕ → List ℕ
+quad w x y z =
+    cond (eqb z 61)
+        (cond (eqb y 61)
+            [ sextet w * 4 + sextet x / 16 ]
+            [ sextet w * 4 + sextet x / 16, sextet x % 16 * 16 + sextet y / 4 ])
+        [ sextet w * 4 + sextet x / 16, sextet x % 16 * 16 + sextet y / 4,
+          sextet y % 4 * 64 + sextet z ]
+
+-- Whether a group is well formed. `last` says that no text follows it. A group with
+-- padding must be the last, and the bits that its last character does not use must be 0.
+abbrev pub quad_ok : ℕ → ℕ → ℕ → ℕ → Bool → Bool
+quad_ok w x y z last =
+    cond (eqb z 61)
+        (last && is_char w && is_char x
+            && cond (eqb y 61) (eqb (sextet x % 16) 0) (is_char y && eqb (sextet y % 4) 0))
+        (is_char w && is_char x && is_char y && is_char z)
+
+-- The bytes of a text, group by group. Fewer than four characters at the end give nothing.
+abbrev pub decode : List ℕ → List ℕ
+decode [] = []
+decode (w ∷ []) = []
+decode (w ∷ x ∷ []) = []
+decode (w ∷ x ∷ y ∷ []) = []
+decode (w ∷ x ∷ y ∷ z ∷ rest) = quad w x y z ++ decode rest
+
+-- Whether a text is well formed: a whole number of groups, each of them well formed.
+abbrev pub valid : List ℕ → Bool
+valid [] = true
+valid (w ∷ []) = false
+valid (w ∷ x ∷ []) = false
+valid (w ∷ x ∷ y ∷ []) = false
+valid (w ∷ x ∷ y ∷ z ∷ rest) = quad_ok w x y z (eqb (length rest) 0) && valid rest
+
+-- A list of bytes: every item is below 256.
+abbrev pub Bytes : List ℕ → Type 0
+Bytes [] = ⊤
+Bytes (first ∷ rest) = (first < 256) × Bytes rest

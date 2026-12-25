@@ -1,0 +1,431 @@
+-- Facts about lists that the loops of encode and decode use. None cites a goal.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, length, refl, take, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌,
+    ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, written_next
+from Rattle.stack_base64.specs.Defs use char, decode, encode, quad, quad_ok, sextet, valid
+from native.List use
+    drop-drop, drop-set_of_lt, drop_of_length-le, get_elem?, length-append, length-drop, length-set,
+    set, take-set_of_le
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- Four writes in a row fill four places after the first i.
+pub four_written :
+  (l : List ℕ) (i w x y z : ℕ) → i + 4 ≤ length l →
+  take (i + 4) (set (set (set (set l i w) (i + 1) x) (i + 2) y) (i + 3) z) ≡ take i l ++ [ w, x, y, z ]
+four_written l i w x y z fits =
+  let l1 : List ℕ = set l i w in
+  let l2 : List ℕ = set l1 (i + 1) x in
+  let l3 : List ℕ = set l2 (i + 2) y in
+  let s1 : take (i + 1) l1 ≡ take i l ++ [ w ] = written_next l i w omega in
+  let s2 : take (i + 1 + 1) l2 ≡ take (i + 1) l1 ++ [ x ] =
+    written_next l1 (i + 1) x (omega (length-set l i w)) in
+  let s3 : take (i + 2 + 1) l3 ≡ take (i + 2) l2 ++ [ y ] =
+    written_next l2 (i + 2) y (omega (length-set l i w, length-set l1 (i + 1) x)) in
+  let s4 : take (i + 3 + 1) (set l3 (i + 3) z) ≡ take (i + 3) l3 ++ [ z ] =
+    written_next l3 (i + 3) z
+      (omega (length-set l i w, length-set l1 (i + 1) x, length-set l2 (i + 2) y)) in
+  grind only (s1, s2, s3, s4, append_assoc)
+
+-- and leave everything after them alone.
+pub four_after :
+  (l : List ℕ) (i w x y z : ℕ) →
+  drop (i + 4) (set (set (set (set l i w) (i + 1) x) (i + 2) y) (i + 3) z) ≡ drop (i + 4) l
+four_after l i w x y z =
+  let l1 : List ℕ = set l i w in
+  let l2 : List ℕ = set l1 (i + 1) x in
+  let l3 : List ℕ = set l2 (i + 2) y in
+  drop-set_of_lt (i + 4) l3 (i + 3) z omega
+  ∙ drop-set_of_lt (i + 4) l2 (i + 2) y omega
+  ∙ drop-set_of_lt (i + 4) l1 (i + 1) x omega
+  ∙ drop-set_of_lt (i + 4) l i w omega
+
+-- Three elements in a row are the front of what is left.
+pub drop_three :
+  (l : List ℕ) (i a b c : ℕ) →
+  get_elem? l i ≡ Some a → get_elem? l (i + 1) ≡ Some b → get_elem? l (i + 2) ≡ Some c →
+  drop i l ≡ a ∷ b ∷ c ∷ drop (i + 3) l
+drop_three l i a b c at_a at_b at_c =
+  let d1 : drop i l ≡ a ∷ drop (i + 1) l = drop_next l i at_a in
+  let d2 : drop (i + 1) l ≡ b ∷ drop (i + 1 + 1) l = drop_next l (i + 1) at_b in
+  let d3 : drop (i + 2) l ≡ c ∷ drop (i + 2 + 1) l = drop_next l (i + 2) at_c in
+  grind only (d1, d2, d3)
+
+-- What is untouched after n places is untouched after n + m.
+pub drop_more :
+  (old orig : List ℕ) (n m : ℕ) → drop n old ≡ drop n orig → drop (n + m) old ≡ drop (n + m) orig
+drop_more old orig n m same = sym (drop-drop m n old) ∙ ap (drop m) same ∙ drop-drop m n orig
+
+-- One round of encode's loop: the group just written joins the text so far.
+pub encode_step :
+  (input old new : List ℕ) (k k' a b c w x y z : ℕ) → k' ≡ k + 1 →
+  get_elem? input (3 * k) ≡ Some a → get_elem? input (3 * k + 1) ≡ Some b →
+  get_elem? input (3 * k + 2) ≡ Some c →
+  w ≡ char (a / 4) → x ≡ char (a % 4 * 16 + b / 16) → y ≡ char (b % 16 * 4 + c / 64) →
+  z ≡ char (c % 64) →
+  take (4 * k) old ++ encode (drop (3 * k) input) ≡ encode input →
+  take (4 * k + 4) new ≡ take (4 * k) old ++ [ w, x, y, z ] →
+  take (4 * k') new ++ encode (drop (3 * k') input) ≡ encode input
+encode_step input old new k k' a b c w x y z next at_a at_b at_c is_w is_x is_y is_z so_far written =
+  let left : drop (3 * k) input ≡ a ∷ b ∷ c ∷ drop (3 * k + 3) input =
+    drop_three input (3 * k) a b c at_a at_b at_c in
+  let text : encode (drop (3 * k) input) ≡ [ w, x, y, z ] ++ encode (drop (3 * k + 3) input) =
+    grind only (ap encode left, is_w, is_x, is_y, is_z) in
+  let n4 : 4 * k' ≡ 4 * k + 4 = omega next in
+  let n3 : 3 * k' ≡ 3 * k + 3 = omega next in
+  rw (n4, n3)
+    (ap (λ front. front ++ encode (drop (3 * k + 3) input)) written
+     ∙ append_assoc (take (4 * k) old) [ w, x, y, z ] (encode (drop (3 * k + 3) input))
+     ∙ ap (λ back. take (4 * k) old ++ back) (sym text)
+     ∙ so_far)
+
+-- The end of encode when no byte is left over.
+pub encode_end0 :
+  (input out : List ℕ) (m : ℕ) → length input ≡ 3 * m →
+  take (4 * m) out ++ encode (drop (3 * m) input) ≡ encode input →
+  take (4 * m) out ≡ encode input
+encode_end0 input out m size so_far =
+  let none : drop (3 * m) input ≡ [] = drop_of_length-le input {i = 3 * m} (omega size) in
+  sym (append-nil (take (4 * m) out))
+  ∙ ap (λ back. take (4 * m) out ++ back) (sym (ap encode none))
+  ∙ so_far
+
+-- The end of encode when one byte is left over.
+pub encode_end1 :
+  (input old new : List ℕ) (m a w x : ℕ) → length input ≡ 3 * m + 1 →
+  get_elem? input (3 * m) ≡ Some a → w ≡ char (a / 4) → x ≡ char (a % 4 * 16) →
+  take (4 * m) old ++ encode (drop (3 * m) input) ≡ encode input →
+  take (4 * m + 4) new ≡ take (4 * m) old ++ [ w, x, 61, 61 ] →
+  take (4 * m + 4) new ≡ encode input
+encode_end1 input old new m a w x size at_a is_w is_x so_far written =
+  let d1 : drop (3 * m) input ≡ a ∷ drop (3 * m + 1) input = drop_next input (3 * m) at_a in
+  let d2 : drop (3 * m + 1) input ≡ [] = drop_of_length-le input {i = 3 * m + 1} (omega size) in
+  let left : drop (3 * m) input ≡ a ∷ [] = d1 ∙ ap (λ rest. a ∷ rest) d2 in
+  let text : encode (drop (3 * m) input) ≡ [ w, x, 61, 61 ] = grind only (ap encode left, is_w, is_x) in
+  written ∙ ap (λ back. take (4 * m) old ++ back) (sym text) ∙ so_far
+
+-- The end of encode when two bytes are left over.
+pub encode_end2 :
+  (input old new : List ℕ) (m a b w x y : ℕ) → length input ≡ 3 * m + 2 →
+  get_elem? input (3 * m) ≡ Some a → get_elem? input (3 * m + 1) ≡ Some b →
+  w ≡ char (a / 4) → x ≡ char (a % 4 * 16 + b / 16) → y ≡ char (b % 16 * 4) →
+  take (4 * m) old ++ encode (drop (3 * m) input) ≡ encode input →
+  take (4 * m + 4) new ≡ take (4 * m) old ++ [ w, x, y, 61 ] →
+  take (4 * m + 4) new ≡ encode input
+encode_end2 input old new m a b w x y size at_a at_b is_w is_x is_y so_far written =
+  let d1 : drop (3 * m) input ≡ a ∷ drop (3 * m + 1) input = drop_next input (3 * m) at_a in
+  let d2 : drop (3 * m + 1) input ≡ b ∷ drop (3 * m + 1 + 1) input = drop_next input (3 * m + 1) at_b in
+  let d3 : drop (3 * m + 1 + 1) input ≡ [] =
+    drop_of_length-le input {i = 3 * m + 1 + 1} (omega size) in
+  let left : drop (3 * m) input ≡ a ∷ b ∷ [] =
+    d1 ∙ ap (λ rest. a ∷ rest) (d2 ∙ ap (λ rest. b ∷ rest) d3) in
+  let text : encode (drop (3 * m) input) ≡ [ w, x, y, 61 ] =
+    grind only (ap encode left, is_w, is_x, is_y) in
+  written ∙ ap (λ back. take (4 * m) old ++ back) (sym text) ∙ so_far
+
+-- Four elements in a row are the front of what is left.
+pub drop_four :
+  (l : List ℕ) (i a b c d : ℕ) →
+  get_elem? l i ≡ Some a → get_elem? l (i + 1) ≡ Some b → get_elem? l (i + 2) ≡ Some c →
+  get_elem? l (i + 3) ≡ Some d →
+  drop i l ≡ a ∷ b ∷ c ∷ d ∷ drop (i + 4) l
+drop_four l i a b c d at_a at_b at_c at_d =
+  let d1 : drop i l ≡ a ∷ drop (i + 1) l = drop_next l i at_a in
+  let d2 : drop (i + 1) l ≡ b ∷ drop (i + 1 + 1) l = drop_next l (i + 1) at_b in
+  let d3 : drop (i + 2) l ≡ c ∷ drop (i + 2 + 1) l = drop_next l (i + 2) at_c in
+  let d4 : drop (i + 3) l ≡ d ∷ drop (i + 3 + 1) l = drop_next l (i + 3) at_d in
+  grind only (d1, d2, d3, d4)
+
+-- The bytes of the text from group k on: those of group k, then the rest.
+pub decode_at :
+  (input : List ℕ) (k w x y z : ℕ) →
+  get_elem? input (4 * k) ≡ Some w → get_elem? input (4 * k + 1) ≡ Some x →
+  get_elem? input (4 * k + 2) ≡ Some y → get_elem? input (4 * k + 3) ≡ Some z →
+  decode (drop (4 * k) input) ≡ quad w x y z ++ decode (drop (4 * k + 4) input)
+decode_at input k w x y z at_w at_x at_y at_z =
+  ap decode (drop_four input (4 * k) w x y z at_w at_x at_y at_z)
+
+-- The text from group k on is well formed if group k is and the rest is.
+pub valid_at :
+  (input : List ℕ) (k w x y z : ℕ) →
+  get_elem? input (4 * k) ≡ Some w → get_elem? input (4 * k + 1) ≡ Some x →
+  get_elem? input (4 * k + 2) ≡ Some y → get_elem? input (4 * k + 3) ≡ Some z →
+  valid (drop (4 * k) input)
+    ≡ (quad_ok w x y z (eqb (length input - (4 * k + 4)) 0) && valid (drop (4 * k + 4) input))
+valid_at input k w x y z at_w at_x at_y at_z =
+  ap valid (drop_four input (4 * k) w x y z at_w at_x at_y at_z)
+  ∙ ap (λ n. quad_ok w x y z (eqb n 0) && valid (drop (4 * k + 4) input))
+      (length-drop (4 * k + 4) input)
+
+false_and : (b : Bool) → (false && b) ≡ false
+false_and true = refl
+false_and false = refl
+
+true_and : (b : Bool) → (true && b) ≡ b
+true_and true = refl
+true_and false = refl
+
+and_false : (b : Bool) → false ≡ (b && false)
+and_false true = refl
+and_false false = refl
+
+-- A text whose length is no multiple of four is not well formed.
+pub not_whole : (l : List ℕ) → ¬ (length l % 4 ≡ 0) → false ≡ valid l
+not_whole [] odd = absurd (odd refl)
+not_whole (w ∷ []) _ = refl
+not_whole (w ∷ x ∷ []) _ = refl
+not_whole (w ∷ x ∷ y ∷ []) _ = refl
+not_whole (w ∷ x ∷ y ∷ z ∷ rest) odd =
+  let later : false ≡ valid rest = not_whole rest (λ whole. odd (omega whole)) in
+  and_false (quad_ok w x y z (eqb (length rest) 0))
+  ∙ ap (λ v. quad_ok w x y z (eqb (length rest) 0) && v) later
+
+-- A group that is not well formed makes the whole text not well formed.
+pub valid_stop :
+  (input : List ℕ) (k w x y z left : ℕ) →
+  get_elem? input (4 * k) ≡ Some w → get_elem? input (4 * k + 1) ≡ Some x →
+  get_elem? input (4 * k + 2) ≡ Some y → get_elem? input (4 * k + 3) ≡ Some z →
+  left ≡ length input - (4 * k + 4) → quad_ok w x y z (eqb left 0) ≡ false →
+  valid (drop (4 * k) input) ≡ valid input →
+  false ≡ valid input
+valid_stop input k w x y z left at_w at_x at_y at_z is_left bad so_far =
+  let here :
+    valid (drop (4 * k) input)
+      ≡ (quad_ok w x y z (eqb (length input - (4 * k + 4)) 0) && valid (drop (4 * k + 4) input)) =
+    valid_at input k w x y z at_w at_x at_y at_z in
+  let bad_here : quad_ok w x y z (eqb (length input - (4 * k + 4)) 0) ≡ false =
+    subst (λ n. quad_ok w x y z (eqb n 0) ≡ false) is_left bad in
+  sym
+    (sym so_far ∙ here ∙ ap (λ b. b && valid (drop (4 * k + 4) input)) bad_here
+     ∙ false_and (valid (drop (4 * k + 4) input)))
+
+-- A well-formed group leaves the question to the rest of the text.
+pub valid_step :
+  (input : List ℕ) (k k' w x y z left : ℕ) → k' ≡ k + 1 →
+  get_elem? input (4 * k) ≡ Some w → get_elem? input (4 * k + 1) ≡ Some x →
+  get_elem? input (4 * k + 2) ≡ Some y → get_elem? input (4 * k + 3) ≡ Some z →
+  left ≡ length input - (4 * k + 4) → quad_ok w x y z (eqb left 0) ≡ true →
+  valid (drop (4 * k) input) ≡ valid input →
+  valid (drop (4 * k') input) ≡ valid input
+valid_step input k k' w x y z left next at_w at_x at_y at_z is_left good so_far =
+  let here :
+    valid (drop (4 * k) input)
+      ≡ (quad_ok w x y z (eqb (length input - (4 * k + 4)) 0) && valid (drop (4 * k + 4) input)) =
+    valid_at input k w x y z at_w at_x at_y at_z in
+  let good_here : quad_ok w x y z (eqb (length input - (4 * k + 4)) 0) ≡ true =
+    subst (λ n. quad_ok w x y z (eqb n 0) ≡ true) is_left good in
+  let n4 : 4 * k' ≡ 4 * k + 4 = omega next in
+  rw n4
+    (sym (true_and (valid (drop (4 * k + 4) input)))
+     ∙ ap (λ b. b && valid (drop (4 * k + 4) input)) (sym good_here)
+     ∙ sym here ∙ so_far)
+
+-- The bytes of one more group join the count.
+pub count_step :
+  (input : List ℕ) (k k' count count' size w x y z total : ℕ) → k' ≡ k + 1 →
+  get_elem? input (4 * k) ≡ Some w → get_elem? input (4 * k + 1) ≡ Some x →
+  get_elem? input (4 * k + 2) ≡ Some y → get_elem? input (4 * k + 3) ≡ Some z →
+  size ≡ length (quad w x y z) → count' ≡ count + size →
+  count + length (decode (drop (4 * k) input)) ≡ total →
+  count' + length (decode (drop (4 * k') input)) ≡ total
+count_step input k k' count count' size w x y z total next at_w at_x at_y at_z is_size is_count so_far =
+  let here : decode (drop (4 * k) input) ≡ quad w x y z ++ decode (drop (4 * k + 4) input) =
+    decode_at input k w x y z at_w at_x at_y at_z in
+  let sizes :
+    length (decode (drop (4 * k) input))
+      ≡ length (quad w x y z) + length (decode (drop (4 * k + 4) input)) =
+    ap length here ∙ length-append (quad w x y z) (decode (drop (4 * k + 4) input)) in
+  let n4 : 4 * k' ≡ 4 * k + 4 = omega next in
+  rw n4 (omega (sizes, is_size, is_count, so_far))
+
+-- ---- Writing the bytes of one group
+
+pick_true : (b : Bool) (first other : List ℕ) → b ≡ true → cond b first other ≡ first
+pick_true b first other is_true = ap (λ c. cond c first other) is_true
+
+pick_false : (b : Bool) (first other : List ℕ) → b ≡ false → cond b first other ≡ other
+pick_false b first other is_false = ap (λ c. cond c first other) is_false
+
+is_padding : (c : ℕ) → c ≡ 61 → eqb c 61 ≡ true
+is_padding c same = ap (λ n. eqb n 61) same
+
+not_padding : (c : ℕ) → ¬ (c ≡ 61) → eqb c 61 ≡ false
+not_padding c differs = grind
+
+-- A group that does not end in = has three bytes.
+pub quad_three :
+  (w x y z : ℕ) → ¬ (z ≡ 61) →
+  quad w x y z
+    ≡ [ sextet w * 4 + sextet x / 16, sextet x % 16 * 16 + sextet y / 4, sextet y % 4 * 64 + sextet z ]
+quad_three w x y z no_z =
+  pick_false (eqb z 61)
+    (cond (eqb y 61)
+      [ sextet w * 4 + sextet x / 16 ]
+      [ sextet w * 4 + sextet x / 16, sextet x % 16 * 16 + sextet y / 4 ])
+    [ sextet w * 4 + sextet x / 16, sextet x % 16 * 16 + sextet y / 4, sextet y % 4 * 64 + sextet z ]
+    (not_padding z no_z)
+
+-- A group that ends in one = has two bytes.
+pub quad_two :
+  (w x y z : ℕ) → z ≡ 61 → ¬ (y ≡ 61) →
+  quad w x y z ≡ [ sextet w * 4 + sextet x / 16, sextet x % 16 * 16 + sextet y / 4 ]
+quad_two w x y z is_z no_y =
+  pick_true (eqb z 61)
+    (cond (eqb y 61)
+      [ sextet w * 4 + sextet x / 16 ]
+      [ sextet w * 4 + sextet x / 16, sextet x % 16 * 16 + sextet y / 4 ])
+    [ sextet w * 4 + sextet x / 16, sextet x % 16 * 16 + sextet y / 4, sextet y % 4 * 64 + sextet z ]
+    (is_padding z is_z)
+  ∙ pick_false (eqb y 61)
+      [ sextet w * 4 + sextet x / 16 ]
+      [ sextet w * 4 + sextet x / 16, sextet x % 16 * 16 + sextet y / 4 ]
+      (not_padding y no_y)
+
+-- A group that ends in two = has one byte.
+pub quad_one : (w x y z : ℕ) → z ≡ 61 → y ≡ 61 → quad w x y z ≡ [ sextet w * 4 + sextet x / 16 ]
+quad_one w x y z is_z is_y =
+  pick_true (eqb z 61)
+    (cond (eqb y 61)
+      [ sextet w * 4 + sextet x / 16 ]
+      [ sextet w * 4 + sextet x / 16, sextet x % 16 * 16 + sextet y / 4 ])
+    [ sextet w * 4 + sextet x / 16, sextet x % 16 * 16 + sextet y / 4, sextet y % 4 * 64 + sextet z ]
+    (is_padding z is_z)
+  ∙ pick_true (eqb y 61)
+      [ sextet w * 4 + sextet x / 16 ]
+      [ sextet w * 4 + sextet x / 16, sextet x % 16 * 16 + sextet y / 4 ]
+      (is_padding y is_y)
+
+-- Three writes of write_quad: the bytes of the group, and nothing after them.
+pub quad_written3 :
+  (old new : List ℕ) (at w x y z p q r s : ℕ) → ¬ (z ≡ 61) →
+  p ≡ sextet w → q ≡ sextet x → r ≡ sextet y → s ≡ sextet z →
+  at + length (quad w x y z) ≤ length old →
+  new ≡ set (set (set old at (p * 4 + q / 16)) (at + 1) (q % 16 * 16 + r / 4)) (at + 2) (r % 4 * 64 + s) →
+  (take (at + 3) new ≡ take at old ++ quad w x y z) × (drop (at + 3) new ≡ drop (at + 3) old)
+quad_written3 old new at w x y z p q r s no_z is_p is_q is_r is_s room written =
+  let a : ℕ = p * 4 + q / 16 in
+  let b : ℕ = q % 16 * 16 + r / 4 in
+  let c : ℕ = r % 4 * 64 + s in
+  let shape : quad w x y z ≡ [ p * 4 + q / 16, q % 16 * 16 + r / 4, r % 4 * 64 + s ] =
+    rw (is_p, is_q, is_r, is_s) (quad_three w x y z no_z) in
+  let three : length (quad w x y z) ≡ 3 = ap length shape in
+  let l1 : List ℕ = set old at a in
+  let l2 : List ℕ = set l1 (at + 1) b in
+  let s1 : take (at + 1) l1 ≡ take at old ++ [ a ] = written_next old at a (omega (room, three)) in
+  let s2 : take (at + 1 + 1) l2 ≡ take (at + 1) l1 ++ [ b ] =
+    written_next l1 (at + 1) b (omega (room, three, length-set old at a)) in
+  let s3 : take (at + 2 + 1) (set l2 (at + 2) c) ≡ take (at + 2) l2 ++ [ c ] =
+    written_next l2 (at + 2) c
+      (omega (room, three, length-set old at a, length-set l1 (at + 1) b)) in
+  let front : take (at + 3) (set l2 (at + 2) c) ≡ take at old ++ [ a, b, c ] =
+    grind only (s1, s2, s3, append_assoc) in
+  ( rw written (front ∙ ap (λ g. take at old ++ g) (sym shape))
+  , rw written
+      (drop-set_of_lt (at + 3) l2 (at + 2) c omega
+       ∙ drop-set_of_lt (at + 3) l1 (at + 1) b omega
+       ∙ drop-set_of_lt (at + 3) old at a omega)
+  )
+
+-- Two writes of write_quad.
+pub quad_written2 :
+  (old new : List ℕ) (at w x y z p q r : ℕ) → z ≡ 61 → ¬ (y ≡ 61) →
+  p ≡ sextet w → q ≡ sextet x → r ≡ sextet y →
+  at + length (quad w x y z) ≤ length old →
+  new ≡ set (set old at (p * 4 + q / 16)) (at + 1) (q % 16 * 16 + r / 4) →
+  (take (at + 2) new ≡ take at old ++ quad w x y z) × (drop (at + 2) new ≡ drop (at + 2) old)
+quad_written2 old new at w x y z p q r is_z no_y is_p is_q is_r room written =
+  let a : ℕ = p * 4 + q / 16 in
+  let b : ℕ = q % 16 * 16 + r / 4 in
+  let shape : quad w x y z ≡ [ p * 4 + q / 16, q % 16 * 16 + r / 4 ] =
+    rw (is_p, is_q, is_r) (quad_two w x y z is_z no_y) in
+  let two : length (quad w x y z) ≡ 2 = ap length shape in
+  let l1 : List ℕ = set old at a in
+  let s1 : take (at + 1) l1 ≡ take at old ++ [ a ] = written_next old at a (omega (room, two)) in
+  let s2 : take (at + 1 + 1) (set l1 (at + 1) b) ≡ take (at + 1) l1 ++ [ b ] =
+    written_next l1 (at + 1) b (omega (room, two, length-set old at a)) in
+  let front : take (at + 2) (set l1 (at + 1) b) ≡ take at old ++ [ a, b ] =
+    grind only (s1, s2, append_assoc) in
+  ( rw written (front ∙ ap (λ g. take at old ++ g) (sym shape))
+  , rw written
+      (drop-set_of_lt (at + 2) l1 (at + 1) b omega ∙ drop-set_of_lt (at + 2) old at a omega)
+  )
+
+-- One write of write_quad.
+pub quad_written1 :
+  (old new : List ℕ) (at w x y z p q : ℕ) → z ≡ 61 → y ≡ 61 →
+  p ≡ sextet w → q ≡ sextet x →
+  at + length (quad w x y z) ≤ length old →
+  new ≡ set old at (p * 4 + q / 16) →
+  (take (at + 1) new ≡ take at old ++ quad w x y z) × (drop (at + 1) new ≡ drop (at + 1) old)
+quad_written1 old new at w x y z p q is_z is_y is_p is_q room written =
+  let a : ℕ = p * 4 + q / 16 in
+  let shape : quad w x y z ≡ [ p * 4 + q / 16 ] = rw (is_p, is_q) (quad_one w x y z is_z is_y) in
+  let one : length (quad w x y z) ≡ 1 = ap length shape in
+  let front : take (at + 1) (set old at a) ≡ take at old ++ [ a ] =
+    written_next old at a (omega (room, one)) in
+  ( rw written (front ∙ ap (λ g. take at old ++ g) (sym shape))
+  , rw written (drop-set_of_lt (at + 1) old at a omega)
+  )
+
+-- ---- The loop of decode
+
+-- There is room for the bytes of group k.
+pub quad_fits :
+  (input : List ℕ) (k w x y z at count : ℕ) →
+  get_elem? input (4 * k) ≡ Some w → get_elem? input (4 * k + 1) ≡ Some x →
+  get_elem? input (4 * k + 2) ≡ Some y → get_elem? input (4 * k + 3) ≡ Some z →
+  at + length (decode (drop (4 * k) input)) ≡ count →
+  at + length (quad w x y z) ≤ count
+quad_fits input k w x y z at count at_w at_x at_y at_z so_far =
+  let here : decode (drop (4 * k) input) ≡ quad w x y z ++ decode (drop (4 * k + 4) input) =
+    decode_at input k w x y z at_w at_x at_y at_z in
+  let sizes :
+    length (decode (drop (4 * k) input))
+      ≡ length (quad w x y z) + length (decode (drop (4 * k + 4) input)) =
+    ap length here ∙ length-append (quad w x y z) (decode (drop (4 * k + 4) input)) in
+  omega (sizes, so_far)
+
+-- One round of decode's loop: the bytes just written join the bytes so far.
+pub decode_step :
+  (input old new : List ℕ) (k k' at at' size w x y z : ℕ) → k' ≡ k + 1 →
+  get_elem? input (4 * k) ≡ Some w → get_elem? input (4 * k + 1) ≡ Some x →
+  get_elem? input (4 * k + 2) ≡ Some y → get_elem? input (4 * k + 3) ≡ Some z →
+  at' ≡ at + size →
+  take at old ++ decode (drop (4 * k) input) ≡ decode input →
+  take (at + size) new ≡ take at old ++ quad w x y z →
+  take at' new ++ decode (drop (4 * k') input) ≡ decode input
+decode_step input old new k k' at at' size w x y z next at_w at_x at_y at_z moved so_far written =
+  let here : decode (drop (4 * k) input) ≡ quad w x y z ++ decode (drop (4 * k + 4) input) =
+    decode_at input k w x y z at_w at_x at_y at_z in
+  let n4 : 4 * k' ≡ 4 * k + 4 = omega next in
+  rw (n4, moved)
+    (ap (λ front. front ++ decode (drop (4 * k + 4) input)) written
+     ∙ append_assoc (take at old) (quad w x y z) (decode (drop (4 * k + 4) input))
+     ∙ ap (λ back. take at old ++ back) (sym here)
+     ∙ so_far)
+
+-- The end of decode: no group is left.
+pub decode_end :
+  (input out : List ℕ) (k at count : ℕ) → length input ≤ 4 * k →
+  at + length (decode (drop (4 * k) input)) ≡ count →
+  take at out ++ decode (drop (4 * k) input) ≡ decode input →
+  take count out ≡ decode input
+decode_end input out k at count past sum so_far =
+  let none : drop (4 * k) input ≡ [] = drop_of_length-le input {i = 4 * k} past in
+  let nothing : decode (drop (4 * k) input) ≡ [] = ap decode none in
+  let zero_left : length (decode (drop (4 * k) input)) ≡ 0 = ap length nothing in
+  let all : at ≡ count = omega (zero_left, sum) in
+  subst (λ c. take c out ≡ decode input) all
+    (sym (append-nil (take at out)) ∙ ap (λ back. take at out ++ back) (sym nothing) ∙ so_far)
+
+-- ---- Booleans
+
+abbrev Flag : Bool → Type 0
+Flag true = ⊤
+Flag false = ⊥
+
+-- The two truth values differ.
+pub never : false ≡ true → ⊥
+never clash = subst Flag (sym clash) tt

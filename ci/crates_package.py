@@ -2,7 +2,7 @@
 
 The package is named `rattlestack`. Open Rattle requires every crate of a package to carry the
 package's name as a prefix, so `stack_bytes` becomes `rattlestack_bytes`, and so on. Nothing else
-in the sources changes: the files are Core's own, with those eleven names replaced.
+in the sources changes: the files are Core's own, with those crate names replaced.
 
 The archive is `rattlestack-VERSION.zip` with one folder, `rattlestack-VERSION`, which holds
 `Rattle.json` and one folder per crate.
@@ -39,6 +39,7 @@ Apache-2.0. Not affiliated with Anthropic.
 """
 ABOUT = {
     "ascii": "Decimal and hex digit values, and a decimal accumulator that reports overflow",
+    "base64": "Base64 (RFC 4648) encode and decode with padding, with both round trips proved",
     "binary": "16- and 32-bit big- and little-endian reads and writes at a cursor in a byte slice",
     "bits": "Bit fields on 32-bit words: align up and down, get, set, clear, toggle, masks, extract and insert",
     "bytes": "Join two bytes into a 16-bit word and split one, in either byte order",

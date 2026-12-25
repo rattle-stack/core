@@ -1,7 +1,7 @@
 """Write a program that uses the `rattlestack` package the way an Open Rattle user would.
 
 The program lists the package archive in its `Rattle.json` and builds Core's own vector tests
-against the crates of that archive. Building it proves the eleven libraries from the archive,
+against the crates of that archive. Building it proves every library from the archive,
 and running the tests checks the code that came out.
 """
 
@@ -35,6 +35,7 @@ TESTS = [
     ("varint/tests", "varint_vectors", "varint"),
     ("numbers/tests", "numbers_vectors", "numbers"),
     ("bits/tests", "bits_vectors", "bits"),
+    ("base64/tests", "base64_vectors", "base64"),
 ]
 FOLDERS = ("src", "specs", "lemmas", "proofs")
 MODULE = """bazel_dep(name = "rattle")

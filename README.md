@@ -6,7 +6,7 @@
 
 [![Verify libraries](https://github.com/rattle-stack/core/actions/workflows/verify.yml/badge.svg)](https://github.com/rattle-stack/core/actions/workflows/verify.yml)
 
-Eleven [Rattle](https://github.com/anthropics/rattle) libraries for working with byte streams, text, queues and numerical data. Select the targets your application needs. Each library ships with its public contracts, source and AnTT proof modules.
+Twenty-one [Rattle](https://github.com/anthropics/rattle) libraries for byte streams, text, encodings, checksums, dates, bit fields and number theory. Select the targets your application needs. Each library ships with its public contracts, source and AnTT proof modules.
 
 ## Pick a library
 
@@ -23,6 +23,16 @@ Eleven [Rattle](https://github.com/anthropics/rattle) libraries for working with
 | [Math](math/) | Use an IEEE reciprocal square root or a two-step approximation on positive normal f32 values. | None |
 | [Bytes](bytes/src/lib.rt) | Encode and decode a word as individual bytes in wire order. | None |
 | [Spans](spans/src/lib.rt) | Clip ranges, consume exact lengths and split bounded spans. | None |
+| [Numbers](numbers/) | Lemmas that other crates can import (Bezout's identity, modular inverses, lcm), and proved `gcd` and `lcm` functions. | None |
+| [Inverse](inverse/) | Modular inverse for 32-bit and 64-bit numbers: correct, unique, and reported absent only when there is none. | numbers |
+| [Checksum](checksum/) | Adler-32, Fletcher-16 and the Internet checksum, in one call or in pieces. | None |
+| [CRC](crc/) | CRC-32 and CRC-16/CCITT-FALSE, equal to their bit-by-bit definitions. | None |
+| [Hex](hex/) | Encode bytes as hex text and decode it. A failed decode writes nothing. | None |
+| [Base64](base64/) | RFC 4648 Base64 with padding. Decoding rejects text that no encoder produces. | None |
+| [Varint](varint/) | Read and write LEB128 integers of 32 and 64 bits at a cursor. | None |
+| [SLIP](slip/) | Frame and unframe packets for a serial link (RFC 1055). | None |
+| [Bits](bits/) | Align to a power of two, and get, set, extract or insert bit fields in a 32-bit word. | None |
+| [Calendar](calendar/) | Leap years, month lengths, dates to day numbers and back, weekdays. | None |
 
 ## Start a project
 
@@ -176,7 +186,7 @@ The standalone [BUILD.bazel](examples/standalone/BUILD.bazel), [consumer code](e
 
 ## Use it with Open Rattle
 
-The same eleven libraries are packaged for [Open Rattle](https://github.com/openrattleorg/rattle), the community fork, as one package named `rattlestack`. Open Rattle asks that a package's crates carry its name, so `stack_frames` is `rattlestack_frames` there. The contracts and proofs are the same files.
+The libraries are packaged for [Open Rattle](https://github.com/openrattleorg/rattle), the community fork, as one package named `rattlestack`. Version 0.3.0 of the package holds the first eleven; the ten added since ship with the next release. Open Rattle asks that a package's crates carry its name, so `stack_frames` is `rattlestack_frames` there. The contracts and proofs are the same files.
 
 List the package in your program's `Rattle.json`:
 
@@ -207,7 +217,7 @@ rattle_binary(
 )
 ```
 
-Building your program proves the libraries it uses again, from the archive. The [Open Rattle package](https://github.com/rattle-stack/core/actions/workflows/openrattle.yml) workflow builds that archive, runs Open Rattle's index rules on it, proves all eleven crates with the compiler that Open Rattle pins for its own tests, and runs eleven programs built against them.
+Building your program proves the libraries it uses again, from the archive. The [Open Rattle package](https://github.com/rattle-stack/core/actions/workflows/openrattle.yml) workflow builds that archive, runs Open Rattle's index rules on it, proves every crate with the compiler that Open Rattle pins for its own tests, and runs each library's test program built against them.
 
 ## What the contracts promise
 
@@ -246,9 +256,9 @@ bash examples/standalone/check.sh
 bash examples/standalone/negative.sh
 ```
 
-The [Linux suite](https://github.com/rattle-stack/core/actions/runs/51395990241) checks all eleven libraries and runs their consumers. Each negative control introduces a specific mistake, such as overwriting half a packet, accepting a surrogate or multiplying matrices in the wrong order. The test requires the intended proof diagnostic. A setup error cannot count as a successful control.
+The [Linux suite](https://github.com/rattle-stack/core/actions/workflows/verify.yml) checks every library and runs their consumers. Each negative control introduces a specific mistake, such as overwriting half a packet, accepting a surrogate or multiplying matrices in the wrong order. The test requires the intended proof diagnostic. A setup error cannot count as a successful control.
 
-To reproduce the source release with Python 3.11+, run `python3 ci/package.py /path/to/new-directory`. The packer refuses existing destinations. `python3 ci/check_archive.py` uses Linux and Bazel to build a fresh consumer from the packaged ZIP, check all eleven dependency closures, reject the wrong wire order and repeat a locked build through a scratch Bazel registry. Successful [verification runs](https://github.com/rattle-stack/core/actions/workflows/verify.yml) retain both archives, the catalog and their checksums as the **rattlestack-core-source** artifact.
+To reproduce the source release with Python 3.11+, run `python3 ci/package.py /path/to/new-directory`. The packer refuses existing destinations. `python3 ci/check_archive.py` uses Linux and Bazel to build a fresh consumer from the packaged ZIP, check every dependency closure, reject the wrong wire order and repeat a locked build through a scratch Bazel registry. Successful [verification runs](https://github.com/rattle-stack/core/actions/workflows/verify.yml) retain both archives, the catalog and their checksums as the **rattlestack-core-source** artifact.
 
 For incremental checks of the libraries and example targets, run `bash verify.sh --trial`. Set `RATTLE_JOBS=1` to reduce the number of concurrent Bazel actions. The proof checker can still use multiple threads and requires substantial RAM.
 

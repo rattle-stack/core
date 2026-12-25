@@ -1,0 +1,302 @@
+//! Base64 of RFC 4648 with the standard alphabet and `=` padding.
+//! Every function works on values or caller-owned slices and allocates nothing.
+
+ghost { from native.List use drop, take };
+
+/// The character for a six-bit value. Values of 64 and above give 0, which is no character.
+#[total]
+pub fn encode_sextet(value: u8) -> u8
+    ensures upper { value < 26 → result ≡ value + 65 }
+    ensures lower { 26 ≤ value → value < 52 → result ≡ value + 71 }
+    ensures digit { 52 ≤ value → value < 62 → result + 4 ≡ value }
+    ensures plus { value ≡ 62 → result ≡ 43 }
+    ensures slash { value ≡ 63 → result ≡ 47 }
+    ensures outside { 64 ≤ value → result ≡ 0 }
+    ensures spec { result ≡ specs.char value }
+{
+    if value < 26 {
+        value + 65
+    } else if value < 52 {
+        value + 71
+    } else if value < 62 {
+        value - 4
+    } else if value == 62 {
+        43
+    } else if value == 63 {
+        47
+    } else {
+        0
+    }
+}
+
+/// The six-bit value of a character, with true. Any other byte gives (0, false).
+#[total]
+pub fn decode_sextet(byte: u8) -> (u8, bool)
+    ensures upper { 65 ≤ byte → byte ≤ 90 → result ≡ (byte - 65, true) }
+    ensures lower { 97 ≤ byte → byte ≤ 122 → result ≡ (byte - 71, true) }
+    ensures digit { 48 ≤ byte → byte ≤ 57 → result ≡ (byte + 4, true) }
+    ensures plus { byte ≡ 43 → result ≡ (62, true) }
+    ensures slash { byte ≡ 47 → result ≡ (63, true) }
+    ensures rejected { result.1 ≡ false → result.0 ≡ 0 }
+    ensures value { result.0 ≡ specs.sextet byte }
+    ensures member { result.1 ≡ specs.is_char byte }
+    ensures small { result.0 < 64 }
+    ensures inverse { result.1 ≡ true → specs.char result.0 ≡ byte }
+    ensures round_trip { (v : ℕ) → v < 64 → byte ≡ specs.char v → result ≡ (v, true) }
+{
+    if byte >= 65 && byte <= 90 {
+        (byte - 65, true)
+    } else if byte >= 97 && byte <= 122 {
+        (byte - 71, true)
+    } else if byte >= 48 && byte <= 57 {
+        (byte + 4, true)
+    } else if byte == 43 {
+        (62, true)
+    } else if byte == 47 {
+        (63, true)
+    } else {
+        (0, false)
+    }
+}
+
+/// Three bytes to four characters. The 24 bits are cut into four six-bit values, first bits first.
+#[total]
+pub fn encode_group(a: u8, b: u8, c: u8) -> (u8, u8, u8, u8)
+    ensures first { result.0 ≡ specs.char (a / 4) }
+    ensures second { result.1 ≡ specs.char (a % 4 * 16 + b / 16) }
+    ensures third { result.2 ≡ specs.char (b % 16 * 4 + c / 64) }
+    ensures fourth { result.3 ≡ specs.char (c % 64) }
+{
+    (
+        encode_sextet(a / 4),
+        encode_sextet(a % 4 * 16 + b / 16),
+        encode_sextet(b % 16 * 4 + c / 64),
+        encode_sextet(c % 64),
+    )
+}
+
+/// Four characters to three bytes, with true. If any of the four is outside the
+/// alphabet (the padding character `=` included) the result is (0, 0, 0, false).
+#[total]
+pub fn decode_group(w: u8, x: u8, y: u8, z: u8) -> (u8, u8, u8, bool)
+    ensures valid {
+        result.3 ≡ (specs.is_char w && specs.is_char x && specs.is_char y && specs.is_char z)
+    }
+    ensures first { result.3 ≡ true → result.0 ≡ specs.sextet w * 4 + specs.sextet x / 16 }
+    ensures second { result.3 ≡ true → result.1 ≡ specs.sextet x % 16 * 16 + specs.sextet y / 4 }
+    ensures third { result.3 ≡ true → result.2 ≡ specs.sextet y % 4 * 64 + specs.sextet z }
+    ensures rejected { result.3 ≡ false → result.0 ≡ 0 × result.1 ≡ 0 × result.2 ≡ 0 }
+    ensures round_trip {
+        (a b c : ℕ) → a < 256 → b < 256 → c < 256 →
+            w ≡ specs.char (a / 4) → x ≡ specs.char (a % 4 * 16 + b / 16) →
+            y ≡ specs.char (b % 16 * 4 + c / 64) → z ≡ specs.char (c % 64) →
+            result ≡ (a, b, c, true)
+    }
+    ensures canonical {
+        result.3 ≡ true →
+            w ≡ specs.char (result.0 / 4) × x ≡ specs.char (result.0 % 4 * 16 + result.1 / 16)
+            × y ≡ specs.char (result.1 % 16 * 4 + result.2 / 64) × z ≡ specs.char (result.2 % 64)
+    }
+{
+    let (p, p_ok) = decode_sextet(w);
+    let (q, q_ok) = decode_sextet(x);
+    let (r, r_ok) = decode_sextet(y);
+    let (s, s_ok) = decode_sextet(z);
+    if !(p_ok && q_ok && r_ok && s_ok) {
+        return (0, 0, 0, false);
+    }
+    (p * 4 + q / 16, q % 16 * 16 + r / 4, r % 4 * 64 + s, true)
+}
+
+/// The length of the Base64 text for `n` bytes: four characters for every three
+/// bytes, rounded up. If that does not fit a `usize` the result is (0, false).
+#[total]
+pub fn encoded_len(n: usize) -> (usize, bool)
+    ensures value { result.1 ≡ true → result.0 ≡ 4 * ((n + 2) / 3) }
+    ensures fits { 4 * ((n + 2) / 3) < 2 ^ usize_bits → result.1 ≡ true }
+    ensures overflow { result.1 ≡ false → result.0 ≡ 0 × 2 ^ usize_bits ≤ 4 * ((n + 2) / 3) }
+{
+    let groups = if n % 3 == 0 { n / 3 } else { n / 3 + 1 };
+    match groups.checked_mul(4) {
+        Some(len) => (len, true),
+        None => (0, false),
+    }
+}
+
+/// Store four bytes at `at`. Nothing else changes.
+#[total]
+fn write_group(output: &mut [u8], at: usize, w: u8, x: u8, y: u8, z: u8)
+    requires { at + 4 ≤ length output.old }
+    ensures size { length output.new ≡ length output.old }
+    ensures before { take (at + 4) output.new ≡ take at output.old ++ [ w, x, y, z ] }
+    ensures after { drop (at + 4) output.new ≡ drop (at + 4) output.old }
+{
+    output[at] = w;
+    output[at + 1] = x;
+    output[at + 2] = y;
+    output[at + 3] = z;
+}
+
+/// Write the Base64 text of `input` at the start of `output`, with `=` padding.
+/// Returns (characters written, true). If `output` is too short for the whole
+/// text, writes nothing and returns (0, false).
+#[total]
+pub fn encode(input: &[u8], output: &mut [u8]) -> (usize, bool)
+    ensures size { length output.new ≡ length output.old }
+    ensures fits { 4 * ((length input.now + 2) / 3) ≤ length output.old → result.1 ≡ true }
+    ensures valid {
+        result.1 ≡ true →
+            result.0 ≡ 4 * ((length input.now + 2) / 3) × result.0 ≤ length output.old
+    }
+    ensures text { result.1 ≡ true → take result.0 output.new ≡ specs.encode input.now }
+    ensures rest { result.1 ≡ true → drop result.0 output.new ≡ drop result.0 output.old }
+    ensures kept { result.1 ≡ false → result.0 ≡ 0 × output.new ≡ output.old }
+{
+    let (len, ok) = encoded_len(input.len());
+    if !ok || len > output.len() {
+        return (0, false);
+    }
+    let whole = input.len() / 3;
+    let mut k = 0;
+    while k < whole {
+        let (w, x, y, z) = encode_group(input[3 * k], input[3 * k + 1], input[3 * k + 2]);
+        write_group(output, 4 * k, w, x, y, z);
+        k += 1;
+    }
+    let tail = input.len() - 3 * whole;
+    if tail == 1 {
+        let a = input[3 * whole];
+        let p = encode_sextet(a / 4);
+        let q = encode_sextet(a % 4 * 16);
+        write_group(output, 4 * whole, p, q, 61, 61);
+    } else if tail == 2 {
+        let a = input[3 * whole];
+        let b = input[3 * whole + 1];
+        let r = encode_sextet(a / 4);
+        let s = encode_sextet(a % 4 * 16 + b / 16);
+        let t = encode_sextet(b % 16 * 4);
+        write_group(output, 4 * whole, r, s, t, 61);
+    }
+    (len, true)
+}
+
+/// The number of bytes in a group of four characters, and whether the group is well formed.
+#[total]
+fn check_group(w: u8, x: u8, y: u8, z: u8, last: bool) -> (usize, bool)
+    ensures size { result.0 ≡ length (specs.quad w x y z) }
+    ensures ok { result.1 ≡ specs.quad_ok w x y z last }
+    ensures small { 1 ≤ result.0 × result.0 ≤ 3 }
+{
+    let (_, w_ok) = decode_sextet(w);
+    let (q, x_ok) = decode_sextet(x);
+    if z != 61 {
+        let (_, y_ok) = decode_sextet(y);
+        let (_, z_ok) = decode_sextet(z);
+        return (3, w_ok && x_ok && y_ok && z_ok);
+    }
+    if y != 61 {
+        let (r, y_ok) = decode_sextet(y);
+        return (2, last && w_ok && x_ok && y_ok && r % 4 == 0);
+    }
+    (1, last && w_ok && x_ok && q % 16 == 0)
+}
+
+/// The number of bytes that the Base64 text `input` stands for, with true.
+/// If the text is not well formed the result is (0, false).
+#[total]
+pub fn decoded_len(input: &[u8]) -> (usize, bool)
+    ensures valid { result.1 ≡ specs.valid input.now }
+    ensures count { result.1 ≡ true → result.0 ≡ length (specs.decode input.now) }
+    ensures whole { result.1 ≡ true → length input.now % 4 ≡ 0 }
+    ensures bound { result.0 ≤ length input.now / 4 * 3 }
+    ensures rejected { result.1 ≡ false → result.0 ≡ 0 }
+{
+    let n = input.len();
+    if n % 4 != 0 {
+        return (0, false);
+    }
+    let groups = n / 4;
+    let mut count = 0;
+    let mut k = 0;
+    while k < groups {
+        let left = n - (4 * k + 4);
+        let (size, ok) = check_group(
+            input[4 * k], input[4 * k + 1], input[4 * k + 2], input[4 * k + 3], left == 0,
+        );
+        if !ok {
+            return (0, false);
+        }
+        count += size;
+        k += 1;
+    }
+    (count, true)
+}
+
+/// Store the bytes of one group of four characters at `at`, and return how many there were.
+#[total]
+fn write_quad(output: &mut [u8], at: usize, w: u8, x: u8, y: u8, z: u8) -> usize
+    requires { at + length (specs.quad w x y z) ≤ length output.old }
+    ensures count { result ≡ length (specs.quad w x y z) }
+    ensures size { length output.new ≡ length output.old }
+    ensures before { take (at + result) output.new ≡ take at output.old ++ specs.quad w x y z }
+    ensures after { drop (at + result) output.new ≡ drop (at + result) output.old }
+{
+    let (p, _) = decode_sextet(w);
+    let (q, _) = decode_sextet(x);
+    let (r, _) = decode_sextet(y);
+    let (s, _) = decode_sextet(z);
+    if z != 61 {
+        output[at] = p * 4 + q / 16;
+        output[at + 1] = q % 16 * 16 + r / 4;
+        output[at + 2] = r % 4 * 64 + s;
+        return 3;
+    }
+    if y != 61 {
+        output[at] = p * 4 + q / 16;
+        output[at + 1] = q % 16 * 16 + r / 4;
+        return 2;
+    }
+    output[at] = p * 4 + q / 16;
+    1
+}
+
+/// Write the bytes that the Base64 text `input` stands for at the start of `output`.
+/// Returns (bytes written, true). If the text is not well formed, or `output` is too
+/// short for all the bytes, writes nothing and returns (0, false).
+#[total]
+pub fn decode(input: &[u8], output: &mut [u8]) -> (usize, bool)
+    ensures size { length output.new ≡ length output.old }
+    ensures accepts {
+        specs.valid input.now ≡ true → length (specs.decode input.now) ≤ length output.old →
+            result.1 ≡ true
+    }
+    ensures valid {
+        result.1 ≡ true →
+            specs.valid input.now ≡ true × result.0 ≡ length (specs.decode input.now)
+            × result.0 ≤ length output.old
+    }
+    ensures bytes { result.1 ≡ true → take result.0 output.new ≡ specs.decode input.now }
+    ensures rest { result.1 ≡ true → drop result.0 output.new ≡ drop result.0 output.old }
+    ensures kept { result.1 ≡ false → result.0 ≡ 0 × output.new ≡ output.old }
+    ensures round_trip {
+        (bytes : List ℕ) → specs.Bytes bytes → input.now ≡ specs.encode bytes →
+            length bytes ≤ length output.old →
+            result.0 ≡ length bytes × result.1 ≡ true × take (length bytes) output.new ≡ bytes
+    }
+{
+    let (count, ok) = decoded_len(input);
+    if !ok || count > output.len() {
+        return (0, false);
+    }
+    let groups = input.len() / 4;
+    let mut at = 0;
+    let mut k = 0;
+    while k < groups {
+        let size = write_quad(
+            output, at, input[4 * k], input[4 * k + 1], input[4 * k + 2], input[4 * k + 3],
+        );
+        at += size;
+        k += 1;
+    }
+    (count, true)
+}

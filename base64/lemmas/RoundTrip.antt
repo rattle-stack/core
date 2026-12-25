@@ -1,0 +1,131 @@
+-- Decoding the text of a list of bytes gives that list back, and the facts that this rests on.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.stack_base64.specs.Defs use
+    Bytes, char, decode, encode, is_char, quad, quad_ok, sextet, valid
+from RattleGenerated.Prelude use
+    List, Some, [], eqb, false, length, refl, true, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use get_elem?
+from std.Path use ap, ◌∙◌
+
+-- ---- One character
+
+-- The character of a value below 64 is in the alphabet,
+pub is_char-char : (v : ℕ) → v < 64 → is_char (char v) ≡ true
+is_char-char v small = grind
+
+-- its value is the value that it was made from,
+pub sextet-char : (v : ℕ) → v < 64 → sextet (char v) ≡ v
+sextet-char v small = grind
+
+-- and it is not the padding character.
+pub char-not_padding : (v : ℕ) → v < 64 → eqb (char v) 61 ≡ false
+char-not_padding v small = grind
+
+-- No byte has a value of 64 or more.
+pub sextet-small : (c : ℕ) → sextet c < 64
+sextet-small c = grind
+
+-- A character in the alphabet is the character of its value.
+pub char-sextet : (c : ℕ) → is_char c ≡ true → char (sextet c) ≡ c
+char-sextet c known = grind
+
+-- ---- One group
+
+-- Three bytes come back from their four characters.
+pub quad-group :
+  (a b c : ℕ) → a < 256 → b < 256 → c < 256 →
+  quad (char (a / 4)) (char (a % 4 * 16 + b / 16)) (char (b % 16 * 4 + c / 64)) (char (c % 64))
+    ≡ [ a, b, c ]
+quad-group a b c small_a small_b small_c =
+  let s0 : sextet (char (a / 4)) ≡ a / 4 = sextet-char (a / 4) omega in
+  let s1 : sextet (char (a % 4 * 16 + b / 16)) ≡ a % 4 * 16 + b / 16 =
+    sextet-char (a % 4 * 16 + b / 16) omega in
+  let s2 : sextet (char (b % 16 * 4 + c / 64)) ≡ b % 16 * 4 + c / 64 =
+    sextet-char (b % 16 * 4 + c / 64) omega in
+  let s3 : sextet (char (c % 64)) ≡ c % 64 = sextet-char (c % 64) omega in
+  let p3 : eqb (char (c % 64)) 61 ≡ false = char-not_padding (c % 64) omega in
+  let j0 : a / 4 * 4 + (a % 4 * 16 + b / 16) / 16 ≡ a = omega in
+  let j1 : (a % 4 * 16 + b / 16) % 16 * 16 + (b % 16 * 4 + c / 64) / 4 ≡ b = omega in
+  let j2 : (b % 16 * 4 + c / 64) % 4 * 64 + c % 64 ≡ c = omega in
+  grind only (s0, s1, s2, s3, p3, j0, j1, j2)
+
+-- Two bytes come back from their three characters and one =.
+pub quad-pair :
+  (a b : ℕ) → a < 256 → b < 256 →
+  quad (char (a / 4)) (char (a % 4 * 16 + b / 16)) (char (b % 16 * 4)) 61 ≡ [ a, b ]
+quad-pair a b small_a small_b =
+  let s0 : sextet (char (a / 4)) ≡ a / 4 = sextet-char (a / 4) omega in
+  let s1 : sextet (char (a % 4 * 16 + b / 16)) ≡ a % 4 * 16 + b / 16 =
+    sextet-char (a % 4 * 16 + b / 16) omega in
+  let s2 : sextet (char (b % 16 * 4)) ≡ b % 16 * 4 = sextet-char (b % 16 * 4) omega in
+  let p2 : eqb (char (b % 16 * 4)) 61 ≡ false = char-not_padding (b % 16 * 4) omega in
+  let j0 : a / 4 * 4 + (a % 4 * 16 + b / 16) / 16 ≡ a = omega in
+  let j1 : (a % 4 * 16 + b / 16) % 16 * 16 + b % 16 * 4 / 4 ≡ b = omega in
+  grind only (s0, s1, s2, p2, j0, j1)
+
+-- One byte comes back from its two characters and two =.
+pub quad-single : (a : ℕ) → a < 256 → quad (char (a / 4)) (char (a % 4 * 16)) 61 61 ≡ [ a ]
+quad-single a small_a =
+  let s0 : sextet (char (a / 4)) ≡ a / 4 = sextet-char (a / 4) omega in
+  let s1 : sextet (char (a % 4 * 16)) ≡ a % 4 * 16 = sextet-char (a % 4 * 16) omega in
+  let j0 : a / 4 * 4 + a % 4 * 16 / 16 ≡ a = omega in
+  grind only (s0, s1, j0)
+
+-- ---- Whole texts
+
+-- The text of n bytes has 4 * ceil(n / 3) characters.
+pub length-encode : (bytes : List ℕ) → length (encode bytes) ≡ 4 * ((length bytes + 2) / 3)
+length-encode [] = refl
+length-encode (a ∷ []) = refl
+length-encode (a ∷ b ∷ []) = refl
+length-encode (a ∷ b ∷ c ∷ rest) = grind (length-encode rest)
+
+-- The round trip: decoding the text of any list of bytes gives that list.
+pub decode-encode : (bytes : List ℕ) → Bytes bytes → decode (encode bytes) ≡ bytes
+decode-encode [] _ = refl
+decode-encode (a ∷ []) fits = grind only (quad-single a fits.0)
+decode-encode (a ∷ b ∷ []) fits = grind only (quad-pair a b fits.0 fits.1.0)
+decode-encode (a ∷ b ∷ c ∷ rest) fits =
+  grind only (quad-group a b c fits.0 fits.1.0 fits.1.1.0, decode-encode rest fits.1.1.1)
+
+-- The text of any list of bytes is well formed.
+pub valid-encode : (bytes : List ℕ) → Bytes bytes → valid (encode bytes) ≡ true
+valid-encode [] _ = refl
+valid-encode (a ∷ []) fits =
+  let c0 : is_char (char (a / 4)) ≡ true = is_char-char (a / 4) omega in
+  let c1 : is_char (char (a % 4 * 16)) ≡ true = is_char-char (a % 4 * 16) omega in
+  let s1 : sextet (char (a % 4 * 16)) ≡ a % 4 * 16 = sextet-char (a % 4 * 16) omega in
+  let spare : a % 4 * 16 % 16 ≡ 0 = omega in
+  grind only (c0, c1, s1, spare)
+valid-encode (a ∷ b ∷ []) fits =
+  let c0 : is_char (char (a / 4)) ≡ true = is_char-char (a / 4) omega in
+  let c1 : is_char (char (a % 4 * 16 + b / 16)) ≡ true = is_char-char (a % 4 * 16 + b / 16) omega in
+  let c2 : is_char (char (b % 16 * 4)) ≡ true = is_char-char (b % 16 * 4) omega in
+  let p2 : eqb (char (b % 16 * 4)) 61 ≡ false = char-not_padding (b % 16 * 4) omega in
+  let s2 : sextet (char (b % 16 * 4)) ≡ b % 16 * 4 = sextet-char (b % 16 * 4) omega in
+  let spare : b % 16 * 4 % 4 ≡ 0 = omega in
+  grind only (c0, c1, c2, p2, s2, spare)
+valid-encode (a ∷ b ∷ c ∷ rest) fits =
+  let c0 : is_char (char (a / 4)) ≡ true = is_char-char (a / 4) omega in
+  let c1 : is_char (char (a % 4 * 16 + b / 16)) ≡ true = is_char-char (a % 4 * 16 + b / 16) omega in
+  let c2 : is_char (char (b % 16 * 4 + c / 64)) ≡ true = is_char-char (b % 16 * 4 + c / 64) omega in
+  let c3 : is_char (char (c % 64)) ≡ true = is_char-char (c % 64) omega in
+  let p3 : eqb (char (c % 64)) 61 ≡ false = char-not_padding (c % 64) omega in
+  grind only (c0, c1, c2, c3, p3, valid-encode rest fits.1.1.1)
+
+-- The two together, as a caller of encode and then decode needs them.
+pub round_trip :
+  (bytes : List ℕ) → Bytes bytes →
+  (valid (encode bytes) ≡ true) × (decode (encode bytes) ≡ bytes)
+round_trip bytes fits = (valid-encode bytes fits, decode-encode bytes fits)
+
+-- ---- Bytes
+
+-- A list whose items are all below 256 is a list of bytes. A function's goals know this of
+-- each `&[u8]` as `EachItem`, which is the second argument here.
+pub bytes_from_items :
+  (list : List ℕ) → ((index item : ℕ) → get_elem? list index ≡ Some item → item < 256) → Bytes list
+bytes_from_items [] _ = tt
+bytes_from_items (first ∷ rest) each =
+  (each zero first refl, bytes_from_items rest (λ index item found. each (suc index) item found))

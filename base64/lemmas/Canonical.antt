@@ -1,0 +1,235 @@
+-- Encoding the bytes of a well-formed text gives that text back. So a well-formed text is
+-- the only text for its bytes: decode accepts exactly what encode can write.
+
+from Rattle.stack_base64.specs.Defs use char, decode, encode, is_char, quad, quad_ok, sextet, valid
+from Rattle.stack_base64.specs.Lemmas.RoundTrip use char-sextet, sextet-small
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, eqb, false, length, refl, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌/◌, ◌<◌,
+    ◌∷◌, ◌≡◌
+from native.Bool use eqb-eq-true_iff
+from native.List use length-eq-zero_iff
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Booleans
+
+abbrev Flag : Bool → Type 0
+Flag true = ⊤
+Flag false = ⊥
+
+never : false ≡ true → ⊥
+never clash = subst Flag (sym clash) tt
+
+both : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+both true true _ = (refl, refl)
+both true false clash = absurd (never clash)
+both false b clash = absurd (never clash)
+
+when_true : (test first other : Bool) → test ≡ true → cond test first other ≡ true → first ≡ true
+when_true test first other is_true holds = sym (ap (λ c. cond c first other) is_true) ∙ holds
+
+when_false : (test first other : Bool) → test ≡ false → cond test first other ≡ true → other ≡ true
+when_false test first other is_false holds = sym (ap (λ c. cond c first other) is_false) ∙ holds
+
+pick_true : (test : Bool) (first other : List ℕ) → test ≡ true → cond test first other ≡ first
+pick_true test first other is_true = ap (λ c. cond c first other) is_true
+
+pick_false : (test : Bool) (first other : List ℕ) → test ≡ false → cond test first other ≡ other
+pick_false test first other is_false = ap (λ c. cond c first other) is_false
+
+-- ---- Six-bit values put together and taken apart
+
+split3 :
+  (p q r s : ℕ) → p < 64 → q < 64 → r < 64 → s < 64 →
+  ((p * 4 + q / 16) / 4 ≡ p)
+  × ((p * 4 + q / 16) % 4 * 16 + (q % 16 * 16 + r / 4) / 16 ≡ q)
+  × ((q % 16 * 16 + r / 4) % 16 * 4 + (r % 4 * 64 + s) / 64 ≡ r)
+  × ((r % 4 * 64 + s) % 64 ≡ s)
+split3 p q r s small_p small_q small_r small_s = (omega, omega, omega, omega)
+
+split2 :
+  (p q r : ℕ) → p < 64 → q < 64 → r < 64 → r % 4 ≡ 0 →
+  ((p * 4 + q / 16) / 4 ≡ p)
+  × ((p * 4 + q / 16) % 4 * 16 + (q % 16 * 16 + r / 4) / 16 ≡ q)
+  × ((q % 16 * 16 + r / 4) % 16 * 4 ≡ r)
+split2 p q r small_p small_q small_r spare = (omega, omega, omega)
+
+split1 :
+  (p q : ℕ) → p < 64 → q < 64 → q % 16 ≡ 0 →
+  ((p * 4 + q / 16) / 4 ≡ p) × ((p * 4 + q / 16) % 4 * 16 ≡ q)
+split1 p q small_p small_q spare = (omega, omega)
+
+same4 :
+  (a b c d a' b' c' d' : ℕ) (later : List ℕ) → a ≡ a' → b ≡ b' → c ≡ c' → d ≡ d' →
+  a ∷ b ∷ c ∷ d ∷ later ≡ a' ∷ b' ∷ c' ∷ d' ∷ later
+same4 a b c d a' b' c' d' later pa pb pc pd =
+  ap (λ h. h ∷ b ∷ c ∷ d ∷ later) pa
+  ∙ ap (λ h. a' ∷ h ∷ c ∷ d ∷ later) pb
+  ∙ ap (λ h. a' ∷ b' ∷ h ∷ d ∷ later) pc
+  ∙ ap (λ h. a' ∷ b' ∷ c' ∷ h ∷ later) pd
+
+-- ---- One group
+
+-- Three bytes read from four characters encode to those characters.
+pub encode-three :
+  (w x y z : ℕ) (later : List ℕ) →
+  is_char w ≡ true → is_char x ≡ true → is_char y ≡ true → is_char z ≡ true →
+  encode
+    ((sextet w * 4 + sextet x / 16) ∷ (sextet x % 16 * 16 + sextet y / 4)
+      ∷ (sextet y % 4 * 64 + sextet z) ∷ later)
+    ≡ w ∷ x ∷ y ∷ z ∷ encode later
+encode-three w x y z later cw cx cy cz =
+  let a : ℕ = sextet w * 4 + sextet x / 16 in
+  let b : ℕ = sextet x % 16 * 16 + sextet y / 4 in
+  let c : ℕ = sextet y % 4 * 64 + sextet z in
+  let parts :
+    (a / 4 ≡ sextet w) × (a % 4 * 16 + b / 16 ≡ sextet x) × (b % 16 * 4 + c / 64 ≡ sextet y)
+    × (c % 64 ≡ sextet z) =
+    split3 (sextet w) (sextet x) (sextet y) (sextet z)
+      (sextet-small w) (sextet-small x) (sextet-small y) (sextet-small z) in
+  same4 (char (a / 4)) (char (a % 4 * 16 + b / 16)) (char (b % 16 * 4 + c / 64)) (char (c % 64))
+    w x y z (encode later)
+    (ap char parts.0 ∙ char-sextet w cw) (ap char parts.1 ∙ char-sextet x cx)
+    (ap char parts.2 ∙ char-sextet y cy) (ap char parts.3 ∙ char-sextet z cz)
+
+-- Two bytes read from three characters and one = encode to those.
+pub encode-two :
+  (w x y : ℕ) → is_char w ≡ true → is_char x ≡ true → is_char y ≡ true → sextet y % 4 ≡ 0 →
+  encode ((sextet w * 4 + sextet x / 16) ∷ (sextet x % 16 * 16 + sextet y / 4) ∷ [])
+    ≡ w ∷ x ∷ y ∷ 61 ∷ []
+encode-two w x y cw cx cy spare =
+  let a : ℕ = sextet w * 4 + sextet x / 16 in
+  let b : ℕ = sextet x % 16 * 16 + sextet y / 4 in
+  let parts : (a / 4 ≡ sextet w) × (a % 4 * 16 + b / 16 ≡ sextet x) × (b % 16 * 4 ≡ sextet y) =
+    split2 (sextet w) (sextet x) (sextet y) (sextet-small w) (sextet-small x) (sextet-small y) spare in
+  same4 (char (a / 4)) (char (a % 4 * 16 + b / 16)) (char (b % 16 * 4)) 61 w x y 61 []
+    (ap char parts.0 ∙ char-sextet w cw) (ap char parts.1 ∙ char-sextet x cx)
+    (ap char parts.2 ∙ char-sextet y cy) refl
+
+-- One byte read from two characters and two = encodes to those.
+pub encode-one :
+  (w x : ℕ) → is_char w ≡ true → is_char x ≡ true → sextet x % 16 ≡ 0 →
+  encode ((sextet w * 4 + sextet x / 16) ∷ []) ≡ w ∷ x ∷ 61 ∷ 61 ∷ []
+encode-one w x cw cx spare =
+  let a : ℕ = sextet w * 4 + sextet x / 16 in
+  let parts : (a / 4 ≡ sextet w) × (a % 4 * 16 ≡ sextet x) =
+    split1 (sextet w) (sextet x) (sextet-small w) (sextet-small x) spare in
+  same4 (char (a / 4)) (char (a % 4 * 16)) 61 61 w x 61 61 []
+    (ap char parts.0 ∙ char-sextet w cw) (ap char parts.1 ∙ char-sextet x cx) refl refl
+
+-- ---- Whole texts
+
+-- One group of a well-formed text, by whether its last two characters are =.
+step :
+  (w x y z : ℕ) (rest : List ℕ) (pad_z pad_y : Bool) → eqb z 61 ≡ pad_z → eqb y 61 ≡ pad_y →
+  quad_ok w x y z (eqb (length rest) 0) ≡ true → encode (decode rest) ≡ rest →
+  encode (quad w x y z ++ decode rest) ≡ w ∷ x ∷ y ∷ z ∷ rest
+step w x y z rest false pad_y no_z _ ok later =
+  let all : (is_char w && is_char x && is_char y && is_char z) ≡ true =
+    when_false (eqb z 61)
+      (eqb (length rest) 0 && is_char w && is_char x
+        && cond (eqb y 61) (eqb (sextet x % 16) 0) (is_char y && eqb (sextet y % 4) 0))
+      (is_char w && is_char x && is_char y && is_char z) no_z ok in
+  let wxy_z : ((is_char w && is_char x && is_char y) ≡ true) × (is_char z ≡ true) =
+    both (is_char w && is_char x && is_char y) (is_char z) all in
+  let wx_y : ((is_char w && is_char x) ≡ true) × (is_char y ≡ true) =
+    both (is_char w && is_char x) (is_char y) wxy_z.0 in
+  let w_x : (is_char w ≡ true) × (is_char x ≡ true) = both (is_char w) (is_char x) wx_y.0 in
+  let shape :
+    quad w x y z
+      ≡ [ sextet w * 4 + sextet x / 16, sextet x % 16 * 16 + sextet y / 4, sextet y % 4 * 64 + sextet z ] =
+    pick_false (eqb z 61)
+      (cond (eqb y 61)
+        [ sextet w * 4 + sextet x / 16 ]
+        [ sextet w * 4 + sextet x / 16, sextet x % 16 * 16 + sextet y / 4 ])
+      [ sextet w * 4 + sextet x / 16, sextet x % 16 * 16 + sextet y / 4, sextet y % 4 * 64 + sextet z ]
+      no_z in
+  ap (λ bytes. encode (bytes ++ decode rest)) shape
+  ∙ encode-three w x y z (decode rest) w_x.0 w_x.1 wx_y.1 wxy_z.1
+  ∙ ap (λ text. w ∷ x ∷ y ∷ z ∷ text) later
+step w x y z rest true false is_z no_y ok _ =
+  let tail : Bool = cond (eqb y 61) (eqb (sextet x % 16) 0) (is_char y && eqb (sextet y % 4) 0) in
+  let all : (eqb (length rest) 0 && is_char w && is_char x && tail) ≡ true =
+    when_true (eqb z 61)
+      (eqb (length rest) 0 && is_char w && is_char x && tail)
+      (is_char w && is_char x && is_char y && is_char z) is_z ok in
+  let lwx_t : ((eqb (length rest) 0 && is_char w && is_char x) ≡ true) × (tail ≡ true) =
+    both (eqb (length rest) 0 && is_char w && is_char x) tail all in
+  let lw_x : ((eqb (length rest) 0 && is_char w) ≡ true) × (is_char x ≡ true) =
+    both (eqb (length rest) 0 && is_char w) (is_char x) lwx_t.0 in
+  let l_w : (eqb (length rest) 0 ≡ true) × (is_char w ≡ true) =
+    both (eqb (length rest) 0) (is_char w) lw_x.0 in
+  let y_s : (is_char y ≡ true) × (eqb (sextet y % 4) 0 ≡ true) =
+    both (is_char y) (eqb (sextet y % 4) 0)
+      (when_false (eqb y 61) (eqb (sextet x % 16) 0) (is_char y && eqb (sextet y % 4) 0) no_y lwx_t.1) in
+  let spare : sextet y % 4 ≡ 0 = (eqb-eq-true_iff (sextet y % 4) 0).0 y_s.1 in
+  let ended : rest ≡ [] = (length-eq-zero_iff rest).0 ((eqb-eq-true_iff (length rest) 0).0 l_w.0) in
+  let z_is : z ≡ 61 = (eqb-eq-true_iff z 61).0 is_z in
+  let shape : quad w x y z ≡ [ sextet w * 4 + sextet x / 16, sextet x % 16 * 16 + sextet y / 4 ] =
+    pick_true (eqb z 61)
+      (cond (eqb y 61)
+        [ sextet w * 4 + sextet x / 16 ]
+        [ sextet w * 4 + sextet x / 16, sextet x % 16 * 16 + sextet y / 4 ])
+      [ sextet w * 4 + sextet x / 16, sextet x % 16 * 16 + sextet y / 4, sextet y % 4 * 64 + sextet z ]
+      is_z
+    ∙ pick_false (eqb y 61)
+        [ sextet w * 4 + sextet x / 16 ]
+        [ sextet w * 4 + sextet x / 16, sextet x % 16 * 16 + sextet y / 4 ]
+        no_y in
+  ap (λ bytes. encode (bytes ++ decode rest)) shape
+  ∙ ap (λ text. encode ([ sextet w * 4 + sextet x / 16, sextet x % 16 * 16 + sextet y / 4 ] ++ decode text)) ended
+  ∙ encode-two w x y l_w.1 lw_x.1 y_s.0 spare
+  ∙ ap (λ c. w ∷ x ∷ y ∷ c ∷ []) (sym z_is)
+  ∙ ap (λ text. w ∷ x ∷ y ∷ z ∷ text) (sym ended)
+step w x y z rest true true is_z is_y ok _ =
+  let tail : Bool = cond (eqb y 61) (eqb (sextet x % 16) 0) (is_char y && eqb (sextet y % 4) 0) in
+  let all : (eqb (length rest) 0 && is_char w && is_char x && tail) ≡ true =
+    when_true (eqb z 61)
+      (eqb (length rest) 0 && is_char w && is_char x && tail)
+      (is_char w && is_char x && is_char y && is_char z) is_z ok in
+  let lwx_t : ((eqb (length rest) 0 && is_char w && is_char x) ≡ true) × (tail ≡ true) =
+    both (eqb (length rest) 0 && is_char w && is_char x) tail all in
+  let lw_x : ((eqb (length rest) 0 && is_char w) ≡ true) × (is_char x ≡ true) =
+    both (eqb (length rest) 0 && is_char w) (is_char x) lwx_t.0 in
+  let l_w : (eqb (length rest) 0 ≡ true) × (is_char w ≡ true) =
+    both (eqb (length rest) 0) (is_char w) lw_x.0 in
+  let spare : sextet x % 16 ≡ 0 =
+    (eqb-eq-true_iff (sextet x % 16) 0).0
+      (when_true (eqb y 61) (eqb (sextet x % 16) 0) (is_char y && eqb (sextet y % 4) 0) is_y lwx_t.1) in
+  let ended : rest ≡ [] = (length-eq-zero_iff rest).0 ((eqb-eq-true_iff (length rest) 0).0 l_w.0) in
+  let z_is : z ≡ 61 = (eqb-eq-true_iff z 61).0 is_z in
+  let y_is : y ≡ 61 = (eqb-eq-true_iff y 61).0 is_y in
+  let shape : quad w x y z ≡ [ sextet w * 4 + sextet x / 16 ] =
+    pick_true (eqb z 61)
+      (cond (eqb y 61)
+        [ sextet w * 4 + sextet x / 16 ]
+        [ sextet w * 4 + sextet x / 16, sextet x % 16 * 16 + sextet y / 4 ])
+      [ sextet w * 4 + sextet x / 16, sextet x % 16 * 16 + sextet y / 4, sextet y % 4 * 64 + sextet z ]
+      is_z
+    ∙ pick_true (eqb y 61)
+        [ sextet w * 4 + sextet x / 16 ]
+        [ sextet w * 4 + sextet x / 16, sextet x % 16 * 16 + sextet y / 4 ]
+        is_y in
+  ap (λ bytes. encode (bytes ++ decode rest)) shape
+  ∙ ap (λ text. encode ([ sextet w * 4 + sextet x / 16 ] ++ decode text)) ended
+  ∙ encode-one w x l_w.1 lw_x.1 spare
+  ∙ ap (λ c. w ∷ x ∷ c ∷ 61 ∷ []) (sym y_is)
+  ∙ ap (λ c. w ∷ x ∷ y ∷ c ∷ []) (sym z_is)
+  ∙ ap (λ text. w ∷ x ∷ y ∷ z ∷ text) (sym ended)
+
+-- The other round trip: encoding the bytes of a well-formed text gives that text.
+pub encode-decode : (text : List ℕ) → valid text ≡ true → encode (decode text) ≡ text
+encode-decode [] _ = refl
+encode-decode (w ∷ []) clash = absurd (never clash)
+encode-decode (w ∷ x ∷ []) clash = absurd (never clash)
+encode-decode (w ∷ x ∷ y ∷ []) clash = absurd (never clash)
+encode-decode (w ∷ x ∷ y ∷ z ∷ rest) ok =
+  step w x y z rest (eqb z 61) (eqb y 61) refl refl
+    (both (quad_ok w x y z (eqb (length rest) 0)) (valid rest) ok).0
+    (encode-decode rest (both (quad_ok w x y z (eqb (length rest) 0)) (valid rest) ok).1)
+
+-- So two well-formed texts with the same bytes are the same text.
+pub decode-injective :
+  (one other : List ℕ) → valid one ≡ true → valid other ≡ true → decode one ≡ decode other →
+  one ≡ other
+decode-injective one other ok_one ok_other same =
+  sym (encode-decode one ok_one) ∙ ap encode same ∙ encode-decode other ok_other
