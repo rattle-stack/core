@@ -56,7 +56,7 @@ def run(output: Path | None = None) -> None:
     for name, entry in libraries.items():
         query = [*bazel, "query", *flags, "--noimplicit_deps", f'deps({entry["label"]})']
         output = subprocess.check_output(query, cwd=consumer, text=True)
-        found = set(re.findall(r"//[a-z_]+:stack_([a-z_]+)$", output, re.M))
+        found = set(re.findall(r"//[a-z0-9_]+:stack_([a-z0-9_]+)$", output, re.M))
         expected = dependency_closure(libraries, name)
         if found != expected:
             sys.exit(f"{name} dependency closure {found} differs from {expected}")
