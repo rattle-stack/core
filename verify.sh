@@ -3,9 +3,11 @@
 set -euo pipefail
 
 cd "$(dirname "$0")"
-: "${RATTLE_HOME:?Set RATTLE_HOME to the directory containing rattle/MODULE.bazel}"
-module=$(cd "$RATTLE_HOME/rattle" && pwd)
-flags=("--jobs=${RATTLE_JOBS:-3}" "--override_module=rattle=$module")
+if [ "${1:-}" != --labels ]; then
+    : "${RATTLE_HOME:?Set RATTLE_HOME to the directory containing rattle/MODULE.bazel}"
+    module=$(cd "$RATTLE_HOME/rattle" && pwd)
+    flags=("--jobs=${RATTLE_JOBS:-3}" "--override_module=rattle=$module")
+fi
 targets=(
     //ascii:stack_ascii //bytes:stack_bytes //spans:stack_spans //math:stack_math
     //binary:stack_binary //linear:stack_linear //text:stack_text //queue:stack_queue
@@ -35,8 +37,11 @@ case "${1:-full}" in
         done
         echo "Incremental checks finished. Run bash verify.sh for the full verdict."
         ;;
+    --labels)
+        printf '%s\n' "${targets[@]}" "${executables[@]}"
+        ;;
     *)
-        echo "Usage: bash verify.sh [--trial]" >&2
+        echo "Usage: bash verify.sh [--trial | --labels]" >&2
         exit 2
         ;;
 esac

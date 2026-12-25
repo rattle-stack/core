@@ -194,3 +194,53 @@ jobs:
             bazelisk run --jobs=3 "$test"
             echo "Passed $test"
           done
+
+  harness:
+    name: build Core itself the way Open Rattle builds outside projects
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: outside/core
+
+      - name: Check out Open Rattle beside it, where Core's MODULE.bazel looks
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: openrattleorg/rattle
+          ref: ${{ env.OPEN_RATTLE }}
+          persist-credentials: false
+          path: outside/rattle
+
+      - name: Fetch the compiler that Open Rattle built from that commit
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rattle-${{ env.OPEN_RATTLE }}
+          path: compiler
+          repository: openrattleorg/rattle
+          run-id: ${{ env.COMPILER_RUN }}
+          github-token: ${{ github.token }}
+
+      - name: Require the compiler that Open Rattle pins, and put it where its build looks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          digest=$(gh api "repos/openrattleorg/rattle/actions/runs/$COMPILER_RUN/artifacts" \
+            --jq ".artifacts[] | select(.name == \"rattle-$OPEN_RATTLE\") | .digest")
+          test "$digest" = "sha256:$COMPILER_ZIP_SHA256"
+          sha256sum compiler/rattle
+          install -D -m 0755 compiler/rattle outside/rattle/rattle/build/rattle
+
+      - name: Step 1 of the list entry, the code without proofs
+        working-directory: outside/core
+        run: |
+          mapfile -t labels < <(bash verify.sh --labels)
+          test "${#labels[@]}" = 29
+          bazelisk build --output_groups=code --norun_validations "${labels[@]}"
+
+      - name: Step 2 of the list entry, everything with its proofs
+        working-directory: outside/core
+        run: |
+          mapfile -t labels < <(bash verify.sh --labels)
+          bazelisk build "${labels[@]}"
