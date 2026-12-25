@@ -1,0 +1,132 @@
+"""Build the package that Open Rattle's `cargo rattle` and `crates.bzl` read.
+
+The package is named `rattlestack`. Open Rattle requires every crate of a package to carry the
+package's name as a prefix, so `stack_bytes` becomes `rattlestack_bytes`, and so on. Nothing else
+in the sources changes: the files are Core's own, with those eleven names replaced.
+
+The archive is `rattlestack-VERSION.zip` with one folder, `rattlestack-VERSION`, which holds
+`Rattle.json` and one folder per crate.
+"""
+
+import argparse
+from hashlib import sha256
+import json
+from pathlib import Path
+import re
+import stat
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+
+from package import ROOT, TARGETS, files
+
+NAME = "rattlestack"
+FOLDERS = ("src/", "specs/", "lemmas/", "proofs/")
+OLD = re.compile(r"\bstack_(%s)\b" % "|".join(sorted(TARGETS)))
+COMMIT = re.compile(r"[0-9a-f]{40}")
+README = """# rattlestack {version}
+
+Small Rattle libraries that carry contracts and proofs. Building a program that uses one proves
+it again from this source.
+
+| Crate | What it does | Uses |
+| --- | --- | --- |
+{rows}
+
+Each crate is [RattleStack Core](https://github.com/rattle-stack/core)'s library of the same
+name, release {version}. Core names its crates `stack_NAME`; this package names them
+`rattlestack_NAME`, as Open Rattle's package rules ask. The contracts and proofs are the same.
+
+Apache-2.0. Not affiliated with Anthropic.
+"""
+ABOUT = {
+    "ascii": "Decimal and hex digit values, and a decimal accumulator that reports overflow",
+    "binary": "16- and 32-bit big- and little-endian reads and writes at a cursor in a byte slice",
+    "bytes": "Join two bytes into a 16-bit word and split one, in either byte order",
+    "frames": "Frames with a two-byte length prefix: write a header, read a frame that may be incomplete",
+    "linear": "2D and 3D binary32 vectors: dot, cross, squared norm and normalize",
+    "math": "Reciprocal square root for binary32 and binary64",
+    "matrix": "2x2 binary32 matrices: apply, multiply, transpose and determinant",
+    "queue": "A first-in, first-out byte queue in a caller-owned buffer",
+    "rle": "Run-length encoding for byte streams: write and read runs, push and pull bytes",
+    "spans": "Clip, take and split ranges given as offsets and sizes",
+    "text": "Find a byte, consume a prefix and decode one UTF-8 scalar from a byte slice",
+}
+
+
+def rename(data: bytes) -> bytes:
+    return OLD.sub(lambda m: f"{NAME}_{m[1]}", data.decode("utf-8")).encode("utf-8")
+
+
+def manifest(version: str, commit: str) -> dict:
+    crates = {}
+    for name, uses in sorted(TARGETS.items()):
+        crate = {"path": name}
+        if uses:
+            crate["deps"] = [f"{NAME}_{other}" for other in sorted(uses)]
+        crates[f"{NAME}_{name}"] = crate
+    return {"name": NAME, "version": version, "rattle": commit, "crates": crates}
+
+
+def members(version: str, commit: str) -> dict[str, bytes]:
+    source = files()
+    out = {"Rattle.json": (json.dumps(manifest(version, commit), indent=2) + "\n").encode("utf-8")}
+    for name in ("LICENSE", "NOTICE"):
+        out[name] = source[name]
+    rows = "\n".join(
+        "| `%s_%s` | %s | %s |" % (NAME, name, ABOUT[name],
+                                  ", ".join(f"`{NAME}_{other}`" for other in sorted(TARGETS[name])))
+        for name in sorted(TARGETS))
+    out["README.md"] = README.format(version=version, rows=rows).encode("utf-8")
+    for path, data in source.items():
+        crate, _, rest = path.partition("/")
+        if crate in TARGETS and rest.startswith(FOLDERS):
+            out[path] = rename(data)
+    for name in TARGETS:
+        if f"{name}/src/lib.rt" not in out:
+            raise ValueError(f"Missing {name}/src/lib.rt")
+    if set(ABOUT) != set(TARGETS):
+        raise ValueError("Describe every crate, and only those")
+    leftover = [path for path, data in out.items() if OLD.search(data.decode("utf-8"))]
+    if leftover:
+        raise ValueError(f"An old crate name is left in {leftover}")
+    return dict(sorted(out.items()))
+
+
+def package(destination: Path, commit: str) -> dict:
+    if not COMMIT.fullmatch(commit):
+        raise ValueError("Give the full commit of Open Rattle that proved the package")
+    match = re.search(r'^module\(name = "rattlestack_core", version = "(\d+\.\d+\.\d+)"\)$',
+                      (ROOT / "MODULE.bazel").read_text(encoding="utf-8"), re.M)
+    if not match:
+        raise ValueError("Set the Core module version")
+    version = match[1]
+    prefix = f"{NAME}-{version}"
+    contents = members(version, commit)
+    destination.mkdir(parents=True, exist_ok=False)
+    path = destination / (prefix + ".zip")
+    with ZipFile(path, "x", compression=ZIP_DEFLATED, compresslevel=9) as archive:
+        for name, data in contents.items():
+            entry = ZipInfo(prefix + "/" + name)
+            entry.compress_type = ZIP_DEFLATED
+            entry.create_system = 3
+            entry.external_attr = (stat.S_IFREG | 0o644) << 16
+            archive.writestr(entry, data)
+    with ZipFile(path) as archive:
+        if archive.testzip() or archive.namelist() != [prefix + "/" + key for key in contents]:
+            raise ValueError("Archive validation failed")
+    raw = path.read_bytes()
+    info = {"name": NAME, "version": version, "file": path.name, "sha256": sha256(raw).hexdigest(),
+            "size": len(raw), "files": len(contents)}
+    (destination / (path.name + ".sha256")).write_text(f"{info['sha256']}  {path.name}\n", encoding="ascii", newline="\n")
+    print(json.dumps(info))
+    return info
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("destination", type=Path, help="new, unused directory")
+    parser.add_argument("--rattle", required=True, help="full commit of openrattleorg/rattle that proved it")
+    args = parser.parse_args()
+    try:
+        package(args.destination, args.rattle)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))

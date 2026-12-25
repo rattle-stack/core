@@ -1,0 +1,87 @@
+"""Write a program that uses the `rattlestack` package the way an Open Rattle user would.
+
+The program lists the package archive in its `Rattle.json` and builds Core's own vector tests
+against the crates of that archive. Building it proves the eleven libraries from the archive,
+and running the tests checks the code that came out.
+"""
+
+import argparse
+from hashlib import sha256
+import json
+from pathlib import Path
+
+from crates_package import NAME, rename
+from package import ROOT
+
+# Folder of the test, name of its executable, the library it checks.
+TESTS = [
+    ("ascii/tests", "ascii_vectors", "ascii"),
+    ("binary/tests", "binary_vectors", "binary"),
+    ("binary/tests/writer", "writer_vectors", "binary"),
+    ("frames/tests", "frame_vectors", "frames"),
+    ("linear/tests", "linear_vectors", "linear"),
+    ("math/tests", "rsqrt_vectors", "math"),
+    ("matrix/tests", "matrix_vectors", "matrix"),
+    ("queue/tests", "queue_vectors", "queue"),
+    ("rle/tests", "rle_vectors", "rle"),
+    ("text/tests", "text_vectors", "text"),
+    ("text/tests/utf8", "utf8_vectors", "text"),
+]
+FOLDERS = ("src", "specs", "lemmas", "proofs")
+MODULE = """bazel_dep(name = "rattle")
+local_path_override(
+    module_name = "rattle",
+    path = "{rattle}",
+)
+
+crates = use_extension("@rattle//bazel:crates.bzl", "crates")
+crates.from_file(file = "//:Rattle.json")
+use_repo(crates, "{name}")
+"""
+BUILD = """load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "{target}",
+    deps = ["@{name}//{name}_{library}"],
+)
+"""
+
+
+def write(destination: Path, archive: Path, version: str, rattle: Path) -> list[str]:
+    if not (rattle / "MODULE.bazel").is_file() or not (rattle / "bazel" / "crates.bzl").is_file():
+        raise ValueError(f"{rattle} is not the rattle folder of an Open Rattle checkout")
+    destination.mkdir(parents=True, exist_ok=False)
+    (destination / "MODULE.bazel").write_text(MODULE.format(rattle=rattle.resolve().as_posix(), name=NAME), encoding="utf-8")
+    (destination / "BUILD.bazel").write_text("", encoding="utf-8")
+    (destination / ".bazelversion").write_bytes((rattle / ".bazelversion").read_bytes())
+    package = {"version": version, "url": archive.resolve().as_uri(), "sha256": sha256(archive.read_bytes()).hexdigest()}
+    (destination / "Rattle.json").write_text(json.dumps({"packages": {NAME: package}}, indent=2) + "\n", encoding="utf-8")
+    targets = []
+    for folder, target, library in TESTS:
+        out = destination / target
+        copied = 0
+        for part in FOLDERS:
+            for path in sorted((ROOT / folder / part).rglob("*")):
+                if path.is_file() and path.suffix in (".rt", ".antt"):
+                    to = out / path.relative_to(ROOT / folder)
+                    to.parent.mkdir(parents=True, exist_ok=True)
+                    to.write_bytes(rename(path.read_bytes()))
+                    copied += 1
+        if not (out / "src" / "main.rt").is_file():
+            raise ValueError(f"{folder} has no src/main.rt")
+        (out / "BUILD.bazel").write_text(BUILD.format(target=target, name=NAME, library=library), encoding="utf-8")
+        targets.append(f"//{target}")
+    return targets
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("destination", type=Path, help="new, unused directory")
+    parser.add_argument("--archive", type=Path, required=True, help="rattlestack-VERSION.zip")
+    parser.add_argument("--rattle", type=Path, required=True, help="the rattle folder of an Open Rattle checkout")
+    args = parser.parse_args()
+    try:
+        version = args.archive.name.removeprefix(NAME + "-").removesuffix(".zip")
+        print(" ".join(write(args.destination, args.archive, version, args.rattle)))
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))

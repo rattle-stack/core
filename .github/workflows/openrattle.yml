@@ -1,0 +1,111 @@
+name: Open Rattle package
+
+# Builds the `rattlestack` package for Open Rattle's index (crates.openrattle.org) and checks it
+# with Open Rattle's own tools: the index validator and the Bazel extension that reads packages.
+
+on:
+  push:
+    branches: ['openrattle/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # The commit of openrattleorg/rattle whose validator and crates.bzl judge the package.
+  OPEN_RATTLE: 85039c6ca956e3b4fa5d3ab92443ca5730f3dad2
+  # The commit of openrattleorg/crates-index that the package is added to.
+  INDEX: 59b3d5ae1aad5a3b108ed1ef53c2dc574693c742
+  OWNER_ID: '144313105'
+  OWNER_LOGIN: DevSingh05
+  DESCRIPTION: 'Eleven small proved libraries: integer readers and writers, length-prefixed frames, run-length encoding, UTF-8 decoding, a byte queue, and binary32 vectors and matrices'
+
+jobs:
+  package:
+    name: build the package and run the index rules on it
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: core
+
+      - name: Check out Open Rattle at the pinned commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: openrattleorg/rattle
+          ref: ${{ env.OPEN_RATTLE }}
+          persist-credentials: false
+          path: openrattle
+
+      - name: Check out the index at the pinned commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: openrattleorg/crates-index
+          ref: ${{ env.INDEX }}
+          persist-credentials: false
+          path: index
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Build the archive twice and require the same bytes
+        run: |
+          python3 -B core/ci/crates_package.py dist --rattle "$OPEN_RATTLE"
+          python3 -B core/ci/crates_package.py again --rattle "$OPEN_RATTLE" > /dev/null
+          cmp dist/*.zip again/*.zip
+          unzip -l dist/*.zip
+
+      - name: Make the index record from the archive's own manifest
+        id: record
+        run: |
+          zip=$(ls dist/*.zip)
+          file=$(basename "$zip")
+          version=${file#rattlestack-}; version=${version%.zip}
+          unzip -p "$zip" "rattlestack-$version/Rattle.json" > manifest.json
+          python3 -B openrattle/.github/scripts/crate_index.py build manifest.json \
+            --url "https://github.com/rattle-stack/core/releases/download/v$version/$file" \
+            --sha256 "$(sha256sum "$zip" | cut -d' ' -f1)" --size "$(stat -c %s "$zip")" \
+            --license Apache-2.0 --description "$DESCRIPTION" \
+            --repository https://github.com/rattle-stack/core > version.jsonl
+          cat version.jsonl
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Rules V4 to V6, the archive and its manifest
+        run: python3 -B openrattle/.github/scripts/crate_index.py archive rattlestack version.jsonl --file dist/*.zip
+
+      - name: Rules V1 to V3, the change to the index
+        run: |
+          mkdir old new
+          git -C index archive HEAD | tar -x -C old
+          git -C index archive HEAD | tar -x -C new
+          mkdir -p new/packages/ra
+          printf '{"t":"owners","github":[{"id":%s,"login":"%s"}]}\n' "$OWNER_ID" "$OWNER_LOGIN" > new/packages/ra/rattlestack.json
+          cat version.jsonl >> new/packages/ra/rattlestack.json
+          cat new/packages/ra/rattlestack.json
+          python3 -B openrattle/.github/scripts/crate_index.py check old new \
+            --author "$OWNER_ID" --author-login "$OWNER_LOGIN" --recent-new-names 0
+          python3 -B openrattle/.github/scripts/crate_index.py lint new
+
+      - name: Rule V7, the Bazel extension reads the package and lists its crates
+        env:
+          VERSION: ${{ steps.record.outputs.version }}
+        run: |
+          python3 -B core/ci/crates_consumer.py consumer --archive "dist/rattlestack-$VERSION.zip" --rattle openrattle/rattle
+          cd consumer
+          bazelisk --version
+          bazelisk query '@rattlestack//...' | tee ../crates.txt
+          test "$(grep -c '^@rattlestack//rattlestack_[a-z]*:rattlestack_[a-z]*$' ../crates.txt)" = 11
+
+      - name: Keep the archive and the record
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rattlestack-package
+          path: |
+            dist/
+            version.jsonl
+            new/packages/ra/rattlestack.json
+            crates.txt
+          if-no-files-found: error
