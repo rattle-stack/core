@@ -19,7 +19,7 @@ Twenty-one [Rattle](https://github.com/anthropics/rattle) libraries for byte str
 | [Queue](queue/) | Push, peek and pop in a caller-owned ring buffer, including when the tail wraps. | None |
 | [Run-length encoding](rle/) | Pack and expand repeated bytes one at a time, including runs longer than 255 bytes. | None |
 | [Matrix](matrix/) | Compose 2×2 transforms, apply them to vectors, transpose and compute determinants. | linear |
-| [Linear algebra](linear/) | Compute vector products, squared lengths and unit directions. | math |
+| [Linear algebra](linear/) | Compute vector products, 2D lengths, squared lengths and unit directions. | math |
 | [Math](math/) | Use an IEEE reciprocal square root or a two-step approximation on positive normal f32 values. | None |
 | [Bytes](bytes/src/lib.rt) | Encode and decode a word as individual bytes in wire order. | None |
 | [Spans](spans/src/lib.rt) | Clip ranges, consume exact lengths and split bounded spans. | None |
