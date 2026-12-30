@@ -101,8 +101,9 @@ at least 2^130 - 5, and adds `5 * over`. The 2^130 that must then go is dropped 
 
 - Nothing about security. No statement here says that a tag is hard to forge.
 - Nothing about timing. No branch, index, shift amount or division depends on key, accumulator or
-  message bytes: only lengths decide what runs. That is how the source is written. It is not
-  proved, and the compiled code has not been measured.
+  message bytes: only lengths decide what runs. That is how the source is written. It is not proved.
+  A [timing test](https://github.com/rattle-stack/core/tree/main/timing) runs the
+  compiled code with six secrets and compares every step.
 - Copies of the key and accumulator stay on the stack after a call. Nothing erases them.
 - Nothing about speed.
 

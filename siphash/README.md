@@ -79,7 +79,8 @@ second value is not from the paper. It comes from the Python model below.
   algorithm, not a fact about this code.
 - Timing is a coding pattern here, not a proved property. In the source, no branch, index or shift
   amount depends on a byte of the key or the message. The loop and the last word depend on the
-  length. The compiled machine code was not inspected.
+  length. A [timing test](https://github.com/rattle-stack/core/tree/main/timing)
+  runs the compiled code with six secrets and compares every step.
 - The key stays in memory after a call. Nothing wipes it.
 - The whole message has to be in one slice. There is no version that takes it in pieces, and none
   with a 128-bit result.

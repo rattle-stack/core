@@ -4,8 +4,10 @@ Compare two byte strings, such as authentication tags, without stopping at the f
 Nothing allocates and nothing can panic.
 
 **Read this first.** The proofs cover the answer. They do not cover timing or any other side channel:
-constant time is a coding pattern here, not something proved. The library is not audited. Do not
-protect real secrets with it.
+constant time is a coding pattern here, not something proved. A
+[timing test](https://github.com/rattle-stack/core/tree/main/timing) runs the compiled code
+with six secrets and compares every step. The library is not audited. Do not protect real secrets
+with it.
 
 ## Example
 

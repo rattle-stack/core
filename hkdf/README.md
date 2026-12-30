@@ -11,8 +11,9 @@ secrets with it. Keys, states and blocks are not erased after use.
 
 By construction, no branch, index or shift amount in the source depends
 on the bytes of the salt, the input, the key or `info`. They depend on
-lengths and counters only. No contract states this, and nothing here
-checks the compiled code for it.
+lengths and counters only. No contract states this. A
+[timing test](https://github.com/rattle-stack/core/tree/main/timing) runs
+the compiled code with six secrets and compares every step.
 
 ## Extract
 

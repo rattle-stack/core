@@ -91,7 +91,9 @@ input. `Loops` and `Words` hold steps of the proofs.
 - Nothing about secrecy. No statement here says that the keystream is hard to predict.
 - Nothing about timing. The code has no branch, index, shift amount or division that depends on
   key, keystream or data bytes: only the length and the position decide what runs. That is how the
-  source is written. It is not proved, and the compiled code has not been measured.
+  source is written. It is not proved.
+  A [timing test](https://github.com/rattle-stack/core/tree/main/timing) runs the
+  compiled code with six secrets and compares every step.
 - Copies of the key and keystream stay on the stack after a call. Nothing erases them.
 - Nothing about speed. The code handles one byte at a time.
 - The older ChaCha20 with a 64-bit nonce and a 64-bit counter is not here, and neither is XChaCha20.

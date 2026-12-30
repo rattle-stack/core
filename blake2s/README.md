@@ -17,7 +17,9 @@ secrets with it. State, keys and buffers are not erased after use.
 By construction, no branch, index or shift amount in the source depends
 on the bytes of the key or the message. The indexes from the table SIGMA
 are public constants, and the rest depends on lengths and counters only.
-No contract states this, and nothing here checks the compiled code for it.
+No contract states this. A
+[timing test](https://github.com/rattle-stack/core/tree/main/timing) runs
+the compiled code with six secrets and compares every step.
 
 ## One slice
 

@@ -99,8 +99,9 @@ input. `Lengths` holds a step of the proofs.
   without the key can find that tag is an assumption about ChaCha20 and Poly1305.
 - Nothing about timing. No branch, index, shift amount or division depends on key, message,
   keystream or computed tag bytes: only lengths and the final answer of the tag comparison decide
-  what runs. That is how the source is written. It is not proved, and the compiled code has not
-  been measured.
+  what runs. That is how the source is written. It is not proved.
+  A [timing test](https://github.com/rattle-stack/core/tree/main/timing) runs the
+  compiled code with six secrets and compares every step.
 - Nothing about replays. The same sealed message opens as often as it arrives.
 - Copies of the key, the one-time key and the expected tag stay on the stack after a call. Nothing
   erases them.

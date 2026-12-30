@@ -43,6 +43,8 @@ Thirty [Rattle](https://github.com/anthropics/rattle) libraries for byte streams
 | [Poly1305](poly1305/) | The RFC 8439 one-time authenticator, whole or in blocks. | None |
 | [AEAD](aead/) | ChaCha20-Poly1305 of RFC 8439: encrypt and authenticate in place. Opening checks the tag before it decrypts, and is proved to give the message back. | chacha20, poly1305, tagcmp |
 
+The cryptography libraries are proved equal to their published standards. The proofs do not cover timing, so a separate [timing test](timing/) runs the compiled code with different secrets and fails if any jump, memory address or division depends on them. Nobody has audited these libraries. Do not protect real secrets with them.
+
 ## Start a project
 
 Download [core.json](https://github.com/rattle-stack/core/releases/download/v0.4.1/core.json) from the [0.4.1 release](https://github.com/rattle-stack/core/releases/tag/v0.4.1). In a Python 3.11+ virtual environment, run these commands in the directory containing the catalog.

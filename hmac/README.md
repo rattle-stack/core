@@ -12,8 +12,9 @@ secrets with it. Keys, states and buffers are not erased after use.
 By construction, no branch, index or shift amount in the source depends
 on the bytes of the key, the message or the tag. They depend on lengths
 and counters only. `verify` reads every byte of a 32-byte tag before it
-answers. No contract states this, and nothing here checks the compiled
-code for it.
+answers. No contract states this. A
+[timing test](https://github.com/rattle-stack/core/tree/main/timing) runs
+the compiled code with six secrets and compares every step.
 
 ## One message
 
