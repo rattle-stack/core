@@ -17,18 +17,25 @@ For velocity (5, 0) and axis (3, 4), this gives 3. An axis of (0, 0) yields a ze
 
 ## Operations
 
-Pass ordinary `(f32, f32)` or `(f32, f32, f32)` tuples by value. All eight operations accept every input bit pattern.
+Pass ordinary `(f32, f32)` or `(f32, f32, f32)` tuples by value. All nine operations accept every input bit pattern.
 
 | Two dimensions | Three dimensions | Result |
 | --- | --- | --- |
 | `dot2_f32(a, b)` | `dot3_f32(a, b)` | Scalar dot product |
 | `norm_squared2_f32(a)` | `norm_squared3_f32(a)` | Scalar dot product of a with itself |
+| `norm2_f32(a)` | - | Euclidean length |
 | `cross2_f32(a, b)` | `cross3_f32(a, b)` | Signed determinant in 2D or right-handed vector in 3D |
 | `normalize2_f32(a)` | `normalize3_f32(a)` | Approximate unit direction, or positive zeros when the direction is undefined |
 
 The determinant is `a.x * b.y - a.y * b.x`. In 3D the components use the same formula on the ordered coordinate pairs (y, z), (z, x) and (x, y). Crossing (1, 0, 0) with (0, 1, 0) gives (0, 0, 1).
 
 Each input widens to binary64 before multiplication. Each product, sum and difference rounds separately. Dot products accumulate x and y first, then z. Each output scalar or component narrows to binary32 once. This order can lose a small addend before cancellation. A final result outside the binary32 range can round to infinity or signed zero. Nonfinite operands follow IEEE arithmetic, including NaN for zero times infinity. NaN signs and payloads are unspecified.
+
+## Length
+
+Use `norm2_f32((3.0, 4.0))` to get 5. The square root rounds to binary64 before the length narrows to binary32. This keeps both the largest finite binary32 value and the smallest positive subnormal when the other coordinate is zero. Taking the square root of `norm_squared2_f32` would give infinity and zero respectively.
+
+Any pair of signed zeros gives +0. A NaN in either coordinate gives NaN, even with an infinite coordinate. Otherwise an infinite coordinate gives positive infinity. If both coordinates are the largest finite binary32 value, the length itself overflows to positive infinity.
 
 ## Normalization
 
@@ -40,7 +47,7 @@ Use `normalize*_f32` directly for a direction. Taking the reciprocal square root
 
 ## Verification and numerical evidence
 
-The total Rattle functions specify IEEE operation order, the orientation of each determinant, and the invalid-input branch of normalization. The contracts compare NaNs after canonicalization. They do not give a real-arithmetic error theorem or guarantee correct rounding of an exact real dot product or direction.
+The total Rattle functions specify IEEE operation order, the orientation of each determinant, and the invalid-input branch of normalization. The contracts compare NaNs after canonicalization. They do not give a real-arithmetic error theorem or guarantee correct rounding of an exact real dot product, length or direction.
 
 From the Core root, run the numerical check with Python 3. The other commands require the [Linux Rattle toolchain](../README.md#build-and-check).
 
@@ -50,9 +57,11 @@ bazel --ignore_all_rc_files run --override_module="rattle=$RATTLE_HOME/rattle" /
 bash linear/tests/negative.sh
 ```
 
-The executable checks all eight functions over [20 planar and 22 spatial cases](tests/src/cases.rt), including cancellation, rounding ties, signed zeros, subnormals, extreme finite values, infinities and NaNs. It compares 276 scalar results by bit pattern or NaN classification. A nonzero exit code identifies the first failing case, starting at 1. The [negative control](tests/wrong/src/lib.rt) swaps the determinant’s operands and must leave exactly `returns-clause-orientation` open.
+The executable checks all nine functions over [20 planar, 22 spatial and 11 length cases](tests/src/cases.rt), including cancellation, rounding ties, signed zeros, subnormals, extreme finite values, infinities and NaNs. It runs each length case in both coordinate orders and compares 298 scalar results in total by bit pattern or NaN classification. A nonzero exit code identifies the first failing case, starting at 1. The [negative control](tests/wrong/src/lib.rt) swaps the determinant’s operands and must leave exactly `returns-clause-orientation` open.
 
-The Python checker regenerates the fixture in memory and samples 102,452 distinct finite nonzero vectors in the host model. The observed Euclidean error relative to the exact unit direction was below 2⁻²⁴ for each sample. This survey exercises the model separately from the Rattle executable.
+The order matters even for ordinary magnitudes. For input bits `(0x3f800072, 0x39b50544)`, the exact length lies just above the midpoint between `0x3f800072` and `0x3f800073`. The binary64 square root lands on the midpoint, so the final tie rounds down to `0x3f800072`. Rounding the exact length directly would give `0x3f800073`.
+
+The Python checker regenerates the fixture in memory and samples 102,452 distinct finite nonzero vectors in the host model. The observed Euclidean error relative to the exact unit direction was below 2⁻²⁴ for each sample. For all 50,623 planar samples in the survey, the modeled length rounded to the nearest binary32 value, with ties to even. The checker compares the exact squared length with squared midpoints between adjacent values using integers. This survey exercises the model separately from the Rattle executable.
 
 The error test uses only integers. Write the input and computed output as A/D and Y/D with D = 2¹⁴⁹, and let E = D × 2⁻²⁴. Expanding the squared distance between Y and D A/‖A‖ gives the following equivalent test for a direction error below 2⁻²⁴. First check A·Y > 0, then check
 
