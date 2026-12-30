@@ -1,0 +1,104 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Steps
+
+from Prim.Native.Nat use bit_xor, ◌+◌, ◌<◌, ◌^◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.stack_hmac.crate.needs use
+    impl-Hmac-finish-returns-goal,
+    impl-Hmac-new-returns-clause-keyed-goal,
+    impl-Hmac-update-returns-clause-appended-goal,
+    xor_block-loop-i-preserved-goal,
+    zero_pad-loop-i-preserved-goal,
+    zero_pad-returns-goal
+from Rattle.stack_hmac.crate.proofs.Steps use copied, padded, still_zero, xored
+from Rattle.stack_hmac.specs.Defs use block_key as key_block, hmac, ipad, opad, xor_each
+from Rattle.stack_hmac.specs.Lemmas.Keys use length-block_key, length-xor_each
+from Rattle.stack_hmac.specs.Stream use Represents
+from Rattle.stack_sha256.specs.Defs use sha256
+from Rattle.stack_sha256.specs.Stream use Represents as Hashed
+from native.List use length, length-append, length-set
+from std.List use List, [], append-nil, append_assoc, ◌++◌
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto)
+
+pub zero_pad-loop-i-preserved {𝓁} : zero_pad-loop-i-preserved-goal {𝓁}
+zero_pad-loop-i-preserved known =
+  let bytes = known.args.bytes.now in
+  let block = known.loop-i.block in
+  let i = known.loop-i.i in
+  let x = known.element-bytes.value in
+  let kept = known.loop-i.invariant in
+  ( omega (known.i.is, known.loop-i-test.is, known.len.ensures.value)
+  , length-set block i x ∙ kept.1
+  , copied bytes block i known.i.result x known.i.is
+      (omega (known.loop-i-test.is, known.len.ensures.value, known.requires, kept.1))
+      known.element-bytes.is kept.2
+  , still_zero block i known.i.result x known.i.is kept.3
+  )
+
+pub zero_pad-returns {𝓁} : zero_pad-returns-goal {𝓁}
+zero_pad-returns known =
+  let kept = known.loop-i.invariant in
+  padded known.args.bytes.now known.loop-i.block known.loop-i.i
+    (omega (kept.0, known.loop-i-test.is, known.len.ensures.value)) kept.2 kept.3
+
+pub xor_block-loop-i-preserved {𝓁} : xor_block-loop-i-preserved-goal {𝓁}
+xor_block-loop-i-preserved known =
+  let block = known.args.block.now in
+  let mask = known.args.mask in
+  let out = known.loop-i.out in
+  let i = known.loop-i.i in
+  let x = known.element-block.value in
+  let kept = known.loop-i.invariant in
+  ( omega (known.i.is, known.loop-i-test.is)
+  , length-set out i (bit_xor x mask) ∙ kept.1
+  , xored block out mask i known.i.result x known.i.is (omega (known.loop-i-test.is, kept.1))
+      known.element-block.is kept.2
+  )
+
+-- Each of the two hashes has seen its own copy of the key block.
+pub impl-Hmac-new-returns-clause-keyed {𝓁} : impl-Hmac-new-returns-clause-keyed-goal {𝓁}
+impl-Hmac-new-returns-clause-keyed known short =
+  let key = known.args.key.now in
+  let block : known.block_key-block.result ≡ key_block key = known.block_key-block.ensures.value short in
+  let one : known.xor_block.result ≡ xor_each ipad (key_block key) =
+    known.xor_block.ensures.value ∙ ap (λ b. xor_each ipad b) block in
+  let two : known.xor_block-2.result ≡ xor_each opad (key_block key) =
+    known.xor_block-2.ensures.value ∙ ap (λ b. xor_each opad b) block in
+  ( subst (λ l. Hashed known.borrow-update.new l)
+      (one ∙ sym (append-nil (xor_each ipad (key_block key))))
+      (known.update.ensures.appended [] known.new-inner.ensures.empty)
+  , subst (λ l. Hashed known.borrow-update-2.new l) two
+      (known.update-2.ensures.appended [] known.new-outer.ensures.empty)
+  )
+
+pub impl-Hmac-update-returns-clause-appended {𝓁} : impl-Hmac-update-returns-clause-appended-goal {𝓁}
+impl-Hmac-update-returns-clause-appended known key seen before =
+  let bytes = known.args.bytes.now in
+  let pad : List _ = xor_each ipad (key_block key) in
+  subst (λ m. Represents m key (seen ++ bytes)) (sym known.end-self)
+    ( subst (λ l. Hashed known.borrow-update.new l) (append_assoc pad seen bytes)
+        (known.update.ensures.appended (pad ++ seen) before.0)
+    , before.1
+    )
+
+-- The inner digest, and then the outer hash over 64 + 32 bytes.
+pub impl-Hmac-finish-returns {𝓁} : impl-Hmac-finish-returns-goal {𝓁}
+unfolding hmac
+impl-Hmac-finish-returns known key seen before short =
+  let block = key_block key in
+  let inner : List _ = xor_each ipad block ++ seen in
+  let outer : List _ = xor_each opad block in
+  let digest = known.finish-digest.result in
+  let size : length inner < 2 ^ 61 =
+    omega (short, length-append (xor_each ipad block) seen, length-xor_each ipad block, length-block_key key) in
+  let digest_is : digest ≡ sha256 inner = known.finish-digest.ensures.value inner before.0 size in
+  let room : length (outer ++ digest) < 2 ^ 61 =
+    omega
+      ( length-append outer digest, length-xor_each opad block, length-block_key key
+      , known.finish-digest.range-length) in
+  known.finish.ensures.value (outer ++ digest) (known.update.ensures.appended outer before.1) room
+    ∙ ap (λ d. sha256 (outer ++ d)) digest_is

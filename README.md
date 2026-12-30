@@ -6,7 +6,7 @@
 
 [![Verify libraries](https://github.com/rattle-stack/core/actions/workflows/verify.yml/badge.svg)](https://github.com/rattle-stack/core/actions/workflows/verify.yml)
 
-Twenty-five [Rattle](https://github.com/anthropics/rattle) libraries for byte streams, text, encodings, checksums, cryptography, dates, bit fields and number theory. Select the targets your application needs. Each library ships with its public contracts, source and AnTT proof modules.
+Twenty-eight [Rattle](https://github.com/anthropics/rattle) libraries for byte streams, text, encodings, checksums, cryptography, dates, bit fields and number theory. Select the targets your application needs. Each library ships with its public contracts, source and AnTT proof modules.
 
 ## Pick a library
 
@@ -37,6 +37,9 @@ Twenty-five [Rattle](https://github.com/anthropics/rattle) libraries for byte st
 | [ChaCha20](chacha20/) | The RFC 8439 stream cipher, with a lemma that decryption gives the message back. No authentication on its own. | None |
 | [Tag comparison](tagcmp/) | Compare two authentication tags without an early exit. | None |
 | [SipHash](siphash/) | SipHash-2-4 and SipHash-1-3 of a message under a 128-bit key. | None |
+| [HMAC](hmac/) | HMAC-SHA-256, whole or in pieces, and a check that compares whole tags. | sha256, tagcmp |
+| [HKDF](hkdf/) | Derive keys with HKDF-SHA-256, extract and expand. | hmac, sha256 |
+| [Poly1305](poly1305/) | The RFC 8439 one-time authenticator, whole or in blocks. | None |
 
 ## Start a project
 

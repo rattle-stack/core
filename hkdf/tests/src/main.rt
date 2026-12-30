@@ -1,0 +1,75 @@
+//! HKDF-SHA-256 known answers. Each failing case returns a distinct process exit code.
+#![total]
+
+mod cases;
+
+use stack_hkdf::{expand, extract};
+
+ghost { from Rattle.stack_hkdf.specs.Defs use expand as expand_spec, extract as extract_spec };
+
+/// RFC 5869, appendix A.1. The contract is proved from the lemma `expand-rfc5869_1`, so the build
+/// itself shows that this call returns the published output.
+fn appendix_a1() -> [u8; 42]
+    ensures value {
+        result ≡ 0x3c ∷ 0xb2 ∷ 0x5f ∷ 0x25 ∷ 0xfa ∷ 0xac ∷ 0xd5 ∷ 0x7a ∷ 0x90 ∷ 0x43 ∷ 0x4f ∷ 0x64 ∷ 0xd0 ∷ 0x36 ∷
+          0x2f ∷ 0x2a ∷ 0x2d ∷ 0x2d ∷ 0x0a ∷ 0x90 ∷ 0xcf ∷ 0x1a ∷ 0x5a ∷ 0x4c ∷ 0x5d ∷ 0xb0 ∷ 0x2d ∷ 0x56 ∷
+          0xec ∷ 0xc4 ∷ 0xc5 ∷ 0xbf ∷ 0x34 ∷ 0x00 ∷ 0x72 ∷ 0x08 ∷ 0xd5 ∷ 0xb8 ∷ 0x87 ∷ 0x18 ∷ 0x58 ∷ 0x65 ∷ []
+    }
+{
+    let mut out = [0u8; 42];
+    expand(
+        &[
+            0x07, 0x77, 0x09, 0x36, 0x2c, 0x2e, 0x32, 0xdf, 0x0d, 0xdc, 0x3f, 0x0d, 0xc4, 0x7b, 0xba, 0x63,
+            0x90, 0xb6, 0xc7, 0x3b, 0xb5, 0x0f, 0x9c, 0x31, 0x22, 0xec, 0x84, 0x4a, 0xd7, 0xc2, 0xb3, 0xe5,
+        ],
+        &[0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9],
+        &mut out,
+    );
+    out
+}
+
+/// Both steps in a row, as most protocols use them. Proved from the two contracts alone.
+fn derive(salt: &[u8], input: &[u8], info: &[u8], out: &mut [u8]) -> bool
+    ensures value {
+        length salt.now < 2 ^ 61 → length input.now + 64 < 2 ^ 61 → length info.now + 97 < 2 ^ 61
+            → length out.old ≤ 255 * 32
+            → out.new ≡ expand_spec (extract_spec salt.now input.now) info.now (length out.old)
+    }
+{
+    let prk = extract(salt, input);
+    expand(&prk, info, out)
+}
+
+fn same(left: &[u8], right: &[u8]) -> bool {
+    left == right
+}
+
+/// One published case: the pseudorandom key, then the output, and the bytes after it are not touched.
+fn check(salt: &[u8], input: &[u8], info: &[u8], prk: &[u8; 32], okm: &[u8]) -> bool {
+    let mut buffer = [0x5au8; 101];
+    let size = okm.len();
+    if size > 100 {
+        return false;
+    }
+    let done = derive(salt, input, info, &mut buffer[..size]);
+    done & same(&extract(salt, input), prk) & same(&buffer[..size], okm) & (buffer[size] == 0x5a)
+}
+
+/// The longest output there is, 255 blocks. The last block is compared.
+fn check_longest() -> bool {
+    let mut out = [0u8; 8160];
+    expand(&cases::PRK, &[], &mut out) & same(&out[8128..], &cases::LAST)
+}
+
+/// One byte more is refused, and nothing is written.
+fn check_too_long() -> bool {
+    let mut out = [0x5au8; 8161];
+    !expand(&cases::PRK, &[], &mut out) & (out[0] == 0x5a) & (out[8160] == 0x5a)
+}
+
+fn main() -> u8 {
+    if !same(&appendix_a1(), &cases::OKM_A1) { return 1; }
+    if !check_longest() { return 2; }
+    if !check_too_long() { return 3; }
+    cases::run()
+}

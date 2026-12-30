@@ -1,0 +1,83 @@
+//! HKDF with SHA-256 (RFC 5869), proved equal to the definition in `specs/Defs.antt`.
+
+use stack_hmac::{Hmac, hmac_sha256};
+
+/// HKDF-Extract, section 2.2: a pseudorandom key from a salt and the input keying material.
+/// An empty salt gives the same key as the RFC's default, a salt of 32 zero bytes.
+#[total]
+pub fn extract(salt: &[u8], input: &[u8]) -> [u8; 32]
+    ensures value {
+        length salt.now < 2 ^ 61 → length input.now + 64 < 2 ^ 61
+            → result ≡ specs.extract salt.now input.now
+    }
+{
+    hmac_sha256(salt, input)
+}
+
+/// One block of the output, section 2.3: T(counter) from T(counter - 1).
+/// `previous` is empty for the first block.
+#[total]
+fn next_block(keyed: &Hmac, previous: &[u8], info: &[u8], counter: u8) -> [u8; 32]
+    requires { length previous.now ≤ 32 }
+    ensures value {
+        (key : List ℕ) → specs.Keyed keyed.now key → length info.now + 97 < 2 ^ 61
+            → result ≡ specs.block key previous.now info.now counter
+    }
+{
+    let mut mac = *keyed;
+    mac.update(previous);
+    mac.update(info);
+    mac.update(&[counter]);
+    mac.finish()
+}
+
+/// Write a block at `at`, as much of it as fits. The bytes before `at` stay.
+#[total]
+fn put(out: &mut [u8], at: usize, block: &[u8; 32])
+    requires { at + 32 < 2 ^ 32 }
+    ensures size { length out.new ≡ length out.old }
+    ensures written {
+        at ≤ length out.old
+            → specs.first (at + 32) out.new
+                ≡ specs.first at out.old ++ specs.first (length out.old - at) block.now
+    }
+{
+    let mut i: usize = 0;
+    while i < 32 && at + i < out.len() {
+        out[at + i] = block[i];
+        i += 1;
+    }
+}
+
+/// HKDF-Expand, section 2.3: fill `out` with output keying material.
+///
+/// `prk` is a pseudorandom key, such as the result of `extract`. `info` may be empty.
+/// More than 255 * 32 bytes are refused: the result is false and `out` is unchanged.
+#[total]
+pub fn expand(prk: &[u8; 32], info: &[u8], out: &mut [u8]) -> bool
+    ensures filled {
+        result ≡ true → length info.now + 97 < 2 ^ 61
+            → out.new ≡ specs.expand prk.now info.now (length out.old)
+    }
+    ensures refused { result ≡ false → out.new ≡ out.old }
+    ensures limit { result ≡ true ↔ length out.old ≤ 255 * 32 }
+    ensures size { length out.new ≡ length out.old }
+{
+    if out.len() > 255 * 32 {
+        return false;
+    }
+    let keyed = Hmac::new(prk);
+    let mut block = [0u8; 32];
+    let mut count: usize = 0;
+    while 32 * count < out.len() {
+        let counter = (count + 1) as u8;
+        block = if count == 0 {
+            next_block(&keyed, &[], info, counter)
+        } else {
+            next_block(&keyed, &block, info, counter)
+        };
+        put(out, 32 * count, &block);
+        count += 1;
+    }
+    true
+}

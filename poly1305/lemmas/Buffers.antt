@@ -1,0 +1,114 @@
+-- The bytes that the code copies into its 16-byte buffer, and the numbers it reads from them.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
+from Rattle.stack_poly1305.specs.Defs use block_value, bytes, number
+from native.List use drop, drop_of_length-le, get_elem?, length, length-take_of_le, replicate, set, take, take_of_length-le
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Option use some, some-injective
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The standard library's conversions are the RFC's.
+pub number-of : (xs : List ℕ) → of_little_endian xs ≡ number xs
+number-of [] = refl
+number-of (x ∷ xs) = ap (λ n. x + 256 * n) (number-of xs)
+
+pub bytes-of : (count n : ℕ) → little_endian count n ≡ bytes count n
+bytes-of zero n = refl
+bytes-of (suc count) n = ap (λ l. n % 256 ∷ l) (bytes-of count (n / 256))
+
+-- A buffer of n places whose first i are filled. Filling one more.
+pub fill-step : (n i : ℕ) (xs : List ℕ) (v : ℕ) → i < n → get_elem? xs i ≡ some v →
+    set (take i xs ++ replicate (n - i) 0) i v ≡ take (suc i) xs ++ replicate (n - suc i) 0
+unfolding replicate
+fill-step zero i xs v p found = absurd omega
+fill-step (suc n) i [] v p found = absurd grind
+fill-step (suc n) zero (x ∷ xs) v p found =
+  let same : x ≡ v = some-injective x v found in
+  let e : suc n - 0 ≡ suc n = omega in
+  let e' : suc n - 1 ≡ n = omega in
+  ap (λ k. set (replicate k 0) 0 v) e ∙ ap (λ y. y ∷ replicate n 0) (sym same)
+    ∙ ap (λ k. x ∷ replicate k 0) (sym e')
+fill-step (suc n) (suc i) (x ∷ xs) v p found =
+  let p' : i < n = omega in
+  let e : suc n - suc i ≡ n - i = omega in
+  let e' : suc n - suc (suc i) ≡ n - suc i = omega in
+  ap (λ k. x ∷ set (take i xs ++ replicate k 0) i v) e
+    ∙ ap (λ l. x ∷ l) (fill-step n i xs v p' found)
+    ∙ ap (λ k. x ∷ (take (suc i) xs ++ replicate k 0)) (sym e')
+
+pub fill-next : (n i i' : ℕ) (xs held : List ℕ) (v : ℕ) → i < n → i' ≡ i + 1 → get_elem? xs i ≡ some v →
+    held ≡ take i xs ++ replicate (n - i) 0 → set held i v ≡ take i' xs ++ replicate (n - i') 0
+fill-next n i i' xs held v p next found is =
+  let e : suc i ≡ i' = omega in
+  ap (λ l. set l i v) is ∙ fill-step n i xs v p found ∙ ap (λ k. take k xs ++ replicate (n - k) 0) e
+
+-- Zero bytes at the top add nothing.
+pub number-zeros : (xs : List ℕ) (k : ℕ) → number (xs ++ replicate k 0) ≡ number xs
+unfolding replicate
+number-zeros [] zero = refl
+number-zeros [] (suc k) = omega (number-zeros [] k)
+number-zeros (x ∷ xs) k = ap (λ n. x + 256 * n) (number-zeros xs k)
+
+-- The 1 byte written after the message's last byte.
+mark : (xs : List ℕ) (k : ℕ) → set (xs ++ replicate (suc k) 0) (length xs) 1 ≡ (xs ++ [ 1 ]) ++ replicate k 0
+unfolding replicate
+mark [] k = refl
+mark (x ∷ xs) k = ap (λ l. x ∷ l) (mark xs k)
+
+-- 256 ^ n, in a form that an induction can follow.
+abbrev power : ℕ → ℕ
+power zero = 1
+power (suc n) = 256 * power n
+
+number-top : (n : ℕ) (xs : List ℕ) → length xs ≡ n → number (xs ++ [ 1 ]) ≡ number xs + power n
+number-top zero [] e = refl
+number-top zero (x ∷ xs) e = absurd omega
+number-top (suc n) [] e = absurd omega
+number-top (suc n) (x ∷ xs) e = 
+  let e' : length xs ≡ n = omega in omega (number-top n xs e')
+
+-- A last block of fewer than 16 bytes, with its 1 byte inside the buffer.
+pub short-block : (n : ℕ) (xs held : List ℕ) → n < 16 → length xs ≡ n →
+    held ≡ take n xs ++ replicate (16 - n) 0 → number (set held n 1) ≡ block_value (take 16 xs)
+unfolding block_value
+short-block n xs held p size is =
+  let few : length xs ≤ n = omega in
+  let fits : length xs ≤ 16 = omega in
+  let room : 16 - n ≡ suc (15 - n) = omega in
+  ap (λ l. number (set l n 1)) is
+    ∙ ap (λ l. number (set (l ++ replicate (16 - n) 0) n 1)) (take_of_length-le xs few)
+    ∙ ap (λ k. number (set (xs ++ replicate k 0) n 1)) room
+    ∙ ap (λ k. number (set (xs ++ replicate (suc (15 - n)) 0) k 1)) (sym size)
+    ∙ ap number (mark xs (15 - n))
+    ∙ number-zeros (xs ++ [ 1 ]) (15 - n)
+    ∙ ap (λ l. number (l ++ [ 1 ])) (sym (take_of_length-le xs fits))
+
+-- A whole block, with its 1 above the buffer.
+pub full-block : (xs held : List ℕ) → 16 ≤ length xs →
+    held ≡ take 16 xs ++ replicate 0 0 → number held + 2 ^ 128 ≡ block_value (take 16 xs)
+unfolding block_value replicate
+full-block xs held p is =
+  let e : length (take 16 xs) ≡ 16 = length-take_of_le 16 xs p in
+  ap (λ l. number l + 2 ^ 128) (is ∙ append-nil (take 16 xs)) ∙ sym (number-top 16 (take 16 xs) e)
+
+-- When all 16 places are filled, the buffer is the first 16 bytes.
+pub whole-buffer : (i : ℕ) (xs held : List ℕ) → i ≡ 16 → held ≡ take i xs ++ replicate (16 - i) 0 → held ≡ take 16 xs
+unfolding replicate
+whole-buffer i xs held all is =
+  is ∙ ap (λ k. take k xs ++ replicate (16 - k) 0) all ∙ append-nil (take 16 xs)
+
+-- Dropping all of a short list is dropping 16.
+pub drop-most : (xs : List ℕ) (n : ℕ) → n ≡ length xs → length xs < 16 → drop n xs ≡ drop 16 xs
+drop-most xs n all few =
+  let one : length xs ≤ n = omega in
+  let two : length xs ≤ 16 = omega in
+  drop_of_length-le xs one ∙ sym (drop_of_length-le xs two)
+
+pub get_elem?-drop : (n : ℕ) (xs : List ℕ) (i : ℕ) → get_elem? (drop n xs) i ≡ get_elem? xs (n + i)
+get_elem?-drop zero xs i =
+  let e : i ≡ 0 + i = omega in ap (λ k. get_elem? xs k) e
+get_elem?-drop (suc n) [] i = refl
+get_elem?-drop (suc n) (x ∷ xs) i =
+  let e : suc (n + i) ≡ suc n + i = omega in
+  get_elem?-drop n xs i ∙ ap (λ k. get_elem? (x ∷ xs) k) e

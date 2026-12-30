@@ -25,6 +25,9 @@ targets=(
     //chacha20:stack_chacha20
     //tagcmp:stack_tagcmp
     //siphash:stack_siphash
+    //hmac:stack_hmac
+    //hkdf:stack_hkdf
+    //poly1305:stack_poly1305
     //examples/roundtrip:roundtrip //examples/frame:frame //examples/cursor:cursor
     //examples/stream:stream //examples/compressed_receiver:compressed_receiver
 )
@@ -48,6 +51,9 @@ executables=(
     //chacha20/tests:chacha20_vectors
     //tagcmp/tests:tagcmp_vectors
     //siphash/tests:siphash_vectors
+    //hmac/tests:hmac_vectors
+    //hkdf/tests:hkdf_vectors
+    //poly1305/tests:poly1305_vectors
 )
 
 case "${1:-full}" in

@@ -18,6 +18,9 @@ class ListTests(unittest.TestCase):
         self.assertEqual(proved, folders)
         self.assertEqual(set(package.TARGETS), folders)
         self.assertEqual(set(crates_package.ABOUT), folders)
+        for folder, uses in package.TARGETS.items():
+            build = (Path(root) / folder / "BUILD.bazel").read_text(encoding="utf-8")
+            self.assertEqual(sorted(uses), sorted(set(re.findall(r'"//(\w+):stack_\w+"', build))), folder)
         tests = {f"//{folder}:{target}" for folder, target, _ in crates_consumer.TESTS}
         self.assertLessEqual(tests, set(labels))
         for folder in folders:

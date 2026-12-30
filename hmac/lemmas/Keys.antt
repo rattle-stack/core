@@ -1,0 +1,43 @@
+-- Facts about the key block and the tag that other crates may use.
+from Prim.Native.Nat use bit_xor, suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_hmac.specs.Defs use block_key, hmac, ipad, opad, xor_each, zero_pad
+from Rattle.stack_sha256.specs.Defs use sha256
+from Rattle.stack_sha256.specs.Lemmas.Blocks use AllBytes, all_bytes-sha256, length-sha256
+from native.Bool use ltb
+from native.List use length, length-append, length-replicate, replicate
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub length-xor_each : (mask : ℕ) (bytes : List ℕ) → length (xor_each mask bytes) ≡ length bytes
+length-xor_each _ [] = refl
+length-xor_each mask (x ∷ rest) = ap suc (length-xor_each mask rest)
+
+pub xor_each-append :
+  (mask : ℕ) (xs ys : List ℕ) → xor_each mask (xs ++ ys) ≡ xor_each mask xs ++ xor_each mask ys
+xor_each-append _ [] _ = refl
+xor_each-append mask (x ∷ xs) ys = ap (λ l. bit_xor x mask ∷ l) (xor_each-append mask xs ys)
+
+pub length-zero_pad : (bytes : List ℕ) → length bytes ≤ 64 → length (zero_pad bytes) ≡ 64
+length-zero_pad bytes fits =
+  omega (length-append bytes (replicate (64 - length bytes) 0), length-replicate {A = ℕ} (64 - length bytes) 0)
+
+-- K0 is one block, for a key of any length.
+pub length-block_key : (key : List ℕ) → length (block_key key) ≡ 64
+length-block_key key = go (ltb 64 (length key)) refl
+  where
+    go : (long : Bool) → ltb 64 (length key) ≡ long
+      → length (cond long (zero_pad (sha256 key)) (zero_pad key)) ≡ 64
+    go true _ = length-zero_pad (sha256 key) (omega (length-sha256 key))
+    go false short = length-zero_pad key (grind only (short))
+
+-- A tag has thirty-two bytes, and each of them is below 256.
+pub length-hmac : (key message : List ℕ) → length (hmac key message) ≡ 32
+unfolding hmac
+length-hmac key message =
+  length-sha256 (xor_each opad (block_key key) ++ sha256 (xor_each ipad (block_key key) ++ message))
+
+pub all_bytes-hmac : (key message : List ℕ) → AllBytes (hmac key message)
+unfolding hmac
+all_bytes-hmac key message =
+  all_bytes-sha256 (xor_each opad (block_key key) ++ sha256 (xor_each ipad (block_key key) ++ message))

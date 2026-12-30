@@ -41,6 +41,9 @@ TESTS = [
     ("chacha20/tests", "chacha20_vectors", "chacha20"),
     ("tagcmp/tests", "tagcmp_vectors", "tagcmp"),
     ("siphash/tests", "siphash_vectors", "siphash"),
+    ("hmac/tests", "hmac_vectors", "hmac"),
+    ("hkdf/tests", "hkdf_vectors", "hkdf"),
+    ("poly1305/tests", "poly1305_vectors", "poly1305"),
 ]
 FOLDERS = ("src", "specs", "lemmas", "proofs")
 MODULE = """bazel_dep(name = "rattle")

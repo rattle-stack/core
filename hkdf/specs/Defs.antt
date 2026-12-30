@@ -1,0 +1,31 @@
+-- HKDF as RFC 5869 defines it, with HMAC-SHA-256, on lists of bytes. HashLen is 32.
+-- A byte is a number below 256.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌/◌
+from Rattle.stack_hmac.specs.Defs use hmac
+from native.List use take
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- Section 2.2. PRK = HMAC-Hash(salt, IKM).
+abbrev pub extract : (salt input : List ℕ) → List ℕ
+extract salt input = hmac salt input
+
+-- Section 2.3. HMAC-Hash(PRK, previous | info | counter), where the counter is a single byte.
+abbrev pub block : (prk previous info : List ℕ) (counter : ℕ) → List ℕ
+block prk previous info counter = hmac prk (previous ++ info ++ [ counter ])
+
+-- Section 2.3. T(0) is the empty string, T(1) = HMAC-Hash(PRK, T(0) | info | 0x01),
+-- T(2) = HMAC-Hash(PRK, T(1) | info | 0x02), and so on up to 255.
+abbrev pub T : (prk info : List ℕ) (n : ℕ) → List ℕ
+T _ _ zero = []
+T prk info (suc n) = block prk (T prk info n) info (suc n)
+
+-- T = T(1) | T(2) | ... | T(n).
+abbrev pub stream : (prk info : List ℕ) (n : ℕ) → List ℕ
+stream _ _ zero = []
+stream prk info (suc n) = stream prk info n ++ T prk info (suc n)
+
+-- OKM = the first `len` bytes of T, where N = ceil(len / HashLen).
+-- The standard defines it for len ≤ 255 * HashLen.
+abbrev pub expand : (prk info : List ℕ) (len : ℕ) → List ℕ
+expand prk info len = take len (stream prk info ((len + 31) / 32))

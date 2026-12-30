@@ -1,0 +1,36 @@
+-- HMAC as RFC 2104 section 2 and FIPS 198-1 section 4 define it, with H = SHA-256,
+-- on lists of bytes. A byte is a number below 256.
+-- The block size B is 64 bytes and the output size L is 32 bytes.
+
+from Prim.Native.Nat use bit_xor, ℕ, ◌-◌
+from Rattle.stack_sha256.specs.Defs use sha256
+from native.Bool use ltb
+from native.List use length, replicate
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- RFC 2104: ipad is the byte 0x36 repeated B times, and opad is the byte 0x5C repeated B times.
+abbrev pub ipad : ℕ
+ipad = 0x36
+
+abbrev pub opad : ℕ
+opad = 0x5c
+
+-- Append zeros up to 64 bytes. FIPS 198-1, table 1, steps 2 and 3.
+abbrev pub zero_pad : List ℕ → List ℕ
+zero_pad bytes = bytes ++ replicate (64 - length bytes) 0
+
+-- FIPS 198-1, table 1, steps 1 to 3. K0 is the key, or its hash if it is longer than a block,
+-- followed by zeros.
+abbrev pub block_key : List ℕ → List ℕ
+block_key key = cond (ltb 64 (length key)) (zero_pad (sha256 key)) (zero_pad key)
+
+-- The xor of every byte with the same byte: K0 xor ipad, and K0 xor opad.
+abbrev pub xor_each : (mask : ℕ) (bytes : List ℕ) → List ℕ
+xor_each _ [] = []
+xor_each mask (x ∷ rest) = bit_xor x mask ∷ xor_each mask rest
+
+-- RFC 2104: H(K XOR opad, H(K XOR ipad, text)). A comma there joins two strings.
+unfoldable pub hmac : (key message : List ℕ) → List ℕ
+hmac key message =
+  sha256 (xor_each opad (block_key key) ++ sha256 (xor_each ipad (block_key key) ++ message))

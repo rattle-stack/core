@@ -1,0 +1,272 @@
+//! Poly1305 from RFC 8439 section 2.5: a 16-byte tag from a 32-byte one-time key and a message.
+//! Every function is proved equal to the definition in `specs/Defs.antt`.
+//! A key must be used for one message only.
+//!
+//! No branch, index, shift amount or division depends on key, accumulator or message bytes: only
+//! the message's length decides what runs. Numbers made from secrets are cut with shifts and masks
+//! by constants, never with `/` or `%`. That is how the code is written. The proofs do not cover
+//! timing.
+//!
+//! A number below 2^130 is held in three limbs of 44, 44 and 42 bits, the lowest first.
+
+use core::marker::Model;
+
+/// The product of two words, which always fits 128 bits.
+#[total]
+fn wide(x: u64, y: u64) -> u128
+    ensures value { result ≡ x * y }
+{
+    (x as u128) * (y as u128)
+}
+
+/// The low 44 bits.
+#[total]
+fn low44(x: u128) -> u64
+    ensures value { result ≡ x % 2 ^ 44 }
+{
+    (x & 0xfff_ffff_ffff) as u64
+}
+
+/// The low 42 bits.
+#[total]
+fn low42(x: u128) -> u64
+    ensures value { result ≡ x % 2 ^ 42 }
+{
+    (x & 0x3ff_ffff_ffff) as u64
+}
+
+/// x0 * y0 + x1 * y1 + x2 * y2.
+#[total]
+fn dot(x0: u64, y0: u64, x1: u64, y1: u64, x2: u64, y2: u64) -> u128
+    requires { x0 < 2 ^ 46 × x1 < 2 ^ 46 × x2 < 2 ^ 46 × y0 < 2 ^ 49 × y1 < 2 ^ 49 × y2 < 2 ^ 49 }
+    ensures value { result ≡ x0 * y0 + x1 * y1 + x2 * y2 }
+    ensures small { result < 2 ^ 97 }
+{
+    let a = wide(x0, y0);
+    let b = wide(x1, y1);
+    let c = wide(x2, y2);
+    prove! { a < 2 ^ 95 × b < 2 ^ 95 × c < 2 ^ 95 };
+    a + b + c
+}
+
+/// Bring three wide limbs back to size. What passes 2^130 returns to the bottom, times 5.
+#[total]
+fn carry(d0: u128, d1: u128, d2: u128) -> (u64, u64, u64)
+    requires { d0 < 2 ^ 97 × d1 < 2 ^ 97 × d2 < 2 ^ 97 }
+    ensures value {
+        specs.limbs result.0 result.1 result.2 % specs.modulus ≡ specs.limbs d0 d1 d2 % specs.modulus
+    }
+    ensures reduced { specs.IsReduced result.0 result.1 result.2 }
+{
+    let e1 = d1 + (d0 >> 44);
+    let e2 = d2 + (e1 >> 44);
+    let low = low44(d0) + (e2 >> 42) as u64 * 5;
+    let middle = low44(e1) + (low >> 44);
+    (low44(low as u128), middle, low42(e2))
+}
+
+/// Multiply the accumulator, with a block already added, by r, modulo 2^130 - 5.
+/// 2^132 is 20 modulo 2^130 - 5, so a product whose place is 2^132 or higher counts 20 times
+/// at the place that is 132 bits lower.
+#[total]
+fn multiply(h: (u64, u64, u64), r: (u64, u64, u64)) -> (u64, u64, u64)
+    requires h { h.0 < 2 ^ 46 × h.1 < 2 ^ 46 × h.2 < 2 ^ 46 }
+    requires r { r.0 < 2 ^ 44 × r.1 < 2 ^ 44 × r.2 < 2 ^ 44 }
+    ensures value {
+        specs.limbs result.0 result.1 result.2 % specs.modulus
+            ≡ specs.limbs h.0 h.1 h.2 * specs.limbs r.0 r.1 r.2 % specs.modulus
+    }
+    ensures reduced { specs.IsReduced result.0 result.1 result.2 }
+{
+    let (h0, h1, h2) = h;
+    let (r0, r1, r2) = r;
+    let s1 = r1 * 20;
+    let s2 = r2 * 20;
+    let d0 = dot(h0, r0, h1, s2, h2, s1);
+    let d1 = dot(h0, r1, h1, r0, h2, s2);
+    let d2 = dot(h0, r2, h1, r1, h2, r0);
+    carry(d0, d1, d2)
+}
+
+/// Split a 128-bit number, with `top` counting 2^128, into limbs.
+#[total]
+fn split(low: u128, top: u64) -> (u64, u64, u64)
+    requires { top ≤ 1 }
+    ensures value { specs.limbs result.0 result.1 result.2 ≡ low + top * 2 ^ 128 }
+    ensures small { result.0 < 2 ^ 44 × result.1 < 2 ^ 44 × result.2 < 2 ^ 41 }
+{
+    (low44(low), low44(low >> 44), (low >> 88) as u64 + top * 0x100_0000_0000)
+}
+
+/// The next block of the message, up to 16 bytes, as a 128-bit number and a count of 2^128.
+/// A short block has its 1 byte inside the 128 bits. Which case it is depends on the length only.
+#[total]
+fn next_block(data: &[u8]) -> (u128, u64)
+    ensures value { result.0 + result.1 * 2 ^ 128 ≡ specs.block_value (take 16 «data».now) }
+    ensures top { result.1 ≤ 1 }
+{
+    let mut block = [0u8; 16];
+    let count = if data.len() < 16 { data.len() } else { 16 };
+    let mut i = 0usize;
+    while i < count {
+        block[i] = data[i];
+        i += 1;
+    }
+    if count < 16 {
+        block[count] = 1;
+        return (u128::from_le_bytes(block), 0);
+    }
+    (u128::from_le_bytes(block), 1)
+}
+
+/// The RFC's loop over the message, on limbs.
+#[total]
+fn absorb_limbs(start: (u64, u64, u64), r: (u64, u64, u64), data: &[u8]) -> (u64, u64, u64)
+    requires start { specs.IsReduced start.0 start.1 start.2 }
+    requires r { r.0 < 2 ^ 44 × r.1 < 2 ^ 44 × r.2 < 2 ^ 44 }
+    ensures value {
+        specs.limbs result.0 result.1 result.2 % specs.modulus
+            ≡ specs.absorb (specs.limbs r.0 r.1 r.2) (specs.limbs start.0 start.1 start.2 % specs.modulus) «data».now
+    }
+    ensures reduced { specs.IsReduced result.0 result.1 result.2 }
+{
+    let mut h = start;
+    let mut rest = data;
+    'blocks: while rest.len() > 0 {
+        let (low, top) = next_block(rest);
+        let b = split(low, top);
+        h = multiply((h.0 + b.0, h.1 + b.1, h.2 + b.2), r);
+        let count = if rest.len() < 16 { rest.len() } else { 16 };
+        rest = rest.split_at(count).1;
+    }
+    h
+}
+
+/// Reduce the accumulator below 2^130 - 5, add s, and keep 128 bits. There is no branch:
+/// `over` is 1 if the accumulator is at least 2^130 - 5 and 0 if not, and taking the modulus away
+/// is adding 5 and dropping 2^130, which 128 bits drop anyway.
+#[total]
+fn close(h0: u64, h1: u64, h2: u64, s: u128) -> u128
+    requires { specs.IsReduced h0 h1 h2 }
+    ensures value { result ≡ (specs.limbs h0 h1 h2 % specs.modulus + s) % 2 ^ 128 }
+{
+    let over = (h2 + ((h1 + ((h0 + 5) >> 44)) >> 44)) >> 42;
+    let low = (h0 as u128) + ((h1 as u128) << 44) + (over as u128) * 5;
+    // This shift drops the bits from 2^128 on.
+    let high = (h2 as u128) << 88;
+    low.wrapping_add(high).wrapping_add(s)
+}
+
+/// A Poly1305 computation in progress. Contracts see it as a `specs.State`, and
+/// `specs.after key msg` is the state for `key` once the message so far is `msg`.
+///
+/// It cannot be copied, and `finish` consumes it, since a key is good for one tag only.
+#[derive(Drop)]
+pub struct Poly1305 {
+    r0: u64,
+    r1: u64,
+    r2: u64,
+    h0: u64,
+    h1: u64,
+    h2: u64,
+    s: u128,
+    ghost clamped: { r0 < 2 ^ 44 × r1 < 2 ^ 44 × r2 < 2 ^ 44 },
+    ghost reduced: { specs.IsReduced h0 h1 h2 },
+}
+
+impl Model for Poly1305 {
+    ghost Value = { specs.State };
+    ghost Poly1305 = {
+        λ r0 r1 r2 h0 h1 h2 s. record {
+            r = specs.limbs r0 r1 r2;
+            a = specs.limbs h0 h1 h2 % specs.modulus;
+            s = s
+        }
+    };
+}
+
+impl Poly1305 {
+    /// Start with a one-time key: r is its first 16 bytes, clamped, and s the other 16.
+    #[total]
+    pub fn new(key: &[u8; 32]) -> Poly1305
+        ensures value { result ≡ specs.after key.now [] }
+    {
+        let mut first = [0u8; 16];
+        let mut second = [0u8; 16];
+        let mut i = 0usize;
+        while i < 16 {
+            first[i] = key[i];
+            second[i] = key[16 + i];
+            i += 1;
+        }
+        let r = u128::from_le_bytes(first) & 0x0fff_fffc_0fff_fffc_0fff_fffc_0fff_ffff;
+        let (r0, r1, r2) = split(r, 0);
+        Poly1305 { r0, r1, r2, h0: 0, h1: 0, h2: 0, s: u128::from_le_bytes(second) }
+    }
+
+    /// Take in a piece of the message. Every piece but the last must be a multiple of 16 bytes
+    /// long: a shorter end counts as the message's last block.
+    #[total]
+    pub fn absorb(&mut self, data: &[u8])
+        ensures state {
+            self.new ≡ record { r = self.old.r; a = specs.absorb self.old.r self.old.a «data».now; s = self.old.s }
+        }
+        ensures extends {
+            (key before : List ℕ) → length before % 16 ≡ 0 → self.old ≡ specs.after key before
+                → self.new ≡ specs.after key (before ++ «data».now)
+        }
+    {
+        let (h0, h1, h2) = absorb_limbs((self.h0, self.h1, self.h2), (self.r0, self.r1, self.r2), data);
+        self.h0 = h0;
+        self.h1 = h1;
+        self.h2 = h2;
+    }
+
+    /// Take in a piece followed by zero bytes up to a multiple of 16, the `data || pad16(data)`
+    /// of RFC 8439 section 2.8. The message so far then ends on a whole block again.
+    #[total]
+    pub fn absorb_padded(&mut self, data: &[u8])
+        ensures state {
+            self.new
+                ≡ record { r = self.old.r; a = specs.absorb self.old.r self.old.a (specs.pad16 «data».now); s = self.old.s }
+        }
+        ensures extends {
+            (key before : List ℕ) → length before % 16 ≡ 0 → self.old ≡ specs.after key before
+                → self.new ≡ specs.after key (before ++ specs.pad16 «data».now)
+        }
+    {
+        let over = data.len() % 16;
+        let (whole, end) = data.split_at(data.len() - over);
+        self.absorb(whole);
+        if over > 0 {
+            let mut block = [0u8; 16];
+            let mut i = 0usize;
+            while i < over {
+                block[i] = end[i];
+                i += 1;
+            }
+            self.absorb(&block);
+        }
+    }
+
+    /// The tag of the message so far.
+    #[total]
+    pub fn finish(self) -> [u8; 16]
+        ensures value { result ≡ specs.tag self }
+        ensures complete {
+            (key msg : List ℕ) → self ≡ specs.after key msg → result ≡ specs.poly1305 key msg
+        }
+    {
+        close(self.h0, self.h1, self.h2, self.s).to_le_bytes()
+    }
+}
+
+/// The tag of a whole message under a one-time key, `poly1305_mac` of RFC 8439 section 2.5.1.
+#[total]
+pub fn poly1305(key: &[u8; 32], message: &[u8]) -> [u8; 16]
+    ensures value { result ≡ specs.poly1305 key.now message.now }
+{
+    let mut state = Poly1305::new(key);
+    state.absorb(message);
+    state.finish()
+}

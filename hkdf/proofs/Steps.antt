@@ -1,0 +1,85 @@
+-- One pass of each loop, and what is left after it, stated on plain lists and numbers.
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next, written_next
+from Rattle.stack_hkdf.specs.Defs use T, block, expand, stream
+from Rattle.stack_hkdf.specs.Lemmas.Blocks use length-stream
+from native.List use get_elem?, length, set, take, take-append, take_of_length-le
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+-- One more byte of a block.
+pub put_step :
+  (start out bytes : List ℕ) (at i k x : ℕ) → k ≡ i + 1 → at + i < length out
+  → get_elem? bytes i ≡ some x → take (at + i) out ≡ take at start ++ take i bytes
+  → take (at + k) (set out (at + i) x) ≡ take at start ++ take k bytes
+put_step start out bytes at i k x next room is before =
+  let place : at + k ≡ at + i + 1 = omega in
+  ap (λ n. take n (set out (at + i) x)) place ∙ written_next out (at + i) x room
+    ∙ ap (λ l. l ++ [ x ]) before
+    ∙ append_assoc (take at start) (take i bytes) [ x ]
+    ∙ ap (λ l. take at start ++ l) (sym (take_next bytes i is) ∙ ap (λ n. take n bytes) (sym next))
+
+-- The loop ends after the whole block, or at the end of the output.
+pub put_done :
+  (start out bytes : List ℕ) (at i : ℕ) → length bytes ≡ 32 → length out ≡ length start
+  → i ≤ 32 → at + i ≤ length start → (32 ≤ i) ⊎ (length out ≤ at + i)
+  → take (at + i) out ≡ take at start ++ take i bytes
+  → take (at + 32) out ≡ take at start ++ take (length start - at) bytes
+put_done start out bytes at i size same low room (inl all) before =
+  let whole : i ≡ 32 = omega in
+  ap (λ n. take (at + n) out) (sym whole) ∙ before
+    ∙ ap (λ l. take at start ++ l)
+        (take_of_length-le bytes {i = i} omega
+          ∙ sym (take_of_length-le bytes {i = length start - at} omega))
+put_done start out bytes at i size same low room (inr full) before =
+  let rest : i ≡ length start - at = omega in
+  take_of_length-le out {i = at + 32} omega ∙ sym (take_of_length-le out {i = at + i} full)
+    ∙ before ∙ ap (λ n. take at start ++ take n bytes) rest
+
+-- One more block of the output.
+pub expand_step :
+  (prk info out new bytes : List ℕ) (n k len : ℕ) → k ≡ n + 1 → length out ≡ len
+  → bytes ≡ T prk info k → take (32 * n) out ≡ take len (stream prk info n)
+  → take (32 * n + 32) new ≡ take (32 * n) out ++ take (length out - 32 * n) bytes
+  → take (32 * k) new ≡ take len (stream prk info k)
+expand_step prk info out new bytes n k len next size is before written =
+  let next' : k ≡ suc n = omega in
+  let place : 32 * k ≡ 32 * n + 32 = omega in
+  let count : length out - 32 * n ≡ len - length (stream prk info n) =
+    omega (size, length-stream prk info n) in
+  ap (λ m. take m new) place ∙ written
+    ∙ ap (λ l. l ++ take (length out - 32 * n) bytes) before
+    ∙ ap (λ m. take len (stream prk info n) ++ take m bytes) count
+    ∙ ap (λ b. take len (stream prk info n) ++ take (len - length (stream prk info n)) b)
+        (is ∙ ap (λ m. T prk info m) next')
+    ∙ sym (take-append len (stream prk info n) (T prk info (suc n)))
+    ∙ ap (λ m. take len (stream prk info m)) (sym next')
+
+-- When the output is full, the number of blocks is the RFC's N.
+pub expand_done :
+  (prk info out : List ℕ) (n len : ℕ) → length out ≡ len → len ≤ 32 * n → 32 * n < len + 32
+  → take (32 * n) out ≡ take len (stream prk info n) → out ≡ expand prk info len
+expand_done prk info out n len size full tight before =
+  let blocks : n ≡ (len + 31) / 32 = omega in
+  sym (take_of_length-le out {i = 32 * n} omega) ∙ before
+    ∙ ap (λ m. take len (stream prk info m)) blocks
+
+-- The two ways to make a block: T(1) from the empty string, and T(n + 1) from T(n).
+pub first_block :
+  (prk info bytes : List ℕ) (n c k : ℕ) → n ≡ 0 → c ≡ n + 1 → k ≡ n + 1
+  → bytes ≡ block prk [] info c → bytes ≡ T prk info k
+first_block prk info bytes n c k none counter next is =
+  let one : c ≡ suc zero = omega in
+  let last : suc zero ≡ k = omega in
+  is ∙ ap (λ m. block prk [] info m) one ∙ ap (λ m. T prk info m) last
+
+pub later_block :
+  (prk info bytes previous : List ℕ) (n c k : ℕ) → previous ≡ T prk info n → c ≡ n + 1 → k ≡ n + 1
+  → bytes ≡ block prk previous info c → bytes ≡ T prk info k
+later_block prk info bytes previous n c k before counter next is =
+  let one : c ≡ suc n = omega in
+  let last : suc n ≡ k = omega in
+  is ∙ ap (λ p. block prk p info c) before ∙ ap (λ m. block prk (T prk info n) info m) one
+    ∙ ap (λ m. T prk info m) last

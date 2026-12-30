@@ -1,0 +1,101 @@
+//! HMAC-SHA-256 known answers. Each failing case returns a distinct process exit code.
+#![total]
+
+mod cases;
+
+use stack_hmac::{Hmac, hmac_sha256, verify};
+
+ghost { from Rattle.stack_hmac.specs.Defs use hmac };
+
+/// RFC 4231, test case 2. The contract is proved from the lemma `hmac-rfc4231_2`, so the build
+/// itself shows that this call returns the published tag.
+fn jefe() -> [u8; 32]
+    ensures value {
+        result ≡ 0x5b ∷ 0xdc ∷ 0xc1 ∷ 0x46 ∷ 0xbf ∷ 0x60 ∷ 0x75 ∷ 0x4e ∷ 0x6a ∷ 0x04 ∷ 0x24 ∷ 0x26 ∷ 0x08 ∷ 0x95 ∷
+          0x75 ∷ 0xc7 ∷ 0x5a ∷ 0x00 ∷ 0x3f ∷ 0x08 ∷ 0x9d ∷ 0x27 ∷ 0x39 ∷ 0x83 ∷ 0x9d ∷ 0xec ∷ 0x58 ∷ 0xb9 ∷
+          0x64 ∷ 0xec ∷ 0x38 ∷ 0x43 ∷ []
+    }
+{
+    hmac_sha256(
+        &[0x4a, 0x65, 0x66, 0x65],
+        &[
+            0x77, 0x68, 0x61, 0x74, 0x20, 0x64, 0x6f, 0x20, 0x79, 0x61, 0x20, 0x77, 0x61, 0x6e, 0x74, 0x20,
+            0x66, 0x6f, 0x72, 0x20, 0x6e, 0x6f, 0x74, 0x68, 0x69, 0x6e, 0x67, 0x3f,
+        ],
+    )
+}
+
+/// The tag of two slices without joining them, proved from the streaming contracts alone.
+fn hmac_of_two(key: &[u8], first: &[u8], second: &[u8]) -> [u8; 32]
+    ensures value {
+        length key.now < 2 ^ 61 → length (first.now ++ second.now) + 64 < 2 ^ 61
+            → result ≡ hmac key.now (first.now ++ second.now)
+    }
+{
+    let mut mac = Hmac::new(key);
+    mac.update(first);
+    mac.update(second);
+    mac.finish()
+}
+
+/// A tag made by this library is accepted by it. Proved for every key and message in the limits.
+fn own_tag(key: &[u8], message: &[u8]) -> bool
+    ensures same {
+        length key.now < 2 ^ 61 → length message.now + 64 < 2 ^ 61 → result ≡ true
+    }
+{
+    let tag = hmac_sha256(key, message);
+    verify(key, message, &tag)
+}
+
+fn same(tag: &[u8; 32], expected: &[u8; 32]) -> bool {
+    let left: &[u8] = tag;
+    let right: &[u8] = expected;
+    left == right
+}
+
+/// The same tag at once and in two pieces. It is accepted, and changed or shorter ones are not.
+fn check(key: &[u8], message: &[u8], expected: &[u8; 32]) -> bool {
+    let cut = message.len() / 2;
+    let mut first = *expected;
+    first[0] = first[0] ^ 1;
+    let mut last = *expected;
+    last[31] = last[31] ^ 0x80;
+    same(&hmac_sha256(key, message), expected)
+        & same(&hmac_of_two(key, &message[..cut], &message[cut..]), expected)
+        & verify(key, message, expected)
+        & own_tag(key, message)
+        & !verify(key, message, &first)
+        & !verify(key, message, &last)
+        & !verify(key, message, &expected[..31])
+        & !verify(key, message, &[])
+}
+
+/// RFC 4231 publishes only the first sixteen bytes of one tag. `verify` refuses a shortened tag.
+fn check_prefix(key: &[u8], message: &[u8], expected: &[u8; 16]) -> bool {
+    let tag = hmac_sha256(key, message);
+    let left: &[u8] = &tag[..16];
+    let right: &[u8] = expected;
+    (left == right) & !verify(key, message, right)
+}
+
+/// A copy of a keyed state goes on by itself: the original is not changed by it.
+fn check_copy() -> bool {
+    let one = Hmac::new(&[0x4a, 0x65, 0x66, 0x65]);
+    let mut other = one;
+    other.update(&[0x7a]);
+    let mut again = one;
+    again.update(&[
+        0x77, 0x68, 0x61, 0x74, 0x20, 0x64, 0x6f, 0x20, 0x79, 0x61, 0x20, 0x77, 0x61, 0x6e, 0x74, 0x20,
+        0x66, 0x6f, 0x72, 0x20, 0x6e, 0x6f, 0x74, 0x68, 0x69, 0x6e, 0x67, 0x3f,
+    ]);
+    same(&again.finish(), &jefe()) & !same(&other.finish(), &jefe())
+}
+
+fn main() -> u8 {
+    if !verify(&[0x4a, 0x65, 0x66, 0x65], &[], &hmac_sha256(&[0x4a, 0x65, 0x66, 0x65], &[])) { return 1; }
+    if !check_copy() { return 2; }
+    // A tag of a different key is refused.
+    if verify(&[0x4a, 0x65, 0x66], &[], &hmac_sha256(&[0x4a, 0x65, 0x66, 0x65], &[])) { return 3; }
+    cases::run()
+}

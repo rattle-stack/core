@@ -1,0 +1,68 @@
+//! Poly1305 known answers. Each failing case returns a distinct process exit code.
+#![total]
+
+mod cases;
+
+use stack_poly1305::{poly1305, Poly1305};
+
+ghost { from Rattle.stack_poly1305.specs.Defs use pad16, poly1305 as spec_poly1305 };
+ghost { from Rattle.stack_poly1305.specs.Lemmas.Vectors use rfc_tag };
+
+/// RFC 8439 section 2.5.2. The contract is proved from the lemma `poly1305-rfc`, so the build
+/// itself shows that this call returns the RFC's tag.
+fn rfc_example() -> [u8; 16]
+    ensures value { result ≡ rfc_tag }
+{
+    let key = [
+        0x85, 0xd6, 0xbe, 0x78, 0x57, 0x55, 0x6d, 0x33, 0x7f, 0x44, 0x52, 0xfe, 0x42, 0xd5, 0x06, 0xa8,
+        0x01, 0x03, 0x80, 0x8a, 0xfb, 0x0d, 0xb2, 0xfd, 0x4a, 0xbf, 0xf6, 0xaf, 0x41, 0x49, 0xf5, 0x1b,
+    ];
+    let message = [
+        0x43, 0x72, 0x79, 0x70, 0x74, 0x6f, 0x67, 0x72, 0x61, 0x70, 0x68, 0x69, 0x63, 0x20, 0x46, 0x6f,
+        0x72, 0x75, 0x6d, 0x20, 0x52, 0x65, 0x73, 0x65, 0x61, 0x72, 0x63, 0x68, 0x20, 0x47, 0x72, 0x6f,
+        0x75, 0x70,
+    ];
+    poly1305(&key, &message)
+}
+
+/// What the AEAD of RFC 8439 section 2.8 authenticates: two padded pieces and a block of lengths.
+/// Nothing is joined in memory, and the tag is still that of the joined message.
+fn padded_pieces(key: &[u8; 32], first: &[u8], second: &[u8], lengths: &[u8; 16]) -> [u8; 16]
+    ensures joined {
+        result ≡ spec_poly1305 key.now (pad16 first.now ++ pad16 second.now ++ lengths.now)
+    }
+{
+    let mut state = Poly1305::new(key);
+    state.absorb_padded(first);
+    state.absorb_padded(second);
+    state.absorb(lengths);
+    state.finish()
+}
+
+/// One message: its tag at once, and again in two pieces cut at a whole block.
+fn check(key: &[u8; 32], message: &[u8], expected: &[u8]) -> bool {
+    let whole = poly1305(key, message);
+    let whole: &[u8] = &whole;
+    let (head, tail) = message.split_at(message.len() / 32 * 16);
+    let mut state = Poly1305::new(key);
+    state.absorb(head);
+    state.absorb(tail);
+    let pieces = state.finish();
+    let pieces: &[u8] = &pieces;
+    (whole == expected) & (pieces == expected)
+}
+
+fn check_padded(
+    key: &[u8; 32], first: &[u8], second: &[u8], lengths: &[u8; 16], expected: &[u8],
+) -> bool {
+    let tag = padded_pieces(key, first, second, lengths);
+    let tag: &[u8] = &tag;
+    tag == expected
+}
+
+fn main() -> u8 {
+    let tag = rfc_example();
+    if tag[0] != 0xa8 || tag[1] != 0x06 || tag[2] != 0x1d || tag[3] != 0xc1 { return 1; }
+    if tag[12] != 0x0c || tag[13] != 0x01 || tag[14] != 0x27 || tag[15] != 0xa9 { return 2; }
+    cases::run()
+}

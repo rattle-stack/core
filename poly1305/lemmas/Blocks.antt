@@ -1,0 +1,131 @@
+-- The RFC's loop, cut into pieces: what a caller that feeds a message piece by piece needs.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.stack_poly1305.specs.Defs use
+    State, absorb, absorb_blocks, after, block_value, modulus, pad16, poly1305, r_part, s_part, tag
+from native.List use
+    drop, drop-append_of_le, length, length-append, length-drop, length-replicate, length-take_of_le,
+    replicate, take, take-append-drop, take-append_of_le, take_of_length-le
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- An empty piece changes nothing.
+pub absorb-none : (r a : ℕ) (xs : List ℕ) → length xs ≡ 0 → absorb r a xs ≡ a
+unfolding absorb absorb_blocks
+absorb-none r a xs none =
+  let zeros : (length xs + 15) / 16 ≡ 0 = omega in ap (λ n. absorb_blocks r n a xs) zeros
+
+-- One turn of the loop.
+pub absorb-more : (r a : ℕ) (xs : List ℕ) → 0 < length xs →
+    absorb r a xs ≡ absorb r ((a + block_value (take 16 xs)) * r % modulus) (drop 16 xs)
+unfolding absorb absorb_blocks
+absorb-more r a xs some =
+  let left : length (drop 16 xs) ≡ length xs - 16 = length-drop 16 xs in
+  let count : (length xs + 15) / 16 ≡ suc ((length (drop 16 xs) + 15) / 16) = omega in
+  ap (λ n. absorb_blocks r n a xs) count
+
+-- After n whole blocks the loop goes on with what follows them.
+absorb_blocks-append : (r n m a : ℕ) (xs ys : List ℕ) → length xs ≡ 16 * n →
+    absorb_blocks r (n + m) a (xs ++ ys) ≡ absorb_blocks r m (absorb_blocks r n a xs) ys
+unfolding absorb_blocks
+absorb_blocks-append r zero m a [] ys e =
+  let z : 0 + m ≡ m = omega in ap (λ k. absorb_blocks r k a ys) z
+absorb_blocks-append r zero m a (x ∷ xs) ys e = absurd omega
+absorb_blocks-append r (suc n) m a xs ys e =
+  let next : suc n + m ≡ suc (n + m) = omega in
+  let long : 16 ≤ length xs = omega in
+  let left : length (drop 16 xs) ≡ length xs - 16 = length-drop 16 xs in
+  let e' : length (drop 16 xs) ≡ 16 * n = omega in
+  let a' : ℕ = (a + block_value (take 16 xs)) * r % modulus in
+  ap (λ k. absorb_blocks r k a (xs ++ ys)) next
+    ∙ ap (λ b. absorb_blocks r (n + m) ((a + block_value b) * r % modulus) (drop 16 (xs ++ ys)))
+        (take-append_of_le 16 xs ys long)
+    ∙ ap (absorb_blocks r (n + m) a') (drop-append_of_le 16 xs ys long)
+    ∙ absorb_blocks-append r n m a' (drop 16 xs) ys e'
+
+-- A message cut after whole blocks can be taken in as two pieces.
+pub absorb-append : (r a : ℕ) (xs ys : List ℕ) → length xs % 16 ≡ 0 →
+    absorb r a (xs ++ ys) ≡ absorb r (absorb r a xs) ys
+unfolding absorb
+absorb-append r a xs ys whole =
+  let n : ℕ = (length xs + 15) / 16 in
+  let m : ℕ = (length ys + 15) / 16 in
+  let total : length (xs ++ ys) ≡ length xs + length ys = length-append xs ys in
+  let count : (length (xs ++ ys) + 15) / 16 ≡ (length xs + 15) / 16 + (length ys + 15) / 16 = omega in
+  let size : length xs ≡ 16 * ((length xs + 15) / 16) = omega in
+  ap (λ k. absorb_blocks r k a (xs ++ ys)) count ∙ absorb_blocks-append r n m a xs ys size
+
+-- The same for a state: taking in `piece` after `before` gives the state after both.
+pub after-append : (key before piece : List ℕ) (state : State) → length before % 16 ≡ 0 →
+    state ≡ after key before →
+    record { r = state.r; a = absorb state.r state.a piece; s = state.s } ≡ after key (before ++ piece)
+unfolding after
+after-append key before piece state whole is =
+  ap (λ t. record { r = t.r; a = absorb t.r t.a piece; s = t.s }) is
+    ∙ ap (λ a. record { r = r_part key; a = a; s = s_part key }) (sym (absorb-append (r_part key) 0 before piece whole))
+
+-- The tag of the state after a message is the message's tag.
+pub tag-after : (key msg : List ℕ) → tag (after key msg) ≡ poly1305 key msg
+unfolding tag after poly1305
+tag-after key msg = refl
+
+-- A padded piece ends on a whole block.
+pub length-pad16 : (xs : List ℕ) → length (pad16 xs) % 16 ≡ 0
+unfolding pad16
+length-pad16 xs =
+  let k : ℕ = (16 - length xs % 16) % 16 in
+  let e : length (xs ++ replicate ((16 - length xs % 16) % 16) 0) ≡ length xs + (16 - length xs % 16) % 16 =
+    length-append xs (replicate k 0) ∙ ap (λ n. length xs + n) (length-replicate k 0) in
+  omega only (e)
+
+-- Whole blocks followed by whole blocks are whole blocks.
+pub whole-append : (xs ys : List ℕ) → length xs % 16 ≡ 0 → length ys % 16 ≡ 0 → length (xs ++ ys) % 16 ≡ 0
+whole-append xs ys p q = omega (length-append xs ys)
+
+-- Padding nothing, for a length that is already a multiple of 16.
+pub pad16-whole : (xs : List ℕ) → length xs % 16 ≡ 0 → pad16 xs ≡ xs
+unfolding pad16 replicate
+pad16-whole xs whole =
+  let none : (16 - length xs % 16) % 16 ≡ 0 = omega in
+  ap (λ n. xs ++ replicate n 0) none ∙ append-nil xs
+
+-- A padded piece is its whole blocks, then one block of what is left and zeros.
+pub pad16-split : (xs : List ℕ) → 0 < length xs % 16 →
+    pad16 xs ≡ take (length xs - length xs % 16) xs
+      ++ (drop (length xs - length xs % 16) xs ++ replicate (16 - length xs % 16) 0)
+unfolding pad16
+pad16-split xs some =
+  let k : ℕ = length xs - length xs % 16 in
+  let count : (16 - length xs % 16) % 16 ≡ 16 - length xs % 16 = omega in
+  let zeros : List ℕ = replicate (16 - length xs % 16) 0 in
+  ap (λ n. xs ++ replicate n 0) count
+    ∙ ap (λ l. l ++ zeros) (sym (take-append-drop k xs))
+    ∙ append_assoc (take k xs) (drop k xs) zeros
+
+-- What `absorb_padded` does. Its whole blocks are all there is if nothing is left over.
+pub padded-none : (r a m o : ℕ) (xs : List ℕ) → o ≡ length xs % 16 → m ≡ length xs - o → o ≤ 0 →
+    absorb r a (take m xs) ≡ absorb r a (pad16 xs)
+padded-none r a m o xs left size none =
+  let whole : length xs % 16 ≡ 0 = omega in
+  let all : length xs ≤ m = omega in
+  ap (absorb r a) (take_of_length-le xs all ∙ sym (pad16-whole xs whole))
+
+-- Otherwise a last block of what is left and zeros follows them.
+pub padded-some : (r a m o : ℕ) (xs block : List ℕ) → o ≡ length xs % 16 → m ≡ length xs - o → 0 < o →
+    block ≡ take o (drop m xs) ++ replicate (16 - o) 0 →
+    absorb r (absorb r a (take m xs)) block ≡ absorb r a (pad16 xs)
+padded-some r a m o xs block left size some is =
+  let some' : 0 < length xs % 16 = omega in
+  let m' : m ≡ length xs - length xs % 16 = omega in
+  let front : length (take m xs) ≡ m = length-take_of_le m xs omega in
+  let whole : length (take m xs) % 16 ≡ 0 = omega in
+  let back : length (drop m xs) ≡ length xs - m = length-drop m xs in
+  let all : length (drop m xs) ≤ o = omega in
+  let end : block ≡ drop m xs ++ replicate (16 - o) 0 =
+    is ∙ ap (λ l. l ++ replicate (16 - o) 0) (take_of_length-le (drop m xs) all) in
+  ap (absorb r (absorb r a (take m xs))) end
+    ∙ sym (absorb-append r a (take m xs) (drop m xs ++ replicate (16 - o) 0) whole)
+    ∙ ap (λ k. absorb r a (take k xs ++ (drop k xs ++ replicate (16 - o) 0))) m'
+    ∙ ap (λ k. absorb r a (take (length xs - length xs % 16) xs
+        ++ (drop (length xs - length xs % 16) xs ++ replicate (16 - k) 0))) left
+    ∙ ap (absorb r a) (sym (pad16-split xs some'))

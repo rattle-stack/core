@@ -1,0 +1,178 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.stack_poly1305.crate.needs use
+    absorb_limbs-blocks-preserved-goal, absorb_limbs-returns-goal,
+    impl-Poly1305-absorb-returns-clause-extends-goal, impl-Poly1305-absorb_padded-loop-i-preserved-goal,
+    impl-Poly1305-absorb_padded-returns-clause-extends-goal,
+    impl-Poly1305-absorb_padded-returns-clause-state-goal, impl-Poly1305-finish-returns-clause-complete-goal,
+    impl-Poly1305-finish-returns-goal, impl-Poly1305-new-loop-i-preserved-goal,
+    impl-Poly1305-new-returns-goal, next_block-loop-i-preserved-goal, next_block-returns-goal,
+    next_block-returns-then-count-lt16-goal
+from Rattle.stack_poly1305.specs.Defs use
+    absorb, after, block_value, bytes, clamp, limbs, modulus, number, pad16, r_part, s_part, tag
+from Rattle.stack_poly1305.specs.Lemmas.Arithmetic use mask-42, mask-44, step-mod
+from Rattle.stack_poly1305.specs.Lemmas.Blocks use
+    absorb-more, absorb-none, after-append, padded-none, padded-some, tag-after
+from Rattle.stack_poly1305.specs.Lemmas.Buffers use
+    bytes-of, fill-next, full-block, get_elem?-drop, number-of, short-block, drop-most, whole-buffer
+from native.List use drop, length, length-drop, replicate, take, take_of_length-le
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto, mask-44, mask-42)
+
+pub next_block-loop-i-preserved {𝓁} : next_block-loop-i-preserved-goal {𝓁}
+next_block-loop-i-preserved known =
+  let small : known.if-len-lt16.count ≤ 16 = elim known.if-len-lt16.branch [ inl way ↦ omega | inr way ↦ omega ] in
+  let inside : known.loop-i.i < 16 = omega only (small, known.loop-i-test.is) in
+  (omega only (known.loop-i-test.is, known.i.is),
+    fill-next 16 known.loop-i.i known.i.result known.args.data.now known.loop-i.block known.element-data.value
+      inside known.i.is known.element-data.is known.loop-i.invariant.1)
+
+-- A short block: every byte is copied, and the 1 is written after them.
+pub next_block-returns-then-count-lt16 {𝓁} : next_block-returns-then-count-lt16-goal {𝓁}
+next_block-returns-then-count-lt16 known =
+  let xs = known.args.data.now in
+  let n = known.if-len-lt16.count in
+  let size : length xs ≡ n = elim known.if-len-lt16.branch [
+      inl way ↦ omega only (way.count-is, way.len-count.ensures.value)
+    | inr way ↦ absurd (omega only (way.count-is, known.if-count-lt16.is))
+    ] in
+  let all : known.loop-i.i ≡ n = omega only (known.loop-i-test.is, known.loop-i.invariant.0) in
+  let held = known.loop-i.invariant.1 ∙ ap (λ k. take k xs ++ replicate (16 - k) 0) all in
+  let value = known.from_le_bytes.ensures.value.0 ∙ number-of _
+    ∙ short-block n xs known.loop-i.block known.if-count-lt16.is size held in
+  omega only (value)
+
+-- A whole block: the 1 stands for 2 ^ 128.
+pub next_block-returns {𝓁} : next_block-returns-goal {𝓁}
+next_block-returns known =
+  let xs = known.args.data.now in
+  let n = known.if-len-lt16.count in
+  let size : (n ≡ 16) × (16 ≤ length xs) = elim known.if-len-lt16.branch [
+      inl way ↦ absurd (omega only (way.count-is, way.if-len-lt16.is, known.if-count-lt16.is, way.len-count.ensures.value,
+        known.len.ensures.value))
+    | inr way ↦ (way.count-is, omega only (way.if-len-lt16.is, known.len.ensures.value))
+    ] in
+  let all : known.loop-i.i ≡ 16 = omega only (known.loop-i-test.is, known.loop-i.invariant.0, size.0) in
+  let held = known.loop-i.invariant.1 ∙ ap (λ k. take k xs ++ replicate (16 - k) 0) all in
+  let read = known.from_le_bytes-2.ensures.value.0 ∙ number-of known.loop-i.block in
+  let value = full-block xs known.loop-i.block size.1 held in
+  omega only (read, value)
+
+-- The new limbs are the old accumulator plus the block, times r, and the rest starts 16 bytes on.
+pub absorb_limbs-blocks-preserved {𝓁} : absorb_limbs-blocks-preserved-goal {𝓁}
+absorb_limbs-blocks-preserved known =
+  let rest = known.blocks.rest.now in
+  let h = known.blocks.h in
+  let b = known.split-b.result in
+  let r : ℕ = limbs known.args.r.0 known.args.r.1 known.args.r.2 in
+  let some : 0 < length rest = omega only (known.blocks-test.is, known.len.ensures.value) in
+  let sum : limbs (h.0 + b.0) (h.1 + b.1) (h.2 + b.2) ≡ limbs h.0 h.1 h.2 + block_value (take 16 rest) =
+    omega only (known.split-b.ensures.value, known.next_block-low.ensures.value) in
+  let value : limbs known.multiply-h.result.0 known.multiply-h.result.1 known.multiply-h.result.2 % modulus
+      ≡ (limbs h.0 h.1 h.2 % modulus + block_value (take 16 rest)) * r % modulus =
+    known.multiply-h.ensures.value ∙ ap (λ n. n * r % modulus) sum
+      ∙ sym (step-mod modulus (limbs h.0 h.1 h.2) (block_value (take 16 rest)) r) in
+  let next : known.split_at-rest.result.1.now ≡ drop 16 rest =
+    known.split_at-rest.ensures.rest ∙ elim known.if-len-lt16.branch [
+        inl way ↦ drop-most rest known.if-len-lt16.count (way.count-is ∙ way.len-count.ensures.value)
+          (omega only (way.if-len-lt16.is, known.len-2.ensures.value))
+      | inr way ↦ ap (λ k. drop k rest) way.count-is
+      ] in
+  (known.multiply-h.ensures.reduced,
+    ap (absorb r _) next ∙ ap (λ a. absorb r a (drop 16 rest)) value
+      ∙ sym (absorb-more r (limbs h.0 h.1 h.2 % modulus) rest some) ∙ known.blocks.invariant.1)
+
+pub absorb_limbs-returns {𝓁} : absorb_limbs-returns-goal {𝓁}
+absorb_limbs-returns known =
+  let none : length known.blocks.rest.now ≡ 0 = omega only (known.blocks-test.is, known.len.ensures.value) in
+  sym (absorb-none _ _ known.blocks.rest.now none) ∙ known.blocks.invariant.1
+
+pub impl-Poly1305-new-loop-i-preserved {𝓁} : impl-Poly1305-new-loop-i-preserved-goal {𝓁}
+impl-Poly1305-new-loop-i-preserved known =
+  let key = known.args.key.now in
+  let i = known.loop-i.i in
+  (omega only (known.loop-i-test.is, known.i.is),
+    fill-next 16 i known.i.result key known.loop-i.first _ known.loop-i-test.is known.i.is
+      known.element-key.is known.loop-i.invariant.1,
+    fill-next 16 i known.i.result (drop 16 key) known.loop-i.second _ known.loop-i-test.is known.i.is
+      (get_elem?-drop 16 key i ∙ known.element-key-2.is) known.loop-i.invariant.2)
+
+pub impl-Poly1305-new-returns {𝓁} : impl-Poly1305-new-returns-goal {𝓁}
+unfolding after r_part s_part clamp
+impl-Poly1305-new-returns known =
+  let key = known.args.key.now in
+  let all : known.loop-i.i ≡ 16 = omega only (known.loop-i-test.is, known.loop-i.invariant.0) in
+  let size : length key ≡ 32 = known.ranges.key-length in
+  let half : length (drop 16 key) ≤ 16 = omega only (size, length-drop 16 key) in
+  let first : known.from_le_bytes.result ≡ number (take 16 key) =
+    known.from_le_bytes.ensures.value.0 ∙ number-of known.loop-i.first
+      ∙ ap number (whole-buffer known.loop-i.i key known.loop-i.first all known.loop-i.invariant.1) in
+  let second : known.from_le_bytes-2.result ≡ s_part key =
+    known.from_le_bytes-2.ensures.value.0 ∙ number-of known.loop-i.second
+      ∙ ap number (whole-buffer known.loop-i.i (drop 16 key) known.loop-i.second all known.loop-i.invariant.2
+          ∙ take_of_length-le (drop 16 key) half) in
+  let r : limbs known.split-r0.result.0 known.split-r0.result.1 known.split-r0.result.2 ≡ r_part key =
+    known.split-r0.ensures.value ∙ omega only (known.r.is) ∙ ap clamp first in
+  ap (λ n. record { r = n; a = 0; s = known.from_le_bytes-2.result }) r
+    ∙ ap (λ n. record { r = r_part key; a = 0; s = n }) second
+    ∙ ap (λ n. record { r = r_part key; a = n; s = s_part key }) (sym (absorb-none (r_part key) 0 [] refl))
+
+pub impl-Poly1305-absorb-returns-clause-extends {𝓁} : impl-Poly1305-absorb-returns-clause-extends-goal {𝓁}
+impl-Poly1305-absorb-returns-clause-extends known key before whole is =
+  let f = known.fields_of-self in
+  let r : ℕ = limbs f.r0 f.r1 f.r2 in
+  known.end-self ∙ ap (λ n. record { r = r; a = n; s = f.s }) known.absorb_limbs-h0.ensures.value
+    ∙ after-append key before known.args.data.now _ whole (sym f.is ∙ is)
+
+pub impl-Poly1305-absorb_padded-loop-i-preserved {𝓁} : impl-Poly1305-absorb_padded-loop-i-preserved-goal {𝓁}
+impl-Poly1305-absorb_padded-loop-i-preserved known =
+  let inside : known.loop-i.i < 16 = omega only (known.loop-i-test.is, known.over.is) in
+  (omega only (known.loop-i-test.is, known.i.is),
+    fill-next 16 known.loop-i.i known.i.result known.split_at-whole.result.1.now known.loop-i.block _
+      inside known.i.is known.element-end.is known.loop-i.invariant.1)
+
+pub impl-Poly1305-absorb_padded-returns-clause-state {𝓁} : impl-Poly1305-absorb_padded-returns-clause-state-goal {𝓁}
+impl-Poly1305-absorb_padded-returns-clause-state known =
+  let old = known.args.self.old in
+  let xs = known.args.data.now in
+  let o = known.over.result in
+  let m = known.len-2.result - o in
+  let left : o ≡ length xs % 16 = omega only (known.over.is, known.len.ensures.value) in
+  let size : m ≡ length xs - o = omega only (known.len-2.ensures.value) in
+  let one = known.absorb.ensures.state
+    ∙ ap (λ l. record { r = old.r; a = absorb old.r old.a l; s = old.s }) known.split_at-whole.ensures.front in
+  elim known.if-over-gt0.branch [
+      inl way ↦
+        let all : way.loop-i.i ≡ o = omega only (way.loop-i-test.is, way.loop-i.invariant.0) in
+        let block = way.loop-i.invariant.1
+          ∙ ap (λ k. take k known.split_at-whole.result.1.now ++ replicate (16 - k) 0) all
+          ∙ ap (λ l. take o l ++ replicate (16 - o) 0) known.split_at-whole.ensures.rest in
+        way.absorb-then-over-gt0.ensures.state
+          ∙ ap (λ t. record { r = t.r; a = absorb t.r t.a way.loop-i.block; s = t.s }) one
+          ∙ ap (λ a. record { r = old.r; a = a; s = old.s })
+              (padded-some old.r old.a m o xs way.loop-i.block left size way.if-over-gt0.is block)
+    | inr way ↦
+        way.end-self ∙ one
+          ∙ ap (λ a. record { r = old.r; a = a; s = old.s }) (padded-none old.r old.a m o xs left size way.if-over-gt0.is)
+    ]
+
+pub impl-Poly1305-absorb_padded-returns-clause-extends {𝓁} : impl-Poly1305-absorb_padded-returns-clause-extends-goal {𝓁}
+impl-Poly1305-absorb_padded-returns-clause-extends known key before whole is =
+  impl-Poly1305-absorb_padded-returns-clause-state known
+    ∙ after-append key before (pad16 known.args.data.now) known.args.self.old whole is
+
+pub impl-Poly1305-finish-returns {𝓁} : impl-Poly1305-finish-returns-goal {𝓁}
+unfolding tag
+impl-Poly1305-finish-returns known =
+  known.to_le_bytes.ensures.value ∙ bytes-of 16 known.close.result
+    ∙ ap (bytes 16) known.close.ensures.value ∙ ap tag (sym known.fields_of-self.is)
+
+pub impl-Poly1305-finish-returns-clause-complete {𝓁} : impl-Poly1305-finish-returns-clause-complete-goal {𝓁}
+impl-Poly1305-finish-returns-clause-complete known key msg is =
+  impl-Poly1305-finish-returns known ∙ ap tag is ∙ tag-after key msg

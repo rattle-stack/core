@@ -1,0 +1,77 @@
+-- Poly1305, from RFC 8439 section 2.5. A byte is a natural number below 256.
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from native.List use drop, length, replicate, take
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- Section 2.5. The prime of the RFC, written "2^130-5" or P there.
+abbrev pub modulus : ℕ
+modulus = 2 ^ 130 - 5
+
+-- The RFC's le_bytes_to_num: the lowest byte comes first.
+abbrev pub number : List ℕ → ℕ
+number [] = 0
+number (b ∷ rest) = b + 256 * number rest
+
+-- The RFC's num_to_le_bytes, for a given count of bytes: num_to_16_le_bytes is `bytes 16`.
+abbrev pub bytes : ℕ → ℕ → List ℕ
+bytes zero n = []
+bytes (suc count) n = n % 256 ∷ bytes count (n / 256)
+
+-- Section 2.5.1. clamp(r): r &= 0x0ffffffc0ffffffc0ffffffc0fffffff.
+unfoldable pub clamp : ℕ → ℕ
+clamp r = bit_and r 21267647620597763993911028882763415551
+
+-- r = le_bytes_to_num(key[0..15]), clamped. s = le_bytes_to_num(key[16..31]).
+unfoldable pub r_part : List ℕ → ℕ
+r_part key = clamp (number (take 16 key))
+
+unfoldable pub s_part : List ℕ → ℕ
+s_part key = number (drop 16 key)
+
+-- n = le_bytes_to_num(block | [0x01]). For a block of 16 bytes this adds 2^128, and for a last
+-- block of k bytes it adds 2^(8*k).
+unfoldable pub block_value : List ℕ → ℕ
+block_value block = number (block ++ [ 1 ])
+
+-- The body of the RFC's loop, run `count` times: a += n; a = (r * a) % P.
+unfoldable pub absorb_blocks : ℕ → ℕ → ℕ → List ℕ → ℕ
+absorb_blocks r zero a msg = a
+absorb_blocks r (suc count) a msg =
+  absorb_blocks r count ((a + block_value (take 16 msg)) * r % modulus) (drop 16 msg)
+
+-- The whole loop: for i=1 upto ceil(msg length in bytes / 16).
+unfoldable pub absorb : ℕ → ℕ → List ℕ → ℕ
+absorb r a msg = absorb_blocks r ((length msg + 15) / 16) a msg
+
+-- Section 2.5.1, poly1305_mac(msg, key): a = 0, the loop, a += s, num_to_16_le_bytes(a).
+-- The 16 low bytes of a + s are those of (a + s) % 2^128.
+unfoldable pub poly1305 : List ℕ → List ℕ → List ℕ
+poly1305 key msg = bytes 16 ((absorb (r_part key) 0 msg + s_part key) % 2 ^ 128)
+
+-- What follows is for the incremental form. It is not part of the RFC's text.
+
+-- A computation in progress: the clamped r, the accumulator, reduced, and s.
+pub record State : Type 0 where
+  pub r : ℕ
+  pub a : ℕ
+  pub s : ℕ
+
+-- The state for `key` once the message so far is `msg`.
+unfoldable pub after : List ℕ → List ℕ → State
+after key msg = record { r = r_part key; a = absorb (r_part key) 0 msg; s = s_part key }
+
+-- The tag that a state gives.
+unfoldable pub tag : State → List ℕ
+tag state = bytes 16 ((state.a + state.s) % 2 ^ 128)
+
+-- Section 2.8: data || pad16(data). Zero bytes up to a multiple of 16, and none if it is one.
+unfoldable pub pad16 : List ℕ → List ℕ
+pad16 xs = xs ++ replicate ((16 - length xs % 16) % 16) 0
+
+-- The number that three limbs of 44, 44 and 42 bits stand for. A limb may be larger than that.
+abbrev pub limbs : ℕ → ℕ → ℕ → ℕ
+limbs x0 x1 x2 = x0 + x1 * 2 ^ 44 + x2 * 2 ^ 88
+
+-- The accumulator's limbs between two blocks. Only the middle one may be a little too large.
+abbrev pub IsReduced : ℕ → ℕ → ℕ → Type 0
+IsReduced h0 h1 h2 = (h0 < 2 ^ 44) × (h1 < 2 ^ 44 + 2 ^ 16) × (h2 < 2 ^ 42)
