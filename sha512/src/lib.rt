@@ -1,0 +1,368 @@
+//! SHA-512 and SHA-384 (FIPS 180-4), proved equal to the definitions in `specs/Defs.antt`.
+
+/// The eighty round constants, section 4.2.3.
+const K: [u64; 80] = [
+    0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc,
+    0x3956c25bf348b538, 0x59f111f1b605d019, 0x923f82a4af194f9b, 0xab1c5ed5da6d8118,
+    0xd807aa98a3030242, 0x12835b0145706fbe, 0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2,
+    0x72be5d74f27b896f, 0x80deb1fe3b1696b1, 0x9bdc06a725c71235, 0xc19bf174cf692694,
+    0xe49b69c19ef14ad2, 0xefbe4786384f25e3, 0x0fc19dc68b8cd5b5, 0x240ca1cc77ac9c65,
+    0x2de92c6f592b0275, 0x4a7484aa6ea6e483, 0x5cb0a9dcbd41fbd4, 0x76f988da831153b5,
+    0x983e5152ee66dfab, 0xa831c66d2db43210, 0xb00327c898fb213f, 0xbf597fc7beef0ee4,
+    0xc6e00bf33da88fc2, 0xd5a79147930aa725, 0x06ca6351e003826f, 0x142929670a0e6e70,
+    0x27b70a8546d22ffc, 0x2e1b21385c26c926, 0x4d2c6dfc5ac42aed, 0x53380d139d95b3df,
+    0x650a73548baf63de, 0x766a0abb3c77b2a8, 0x81c2c92e47edaee6, 0x92722c851482353b,
+    0xa2bfe8a14cf10364, 0xa81a664bbc423001, 0xc24b8b70d0f89791, 0xc76c51a30654be30,
+    0xd192e819d6ef5218, 0xd69906245565a910, 0xf40e35855771202a, 0x106aa07032bbd1b8,
+    0x19a4c116b8d2d0c8, 0x1e376c085141ab53, 0x2748774cdf8eeb99, 0x34b0bcb5e19b48a8,
+    0x391c0cb3c5c95a63, 0x4ed8aa4ae3418acb, 0x5b9cca4f7763e373, 0x682e6ff3d6b2b8a3,
+    0x748f82ee5defb2fc, 0x78a5636f43172f60, 0x84c87814a1f0ab72, 0x8cc702081a6439ec,
+    0x90befffa23631e28, 0xa4506cebde82bde9, 0xbef9a3f7b2c67915, 0xc67178f2e372532b,
+    0xca273eceea26619c, 0xd186b8c721c0c207, 0xeada7dd6cde0eb1e, 0xf57d4f7fee6ed178,
+    0x06f067aa72176fba, 0x0a637dc5a2c898a6, 0x113f9804bef90dae, 0x1b710b35131c471b,
+    0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc, 0x431d67c49c100d4c,
+    0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817,
+];
+
+/// The initial hash value of SHA-512, section 5.3.5.
+const H512: [u64; 8] = [
+    0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
+    0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179,
+];
+
+/// The initial hash value of SHA-384, section 5.3.4.
+const H384: [u64; 8] = [
+    0xcbbb9d5dc1059ed8, 0x629a292a367cd507, 0x9159015a3070dd17, 0x152fecd8f70e5939,
+    0x67332667ffc00b31, 0x8eb44a8768581511, 0xdb0c2e0d64f98fa7, 0x47b5481dbefa4fa4,
+];
+
+/// Ch(x, y, z), equation 4.8: the bits of y where x is 1, and those of z where x is 0.
+#[total]
+fn ch(x: u64, y: u64, z: u64) -> u64
+    ensures value { result ≡ specs.Ch x y z }
+{
+    (x & y) ^ (!x & z)
+}
+
+/// Maj(x, y, z), equation 4.9: the majority of the three bits at each place.
+#[total]
+fn maj(x: u64, y: u64, z: u64) -> u64
+    ensures value { result ≡ specs.Maj x y z }
+{
+    (x & y) ^ (x & z) ^ (y & z)
+}
+
+/// Σ0, equation 4.10.
+#[total]
+fn big_sigma0(x: u64) -> u64
+    ensures value { result ≡ specs.Σ0 x }
+{
+    x.rotate_right(28) ^ x.rotate_right(34) ^ x.rotate_right(39)
+}
+
+/// Σ1, equation 4.11.
+#[total]
+fn big_sigma1(x: u64) -> u64
+    ensures value { result ≡ specs.Σ1 x }
+{
+    x.rotate_right(14) ^ x.rotate_right(18) ^ x.rotate_right(41)
+}
+
+/// σ0, equation 4.12.
+#[total]
+fn small_sigma0(x: u64) -> u64
+    ensures value { result ≡ specs.σ0 x }
+{
+    x.rotate_right(1) ^ x.rotate_right(8) ^ (x >> 7)
+}
+
+/// σ1, equation 4.13.
+#[total]
+fn small_sigma1(x: u64) -> u64
+    ensures value { result ≡ specs.σ1 x }
+{
+    x.rotate_right(19) ^ x.rotate_right(61) ^ (x >> 6)
+}
+
+/// The message schedule of one block, section 6.4.2, step 1.
+#[total]
+fn schedule(block: &[u8; 128]) -> [u64; 80]
+    ensures words { result ≡ specs.schedule block.now }
+{
+    let mut w = [0u64; 80];
+    let mut i: usize = 0;
+    while i < 16 {
+        let j = 8 * i;
+        w[i] = u64::from_be_bytes([
+            block[j], block[j + 1], block[j + 2], block[j + 3],
+            block[j + 4], block[j + 5], block[j + 6], block[j + 7],
+        ]);
+        i += 1;
+    }
+    let mut t: usize = 16;
+    while t < 80 {
+        w[t] = small_sigma1(w[t - 2])
+            .wrapping_add(w[t - 7])
+            .wrapping_add(small_sigma0(w[t - 15]))
+            .wrapping_add(w[t - 16]);
+        t += 1;
+    }
+    w
+}
+
+/// The compression function, section 6.4.2: the new hash value from the old one and a block.
+#[total]
+pub fn compress(state: [u64; 8], block: &[u8; 128]) -> [u64; 8]
+    ensures value { result ≡ specs.compress state block.now }
+{
+    let w = schedule(block);
+    let mut a = state[0];
+    let mut b = state[1];
+    let mut c = state[2];
+    let mut d = state[3];
+    let mut e = state[4];
+    let mut f = state[5];
+    let mut g = state[6];
+    let mut h = state[7];
+    let mut t: usize = 0;
+    while t < 80 {
+        let t1 = h
+            .wrapping_add(big_sigma1(e))
+            .wrapping_add(ch(e, f, g))
+            .wrapping_add(K[t])
+            .wrapping_add(w[t]);
+        let t2 = big_sigma0(a).wrapping_add(maj(a, b, c));
+        h = g;
+        g = f;
+        f = e;
+        e = d.wrapping_add(t1);
+        d = c;
+        c = b;
+        b = a;
+        a = t1.wrapping_add(t2);
+        t += 1;
+    }
+    [
+        state[0].wrapping_add(a),
+        state[1].wrapping_add(b),
+        state[2].wrapping_add(c),
+        state[3].wrapping_add(d),
+        state[4].wrapping_add(e),
+        state[5].wrapping_add(f),
+        state[6].wrapping_add(g),
+        state[7].wrapping_add(h),
+    ]
+}
+
+/// Write the hash value's eight words as bytes, each word with its highest byte first.
+#[total]
+fn digest(state: &[u64; 8]) -> [u8; 64]
+    ensures bytes { result ≡ specs.serialize state.now }
+{
+    let mut out = [0u8; 64];
+    let mut i: usize = 0;
+    while i < 8 {
+        let word = state[i].to_be_bytes();
+        let j = 8 * i;
+        out[j] = word[0];
+        out[j + 1] = word[1];
+        out[j + 2] = word[2];
+        out[j + 3] = word[3];
+        out[j + 4] = word[4];
+        out[j + 5] = word[5];
+        out[j + 6] = word[6];
+        out[j + 7] = word[7];
+        i += 1;
+    }
+    out
+}
+
+/// The first 48 of 64 bytes: the truncation of section 6.5.
+#[total]
+fn truncate(full: &[u8; 64]) -> [u8; 48]
+    ensures bytes { result ≡ take 48 full.now }
+{
+    let mut out = [0u8; 48];
+    let mut i: usize = 0;
+    while i < 48 {
+        out[i] = full[i];
+        i += 1;
+    }
+    out
+}
+
+/// How many bytes of an unfinished block `total` bytes leave. The mask keeps the lowest 7 bits,
+/// where `%` on a `u128` would compile to a division for every byte.
+#[total]
+fn filled(total: u128) -> u64
+    ensures value { result ≡ total % 128 }
+{
+    (total & 127) as u64
+}
+
+/// The part of a computation that SHA-512 and SHA-384 share. The two differ in the initial hash
+/// value, which each contract calls `start`, and in how much of the last one they return.
+#[derive(Clone, Copy)]
+struct Engine {
+    state: [u64; 8],
+    buffer: [u8; 128],
+    total: u128,
+}
+
+impl Engine {
+    /// Feed one byte. The buffer is compressed when it is full.
+    #[total]
+    fn push(&mut self, byte: u8)
+        ensures appended {
+            (start seen : List ℕ) → specs.Fed start self.old seen
+                → specs.Fed start self.new (seen ++ [ byte ])
+        }
+    {
+        let at = filled(self.total) as usize;
+        self.buffer[at] = byte;
+        self.total = self.total.wrapping_add(1);
+        if at == 127 {
+            self.state = compress(self.state, &self.buffer);
+        }
+    }
+
+    /// Feed a slice of bytes, first byte first.
+    #[total]
+    fn update(&mut self, bytes: &[u8])
+        ensures appended {
+            (start seen : List ℕ) → specs.Fed start self.old seen
+                → specs.Fed start self.new (seen ++ bytes.now)
+        }
+    {
+        let mut i: usize = 0;
+        while i < bytes.len() {
+            self.push(bytes[i]);
+            i += 1;
+        }
+    }
+
+    /// Pad, and return all eight words of the last hash value as bytes.
+    #[total]
+    fn finish(self) -> [u8; 64]
+        ensures value {
+            (start seen : List ℕ) → specs.Fed start self seen → length seen < 2 ^ 125
+                → result ≡ specs.hash_padded start (specs.pad seen)
+        }
+    {
+        let mut engine = self;
+        let bits = engine.total.wrapping_mul(8);
+        let zeros = (239 - filled(engine.total)) % 128;
+        engine.push(0x80);
+        let mut i: u64 = 0;
+        while i < zeros {
+            engine.push(0);
+            i += 1;
+        }
+        engine.update(&bits.to_be_bytes());
+        digest(&engine.state)
+    }
+}
+
+/// A SHA-512 computation in progress. It owns its 128-byte buffer and allocates nothing.
+///
+/// `specs.Represents hasher seen` says that the hasher has been fed exactly the bytes `seen`.
+/// Each contract below is stated for every such `seen`, so a caller follows its own list.
+#[derive(Clone, Copy)]
+pub struct Sha512 {
+    engine: Engine,
+}
+
+impl Sha512 {
+    /// A hasher that has seen no bytes.
+    #[total]
+    pub fn new() -> Sha512
+        ensures empty { specs.Represents result [] }
+    {
+        Sha512 { engine: Engine { state: H512, buffer: [0u8; 128], total: 0 } }
+    }
+
+    /// Feed a slice of bytes, first byte first. There is no limit on how the message is cut.
+    #[total]
+    pub fn update(&mut self, bytes: &[u8])
+        ensures appended {
+            (seen : List ℕ) → specs.Represents self.old seen
+                → specs.Represents self.new (seen ++ bytes.now)
+        }
+    {
+        self.engine.update(bytes);
+    }
+
+    /// Pad, and return the digest of all the bytes fed so far, if they are fewer than 2^125.
+    #[total]
+    pub fn finish(self) -> [u8; 64]
+        ensures value {
+            (seen : List ℕ) → specs.Represents self seen → length seen < 2 ^ 125
+                → result ≡ specs.sha512 seen
+        }
+    {
+        self.engine.finish()
+    }
+}
+
+/// The SHA-512 digest of a whole message. A slice is always shorter than the standard's limit of
+/// 2^125 bytes, so there is no condition on the length.
+#[total]
+pub fn sha512(message: &[u8]) -> [u8; 64]
+    ensures value { result ≡ specs.sha512 message.now }
+{
+    let mut hasher = Sha512::new();
+    hasher.update(message);
+    hasher.finish()
+}
+
+/// A SHA-384 computation in progress. It owns its 128-byte buffer and allocates nothing.
+///
+/// `specs.Represents384 hasher seen` says that the hasher has been fed exactly the bytes `seen`.
+/// Each contract below is stated for every such `seen`, so a caller follows its own list.
+#[derive(Clone, Copy)]
+pub struct Sha384 {
+    engine: Engine,
+}
+
+impl Sha384 {
+    /// A hasher that has seen no bytes.
+    #[total]
+    pub fn new() -> Sha384
+        ensures empty { specs.Represents384 result [] }
+    {
+        Sha384 { engine: Engine { state: H384, buffer: [0u8; 128], total: 0 } }
+    }
+
+    /// Feed a slice of bytes, first byte first. There is no limit on how the message is cut.
+    #[total]
+    pub fn update(&mut self, bytes: &[u8])
+        ensures appended {
+            (seen : List ℕ) → specs.Represents384 self.old seen
+                → specs.Represents384 self.new (seen ++ bytes.now)
+        }
+    {
+        self.engine.update(bytes);
+    }
+
+    /// Pad, and return the digest of all the bytes fed so far, if they are fewer than 2^125.
+    #[total]
+    pub fn finish(self) -> [u8; 48]
+        ensures value {
+            (seen : List ℕ) → specs.Represents384 self seen → length seen < 2 ^ 125
+                → result ≡ specs.sha384 seen
+        }
+    {
+        truncate(&self.engine.finish())
+    }
+}
+
+/// The SHA-384 digest of a whole message. A slice is always shorter than the standard's limit of
+/// 2^125 bytes, so there is no condition on the length.
+#[total]
+pub fn sha384(message: &[u8]) -> [u8; 48]
+    ensures value { result ≡ specs.sha384 message.now }
+{
+    let mut hasher = Sha384::new();
+    hasher.update(message);
+    hasher.finish()
+}

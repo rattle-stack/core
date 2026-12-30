@@ -38,6 +38,7 @@ TARGETS = {
     "queue": [],
     "rle": [],
     "sha256": [],
+    "sha512": [],
     "siphash": [],
     "slip": [],
     "spans": [],

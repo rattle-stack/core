@@ -1,0 +1,66 @@
+-- One pass of each loop, stated on plain lists and numbers.
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌, ◌*◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, take_written
+from Rattle.stack_sha512.specs.Defs use
+    K, T1, T2, add64, extend, next_word, parse, round, rounds, with_next, word_at, σ0, σ1
+from native.List use
+    get_elem?, get_elem?-eq-get_or, get_or, get_or-take, length, length-take_of_le, set, take
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- An index's fact, as `get_or` reads it.
+pub got : (list : List ℕ) (i : ℕ) {v : ℕ} → get_elem? list i ≡ some v → v ≡ get_or list i 0
+got list i is = grind_qf only (is, get_elem?-eq-get_or list 0 (at_bound list i is))
+
+-- One more word of the block.
+pub parse_step :
+  (block w : List ℕ) (i j x : ℕ) → j ≡ i + 1 → i < length w → x ≡ word_at block i
+  → take i w ≡ parse i block → take j (set w i x) ≡ parse j block
+parse_step block w i j x next room is before =
+  let next' : j ≡ suc i = omega in
+  subst (λ j. take j (set w i x) ≡ parse j block) (sym next')
+    (take_written w i x room ∙ ap (λ l. l ++ [ x ]) before ∙ ap (λ v. parse i block ++ [ v ]) is)
+
+-- The next word reads only the words before it.
+pub next_word_take :
+  (w : List ℕ) (t : ℕ) → 16 ≤ t → t ≤ length w
+  → next_word (take t w) ≡
+      add64 (add64 (add64 (σ1 (get_or w (t - 2) 0)) (get_or w (t - 7) 0)) (σ0 (get_or w (t - 15) 0)))
+        (get_or w (t - 16) 0)
+unfolding next_word
+next_word_take w t low high =
+  rw ( length-take_of_le t w high
+     , get_or-take t w (t - 2) 0 omega
+     , get_or-take t w (t - 7) 0 omega
+     , get_or-take t w (t - 15) 0 omega
+     , get_or-take t w (t - 16) 0 omega)
+
+pub extend_step :
+  (m w : List ℕ) (t u x : ℕ) → u ≡ t + 1 → 16 ≤ t → t < length w → x ≡ next_word (take t w)
+  → take t w ≡ extend (t - 16) m → take u (set w t x) ≡ extend (u - 16) m
+unfolding with_next
+extend_step m w t u x next low room is before =
+  let next' : u ≡ suc t = omega in
+  let count : u - 16 ≡ suc (t - 16) = omega in
+  ap (λ n. take n (set w t x)) next' ∙ take_written w t x room
+    ∙ ap (λ v. take t w ++ [ v ]) is
+    ∙ ap (λ l. l ++ [ next_word l ]) before
+    ∙ ap (λ n. extend n m) (sym count)
+
+-- One round on eight variables.
+pub round_step :
+  (a b c d e f g h k x t u new_a new_e : ℕ) (v w : List ℕ)
+  → u ≡ t + 1 → k ≡ get_or K t 0 → x ≡ get_or w t 0
+  → new_a ≡ add64 (T1 e f g h k x) (T2 a b c) → new_e ≡ add64 d (T1 e f g h k x)
+  → a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ h ∷ [] ≡ rounds t v w
+  → new_a ∷ a ∷ b ∷ c ∷ new_e ∷ e ∷ f ∷ g ∷ [] ≡ rounds u v w
+unfolding round
+round_step a b c d e f g h k x t u new_a new_e v w next k_is x_is a_is e_is before =
+  let next' : u ≡ suc t = omega in
+  let one : new_a ∷ a ∷ b ∷ c ∷ new_e ∷ e ∷ f ∷ g ∷ [] ≡
+      round (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ h ∷ []) k x =
+    ap (λ z. z ∷ a ∷ b ∷ c ∷ new_e ∷ e ∷ f ∷ g ∷ []) a_is
+      ∙ ap (λ z. add64 (T1 e f g h k x) (T2 a b c) ∷ a ∷ b ∷ c ∷ z ∷ e ∷ f ∷ g ∷ []) e_is in
+  one ∙ ap (λ s. round s k x) before ∙ ap (λ k. round (rounds t v w) k x) k_is
+    ∙ ap (λ x. round (rounds t v w) (get_or K t 0) x) x_is ∙ ap (λ n. rounds n v w) (sym next')

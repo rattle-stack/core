@@ -62,6 +62,7 @@ ABOUT = {
     "queue": "A first-in, first-out byte queue in a caller-owned buffer",
     "rle": "Run-length encoding for byte streams: write and read runs, push and pull bytes",
     "sha256": "SHA-256 of a message, whole or in pieces, proved equal to FIPS 180-4",
+    "sha512": "SHA-512 and SHA-384 of a message, whole or in pieces, proved equal to FIPS 180-4",
     "siphash": "SipHash-2-4 and SipHash-1-3, proved equal to the published definition",
     "slip": "SLIP framing (RFC 1055): stuff, frame and unframe bytes; a frame end never appears inside a frame",
     "spans": "Clip, take and split ranges given as offsets and sizes",

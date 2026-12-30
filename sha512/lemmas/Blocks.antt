@@ -1,0 +1,107 @@
+-- Facts about whole blocks, padding and the digest that other crates may use.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_sha512.specs.Defs use
+    H384, H512, add_words, big_endian, compress, hash_blocks, hash_padded, pad, padding, serialize, sha384,
+    sha512, zeros
+from native.List use
+    drop, drop-append_of_le, length, length-append, length-drop, length-replicate, length-take_of_le, replicate, take,
+    take-append_of_le
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The hash value after some whole blocks depends on those blocks only.
+pub hash_blocks-append :
+  (start : List ℕ) (count : ℕ) (xs ys : List ℕ) → 128 * count ≤ length xs
+  → hash_blocks start count (xs ++ ys) ≡ hash_blocks start count xs
+hash_blocks-append _ zero _ _ _ = refl
+hash_blocks-append start (suc count) xs ys room =
+  let here : 128 * count ≤ length xs = omega in
+  let left : 128 ≤ length (drop (128 * count) xs) = omega (length-drop (128 * count) xs) in
+  let block : take 128 (drop (128 * count) (xs ++ ys)) ≡ take 128 (drop (128 * count) xs) =
+    ap (λ l. take 128 l) (drop-append_of_le (128 * count) xs ys here)
+      ∙ take-append_of_le 128 (drop (128 * count) xs) ys left in
+  ap (λ h. compress h (take 128 (drop (128 * count) (xs ++ ys)))) (hash_blocks-append start count xs ys here)
+    ∙ ap (λ b. compress (hash_blocks start count xs) b) block
+
+pub serialize-append : (xs ys : List ℕ) → serialize (xs ++ ys) ≡ serialize xs ++ serialize ys
+serialize-append [] ys = refl
+serialize-append (x ∷ xs) ys =
+  ap (λ l. big_endian 8 x ++ l) (serialize-append xs ys)
+    ∙ sym (append_assoc (big_endian 8 x) (serialize xs) (serialize ys))
+
+pub length-serialize : (words : List ℕ) → length (serialize words) ≡ 8 * length words
+length-serialize [] = refl
+length-serialize (x ∷ rest) = omega (length-serialize rest)
+
+-- A hash value has as many words as the initial one, eight.
+pub length-hash_blocks :
+  (start : List ℕ) (count : ℕ) (bytes : List ℕ) → length start ≡ 8
+  → length (hash_blocks start count bytes) ≡ 8
+unfolding compress add_words
+length-hash_blocks _ zero _ eight = eight
+length-hash_blocks _ (suc _) _ _ = refl
+
+pub length-hash_padded :
+  (start bytes : List ℕ) → length start ≡ 8 → length (hash_padded start bytes) ≡ 64
+unfolding hash_padded
+length-hash_padded start bytes eight =
+  omega
+    ( length-serialize (hash_blocks start (length bytes / 128) bytes)
+    , length-hash_blocks start (length bytes / 128) bytes eight)
+
+-- A SHA-512 digest has sixty-four bytes.
+pub length-sha512 : (message : List ℕ) → length (sha512 message) ≡ 64
+unfolding sha512 H512
+length-sha512 message = length-hash_padded H512 (pad message) refl
+
+-- A SHA-384 digest has forty-eight bytes.
+pub length-sha384 : (message : List ℕ) → length (sha384 message) ≡ 48
+unfolding sha384 H384
+length-sha384 message =
+  length-take_of_le 48 (hash_padded H384 (pad message))
+    (omega (length-hash_padded H384 (pad message) refl))
+
+-- Padding makes whole blocks.
+pub length-pad : (message : List ℕ) → length (pad message) % 128 ≡ 0
+length-pad message =
+  let l = length message in
+  let whole : length (pad message) ≡ l + length (padding l) = length-append message (padding l) in
+  let tail : length (replicate (zeros l) 0 ++ big_endian 16 (8 * l)) ≡ zeros l + 16 =
+    length-append (replicate (zeros l) 0) (big_endian 16 (8 * l))
+      ∙ ap (λ n. n + 16) (length-replicate (zeros l) 0) in
+  omega (whole, tail)
+
+-- `AllBytes bytes`: every element is below 256.
+abbrev pub AllBytes : List ℕ → Type 0
+AllBytes [] = Unit {0}
+AllBytes (x ∷ rest) = (x < 256) × AllBytes rest
+
+pub all_bytes-append : (xs ys : List ℕ) → AllBytes xs → AllBytes ys → AllBytes (xs ++ ys)
+all_bytes-append [] ys _ more = more
+all_bytes-append (x ∷ xs) ys (small, rest) more = (small, all_bytes-append xs ys rest more)
+
+pub all_bytes-big_endian : (count n : ℕ) → AllBytes (big_endian count n)
+all_bytes-big_endian zero _ = tt
+all_bytes-big_endian (suc count) n = (omega, all_bytes-big_endian count n)
+
+pub all_bytes-serialize : (words : List ℕ) → AllBytes (serialize words)
+all_bytes-serialize [] = tt
+all_bytes-serialize (x ∷ rest) =
+  all_bytes-append (big_endian 8 x) (serialize rest) (all_bytes-big_endian 8 x) (all_bytes-serialize rest)
+
+pub all_bytes-take : (count : ℕ) (xs : List ℕ) → AllBytes xs → AllBytes (take count xs)
+all_bytes-take zero _ _ = tt
+all_bytes-take (suc _) [] _ = tt
+all_bytes-take (suc count) (x ∷ xs) (small, rest) = (small, all_bytes-take count xs rest)
+
+-- Every element of a digest is a byte.
+pub all_bytes-sha512 : (message : List ℕ) → AllBytes (sha512 message)
+unfolding sha512 hash_padded
+all_bytes-sha512 message =
+  all_bytes-serialize (hash_blocks H512 (length (pad message) / 128) (pad message))
+
+pub all_bytes-sha384 : (message : List ℕ) → AllBytes (sha384 message)
+unfolding sha384 hash_padded
+all_bytes-sha384 message =
+  all_bytes-take 48 (hash_padded H384 (pad message))
+    (all_bytes-serialize (hash_blocks H384 (length (pad message) / 128) (pad message)))
