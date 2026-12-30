@@ -1,0 +1,158 @@
+//! SipHash-2-4 and SipHash-1-3 with a 128-bit key and a 64-bit result.
+//! Every function is proved equal to the definition in `specs/Defs.antt`, which follows
+//! Aumasson and Bernstein, "SipHash: a fast short-input PRF", section 2.
+//! The proofs cover the result. They do not cover timing or any other side channel.
+
+ghost { from native.List use get_or };
+
+/// One SipRound on the state (v0, v1, v2, v3).
+#[total]
+pub fn sip_round(v: (u64, u64, u64, u64)) -> (u64, u64, u64, u64)
+    ensures round { result ≡ specs.sip_round v }
+{
+    let (v0, v1, v2, v3) = v;
+    let v0 = v0.wrapping_add(v1);
+    let v2 = v2.wrapping_add(v3);
+    let v1 = v1.rotate_left(13) ^ v0;
+    let v3 = v3.rotate_left(16) ^ v2;
+    let v0 = v0.rotate_left(32);
+    let v2 = v2.wrapping_add(v1);
+    let v0 = v0.wrapping_add(v3);
+    let v1 = v1.rotate_left(17) ^ v2;
+    let v3 = v3.rotate_left(21) ^ v0;
+    let v2 = v2.rotate_left(32);
+    (v0, v1, v2, v3)
+}
+
+/// A word from eight bytes, the lowest first.
+#[total]
+fn word(b0: u8, b1: u8, b2: u8, b3: u8, b4: u8, b5: u8, b6: u8, b7: u8) -> u64
+    ensures value { result ≡ specs.word b0 b1 b2 b3 b4 b5 b6 b7 }
+{
+    (b0 as u64) + (b1 as u64) * 0x100 + (b2 as u64) * 0x1_0000 + (b3 as u64) * 0x100_0000
+        + (b4 as u64) * 0x1_0000_0000 + (b5 as u64) * 0x100_0000_0000
+        + (b6 as u64) * 0x1_0000_0000_0000 + (b7 as u64) * 0x100_0000_0000_0000
+}
+
+/// The word that starts at byte `i`.
+#[total]
+fn word_at(bytes: &[u8], i: usize) -> u64
+    requires { i + 8 ≤ length bytes.now }
+    ensures value { result ≡ specs.word_at bytes.now i }
+{
+    word(
+        bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3],
+        bytes[i + 4], bytes[i + 5], bytes[i + 6], bytes[i + 7],
+    )
+}
+
+/// The byte at `start + offset`, or zero past the end. The branch depends on the length only.
+#[total]
+fn byte_or_zero(message: &[u8], start: usize, offset: usize) -> u8
+    requires { start ≤ length message.now }
+    ensures value { result ≡ get_or message.now (start + offset) 0 }
+{
+    if offset < message.len() - start { message[start + offset] } else { 0 }
+}
+
+/// The last word: the bytes left at `start`, null bytes, and the length modulo 256 on top.
+#[total]
+fn last_word(message: &[u8], start: usize) -> u64
+    requires { start ≤ length message.now }
+    ensures value {
+        result ≡ specs.word (get_or message.now start 0) (get_or message.now (start + 1) 0)
+            (get_or message.now (start + 2) 0) (get_or message.now (start + 3) 0)
+            (get_or message.now (start + 4) 0) (get_or message.now (start + 5) 0)
+            (get_or message.now (start + 6) 0) (length message.now % 256)
+    }
+{
+    word(
+        byte_or_zero(message, start, 0),
+        byte_or_zero(message, start, 1),
+        byte_or_zero(message, start, 2),
+        byte_or_zero(message, start, 3),
+        byte_or_zero(message, start, 4),
+        byte_or_zero(message, start, 5),
+        byte_or_zero(message, start, 6),
+        (message.len() % 256) as u8,
+    )
+}
+
+/// The first state, from the key and the four constants.
+#[total]
+fn initialize(key: &[u8; 16]) -> (u64, u64, u64, u64)
+    ensures state { result ≡ specs.initialize key.now }
+{
+    let k0 = word_at(key, 0);
+    let k1 = word_at(key, 8);
+    (
+        k0 ^ 0x736f_6d65_7073_6575,
+        k1 ^ 0x646f_7261_6e64_6f6d,
+        k0 ^ 0x6c79_6765_6e65_7261,
+        k1 ^ 0x7465_6462_7974_6573,
+    )
+}
+
+/// Compress one word with two rounds.
+#[total]
+fn compress2(v: (u64, u64, u64, u64), m: u64) -> (u64, u64, u64, u64)
+    ensures state { result ≡ specs.compress 2 v m }
+{
+    let w = sip_round(sip_round((v.0, v.1, v.2, v.3 ^ m)));
+    (w.0 ^ m, w.1, w.2, w.3)
+}
+
+/// Compress one word with one round.
+#[total]
+fn compress1(v: (u64, u64, u64, u64), m: u64) -> (u64, u64, u64, u64)
+    ensures state { result ≡ specs.compress 1 v m }
+{
+    let w = sip_round((v.0, v.1, v.2, v.3 ^ m));
+    (w.0 ^ m, w.1, w.2, w.3)
+}
+
+/// Finish with four rounds.
+#[total]
+fn finalize4(v: (u64, u64, u64, u64)) -> u64
+    ensures value { result ≡ specs.finalize 4 v }
+{
+    let w = sip_round(sip_round(sip_round(sip_round((v.0, v.1, v.2 ^ 0xff, v.3)))));
+    w.0 ^ w.1 ^ w.2 ^ w.3
+}
+
+/// Finish with three rounds.
+#[total]
+fn finalize3(v: (u64, u64, u64, u64)) -> u64
+    ensures value { result ≡ specs.finalize 3 v }
+{
+    let w = sip_round(sip_round(sip_round((v.0, v.1, v.2 ^ 0xff, v.3))));
+    w.0 ^ w.1 ^ w.2 ^ w.3
+}
+
+/// SipHash-2-4 of a message of any length.
+#[total]
+pub fn siphash24(key: &[u8; 16], message: &[u8]) -> u64
+    ensures value { result ≡ specs.siphash 2 4 key.now message.now }
+{
+    let mut v = initialize(key);
+    let mut i = 0;
+    while message.len() - i >= 8 {
+        v = compress2(v, word_at(message, i));
+        i += 8;
+    }
+    finalize4(compress2(v, last_word(message, i)))
+}
+
+/// SipHash-1-3 of a message of any length. Fewer rounds, so it is faster and has a smaller margin.
+#[total]
+pub fn siphash13(key: &[u8; 16], message: &[u8]) -> u64
+    ensures value { result ≡ specs.siphash 1 3 key.now message.now }
+{
+    let mut v = initialize(key);
+    let mut i = 0;
+    while message.len() - i >= 8 {
+        v = compress1(v, word_at(message, i));
+        i += 8;
+    }
+    finalize3(compress1(v, last_word(message, i)))
+}

@@ -33,8 +33,10 @@ TARGETS = {
     "queue": [],
     "rle": [],
     "sha256": [],
+    "siphash": [],
     "slip": [],
     "spans": [],
+    "tagcmp": [],
     "text": [],
     "varint": [],
 }

@@ -39,6 +39,8 @@ TESTS = [
     ("base64/tests", "base64_vectors", "base64"),
     ("sha256/tests", "sha256_vectors", "sha256"),
     ("chacha20/tests", "chacha20_vectors", "chacha20"),
+    ("tagcmp/tests", "tagcmp_vectors", "tagcmp"),
+    ("siphash/tests", "siphash_vectors", "siphash"),
 ]
 FOLDERS = ("src", "specs", "lemmas", "proofs")
 MODULE = """bazel_dep(name = "rattle")

@@ -6,7 +6,7 @@
 
 [![Verify libraries](https://github.com/rattle-stack/core/actions/workflows/verify.yml/badge.svg)](https://github.com/rattle-stack/core/actions/workflows/verify.yml)
 
-Twenty-one [Rattle](https://github.com/anthropics/rattle) libraries for byte streams, text, encodings, checksums, dates, bit fields and number theory. Select the targets your application needs. Each library ships with its public contracts, source and AnTT proof modules.
+Twenty-five [Rattle](https://github.com/anthropics/rattle) libraries for byte streams, text, encodings, checksums, cryptography, dates, bit fields and number theory. Select the targets your application needs. Each library ships with its public contracts, source and AnTT proof modules.
 
 ## Pick a library
 
@@ -35,6 +35,8 @@ Twenty-one [Rattle](https://github.com/anthropics/rattle) libraries for byte str
 | [Calendar](calendar/) | Leap years, month lengths, dates to day numbers and back, weekdays. | None |
 | [SHA-256](sha256/) | SHA-256 of a message, whole or in pieces, proved equal to FIPS 180-4. | None |
 | [ChaCha20](chacha20/) | The RFC 8439 stream cipher, with a lemma that decryption gives the message back. No authentication on its own. | None |
+| [Tag comparison](tagcmp/) | Compare two authentication tags without an early exit. | None |
+| [SipHash](siphash/) | SipHash-2-4 and SipHash-1-3 of a message under a 128-bit key. | None |
 
 ## Start a project
 

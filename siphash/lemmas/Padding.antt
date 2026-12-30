@@ -1,0 +1,70 @@
+-- How the padded message splits into words. This is what a loop over eight bytes at a time needs.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.stack_siphash.specs.Defs use word, word_at, words
+from native.List use drop, drop-drop, get_or, get_or-drop, length, length-drop, replicate
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- What follows a message of n bytes: null bytes, then n modulo 256.
+abbrev pub ending : ℕ → List ℕ
+ending n = replicate (7 - n % 8) 0 ++ (n % 256 ∷ [])
+
+-- A list of at least eight bytes starts with one whole word.
+front : (l s : List ℕ) → 8 ≤ length l → words (l ++ s) ≡ word_at l 0 ∷ words (drop 8 l ++ s)
+front [] s h = absurd omega
+front (a ∷ []) s h = absurd omega
+front (a ∷ b ∷ []) s h = absurd omega
+front (a ∷ b ∷ c ∷ []) s h = absurd omega
+front (a ∷ b ∷ c ∷ d ∷ []) s h = absurd omega
+front (a ∷ b ∷ c ∷ d ∷ e ∷ []) s h = absurd omega
+front (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ []) s h = absurd omega
+front (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ []) s h = absurd omega
+front (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ k ∷ l) s h = refl
+
+-- Reading a word from the rest of a list is reading it further on in the list.
+word_at-drop : (l : List ℕ) (i : ℕ) → word_at (drop i l) 0 ≡ word_at l i
+word_at-drop l i =
+  let here : i + 0 ≡ i = omega in
+  simp (get_or-drop, here) refl
+
+-- One step of the loop: if eight bytes are left at i, they are the next word.
+pub words-step :
+  (l s : List ℕ) (i : ℕ) → i + 8 ≤ length l
+    → words (drop i l ++ s) ≡ word_at l i ∷ words (drop (i + 8) l ++ s)
+words-step l s i h =
+  let room : 8 ≤ length (drop i l) = omega (length-drop i l) in
+  front (drop i l) s room
+    ∙ ap (λ w. w ∷ words (drop 8 (drop i l) ++ s)) (word_at-drop l i)
+    ∙ ap (λ t. word_at l i ∷ words (t ++ s)) (drop-drop 8 i l)
+
+-- Fewer than eight bytes, null bytes up to seven, and one more byte z are one word.
+back : (l : List ℕ) (z : ℕ) → length l < 8
+  → words (l ++ (replicate (7 - length l) 0 ++ (z ∷ [])))
+    ≡ word (get_or l 0 0) (get_or l 1 0) (get_or l 2 0) (get_or l 3 0) (get_or l 4 0) (get_or l 5 0)
+        (get_or l 6 0) z ∷ []
+unfolding replicate
+back [] z h = refl
+back (a ∷ []) z h = refl
+back (a ∷ b ∷ []) z h = refl
+back (a ∷ b ∷ c ∷ []) z h = refl
+back (a ∷ b ∷ c ∷ d ∷ []) z h = refl
+back (a ∷ b ∷ c ∷ d ∷ e ∷ []) z h = refl
+back (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ []) z h = refl
+back (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ []) z h = refl
+back (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ k ∷ l) z h = absurd omega
+
+-- The end of the loop: the bytes left at i, the padding and the length are the last word.
+pub words-last :
+  (l : List ℕ) (i : ℕ) → i % 8 ≡ 0 → i ≤ length l → length l < i + 8
+    → words (drop i l ++ ending (length l))
+      ≡ word (get_or l i 0) (get_or l (i + 1) 0) (get_or l (i + 2) 0) (get_or l (i + 3) 0)
+          (get_or l (i + 4) 0) (get_or l (i + 5) 0) (get_or l (i + 6) 0) (length l % 256) ∷ []
+words-last l i whole low high =
+  let size : length (drop i l) ≡ length l - i = length-drop i l in
+  let left : length l % 8 ≡ length (drop i l) = omega in
+  let short : length (drop i l) < 8 = omega in
+  let here : i + 0 ≡ i = omega in
+  ap (λ r. words (drop i l ++ (replicate (7 - r) 0 ++ (length l % 256 ∷ [])))) left
+    ∙ back (drop i l) (length l % 256) short
+    ∙ simp (get_or-drop, here) refl

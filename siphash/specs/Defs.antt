@@ -1,0 +1,91 @@
+-- SipHash-c-d, from section 2 of Aumasson and Bernstein, "SipHash: a fast short-input PRF" (2012).
+-- Every word is a natural number below 2 ^ 64.
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from native.List use get_or, length, replicate
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- The four words v0, v1, v2, v3 of the internal state.
+abbrev pub State : Type 0
+State = ℕ × ℕ × ℕ × ℕ
+
+-- Addition modulo 2 ^ 64.
+abbrev pub add64 : ℕ → ℕ → ℕ
+add64 a b = (a + b) % 2 ^ 64
+
+-- Rotation to the left by b bits: the high b bits come back in at the bottom.
+abbrev pub rotl64 : ℕ → ℕ → ℕ
+rotl64 x b = (x * 2 ^ b + x / 2 ^ (64 - b)) % 2 ^ 64
+
+-- SipRound, from the end of section 2 (drawn in figure 2.2), one line for each of its fourteen operations.
+-- A primed or numbered name is the new value of the word that it starts with.
+unfoldable pub sip_round : State → State
+sip_round v =
+  let v0a : ℕ = add64 v.0 v.1 in          -- v0 += v1
+  let v2a : ℕ = add64 v.2 v.3 in          -- v2 += v3
+  let v1a : ℕ = rotl64 v.1 13 in          -- v1 <<<= 13
+  let v3a : ℕ = rotl64 v.3 16 in          -- v3 <<<= 16
+  let v1b : ℕ = bit_xor v1a v0a in        -- v1 ^= v0
+  let v3b : ℕ = bit_xor v3a v2a in        -- v3 ^= v2
+  let v0b : ℕ = rotl64 v0a 32 in          -- v0 <<<= 32
+  let v2b : ℕ = add64 v2a v1b in          -- v2 += v1
+  let v0c : ℕ = add64 v0b v3b in          -- v0 += v3
+  let v1c : ℕ = rotl64 v1b 17 in          -- v1 <<<= 17
+  let v3c : ℕ = rotl64 v3b 21 in          -- v3 <<<= 21
+  let v1d : ℕ = bit_xor v1c v2b in        -- v1 ^= v2
+  let v3d : ℕ = bit_xor v3c v0c in        -- v3 ^= v0
+  let v2c : ℕ = rotl64 v2b 32 in          -- v2 <<<= 32
+  (v0c, v1d, v2c, v3d)
+
+-- n rounds.
+abbrev pub sip_rounds : ℕ → State → State
+sip_rounds zero v = v
+sip_rounds (suc n) v = sip_rounds n (sip_round v)
+
+-- A 64-bit word from eight bytes, the lowest first (little-endian).
+abbrev pub word : (b0 b1 b2 b3 b4 b5 b6 b7 : ℕ) → ℕ
+word b0 b1 b2 b3 b4 b5 b6 b7 =
+  b0 + b1 * 2 ^ 8 + b2 * 2 ^ 16 + b3 * 2 ^ 24 + b4 * 2 ^ 32 + b5 * 2 ^ 40 + b6 * 2 ^ 48 + b7 * 2 ^ 56
+
+-- The word that starts at byte i of a list. The words of the key are k0 = word_at key 0 and k1 = word_at key 8.
+abbrev pub word_at : List ℕ → ℕ → ℕ
+word_at bytes i =
+  word (get_or bytes i 0) (get_or bytes (i + 1) 0) (get_or bytes (i + 2) 0) (get_or bytes (i + 3) 0)
+    (get_or bytes (i + 4) 0) (get_or bytes (i + 5) 0) (get_or bytes (i + 6) 0) (get_or bytes (i + 7) 0)
+
+-- Step 1, initialization. The four constants spell "somepseudorandomlygeneratedbytes":
+-- 0x736f6d6570736575, 0x646f72616e646f6d, 0x6c7967656e657261, 0x7465646279746573.
+abbrev pub initialize : List ℕ → State
+initialize key =
+  (bit_xor (word_at key 0) 8317987319222330741, bit_xor (word_at key 8) 7237128888997146477,
+   bit_xor (word_at key 0) 7816392313619706465, bit_xor (word_at key 8) 8387220255154660723)
+
+-- Step 2 parses the message into words. Padding: null bytes, then one byte that holds the length modulo 256, up to a multiple of eight bytes.
+-- The last word then holds the last (length % 8) bytes of the message.
+abbrev pub pad : List ℕ → List ℕ
+pad message = message ++ (replicate (7 - length message % 8) 0 ++ (length message % 256 ∷ []))
+
+-- The words m0, m1, .. of a padded message, eight bytes each.
+abbrev pub words : List ℕ → List ℕ
+words (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ b7 ∷ rest) = word b0 b1 b2 b3 b4 b5 b6 b7 ∷ words rest
+words _ = []
+
+-- Step 2, compression of one word: v3 ^= m, then c rounds, then v0 ^= m.
+abbrev pub compress : ℕ → State → ℕ → State
+compress c v m =
+  let w : State = sip_rounds c (v.0, v.1, v.2, bit_xor v.3 m) in
+  (bit_xor w.0 m, w.1, w.2, w.3)
+
+-- Compression of each word in turn.
+abbrev pub absorb : ℕ → State → List ℕ → State
+absorb c v [] = v
+absorb c v (m ∷ rest) = absorb c (compress c v m) rest
+
+-- Step 3, finalization: v2 ^= 0xff, then d rounds, then the xor of the four words.
+abbrev pub finalize : ℕ → State → ℕ
+finalize d v =
+  let w : State = sip_rounds d (v.0, v.1, bit_xor v.2 255, v.3) in
+  bit_xor (bit_xor (bit_xor w.0 w.1) w.2) w.3
+
+-- SipHash-c-d of a message under a 16-byte key.
+abbrev pub siphash : (c d : ℕ) → List ℕ → List ℕ → ℕ
+siphash c d key message = finalize d (absorb c (initialize key) (words (pad message)))
