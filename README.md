@@ -51,7 +51,7 @@ The cryptography libraries are proved equal to their published standards. The pr
 
 ## Start a project
 
-Download [core.json](https://github.com/rattle-stack/core/releases/download/v0.5.0/core.json) from the [0.5.0 release](https://github.com/rattle-stack/core/releases/tag/v0.5.0). In a Python 3.11+ virtual environment, run these commands in the directory containing the catalog.
+Download [core.json](https://github.com/rattle-stack/core/releases/download/v0.6.0/core.json) from the [0.6.0 release](https://github.com/rattle-stack/core/releases/tag/v0.6.0). In a Python 3.11+ virtual environment, run these commands in the directory containing the catalog.
 
 ```sh
 python3 -m pip install "rattle-init>=0.4,<1"
@@ -166,24 +166,24 @@ Now `src/lib.rt` can import `use stack_bytes::read_be;`. A module checkout conta
 
 ### Pin Core from GitHub
 
-Core is distributed as a [versioned source archive](https://github.com/rattle-stack/core/releases/tag/v0.5.0). Add the pin to the **root application’s** `MODULE.bazel`. Bazel ignores overrides in transitive modules.
+Core is distributed as a [versioned source archive](https://github.com/rattle-stack/core/releases/tag/v0.6.0). Add the pin to the **root application’s** `MODULE.bazel`. Bazel ignores overrides in transitive modules.
 
 ```python
 module(name = "consumer")
 
 bazel_dep(name = "rattle")
-bazel_dep(name = "rattlestack_core", version = "0.5.0")
+bazel_dep(name = "rattlestack_core", version = "0.6.0")
 archive_override(
     module_name = "rattlestack_core",
-    urls = ["https://github.com/rattle-stack/core/releases/download/v0.5.0/rattlestack-core-0.5.0.zip"],
-    sha256 = "a38ea924ea9a46fa13f89ea671cf1ad6edf153ff43b4fb7417cf7a4d5c26d7a7",
-    strip_prefix = "rattlestack-core-0.5.0",
+    urls = ["https://github.com/rattle-stack/core/releases/download/v0.6.0/rattlestack-core-0.6.0.zip"],
+    sha256 = "e17ad6cce1c1f30b17792511537b17daee69eaa37b6b6da5aa5876deba80ee0a",
+    strip_prefix = "rattlestack-core-0.6.0",
 )
 ```
 
-Use `@rattlestack_core//binary:stack_binary` to depend on the readers or `@rattlestack_core//linear:stack_linear` for vectors. The ZIP contains every crate but only selected targets and their dependencies enter the build. The [machine-readable catalog](https://github.com/rattle-stack/core/releases/download/v0.5.0/core.json) records targets, dependencies and source digests. Use the named ZIP rather than the automatic GitHub repository archives. Their contents and checksums differ.
+Use `@rattlestack_core//binary:stack_binary` to depend on the readers or `@rattlestack_core//linear:stack_linear` for vectors. The ZIP contains every crate but only selected targets and their dependencies enter the build. The [machine-readable catalog](https://github.com/rattle-stack/core/releases/download/v0.6.0/core.json) records targets, dependencies and source digests. Use the named ZIP rather than the automatic GitHub repository archives. Their contents and checksums differ.
 
-To compare the release catalog with an existing generated project, download [core.json](https://github.com/rattle-stack/core/releases/download/v0.5.0/core.json) alongside `packets/`. Run these commands from the directory containing both.
+To compare the release catalog with an existing generated project, download [core.json](https://github.com/rattle-stack/core/releases/download/v0.6.0/core.json) alongside `packets/`. Run these commands from the directory containing both.
 
 ```sh
 rattle-add --catalog core.json --print binary
@@ -211,9 +211,9 @@ List the package in your program's `Rattle.json`:
 {
   "packages": {
     "rattlestack": {
-      "version": "0.5.0",
-      "url": "https://github.com/rattle-stack/core/releases/download/v0.5.0/rattlestack-0.5.0.zip",
-      "sha256": "85803b3aafcf040ce5a758d003bff84216804fda7fe803a890c085fead1d24e5"
+      "version": "0.6.0",
+      "url": "https://github.com/rattle-stack/core/releases/download/v0.6.0/rattlestack-0.6.0.zip",
+      "sha256": "f55726c6a5d33d40b947dd6f90b4273bd254805e7dff20b74136154746d8b8e0"
     }
   }
 }
