@@ -11,6 +11,9 @@ the RFC, for every input. Nothing allocates and nothing can panic. SHA-512 comes
   Do not protect real secrets with it.
 - **There is no theorem that `verify` accepts what `sign` makes.** That needs the group law of the
   curve and the order of the base point, and nothing here states or uses either. Test vectors cover it.
+  If you need that theorem, look at [ed25519-dalek-rattle](https://github.com/jiayaoqijia/ed25519-dalek-rattle).
+  Its source states and proves it, along with the group law. It has the Rust crate's interface and
+  the GPL-3.0 license.
 - **No theorem here is about security or about the curve.** The contracts say that the code computes
   the RFC's procedure. They do not say that the procedure adds points, or that signatures are hard to
   forge.
