@@ -1,0 +1,176 @@
+-- BLAKE2s as RFC 7693 defines it, on natural numbers and lists of them.
+-- A word is a number below 2 ^ 32. A byte is a number below 256. A block has 64 bytes.
+-- Section numbers are those of RFC 7693 (November 2015).
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from native.List use drop, get_or, length, replicate, set, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- Section 2.3. Addition modulo 2 ^ 32.
+abbrev pub add32 : ℕ → ℕ → ℕ
+add32 a b = (a + b) % 2 ^ 32
+
+-- Section 2.3. x >>> n within 32 bits. The two shifted parts have no bit in common, so that their
+-- sum is the RFC's xor.
+unfoldable pub rotr : (x n : ℕ) → ℕ
+rotr x n = x / 2 ^ n + x * 2 ^ (32 - n) % 2 ^ 32
+
+-- Section 2.6. The initialization vector.
+unfoldable pub IV : List ℕ
+IV =
+  0x6a09e667 ∷ 0xbb67ae85 ∷ 0x3c6ef372 ∷ 0xa54ff53a ∷
+    0x510e527f ∷ 0x9b05688c ∷ 0x1f83d9ab ∷ 0x5be0cd19 ∷ []
+
+-- Section 2.7. The message word order of each of the ten rounds.
+unfoldable pub SIGMA : List (List ℕ)
+SIGMA =
+    (0 ∷ 1 ∷ 2 ∷ 3 ∷ 4 ∷ 5 ∷ 6 ∷ 7 ∷ 8 ∷ 9 ∷ 10 ∷ 11 ∷ 12 ∷ 13 ∷ 14 ∷ 15 ∷ [])
+  ∷ (14 ∷ 10 ∷ 4 ∷ 8 ∷ 9 ∷ 15 ∷ 13 ∷ 6 ∷ 1 ∷ 12 ∷ 0 ∷ 2 ∷ 11 ∷ 7 ∷ 5 ∷ 3 ∷ [])
+  ∷ (11 ∷ 8 ∷ 12 ∷ 0 ∷ 5 ∷ 2 ∷ 15 ∷ 13 ∷ 10 ∷ 14 ∷ 3 ∷ 6 ∷ 7 ∷ 1 ∷ 9 ∷ 4 ∷ [])
+  ∷ (7 ∷ 9 ∷ 3 ∷ 1 ∷ 13 ∷ 12 ∷ 11 ∷ 14 ∷ 2 ∷ 6 ∷ 5 ∷ 10 ∷ 4 ∷ 0 ∷ 15 ∷ 8 ∷ [])
+  ∷ (9 ∷ 0 ∷ 5 ∷ 7 ∷ 2 ∷ 4 ∷ 10 ∷ 15 ∷ 14 ∷ 1 ∷ 11 ∷ 12 ∷ 6 ∷ 8 ∷ 3 ∷ 13 ∷ [])
+  ∷ (2 ∷ 12 ∷ 6 ∷ 10 ∷ 0 ∷ 11 ∷ 8 ∷ 3 ∷ 4 ∷ 13 ∷ 7 ∷ 5 ∷ 15 ∷ 14 ∷ 1 ∷ 9 ∷ [])
+  ∷ (12 ∷ 5 ∷ 1 ∷ 15 ∷ 14 ∷ 13 ∷ 4 ∷ 10 ∷ 0 ∷ 7 ∷ 6 ∷ 3 ∷ 9 ∷ 2 ∷ 8 ∷ 11 ∷ [])
+  ∷ (13 ∷ 11 ∷ 7 ∷ 14 ∷ 12 ∷ 1 ∷ 3 ∷ 9 ∷ 5 ∷ 0 ∷ 15 ∷ 4 ∷ 8 ∷ 6 ∷ 2 ∷ 10 ∷ [])
+  ∷ (6 ∷ 15 ∷ 14 ∷ 9 ∷ 11 ∷ 3 ∷ 0 ∷ 8 ∷ 12 ∷ 2 ∷ 13 ∷ 7 ∷ 1 ∷ 4 ∷ 10 ∷ 5 ∷ [])
+  ∷ (10 ∷ 2 ∷ 8 ∷ 4 ∷ 7 ∷ 6 ∷ 1 ∷ 5 ∷ 15 ∷ 11 ∷ 9 ∷ 14 ∷ 3 ∷ 12 ∷ 13 ∷ 0 ∷ [])
+  ∷ []
+
+-- Section 3.1. The mixing function G on the four words v[a], v[b], v[c], v[d].
+-- BLAKE2s rotates by 16, 12, 8 and 7 (section 2.1).
+unfoldable pub mix : (a b c d x y : ℕ) → ℕ × ℕ × ℕ × ℕ
+mix a b c d x y =
+  let a1 : ℕ = add32 (add32 a b) x in
+  let d1 : ℕ = rotr (bit_xor d a1) 16 in
+  let c1 : ℕ = add32 c d1 in
+  let b1 : ℕ = rotr (bit_xor b c1) 12 in
+  let a2 : ℕ = add32 (add32 a1 b1) y in
+  let d2 : ℕ = rotr (bit_xor d1 a2) 8 in
+  let c2 : ℕ = add32 c1 d2 in
+  let b2 : ℕ = rotr (bit_xor b1 c2) 7 in
+  (a2, b2, c2, d2)
+
+-- Section 3.1. G(v, a, b, c, d, x, y) on the work vector, a list of sixteen words.
+unfoldable pub G : (v : List ℕ) (a b c d x y : ℕ) → List ℕ
+G v a b c d x y =
+  let r : ℕ × ℕ × ℕ × ℕ = mix (get_or v a 0) (get_or v b 0) (get_or v c 0) (get_or v d 0) x y in
+  set (set (set (set v a r.0) b r.1) c r.2) d r.3
+
+-- m[s[i]]
+abbrev pub pick : (m s : List ℕ) (i : ℕ) → ℕ
+pick m s i = get_or m (get_or s i 0) 0
+
+-- Section 3.2. One round, with message words m in the order s: the columns, then the diagonals.
+unfoldable pub columns : (v m s : List ℕ) → List ℕ
+columns v m s =
+  let v1 : List ℕ = G v 0 4 8 12 (pick m s 0) (pick m s 1) in
+  let v2 : List ℕ = G v1 1 5 9 13 (pick m s 2) (pick m s 3) in
+  let v3 : List ℕ = G v2 2 6 10 14 (pick m s 4) (pick m s 5) in
+  G v3 3 7 11 15 (pick m s 6) (pick m s 7)
+
+unfoldable pub diagonals : (v m s : List ℕ) → List ℕ
+diagonals v m s =
+  let v1 : List ℕ = G v 0 5 10 15 (pick m s 8) (pick m s 9) in
+  let v2 : List ℕ = G v1 1 6 11 12 (pick m s 10) (pick m s 11) in
+  let v3 : List ℕ = G v2 2 7 8 13 (pick m s 12) (pick m s 13) in
+  G v3 3 4 9 14 (pick m s 14) (pick m s 15)
+
+unfoldable pub round : (v m s : List ℕ) → List ℕ
+round v m s = diagonals (columns v m s) m s
+
+-- The work vector after rounds 0 .. count - 1. BLAKE2s has ten rounds.
+abbrev pub rounds : (count : ℕ) (v m : List ℕ) → List ℕ
+rounds zero v _ = v
+rounds (suc count) v m = round (rounds count v m) m (get_or SIGMA count [])
+
+-- Section 2.4. Word i of a block, the lowest byte first.
+unfoldable pub word_at : (block : List ℕ) (i : ℕ) → ℕ
+word_at block i =
+  get_or block (4 * i) 0 + get_or block (4 * i + 1) 0 * 2 ^ 8
+    + get_or block (4 * i + 2) 0 * 2 ^ 16 + get_or block (4 * i + 3) 0 * 2 ^ 24
+
+-- The first `count` words of a block.
+abbrev pub parse : (count : ℕ) (block : List ℕ) → List ℕ
+parse zero _ = []
+parse (suc count) block = parse count block ++ [ word_at block count ]
+
+-- Section 3.2. The work vector before the first round: the hash value h, then IV. The offset
+-- counter t goes into words 12 (low half) and 13 (high half). The final flag inverts word 14.
+unfoldable pub start : (h : List ℕ) (t : ℕ) (final : Bool) → List ℕ
+start h t final =
+  get_or h 0 0 ∷ get_or h 1 0 ∷ get_or h 2 0 ∷ get_or h 3 0 ∷
+    get_or h 4 0 ∷ get_or h 5 0 ∷ get_or h 6 0 ∷ get_or h 7 0 ∷
+    get_or IV 0 0 ∷ get_or IV 1 0 ∷ get_or IV 2 0 ∷ get_or IV 3 0 ∷
+    bit_xor (get_or IV 4 0) (t % 2 ^ 32) ∷
+    bit_xor (get_or IV 5 0) (t / 2 ^ 32) ∷
+    bit_xor (get_or IV 6 0) (cond final 0xffffffff 0) ∷
+    get_or IV 7 0 ∷ []
+
+-- Section 3.2, the end: h[i] ^ v[i] ^ v[i + 8].
+abbrev pub fold : (h v : List ℕ) (i : ℕ) → ℕ
+fold h v i = bit_xor (bit_xor (get_or h i 0) (get_or v i 0)) (get_or v (i + 8) 0)
+
+unfoldable pub finalize : (h v : List ℕ) → List ℕ
+finalize h v =
+  fold h v 0 ∷ fold h v 1 ∷ fold h v 2 ∷ fold h v 3 ∷
+    fold h v 4 ∷ fold h v 5 ∷ fold h v 6 ∷ fold h v 7 ∷ []
+
+-- Section 3.2. The compression function F(h, m, t, f), with m given as the block's 64 bytes.
+unfoldable pub F : (h block : List ℕ) (t : ℕ) (final : Bool) → List ℕ
+F h block t final = finalize h (rounds 10 (start h t final) (parse 16 block))
+
+-- Sections 2.5 and 3.3. Word 0 of the parameter block, 0x0101kknn: digest length nn, key length kk,
+-- fanout 1 and depth 1. The other seven words are zero.
+unfoldable pub param : (nn kk : ℕ) → ℕ
+param nn kk = bit_xor (bit_xor 0x01010000 (kk * 2 ^ 8)) nn
+
+-- Section 3.3. The first hash value.
+unfoldable pub h0 : (nn kk : ℕ) → List ℕ
+h0 nn kk =
+  bit_xor (get_or IV 0 0) (param nn kk) ∷ get_or IV 1 0 ∷ get_or IV 2 0 ∷ get_or IV 3 0 ∷
+    get_or IV 4 0 ∷ get_or IV 5 0 ∷ get_or IV 6 0 ∷ get_or IV 7 0 ∷ []
+
+-- Section 3.3. Zero bytes up to the end of a block.
+unfoldable pub pad : List ℕ → List ℕ
+pad bytes = bytes ++ replicate (64 - length bytes) 0
+
+-- Section 3.3. What is hashed: the message, after the padded key if there is a key.
+-- An empty key is the RFC's kk = 0, the unkeyed hash.
+abbrev pub input : (key message : List ℕ) → List ℕ
+input [] message = message
+input (k ∷ rest) message = pad (k ∷ rest) ++ message
+
+-- The block d[i].
+unfoldable pub block_at : (bytes : List ℕ) (i : ℕ) → List ℕ
+block_at bytes i = pad (take 64 (drop (64 * i) bytes))
+
+-- The number of the last block, dd - 1. There is always one block, also for no bytes, and a last
+-- block that is full is still the last block.
+unfoldable pub last_block : (len : ℕ) → ℕ
+last_block len = (len - 1) / 64
+
+-- Section 3.3. The hash value after blocks d[0] .. d[count - 1], none of them the last.
+abbrev pub chain : (count : ℕ) (h bytes : List ℕ) → List ℕ
+chain zero h _ = h
+chain (suc i) h bytes = F (chain i h bytes) (block_at bytes i) ((i + 1) * 64) false
+
+-- `count` bytes of n, the lowest first.
+abbrev pub little_endian : (count n : ℕ) → List ℕ
+little_endian zero _ = []
+little_endian (suc count) n = n % 256 ∷ little_endian count (n / 256)
+
+abbrev pub serialize : List ℕ → List ℕ
+serialize [] = []
+serialize (w ∷ rest) = little_endian 4 w ++ serialize rest
+
+-- Section 3.3. The hash of the bytes d, with digest length nn and key length kk.
+unfoldable pub hash_input : (nn kk : ℕ) (d : List ℕ) → List ℕ
+hash_input nn kk d =
+  let last : ℕ = last_block (length d) in
+  take nn (serialize (F (chain last (h0 nn kk) d) (block_at d last) (length d) true))
+
+-- BLAKE2s of a message under a key, which may be empty, with a digest of nn bytes. The RFC defines
+-- it for 1 ≤ nn ≤ 32, a key of at most 32 bytes and fewer than 2 ^ 64 bytes of message.
+unfoldable pub blake2s : (nn : ℕ) (key message : List ℕ) → List ℕ
+blake2s nn key message = hash_input nn (length key) (input key message)

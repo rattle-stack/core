@@ -18,6 +18,7 @@ TARGETS = {
     "base64": [],
     "binary": ["bytes"],
     "bits": [],
+    "blake2s": [],
     "bytes": [],
     "calendar": [],
     "chacha20": [],

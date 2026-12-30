@@ -28,6 +28,7 @@ targets=(
     //hmac:stack_hmac
     //hkdf:stack_hkdf
     //poly1305:stack_poly1305
+    //blake2s:stack_blake2s
     //examples/roundtrip:roundtrip //examples/frame:frame //examples/cursor:cursor
     //examples/stream:stream //examples/compressed_receiver:compressed_receiver
 )
@@ -54,6 +55,7 @@ executables=(
     //hmac/tests:hmac_vectors
     //hkdf/tests:hkdf_vectors
     //poly1305/tests:poly1305_vectors
+    //blake2s/tests:blake2s_vectors
 )
 
 case "${1:-full}" in

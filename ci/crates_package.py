@@ -42,6 +42,7 @@ ABOUT = {
     "base64": "Base64 (RFC 4648) encode and decode with padding, with both round trips proved",
     "binary": "16- and 32-bit big- and little-endian reads and writes at a cursor in a byte slice",
     "bits": "Bit fields on 32-bit words: align up and down, get, set, clear, toggle, masks, extract and insert",
+    "blake2s": "BLAKE2s of RFC 7693, with or without a key, whole or in pieces",
     "bytes": "Join two bytes into a 16-bit word and split one, in either byte order",
     "calendar": "Gregorian dates: leap years, month lengths, day numbers and back, weekdays",
     "chacha20": "The ChaCha20 stream cipher of RFC 8439, with a lemma that decryption gives the message back",

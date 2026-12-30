@@ -1,0 +1,84 @@
+-- One pass of each loop, stated on plain lists and numbers.
+from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, take_next, take_written, written_next
+from Rattle.stack_blake2s.specs.Defs use SIGMA, little_endian, parse, pick, round, rounds, serialize, word_at
+from Rattle.stack_blake2s.specs.Lemmas.Blocks use serialize-append
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, length, length-set, set, take
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Option use Option, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- An index's fact, as `get_or` reads it.
+pub got : (list : List ℕ) (i : ℕ) {v : ℕ} → get_elem? list i ≡ some v → v ≡ get_or list i 0
+got list i is = grind_qf only (is, get_elem?-eq-get_or list 0 (at_bound list i is))
+
+-- m[s[i]], read in two steps.
+pub picked :
+  (m s : List ℕ) (i : ℕ) {j v : ℕ} → get_elem? s i ≡ some j → get_elem? m j ≡ some v → v ≡ pick m s i
+picked m s i {j} inner outer = got m j outer ∙ ap (λ k. get_or m k 0) (got s i inner)
+
+-- One more word of the block.
+pub parse_step :
+  (block w : List ℕ) (i j x : ℕ) → j ≡ i + 1 → i < length w → x ≡ word_at block i
+  → take i w ≡ parse i block → take j (set w i x) ≡ parse j block
+parse_step block w i j x next room is before =
+  let next' : j ≡ suc i = omega in
+  subst (λ j. take j (set w i x) ≡ parse j block) (sym next')
+    (take_written w i x room ∙ ap (λ l. l ++ [ x ]) before ∙ ap (λ v. parse i block ++ [ v ]) is)
+
+-- Four writes in a row.
+pub four_written :
+  (out : List ℕ) (j a b c d : ℕ) → j + 4 ≤ length out
+  → take (j + 4) (set (set (set (set out j a) (j + 1) b) (j + 2) c) (j + 3) d)
+      ≡ take j out ++ a ∷ b ∷ c ∷ d ∷ []
+four_written out j a b c d room =
+  let o1 : List ℕ = set out j a in
+  let o2 : List ℕ = set o1 (j + 1) b in
+  let o3 : List ℕ = set o2 (j + 2) c in
+  let s1 : length o1 ≡ length out = length-set out j a in
+  let s2 : length o2 ≡ length out = length-set o1 (j + 1) b ∙ s1 in
+  let s3 : length o3 ≡ length out = length-set o2 (j + 2) c ∙ s2 in
+  let t4 : take (j + 4) (set o3 (j + 3) d) ≡ take (j + 3) o3 ++ [ d ] =
+    ap (λ n. take n (set o3 (j + 3) d)) omega ∙ written_next o3 (j + 3) d (omega (s3, room)) in
+  let t3 : take (j + 3) o3 ≡ take (j + 2) o2 ++ [ c ] =
+    ap (λ n. take n o3) omega ∙ written_next o2 (j + 2) c (omega (s2, room)) in
+  let t2 : take (j + 2) o2 ≡ take (j + 1) o1 ++ [ b ] =
+    ap (λ n. take n o2) omega ∙ written_next o1 (j + 1) b (omega (s1, room)) in
+  let t1 : take (j + 1) o1 ≡ take j out ++ [ a ] = written_next out j a omega in
+  grind only (t4, t3, t2, t1, append_assoc)
+
+-- One more word of the digest.
+pub digest_step :
+  (state out new_out : List ℕ) (i k x : ℕ) → k ≡ i + 1 → get_elem? state i ≡ some x
+  → take (4 * i + 4) new_out ≡ take (4 * i) out ++ little_endian 4 x
+  → take (4 * i) out ≡ serialize (take i state)
+  → take (4 * k) new_out ≡ serialize (take k state)
+digest_step state out new_out i k x next is written before =
+  let four : 4 * k ≡ 4 * i + 4 = omega in
+  ap (λ n. take n new_out) four ∙ written ∙ ap (λ l. l ++ little_endian 4 x) before
+    ∙ sym (serialize-append (take i state) [ x ])
+    ∙ ap serialize (sym (take_next state i is))
+    ∙ ap (λ n. serialize (take n state)) (sym next)
+
+-- A row of a table, as `get_or` reads it.
+pub got_row :
+  (table : List (List ℕ)) (i : ℕ) {row : List ℕ} → get_elem? table i ≡ some row → row ≡ get_or table i []
+got_row table i is = grind_qf only (is, get_elem?-eq-get_or table [] (at_bound table i is))
+
+-- One round.
+pub round_step :
+  (r k : ℕ) (v new first m words row : List ℕ) → k ≡ r + 1 → row ≡ get_or SIGMA r [] → m ≡ words
+  → new ≡ round v m row → v ≡ rounds r first words → new ≡ rounds k first words
+round_step r k v new first m words row next row_is m_is new_is before =
+  let next' : k ≡ suc r = omega in
+  new_is ∙ ap (λ v. round v m row) before ∙ ap (λ m. round (rounds r first words) m row) m_is
+    ∙ ap (λ row. round (rounds r first words) words row) row_is
+    ∙ ap (λ n. rounds n first words) (sym next')
+
+-- One more byte copied.
+pub copy_step :
+  (from_list out : List ℕ) (i k b : ℕ) → k ≡ i + 1 → i < length out → get_elem? from_list i ≡ some b
+  → take i out ≡ take i from_list → take k (set out i b) ≡ take k from_list
+copy_step from_list out i k b next room is before =
+  ap (λ n. take n (set out i b)) next ∙ written_next out i b room ∙ ap (λ l. l ++ [ b ]) before
+    ∙ sym (take_next from_list i is) ∙ ap (λ n. take n from_list) (sym next)

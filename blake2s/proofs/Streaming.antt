@@ -1,0 +1,78 @@
+-- The start and the end of a hasher, stated on plain lists and numbers.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_blake2s.specs.Defs use
+    F, blake2s, block_at, chain, h0, hash_input, input, last_block, pad, serialize
+from Rattle.stack_blake2s.specs.Lemmas.Blocks use
+    input-append, length-F, length-pad, length-serialize, pad-full
+from Rattle.stack_blake2s.specs.Stream use Holds
+from native.List use length, length-append, take, take_of_length-le
+from std.Bool use true
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A hasher that has seen its key and no message.
+pub keyed_start :
+  (state buffer : List ℕ) (total nn : ℕ) (key : List ℕ) → length key ≤ 32
+  → state ≡ h0 nn (length key) → buffer ≡ pad key
+  → ((length key ≡ 0) × (total ≡ 0)) ⊎ ((length key ≢ 0) × (total ≡ 64))
+  → Holds state buffer total nn (length key) (input key [])
+unfolding block_at last_block
+keyed_start state buffer total nn [] short state_is buffer_is (inl (_, none)) =
+  (state_is, buffer_is, none)
+keyed_start state buffer total nn [] short state_is buffer_is (inr (some, _)) = absurd (some refl)
+keyed_start state buffer total nn (k ∷ rest) short state_is buffer_is (inl (none, _)) = absurd omega
+keyed_start state buffer total nn (k ∷ rest) short state_is buffer_is (inr (_, full)) =
+  let block : List ℕ = pad (k ∷ rest) in
+  let all : block ++ [] ≡ block = append-nil block in
+  let size : length block ≡ 64 = length-pad (k ∷ rest) (omega short) in
+  let first : (length block - 1) / 64 ≡ 0 = omega in
+  subst (λ l. Holds state buffer total nn (length (k ∷ rest)) l) (sym all)
+    ( state_is ∙ ap (λ i. chain i (h0 nn (length (k ∷ rest))) block) (sym first)
+    , buffer_is ∙ sym (pad-full block size)
+        ∙ ap pad (sym (take_of_length-le block {i = 64} (omega size)))
+        ∙ ap (λ i. block_at block i) (sym first)
+    , full ∙ sym size)
+
+-- The whole slice has been fed.
+pub more_input :
+  (state buffer : List ℕ) (total nn i : ℕ) (key seen bytes : List ℕ) → i ≡ length bytes
+  → length (input key (seen ++ bytes)) < 2 ^ 64
+  → (length (input key seen) + i < 2 ^ 64
+      → Holds state buffer total nn (length key) (input key seen ++ take i bytes))
+  → Holds state buffer total nn (length key) (input key (seen ++ bytes))
+more_input state buffer total nn i key seen bytes whole short fed =
+  let joined : input key (seen ++ bytes) ≡ input key seen ++ bytes = input-append key seen bytes in
+  let size : length (input key (seen ++ bytes)) ≡ length (input key seen) + length bytes =
+    ap length joined ∙ length-append (input key seen) bytes in
+  subst (λ l. Holds state buffer total nn (length key) l)
+    (ap (λ l. input key seen ++ l) (take_of_length-le bytes {i = i} (omega whole)) ∙ sym joined)
+    (fed (omega (size, whole, short)))
+
+-- The last call of F, on the padded buffer.
+last_call :
+  (state buffer : List ℕ) (total nn : ℕ) (key seen : List ℕ)
+  → Holds state buffer total nn (length key) (input key seen)
+  → F state buffer total true
+      ≡ F (chain (last_block (length (input key seen))) (h0 nn (length key)) (input key seen))
+          (block_at (input key seen) (last_block (length (input key seen)))) (length (input key seen)) true
+last_call state buffer total nn key seen (state_is, buffer_is, total_is) =
+  rw (state_is, buffer_is, total_is) refl
+
+pub finished :
+  (state buffer : List ℕ) (total nn : ℕ) (key seen : List ℕ)
+  → Holds state buffer total nn (length key) (input key seen)
+  → take nn (serialize (F state buffer total true)) ≡ blake2s nn key seen
+unfolding blake2s hash_input
+finished state buffer total nn key seen before =
+  ap (λ h. take nn (serialize h)) (last_call state buffer total nn key seen before)
+
+pub finished-32 :
+  (state buffer : List ℕ) (total : ℕ) (key seen : List ℕ)
+  → Holds state buffer total 32 (length key) (input key seen)
+  → serialize (F state buffer total true) ≡ blake2s 32 key seen
+finished-32 state buffer total key seen before =
+  let h : List ℕ = F state buffer total true in
+  let size : length (serialize h) ≤ 32 =
+    omega (length-serialize h, length-F state buffer total true) in
+  sym (take_of_length-le (serialize h) {i = 32} size) ∙ finished state buffer total 32 key seen before
