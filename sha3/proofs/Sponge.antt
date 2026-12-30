@@ -1,0 +1,248 @@
+-- The passes of the sponge's loops and the padded last block, stated on plain lists and numbers.
+from Prim.Native.Nat use bit_xor, suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_drop, drop_next, take_next, written_next
+from Rattle.stack_sha3.specs.Defs use
+    absorb, absorbed, filled, from_bytes, iterate, keccak_f, lane_at, pad, padding, serialize, squeeze,
+    tabulate, to_bytes, xor_block
+from Rattle.stack_sha3.specs.Lemmas.Blocks use
+    absorb-append, lane_at-inside, lane_at-outside, serialize-append, squeeze-prefix, take_less
+from Rattle.stack_sha3.specs.Lemmas.Padding use one_more_zero, set_at
+from Rattle.stack_sha3.specs.Lemmas.Lanes use get_or-tabulate, length-tabulate
+from native.Bits use bit_xor-zero
+from native.List use
+    drop, drop-append_of_le, drop-drop, drop-take, ext_get_or, get_elem?, get_or, get_or-set-ne,
+    get_or-set_same, length, length-append, length-drop, length-set, length-take_of_le, replicate, set,
+    take, take_of_length-le
+from native.Nat use div-eq_of_eq-mul_right, le-div_iff_mul-le, mul-suc, mul_comm
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+-- Eight bytes read one after the other.
+pub eight_read :
+  (bytes : List ℕ) (j b0 b1 b2 b3 b4 b5 b6 b7 : ℕ)
+  → get_elem? bytes j ≡ some b0 → get_elem? bytes (j + 1) ≡ some b1
+  → get_elem? bytes (j + 2) ≡ some b2 → get_elem? bytes (j + 3) ≡ some b3
+  → get_elem? bytes (j + 4) ≡ some b4 → get_elem? bytes (j + 5) ≡ some b5
+  → get_elem? bytes (j + 6) ≡ some b6 → get_elem? bytes (j + 7) ≡ some b7
+  → take 8 (drop j bytes) ≡ b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ b7 ∷ []
+eight_read bytes j b0 b1 b2 b3 b4 b5 b6 b7 h0 h1 h2 h3 h4 h5 h6 h7 =
+  let t0 : drop j bytes ≡ b0 ∷ drop (j + 1) bytes = drop_next bytes j h0 in
+  let t1 : drop (j + 1) bytes ≡ b1 ∷ drop (j + 2) bytes =
+    drop_next bytes (j + 1) h1 ∙ ap (λ n. b1 ∷ drop n bytes) omega in
+  let t2 : drop (j + 2) bytes ≡ b2 ∷ drop (j + 3) bytes =
+    drop_next bytes (j + 2) h2 ∙ ap (λ n. b2 ∷ drop n bytes) omega in
+  let t3 : drop (j + 3) bytes ≡ b3 ∷ drop (j + 4) bytes =
+    drop_next bytes (j + 3) h3 ∙ ap (λ n. b3 ∷ drop n bytes) omega in
+  let t4 : drop (j + 4) bytes ≡ b4 ∷ drop (j + 5) bytes =
+    drop_next bytes (j + 4) h4 ∙ ap (λ n. b4 ∷ drop n bytes) omega in
+  let t5 : drop (j + 5) bytes ≡ b5 ∷ drop (j + 6) bytes =
+    drop_next bytes (j + 5) h5 ∙ ap (λ n. b5 ∷ drop n bytes) omega in
+  let t6 : drop (j + 6) bytes ≡ b6 ∷ drop (j + 7) bytes =
+    drop_next bytes (j + 6) h6 ∙ ap (λ n. b6 ∷ drop n bytes) omega in
+  let t7 : drop (j + 7) bytes ≡ b7 ∷ drop (j + 7 + 1) bytes = drop_next bytes (j + 7) h7 in
+  ap (λ l. take 8 l)
+    (t0 ∙ ap (λ l. b0 ∷ l) (t1 ∙ ap (λ l. b1 ∷ l) (t2 ∙ ap (λ l. b2 ∷ l) (t3 ∙ ap (λ l. b3 ∷ l)
+      (t4 ∙ ap (λ l. b4 ∷ l) (t5 ∙ ap (λ l. b5 ∷ l) (t6 ∙ ap (λ l. b6 ∷ l) t7)))))))
+
+pub at_drop_plus : (list : List ℕ) (n i : ℕ) → get_elem? (drop n list) i ≡ get_elem? list (n + i)
+at_drop_plus list n i =
+  sym (at_drop (drop n list) i) ∙ ap (λ l. get_elem? l 0) (drop-drop i n list) ∙ at_drop list (n + i)
+
+-- Lane i of a block of whole lanes that starts at `start`.
+pub lane_in_block :
+  (bytes : List ℕ) (start lanes i : ℕ) → i < lanes
+  → lane_at (take (8 * lanes) (drop start bytes)) i ≡ from_bytes (take 8 (drop (start + 8 * i) bytes))
+unfolding lane_at
+lane_in_block bytes start lanes i small =
+  ap (λ l. from_bytes (take 8 l)) (drop-take (8 * i) (8 * lanes) (drop start bytes))
+    ∙ ap from_bytes (take_less 8 (8 * lanes - 8 * i) (drop (8 * i) (drop start bytes)) omega)
+    ∙ ap (λ l. from_bytes (take 8 l)) (drop-drop (8 * i) start bytes)
+
+-- One more lane of the block in the state.
+pub lane_step_new :
+  (a S B : List ℕ) (i s v word : ℕ) → s ≡ i + 1 → i < length a
+  → v ≡ get_or a i 0 → word ≡ lane_at B i
+  → ((k : ℕ) → k < i → get_or a k 0 ≡ bit_xor (get_or S k 0) (lane_at B k))
+  → ((k : ℕ) → i ≤ k → get_or a k 0 ≡ get_or S k 0)
+  → (k : ℕ) → k < s → get_or (set a i (bit_xor v word)) k 0 ≡ bit_xor (get_or S k 0) (lane_at B k)
+lane_step_new a S B i s v word next room read is front back k small =
+  let cases : (k ≡ i) ⊎ (k < i) = omega in
+  elim cases
+    [ inl same ↦
+        ap (λ k. get_or (set a i (bit_xor v word)) k 0) same
+          ∙ get_or-set_same a i (bit_xor v word) 0 room
+          ∙ ap (λ v. bit_xor v word) (read ∙ back i omega)
+          ∙ ap (λ w. bit_xor (get_or S i 0) w) is
+          ∙ ap (λ k. bit_xor (get_or S k 0) (lane_at B k)) (sym same)
+    | inr less ↦ get_or-set-ne a i k (bit_xor v word) 0 (λ e. absurd omega) ∙ front k less
+    ]
+
+pub lane_step_old :
+  (a S : List ℕ) (i s x : ℕ) → s ≡ i + 1
+  → ((k : ℕ) → i ≤ k → get_or a k 0 ≡ get_or S k 0)
+  → (k : ℕ) → s ≤ k → get_or (set a i x) k 0 ≡ get_or S k 0
+lane_step_old a S i s x next back k past =
+  get_or-set-ne a i k x 0 (λ e. absurd omega) ∙ back k omega
+
+-- All the block's lanes are in, and the zeros after them would change nothing.
+pub block_done :
+  (a S B : List ℕ) (lanes : ℕ) → lanes ≤ 25 → length a ≡ 25 → length B ≡ 8 * lanes
+  → ((k : ℕ) → k < lanes → get_or a k 0 ≡ bit_xor (get_or S k 0) (lane_at B k))
+  → ((k : ℕ) → lanes ≤ k → get_or a k 0 ≡ get_or S k 0)
+  → a ≡ xor_block S B
+unfolding xor_block
+block_done a S B lanes fits size whole front back =
+  let f : ℕ → ℕ = λ i. bit_xor (get_or S i 0) (lane_at (filled B) i) in
+  ext_get_or 0 a (tabulate 25 f) (size ∙ sym (length-tabulate 25 f))
+    (λ k small.
+      let cases : (k < lanes) ⊎ (lanes ≤ k) = omega in
+      let same : get_or a k 0 ≡ f k = elim cases
+        [ inl less ↦
+            front k less ∙ ap (λ w. bit_xor (get_or S k 0) w) (sym (lane_at-inside B k omega))
+        | inr past ↦
+            back k past ∙ sym (bit_xor-zero (get_or S k 0))
+              ∙ ap (λ w. bit_xor (get_or S k 0) w) (sym (lane_at-outside B k omega))
+        ] in
+      same ∙ sym (get_or-tabulate 25 f k (omega (small, size))))
+
+-- One more byte of what is left.
+pub tail_step :
+  (R block : List ℕ) (i s x : ℕ) → s ≡ i + 1 → i < length R → i < 200 → get_elem? R i ≡ some x
+  → block ≡ take i R ++ replicate (200 - i) 0
+  → set block i x ≡ take s R ++ replicate (200 - s) 0
+tail_step R block i s x next room small is before =
+  let zeros : List ℕ = replicate (200 - s) 0 in
+  ap (λ b. set b i x) (before ∙ ap (λ l. take i R ++ l) (one_more_zero (200 - i) (200 - s) omega))
+    ∙ set_at (take i R) zeros i 0 x (sym (length-take_of_le i R omega))
+    ∙ sym (append_assoc (take i R) [ x ] zeros)
+    ∙ ap (λ l. l ++ zeros) (sym (take_next R i is) ∙ ap (λ n. take n R) (sym next))
+
+-- The last block, absorbed after the k whole blocks of the message.
+pub absorb_last :
+  (rate first k rest : ℕ) (message state last pads : List ℕ)
+  → 0 < rate → length message ≡ rate * k + rest → rest < rate
+  → padding rate first (length message) ≡ pads → rest + length pads ≡ rate
+  → state ≡ absorb rate k message → last ≡ drop (rate * k) message ++ pads
+  → keccak_f (xor_block state last) ≡ absorbed rate first message
+unfolding absorbed
+absorb_last rate first k rest message state last pads pos size small is whole before block =
+  let all : List ℕ = message ++ pads in
+  let padded : all ≡ pad rate first message = ap (λ l. message ++ l) (sym is) in
+  let long : length all ≡ rate * suc k = omega (length-append message pads, size, whole, mul-suc rate k) in
+  let count : length all / rate ≡ suc k = div-eq_of_eq-mul_right pos long in
+  let fits : rate * k ≤ length message = omega in
+  let tail : drop (rate * k) all ≡ last = drop-append_of_le (rate * k) message pads fits ∙ sym block in
+  let last_size : length last ≤ rate =
+    omega (ap length block, length-append (drop (rate * k) message) pads, length-drop (rate * k) message, size, whole) in
+  let one : take rate (drop (rate * k) all) ≡ last =
+    ap (λ l. take rate l) tail ∙ take_of_length-le last {i = rate} last_size in
+  ap (λ S. keccak_f (xor_block S last)) (before ∙ sym (absorb-append rate k message pads fits))
+    ∙ ap (λ P. keccak_f (xor_block (absorb rate k all) P)) (sym one)
+    ∙ ap (λ n. absorb rate n all) (sym count)
+    ∙ ap (λ l. absorb rate (length l / rate) l) padded
+
+-- `out` holds the first i bytes of the output: k whole blocks and `at` bytes of the next.
+abbrev pub Reached : (rate at i : ℕ) (S s out : List ℕ) → Type 0
+Reached rate at i S s out =
+  (k : ℕ) × (i ≡ rate * k + at) × (s ≡ iterate k S)
+  × (take i out ≡ squeeze rate k S ++ take at (serialize s))
+
+-- A block is used up, so the state is permuted for the next.
+pub next_block :
+  (rate at i : ℕ) (S s out : List ℕ) → at ≡ rate → Reached rate at i S s out
+  → Reached rate 0 i S (keccak_f s) out
+next_block rate at i S s out full (k, place, same, before) =
+  ( suc k
+  , omega (place, full, mul-suc rate k)
+  , ap keccak_f same
+  , before ∙ ap (λ n. squeeze rate k S ++ take n (serialize s)) full
+      ∙ ap (λ s. squeeze rate k S ++ take rate (serialize s)) same
+      ∙ sym (append-nil (squeeze rate (suc k) S)))
+
+-- One more byte of output.
+pub byte_out :
+  (rate at i a j b : ℕ) (S s out : List ℕ) → a ≡ at + 1 → j ≡ i + 1 → i < length out
+  → get_elem? (serialize s) at ≡ some b → Reached rate at i S s out → Reached rate a j S s (set out i b)
+byte_out rate at i a j b S s out next_at next_i room is (k, place, same, before) =
+  ( k
+  , omega
+  , same
+  , ap (λ n. take n (set out i b)) next_i ∙ written_next out i b room
+      ∙ ap (λ l. l ++ [ b ]) before
+      ∙ append_assoc (squeeze rate k S) (take at (serialize s)) [ b ]
+      ∙ ap (λ l. squeeze rate k S ++ l)
+          (sym (take_next (serialize s) at is) ∙ ap (λ n. take n (serialize s)) (sym next_at)))
+
+-- The end: `out` is full.
+pub all_out :
+  (rate at i d : ℕ) (S s out : List ℕ) → 0 < rate → rate ≤ 200 → length S ≡ 25 → at ≤ rate
+  → i ≡ d → length out ≡ d → Reached rate at i S s out
+  → out ≡ take d (squeeze rate (d / rate + 1) S)
+all_out rate at i d S s out pos small size inside full long (k, place, same, before) =
+  let fits : k * rate ≤ d = omega (mul_comm k rate, place, full) in
+  let enough : k ≤ d / rate = (le-div_iff_mul-le {k = rate} {x = k} {y = d} pos).1 fits in
+  sym (take_of_length-le out {i = i} omega) ∙ before
+    ∙ ap (λ s. squeeze rate k S ++ take at (serialize s)) same
+    ∙ sym (squeeze-prefix rate (d / rate + 1) k at S small size omega inside)
+    ∙ ap (λ n. take n (squeeze rate (d / rate + 1) S)) (sym place ∙ full)
+
+-- Four writes in a row.
+pub four_written :
+  (out : List ℕ) (j a b c d : ℕ) → j + 4 ≤ length out
+  → take (j + 4) (set (set (set (set out j a) (j + 1) b) (j + 2) c) (j + 3) d)
+      ≡ take j out ++ a ∷ b ∷ c ∷ d ∷ []
+four_written out j a b c d room =
+  let o1 : List ℕ = set out j a in
+  let o2 : List ℕ = set o1 (j + 1) b in
+  let o3 : List ℕ = set o2 (j + 2) c in
+  let s1 : length o1 ≡ length out = length-set out j a in
+  let s2 : length o2 ≡ length out = length-set o1 (j + 1) b ∙ s1 in
+  let s3 : length o3 ≡ length out = length-set o2 (j + 2) c ∙ s2 in
+  let t4 : take (j + 4) (set o3 (j + 3) d) ≡ take (j + 3) o3 ++ [ d ] =
+    ap (λ n. take n (set o3 (j + 3) d)) omega ∙ written_next o3 (j + 3) d (omega (s3, room)) in
+  let t3 : take (j + 3) o3 ≡ take (j + 2) o2 ++ [ c ] =
+    ap (λ n. take n o3) omega ∙ written_next o2 (j + 2) c (omega (s2, room)) in
+  let t2 : take (j + 2) o2 ≡ take (j + 1) o1 ++ [ b ] =
+    ap (λ n. take n o2) omega ∙ written_next o1 (j + 1) b (omega (s1, room)) in
+  let t1 : take (j + 1) o1 ≡ take j out ++ [ a ] = written_next out j a omega in
+  grind only (t4, t3, t2, t1, append_assoc)
+
+-- Eight writes in a row.
+pub eight_written :
+  (out : List ℕ) (j a b c d e f g h : ℕ) → j + 8 ≤ length out
+  → take (j + 8)
+      (set (set (set (set (set (set (set (set out j a) (j + 1) b) (j + 2) c) (j + 3) d) (j + 4) e) (j + 5) f)
+        (j + 6) g) (j + 7) h)
+    ≡ take j out ++ a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ h ∷ []
+eight_written out j a b c d e f g h room =
+  let o4 : List ℕ = set (set (set (set out j a) (j + 1) b) (j + 2) c) (j + 3) d in
+  let size : length o4 ≡ length out =
+    length-set (set (set (set out j a) (j + 1) b) (j + 2) c) (j + 3) d
+      ∙ length-set (set (set out j a) (j + 1) b) (j + 2) c ∙ length-set (set out j a) (j + 1) b
+      ∙ length-set out j a in
+  let low : take (j + 4) o4 ≡ take j out ++ a ∷ b ∷ c ∷ d ∷ [] = four_written out j a b c d omega in
+  let places : set (set (set (set o4 (j + 4) e) (j + 4 + 1) f) (j + 4 + 2) g) (j + 4 + 3) h ≡
+      set (set (set (set o4 (j + 4) e) (j + 5) f) (j + 6) g) (j + 7) h =
+    ap (λ n. set (set (set (set o4 (j + 4) e) n f) (j + 4 + 2) g) (j + 4 + 3) h) omega
+      ∙ ap (λ n. set (set (set (set o4 (j + 4) e) (j + 5) f) n g) (j + 4 + 3) h) omega
+      ∙ ap (λ n. set (set (set (set o4 (j + 4) e) (j + 5) f) (j + 6) g) n h) omega in
+  ap (λ l. take (j + 8) l) (sym places)
+    ∙ ap (λ n. take n (set (set (set (set o4 (j + 4) e) (j + 4 + 1) f) (j + 4 + 2) g) (j + 4 + 3) h)) omega
+    ∙ four_written o4 (j + 4) e f g h omega
+    ∙ ap (λ l. l ++ e ∷ f ∷ g ∷ h ∷ []) low
+    ∙ append_assoc (take j out) (a ∷ b ∷ c ∷ d ∷ []) (e ∷ f ∷ g ∷ h ∷ [])
+
+-- One more lane of the state as bytes.
+pub serialize_step :
+  (state out new_out : List ℕ) (i k x : ℕ) → k ≡ i + 1 → get_elem? state i ≡ some x
+  → take (8 * i + 8) new_out ≡ take (8 * i) out ++ to_bytes 8 x
+  → take (8 * i) out ≡ serialize (take i state)
+  → take (8 * k) new_out ≡ serialize (take k state)
+serialize_step state out new_out i k x next is written before =
+  let eight : 8 * k ≡ 8 * i + 8 = omega in
+  ap (λ n. take n new_out) eight ∙ written ∙ ap (λ l. l ++ to_bytes 8 x) before
+    ∙ sym (serialize-append (take i state) [ x ])
+    ∙ ap serialize (sym (take_next state i is))
+    ∙ ap (λ n. serialize (take n state)) (sym next)

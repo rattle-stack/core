@@ -1,0 +1,190 @@
+-- Facts about blocks, padding and output that other crates may use.
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.stack_sha3.specs.Defs use
+    RC, Rnd, absorb, absorbed, filled, from_bytes, iterate, keccak_f, lane, lane_at, pad, rounds,
+    serialize, sha3_256, sha3_512, shake128, shake256, sponge, squeeze, to_bytes, xor_block, θ, ι, π, ρ,
+    χ
+from native.List use
+    drop, drop-append, drop-append_of_le, drop-replicate, drop_of_length-le, length, length-append,
+    length-drop, length-replicate, length-set, length-take_of_le, replicate, take, take-append,
+    take-append_of_le, take-replicate, take-take, take_of_length-le
+from native.Nat use
+    div-add-mod, le-div_iff_mul-le, lt-mul-div-succ, min-eq_left, mod-lt, mul-le-mul_left, mul-suc,
+    mul_comm
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The state after some whole blocks depends on those blocks only.
+pub absorb-append :
+  (rate count : ℕ) (xs ys : List ℕ) → rate * count ≤ length xs
+  → absorb rate count (xs ++ ys) ≡ absorb rate count xs
+absorb-append rate zero _ _ _ = refl
+absorb-append rate (suc count) xs ys room =
+  let more : rate * suc count ≡ rate * count + rate = mul-suc rate count in
+  let here : rate * count ≤ length xs = omega in
+  let left : rate ≤ length (drop (rate * count) xs) = omega (length-drop (rate * count) xs) in
+  let block : take rate (drop (rate * count) (xs ++ ys)) ≡ take rate (drop (rate * count) xs) =
+    ap (λ l. take rate l) (drop-append_of_le (rate * count) xs ys here)
+      ∙ take-append_of_le rate (drop (rate * count) xs) ys left in
+  ap (λ S. keccak_f (xor_block S (take rate (drop (rate * count) (xs ++ ys)))))
+      (absorb-append rate count xs ys here)
+    ∙ ap (λ P. keccak_f (xor_block (absorb rate count xs) P)) block
+
+-- Zeros make zero lanes.
+pub from_bytes-zeros : (n : ℕ) → from_bytes (replicate n 0) ≡ 0
+unfolding replicate
+from_bytes-zeros zero = refl
+from_bytes-zeros (suc n) = omega (from_bytes-zeros n)
+
+pub lane_at-inside : (P : List ℕ) (i : ℕ) → 8 * i + 8 ≤ length P → lane_at (filled P) i ≡ lane_at P i
+unfolding lane_at
+lane_at-inside P i room =
+  let zeros : List ℕ = replicate (200 - length P) 0 in
+  let left : 8 ≤ length (drop (8 * i) P) = omega (length-drop (8 * i) P) in
+  ap (λ l. from_bytes (take 8 l)) (drop-append_of_le (8 * i) P zeros omega)
+    ∙ ap from_bytes (take-append_of_le 8 (drop (8 * i) P) zeros left)
+
+pub lane_at-outside : (P : List ℕ) (i : ℕ) → length P ≤ 8 * i → lane_at (filled P) i ≡ 0
+unfolding lane_at
+lane_at-outside P i past =
+  let zeros : List ℕ = replicate (200 - length P) 0 in
+  let rest : drop (8 * i) (P ++ zeros) ≡ replicate (200 - length P - (8 * i - length P)) 0 =
+    drop-append (8 * i) P zeros
+      ∙ ap (λ l. l ++ drop (8 * i - length P) zeros) (drop_of_length-le P past)
+      ∙ drop-replicate (8 * i - length P) (200 - length P) 0 in
+  ap (λ l. from_bytes (take 8 l)) rest
+    ∙ ap from_bytes (take-replicate 8 (200 - length P - (8 * i - length P)) 0)
+    ∙ from_bytes-zeros _
+
+-- KECCAK-f gives 25 lanes.
+pub length-Rnd : (A : List ℕ) (ir : ℕ) → length (Rnd A ir) ≡ 25
+unfolding Rnd ι χ
+length-Rnd A ir =
+  let last : List ℕ = χ (π (ρ (θ A))) in
+  length-set last 0 (bit_xor (lane last 0 0) (RC ir))
+
+pub length-keccak_f : (A : List ℕ) → length (keccak_f A) ≡ 25
+unfolding keccak_f
+length-keccak_f A = length-Rnd (rounds 23 A) 23
+
+pub length-iterate : (count : ℕ) (S : List ℕ) → length S ≡ 25 → length (iterate count S) ≡ 25
+length-iterate zero S size = size
+length-iterate (suc count) S _ = length-keccak_f (iterate count S)
+
+pub length-absorb : (rate count : ℕ) (bytes : List ℕ) → length (absorb rate count bytes) ≡ 25
+length-absorb rate zero bytes = length-replicate 25 0
+length-absorb rate (suc count) bytes = length-keccak_f _
+
+pub serialize-append : (xs ys : List ℕ) → serialize (xs ++ ys) ≡ serialize xs ++ serialize ys
+serialize-append [] ys = refl
+serialize-append (x ∷ xs) ys =
+  ap (λ l. to_bytes 8 x ++ l) (serialize-append xs ys)
+    ∙ sym (append_assoc (to_bytes 8 x) (serialize xs) (serialize ys))
+
+pub length-serialize : (lanes : List ℕ) → length (serialize lanes) ≡ 8 * length lanes
+length-serialize [] = refl
+length-serialize (x ∷ rest) = omega (length-serialize rest)
+
+pub length-squeeze :
+  (rate count : ℕ) (S : List ℕ) → rate ≤ 200 → length S ≡ 25 → length (squeeze rate count S) ≡ rate * count
+length-squeeze rate zero S _ _ = omega
+length-squeeze rate (suc count) S small size =
+  let block : length (take rate (serialize (iterate count S))) ≡ rate =
+    length-take_of_le rate (serialize (iterate count S))
+      (omega (length-serialize (iterate count S), length-iterate count S size, small)) in
+  length-append (squeeze rate count S) (take rate (serialize (iterate count S)))
+    ∙ omega (block, length-squeeze rate count S small size, mul-suc rate count)
+
+pub take_past : (xs ys : List ℕ) (n : ℕ) → take (length xs + n) (xs ++ ys) ≡ xs ++ take n ys
+take_past xs ys n =
+  take-append (length xs + n) xs ys
+    ∙ ap (λ l. l ++ take (length xs + n - length xs) ys) (take_of_length-le xs {i = length xs + n} omega)
+    ∙ ap (λ m. xs ++ take m ys) omega
+
+pub take_less : (m n : ℕ) (l : List ℕ) → m ≤ n → take m (take n l) ≡ take m l
+take_less m n l less = take-take m n l ∙ ap (λ k. take k l) (min-eq_left less)
+
+-- Output that ends inside block k, or at its end, is the same however many blocks follow.
+pub squeeze-prefix :
+  (rate count k at : ℕ) (S : List ℕ) → rate ≤ 200 → length S ≡ 25 → k < count → at ≤ rate
+  → take (rate * k + at) (squeeze rate count S) ≡ squeeze rate k S ++ take at (serialize (iterate k S))
+squeeze-prefix rate zero k at S _ _ none _ = absurd omega
+squeeze-prefix rate (suc count) k at S small size below inside =
+  let long : length (squeeze rate count S) ≡ rate * count = length-squeeze rate count S small size in
+  let cases : (k < count) ⊎ (k ≡ count) = omega in
+  let last : List ℕ = take rate (serialize (iterate count S)) in
+  elim cases
+    [ inl less ↦
+        let step : rate * suc k ≤ rate * count = mul-le-mul_left rate less in
+        let fits : rate * k + at ≤ length (squeeze rate count S) =
+          omega (step, mul-suc rate k, long, inside) in
+        take-append_of_le (rate * k + at) (squeeze rate count S) last fits
+          ∙ squeeze-prefix rate count k at S small size less inside
+    | inr same ↦
+        ap (λ k. take (rate * k + at) (squeeze rate count S ++ last)) same
+          ∙ ap (λ n. take (n + at) (squeeze rate count S ++ last)) (sym long)
+          ∙ take_past (squeeze rate count S) last at
+          ∙ ap (λ l. squeeze rate count S ++ l) (take_less at rate (serialize (iterate count S)) inside)
+          ∙ ap (λ k. squeeze rate k S ++ take at (serialize (iterate k S))) (sym same)
+    ]
+
+-- The output has the length that was asked for, whatever the message is.
+pub length-sponge :
+  (rate first : ℕ) (message : List ℕ) (d : ℕ) → 0 < rate → rate ≤ 200
+  → length (sponge rate first message d) ≡ d
+unfolding sponge absorbed
+length-sponge rate first message d some_rate small =
+  let S : List ℕ = absorbed rate first message in
+  let count : ℕ = length (pad rate first message) / rate in
+  let long : length (squeeze rate (d / rate + 1) S) ≡ rate * (d / rate + 1) =
+    length-squeeze rate (d / rate + 1) S small (length-absorb rate count (pad rate first message)) in
+  let below : d < rate * (d / rate + 1) = lt-mul-div-succ d some_rate in
+  length-take_of_le d (squeeze rate (d / rate + 1) S) (omega (long, below))
+
+pub length-sha3_256 : (message : List ℕ) → length (sha3_256 message) ≡ 32
+unfolding sha3_256
+length-sha3_256 message = length-sponge 136 0x06 message 32 omega omega
+
+pub length-sha3_512 : (message : List ℕ) → length (sha3_512 message) ≡ 64
+unfolding sha3_512
+length-sha3_512 message = length-sponge 72 0x06 message 64 omega omega
+
+pub length-shake128 : (message : List ℕ) (d : ℕ) → length (shake128 message d) ≡ d
+unfolding shake128
+length-shake128 message d = length-sponge 168 0x1f message d omega omega
+
+pub length-shake256 : (message : List ℕ) (d : ℕ) → length (shake256 message d) ≡ d
+unfolding shake256
+length-shake256 message d = length-sponge 136 0x1f message d omega omega
+
+-- A shorter output is the start of a longer one.
+pub sponge-prefix :
+  (rate first : ℕ) (message : List ℕ) (d e : ℕ) → 0 < rate → rate ≤ 200 → d ≤ e
+  → take d (sponge rate first message e) ≡ sponge rate first message d
+unfolding sponge absorbed
+sponge-prefix rate first message d e some_rate small less =
+  let S : List ℕ = absorbed rate first message in
+  let size : length S ≡ 25 =
+    length-absorb rate (length (pad rate first message) / rate) (pad rate first message) in
+  let k : ℕ = d / rate in
+  let at : ℕ = d % rate in
+  let inside : at ≤ rate = omega (mod-lt d some_rate) in
+  let place : rate * k + at ≡ d = div-add-mod d rate in
+  let more : k ≤ e / rate =
+    (le-div_iff_mul-le {k = rate} {x = k} {y = e} some_rate).1 (omega (mul_comm k rate, place, less)) in
+  let long : take d (squeeze rate (e / rate + 1) S) ≡ squeeze rate k S ++ take at (serialize (iterate k S)) =
+    ap (λ n. take n (squeeze rate (e / rate + 1) S)) (sym place)
+      ∙ squeeze-prefix rate (e / rate + 1) k at S small size omega inside in
+  let short : take d (squeeze rate (k + 1) S) ≡ squeeze rate k S ++ take at (serialize (iterate k S)) =
+    ap (λ n. take n (squeeze rate (k + 1) S)) (sym place)
+      ∙ squeeze-prefix rate (k + 1) k at S small size omega inside in
+  take_less d e (squeeze rate (e / rate + 1) S) less ∙ long ∙ sym short
+
+pub shake128-prefix : (message : List ℕ) (d e : ℕ) → d ≤ e → take d (shake128 message e) ≡ shake128 message d
+unfolding shake128
+shake128-prefix message d e less = sponge-prefix 168 0x1f message d e omega omega less
+
+pub shake256-prefix : (message : List ℕ) (d e : ℕ) → d ≤ e → take d (shake256 message e) ≡ shake256 message d
+unfolding shake256
+shake256-prefix message d e less = sponge-prefix 136 0x1f message d e omega omega less

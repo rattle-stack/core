@@ -1,0 +1,58 @@
+-- Facts about `tabulate` and about rotation, bit by bit.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_sha3.specs.Defs use rotl, tabulate
+from native.Bits use
+    test_bit, test_bit-div-two-pow, test_bit-mod-two-pow, test_bit-mul-two-pow-add_of_le,
+    test_bit-mul-two-pow-add_of_lt, two-pow-pos
+from native.Bool use ltb
+from native.List use get_or, length
+from native.Nat use
+    add-mul, div-add-mod, div-lt_iff_lt-mul, mod-eq_of_lt, mod-lt, mul-add-mod_self_left,
+    mul-lt-mul_of_pos_right, mul_comm, mul_right_comm, pow-add
+from std.Bool use true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub length-tabulate : (n : ℕ) (f : ℕ → ℕ) → length (tabulate n f) ≡ n
+length-tabulate zero f = refl
+length-tabulate (suc n) f = grind (length-tabulate n (λ i. f (suc i)))
+
+pub get_or-tabulate : (n : ℕ) (f : ℕ → ℕ) (i : ℕ) → i < n → get_or (tabulate n f) i 0 ≡ f i
+get_or-tabulate zero f i small = absurd omega
+get_or-tabulate (suc n) f zero small = refl
+get_or-tabulate (suc n) f (suc i) small = get_or-tabulate n (λ i. f (suc i)) i omega
+
+-- Bit z of a rotated lane is bit (z - n) mod 64 of the lane, as section 3.2.2 writes ρ.
+pub bit_of_rotl :
+  (n a z : ℕ) → a < 2 ^ 64 → z < 64 → test_bit (rotl n a) z ≡ test_bit a ((z + 64 - n % 64) % 64)
+unfolding rotl
+bit_of_rotl n a z small place =
+  let m : ℕ = n % 64 in
+  let u : ℕ = 64 - m in
+  let high : ℕ = a / 2 ^ u in
+  let low : ℕ = a % 2 ^ u in
+  let sum : m + u ≡ 64 = omega in
+  let whole : 2 ^ m * 2 ^ u ≡ 2 ^ 64 = sym (pow-add 2 m u) ∙ ap (λ k. 2 ^ k) sum in
+  let whole' : 2 ^ u * 2 ^ m ≡ 2 ^ 64 = mul_comm (2 ^ u) (2 ^ m) ∙ whole in
+  let above : high < 2 ^ m =
+    (div-lt_iff_lt-mul {k = 2 ^ u} {x = a} {y = 2 ^ m} (two-pow-pos u)).1 (omega (whole, small)) in
+  let below : low * 2 ^ m < 2 ^ 64 =
+    omega (mul-lt-mul_of_pos_right (mod-lt a (two-pow-pos u)) (two-pow-pos m), whole') in
+  let split : a * 2 ^ m ≡ 2 ^ 64 * high + low * 2 ^ m =
+    ap (λ a. a * 2 ^ m) (sym (div-add-mod a (2 ^ u))) ∙ add-mul (2 ^ u * high) low (2 ^ m)
+      ∙ ap (λ k. k + low * 2 ^ m) (mul_right_comm (2 ^ u) high (2 ^ m) ∙ ap (λ k. k * high) whole') in
+  let kept : a * 2 ^ m % 2 ^ 64 ≡ low * 2 ^ m =
+    ap (λ k. k % 2 ^ 64) split ∙ mul-add-mod_self_left (2 ^ 64) high (low * 2 ^ m) ∙ mod-eq_of_lt below in
+  let cases : (z < m) ⊎ (m ≤ z) = omega in
+  ap (λ k. test_bit (k + high) z) kept
+    ∙ elim cases
+        [ inl under ↦
+            test_bit-mul-two-pow-add_of_lt m low high z under ∙ test_bit-div-two-pow u a z
+              ∙ ap (λ k. test_bit a k) omega
+        | inr over ↦
+            let inside : ltb (z - m) u ≡ true = grind in
+            test_bit-mul-two-pow-add_of_le m low high z above over
+              ∙ test_bit-mod-two-pow u a (z - m)
+              ∙ ap (λ b. b && test_bit a (z - m)) inside
+              ∙ ap (λ k. test_bit a k) omega
+        ]

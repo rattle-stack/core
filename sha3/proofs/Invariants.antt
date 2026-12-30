@@ -1,0 +1,62 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use bit_xor, drop, length, take, ℕ, ◌*◌, ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+from Rattle.stack_sha3.crate.given use
+    absorb-given, absorb_block-given, keccak_f-given, serialize-given, squeeze-given
+from Rattle.stack_sha3.specs.Defs use
+    absorb as absorb_spec, iterate, lane_at, rounds, serialize as serialize_spec,
+    squeeze as squeeze_spec
+from native.List use get_or, replicate
+
+abbrev pub keccak_f {𝓁} : keccak_f-given {𝓁, _}
+keccak_f = record {
+  loop-r = λ now. (now.r ≤ 24) × (now.a ≡ rounds now.r now.state);
+  loop-r-measure = λ now. 24 - now.r;
+}
+
+-- The first i lanes have the block's lanes in them, and the others are still the old state's.
+abbrev pub absorb_block {𝓁} : absorb_block-given {𝓁, _}
+absorb_block = record {
+  loop-i = λ now.
+    (now.i ≤ now.lanes) × (length now.a ≡ 25)
+    × ((k : ℕ) → k < now.i → get_or now.a k 0 ≡
+        bit_xor (get_or now.state k 0) (lane_at (take (8 * now.lanes) (drop now.start now.bytes.now)) k))
+    × ((k : ℕ) → now.i ≤ k → get_or now.a k 0 ≡ get_or now.state k 0);
+  loop-i-measure = λ now. now.lanes - now.i;
+}
+
+-- `blocks`: some whole blocks are absorbed. `tail`: the last block starts with i of the bytes that
+-- are left, and the rest of it is zeros.
+abbrev pub absorb {𝓁} : absorb-given {𝓁, _}
+absorb = record {
+  blocks = λ now.
+    (now.done ≤ length now.message.now)
+    × ((k : ℕ) × (now.done ≡ now.rate * k) × (now.state ≡ absorb_spec now.rate k now.message.now));
+  blocks-measure = λ now. length now.message - now.done;
+  tail = λ now.
+    (now.i ≤ now.rest)
+    × (now.block ≡ take now.i (drop now.done now.message.now) ++ replicate (200 - now.i) 0);
+  tail-measure = λ now. now.rest - now.i;
+}
+
+-- After i lanes, the first 8 * i bytes are written.
+abbrev pub serialize {𝓁} : serialize-given {𝓁, _}
+serialize = record {
+  loop-i = λ now.
+    (now.i ≤ 25) × (length now.out ≡ 200)
+    × (take (8 * now.i) now.out ≡ serialize_spec (take now.i now.state.now));
+  loop-i-measure = λ now. 25 - now.i;
+}
+
+-- After i bytes: k whole blocks and the first `at` bytes of the next one, which `block` holds.
+abbrev pub squeeze {𝓁} : squeeze-given {𝓁, _}
+squeeze = record {
+  loop-i = λ now.
+    (now.i ≤ length now.out.old) × (length now.out.old ≡ length now.args.out.old)
+    × (now.at ≤ now.rate) × (now.block ≡ serialize_spec now.s)
+    × ((k : ℕ) × (now.i ≡ now.rate * k + now.at) × (now.s ≡ iterate k now.args.state)
+      × (take now.i now.out.old ≡
+          squeeze_spec now.rate k now.args.state ++ take now.at (serialize_spec now.s)));
+  loop-i-measure = λ now. length now.out - now.i;
+}

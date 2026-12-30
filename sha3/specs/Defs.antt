@@ -1,0 +1,183 @@
+-- SHA-3 as FIPS 202 defines it, on natural numbers and lists of them.
+-- A byte is a number below 256. A lane is a number below 2 ^ 64: the bit A[x, y, z] of the
+-- standard's state array is bit z of lane (x, y), as in section 3.1.2 with w = 64.
+-- Section numbers are those of FIPS 202 (August 2015).
+
+from Prim.Native.Nat use bit_and, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from native.Bool use eqb, ltb
+from native.List use drop, get_or, length, replicate, set, take
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- f 0, f 1, .., f (count - 1).
+abbrev pub tabulate : (count : ℕ) (f : ℕ → ℕ) → List ℕ
+tabulate zero _ = []
+tabulate (suc count) f = f 0 ∷ tabulate count (λ i. f (suc i))
+
+-- Section 3.1. A state is the list of its 25 lanes, in the order of section 3.1.2:
+-- lane (0, 0), lane (1, 0), .., lane (4, 0), lane (0, 1), .., lane (4, 4).
+abbrev pub lane : (A : List ℕ) (x y : ℕ) → ℕ
+lane A x y = get_or A (5 * y + x) 0
+
+-- The state whose lane (x, y) is f x y.
+abbrev pub each_lane : (ℕ → ℕ → ℕ) → List ℕ
+each_lane f = tabulate 25 (λ i. f (i % 5) (i / 5))
+
+-- The lane whose bit z is bit (z - n) mod 64 of the lane a. `Lemmas.Lanes.bit_of_rotl` says so.
+unfoldable pub rotl : (n a : ℕ) → ℕ
+rotl n a = a * 2 ^ (n % 64) % 2 ^ 64 + a / 2 ^ (64 - n % 64)
+
+-- Section 3.2.1, step 1. C[x] is the xor of column x's five lanes.
+abbrev pub parity : (A : List ℕ) (x : ℕ) → ℕ
+parity A x =
+  bit_xor (bit_xor (bit_xor (bit_xor (lane A x 0) (lane A x 1)) (lane A x 2)) (lane A x 3)) (lane A x 4)
+
+-- Section 3.2.1, step 2. D[x, z] = C[(x - 1) mod 5, z] ⊕ C[(x + 1) mod 5, (z - 1) mod 64].
+abbrev pub effect : (A : List ℕ) (x : ℕ) → ℕ
+effect A x = bit_xor (parity A ((x + 4) % 5)) (rotl 1 (parity A ((x + 1) % 5)))
+
+-- Section 3.2.1, step 3. A′[x, y, z] = A[x, y, z] ⊕ D[x, z].
+unfoldable pub θ : List ℕ → List ℕ
+θ A = each_lane (λ x y. bit_xor (lane A x y) (effect A x))
+
+-- Section 3.2.2, table 2, as printed there: the offsets of ρ, in the order of the lanes.
+-- `Lemmas.Constants.offsets_walk` derives them from the steps of algorithm 2.
+unfoldable pub offsets : List ℕ
+offsets =
+  0 ∷ 1 ∷ 190 ∷ 28 ∷ 91 ∷
+    36 ∷ 300 ∷ 6 ∷ 55 ∷ 276 ∷
+    3 ∷ 10 ∷ 171 ∷ 153 ∷ 231 ∷
+    105 ∷ 45 ∷ 15 ∷ 21 ∷ 136 ∷
+    210 ∷ 66 ∷ 253 ∷ 120 ∷ 78 ∷ []
+
+-- Section 3.2.2. A′[x, y, z] = A[x, y, (z - offset) mod 64].
+unfoldable pub ρ : List ℕ → List ℕ
+ρ A = each_lane (λ x y. rotl (lane offsets x y) (lane A x y))
+
+-- Section 3.2.3. A′[x, y] = A[(x + 3y) mod 5, x].
+unfoldable pub π : List ℕ → List ℕ
+π A = each_lane (λ x y. lane A ((x + 3 * y) % 5) x)
+
+-- Section 3.2.4. A′[x, y] = A[x, y] ⊕ ((A[(x + 1) mod 5, y] ⊕ 1) · A[(x + 2) mod 5, y]).
+-- On a lane, ⊕ 1 at every bit is the complement 2 ^ 64 - 1 - a.
+unfoldable pub χ : List ℕ → List ℕ
+χ A =
+  each_lane (λ x y.
+    bit_xor (lane A x y) (bit_and (2 ^ 64 - 1 - lane A ((x + 1) % 5) y) (lane A ((x + 2) % 5) y)))
+
+-- Section 3.2.5, algorithm 5. The register R as a number, with R[i] at bit i. One pass puts a zero
+-- in front, which doubles the number, and then xors R[8] into R[0], R[4], R[5] and R[6]. Dropping
+-- R[8] itself is one more xor: 0x171 has the bits 0, 4, 5, 6 and 8.
+abbrev pub register : (count : ℕ) → ℕ
+register zero = 1
+register (suc count) =
+  let R : ℕ = 2 * register count in
+  cond (ltb R 256) R (bit_xor R 0x171)
+
+abbrev pub rc : ℕ → ℕ
+rc t = register (t % 255) % 2
+
+-- Section 3.2.5, algorithm 6. RC[2 ^ j - 1] = rc(j + 7 ir) for j from 0 to 6. Other bits are zero.
+unfoldable pub RC : (ir : ℕ) → ℕ
+RC ir =
+  rc (7 * ir) * 2 ^ 0 + rc (1 + 7 * ir) * 2 ^ 1 + rc (2 + 7 * ir) * 2 ^ 3 + rc (3 + 7 * ir) * 2 ^ 7
+    + rc (4 + 7 * ir) * 2 ^ 15 + rc (5 + 7 * ir) * 2 ^ 31 + rc (6 + 7 * ir) * 2 ^ 63
+
+-- Section 3.2.5. A′[0, 0] = A[0, 0] ⊕ RC, and the other lanes stay.
+unfoldable pub ι : (A : List ℕ) (ir : ℕ) → List ℕ
+ι A ir = set A 0 (bit_xor (lane A 0 0) (RC ir))
+
+-- Section 3.3. Rnd(A, ir) = ι(χ(π(ρ(θ(A)))), ir).
+unfoldable pub Rnd : (A : List ℕ) (ir : ℕ) → List ℕ
+Rnd A ir = ι (χ (π (ρ (θ A)))) ir
+
+-- The state after rounds 0 .. count - 1.
+abbrev pub rounds : (count : ℕ) (A : List ℕ) → List ℕ
+rounds zero A = A
+rounds (suc count) A = Rnd (rounds count A) count
+
+-- Sections 3.3 and 3.4. KECCAK-f[1600] is KECCAK-p[1600, 24].
+unfoldable pub keccak_f : List ℕ → List ℕ
+keccak_f A = rounds 24 A
+
+-- Appendix B.1. Bytes and bits: bit i of a byte string's bit string is bit i mod 8, from the lowest,
+-- of byte i / 8. So a lane is eight bytes with the lowest first.
+abbrev pub from_bytes : List ℕ → ℕ
+from_bytes [] = 0
+from_bytes (byte ∷ rest) = byte + 256 * from_bytes rest
+
+-- `count` bytes of n, the lowest first.
+abbrev pub to_bytes : (count n : ℕ) → List ℕ
+to_bytes zero _ = []
+to_bytes (suc count) n = n % 256 ∷ to_bytes count (n / 256)
+
+-- Section 3.1.3. The state's 200 bytes, lane after lane.
+abbrev pub serialize : List ℕ → List ℕ
+serialize [] = []
+serialize (a ∷ rest) = to_bytes 8 a ++ serialize rest
+
+-- Section 3.1.2. Lane i of a string of bytes.
+unfoldable pub lane_at : (bytes : List ℕ) (i : ℕ) → ℕ
+lane_at bytes i = from_bytes (take 8 (drop (8 * i) bytes))
+
+-- Section 4, algorithm 8, step 6, in the brackets: S ⊕ (P || 0 ^ c). The block P has as many bytes
+-- as the rate, and zeros fill it up to the state's 200 bytes.
+abbrev pub filled : List ℕ → List ℕ
+filled P = P ++ replicate (200 - length P) 0
+
+unfoldable pub xor_block : (S P : List ℕ) → List ℕ
+xor_block S P = tabulate 25 (λ i. bit_xor (get_or S i 0) (lane_at (filled P) i))
+
+-- Section 4, algorithm 8, steps 5 and 6: the state after the first `count` blocks of `rate` bytes.
+-- It starts as 1600 zero bits, and S = f(S ⊕ (P || 0 ^ c)) for each block P.
+abbrev pub absorb : (rate count : ℕ) (bytes : List ℕ) → List ℕ
+absorb rate zero _ = replicate 25 0
+absorb rate (suc count) bytes =
+  keccak_f (xor_block (absorb rate count bytes) (take rate (drop (rate * count) bytes)))
+
+-- S after `count` more applications of f.
+abbrev pub iterate : (count : ℕ) (S : List ℕ) → List ℕ
+iterate zero S = S
+iterate (suc count) S = keccak_f (iterate count S)
+
+-- Section 4, algorithm 8, steps 7 to 10: Z after `count` blocks, Trunc(S) || Trunc(f(S)) || ..
+abbrev pub squeeze : (rate count : ℕ) (S : List ℕ) → List ℕ
+squeeze rate zero _ = []
+squeeze rate (suc count) S = squeeze rate count S ++ take rate (serialize (iterate count S))
+
+-- Appendix B.2, table 6. The bytes that follow a message of `len` bytes. They are the domain suffix
+-- and pad10*1 (section 5.1). With q = rate - len mod rate, `first` stands for the suffix, the first
+-- 1 of the padding and zeros: 0x06 for the hash functions and 0x1f for SHAKE. The last 1 is 0x80.
+abbrev pub padding : (rate first len : ℕ) → List ℕ
+padding rate first len =
+  let q : ℕ = rate - len % rate in
+  cond (eqb q 1) [ first + 0x80 ] (first ∷ replicate (q - 2) 0 ++ [ 0x80 ])
+
+abbrev pub pad : (rate first : ℕ) (message : List ℕ) → List ℕ
+pad rate first message = message ++ padding rate first (length message)
+
+-- The state after all the blocks of the padded message.
+unfoldable pub absorbed : (rate first : ℕ) (message : List ℕ) → List ℕ
+absorbed rate first message =
+  absorb rate (length (pad rate first message) / rate) (pad rate first message)
+
+-- Section 4. SPONGE[f, pad, r](N, d) for whole bytes: the first d bytes of Z. That many blocks are
+-- enough, and `take` drops what is too much.
+unfoldable pub sponge : (rate first : ℕ) (message : List ℕ) (d : ℕ) → List ℕ
+sponge rate first message d = take d (squeeze rate (d / rate + 1) (absorbed rate first message))
+
+-- Section 6.1. SHA3-256(M) = KECCAK[512](M || 01, 256). The rate is 1600 - 512 bits, or 136 bytes.
+unfoldable pub sha3_256 : List ℕ → List ℕ
+sha3_256 message = sponge 136 0x06 message 32
+
+-- Section 6.1. SHA3-512(M) = KECCAK[1024](M || 01, 512). The rate is 72 bytes.
+unfoldable pub sha3_512 : List ℕ → List ℕ
+sha3_512 message = sponge 72 0x06 message 64
+
+-- Section 6.2. SHAKE128(M, d) = KECCAK[256](M || 1111, d), for d bytes. The rate is 168 bytes.
+unfoldable pub shake128 : (message : List ℕ) (d : ℕ) → List ℕ
+shake128 message d = sponge 168 0x1f message d
+
+-- Section 6.2. SHAKE256(M, d) = KECCAK[512](M || 1111, d), for d bytes. The rate is 136 bytes.
+unfoldable pub shake256 : (message : List ℕ) (d : ℕ) → List ℕ
+shake256 message d = sponge 136 0x1f message d

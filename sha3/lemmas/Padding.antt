@@ -1,0 +1,79 @@
+-- The padding of appendix B.2 as writes into a block of zeros.
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.stack_sha3.specs.Defs use padding
+from native.Bool use eqb
+from native.List use
+    length, length-append, length-replicate, replicate, replicate-append-replicate, set, take, take_left
+from std.Bool use cond, false, true
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- A write just after `front`.
+pub set_after : (front back : List ℕ) (z x : ℕ) → set (front ++ z ∷ back) (length front) x ≡ front ++ x ∷ back
+set_after [] back z x = refl
+set_after (y ∷ front) back z x = ap (λ l. y ∷ l) (set_after front back z x)
+
+pub set_at : (front back : List ℕ) (i z x : ℕ) → i ≡ length front → set (front ++ z ∷ back) i x ≡ front ++ x ∷ back
+set_at front back i z x is = ap (λ i. set (front ++ z ∷ back) i x) is ∙ set_after front back z x
+
+pub one_more_zero : (n m : ℕ) → n ≡ m + 1 → replicate {A = ℕ} n 0 ≡ 0 ∷ replicate m 0
+unfolding replicate
+one_more_zero n m is =
+  let is' : n ≡ suc m = omega in
+  ap (λ n. replicate n 0) is'
+
+-- The two forms of the padding. `rest` bytes of the message are in the last block.
+pub padding_one :
+  (rate first len rest : ℕ) → len % rate ≡ rest → rest + 1 ≡ rate → padding rate first len ≡ [ first + 128 ]
+padding_one rate first len rest is last =
+  let q : eqb (rate - len % rate) 1 ≡ true = grind in
+  ap (λ b. cond b [ first + 128 ] (first ∷ replicate (rate - len % rate - 2) 0 ++ [ 128 ])) q
+
+pub padding_more :
+  (rate first len rest : ℕ) → len % rate ≡ rest → rest + 2 ≤ rate
+  → padding rate first len ≡ first ∷ replicate (rate - rest - 2) 0 ++ [ 128 ]
+padding_more rate first len rest is room =
+  let q : eqb (rate - len % rate) 1 ≡ false = grind in
+  ap (λ b. cond b [ first + 128 ] (first ∷ replicate (rate - len % rate - 2) 0 ++ [ 128 ])) q
+    ∙ ap (λ r. first ∷ replicate (rate - r - 2) 0 ++ [ 128 ]) is
+
+-- A block starts with the last bytes R of the message, and the rest of it is zeros. Writing the
+-- padding's first and last byte into it completes it.
+pub last_one :
+  (R block : List ℕ) (rate rest x : ℕ) → rest ≡ length R → rest + 1 ≡ rate → rate ≤ 200
+  → block ≡ R ++ replicate (200 - rest) 0
+  → take rate (set block rest x) ≡ R ++ [ x ]
+last_one R block rate rest x size last small before =
+  let zeros : List ℕ = replicate (200 - rate) 0 in
+  let written : set block rest x ≡ (R ++ [ x ]) ++ zeros =
+    ap (λ b. set b rest x) (before ∙ ap (λ l. R ++ l) (one_more_zero (200 - rest) (200 - rate) omega))
+      ∙ set_at R zeros rest 0 x size ∙ sym (append_assoc R [ x ] zeros) in
+  let long : rate ≡ length (R ++ [ x ]) = omega (length-append R [ x ]) in
+  ap (λ l. take rate l) written ∙ ap (λ n. take n ((R ++ [ x ]) ++ zeros)) long ∙ take_left (R ++ [ x ]) zeros
+
+pub last_more :
+  (R block : List ℕ) (rate rest x : ℕ) → rest ≡ length R → rest + 2 ≤ rate → rate ≤ 200
+  → block ≡ R ++ replicate (200 - rest) 0
+  → take rate (set (set block rest x) (rate - 1) 128) ≡ R ++ (x ∷ replicate (rate - rest - 2) 0 ++ [ 128 ])
+last_more R block rate rest x size room small before =
+  let zeros : List ℕ = replicate (200 - rate) 0 in
+  let gap : List ℕ = replicate (rate - rest - 2) 0 in
+  let front : List ℕ = R ++ x ∷ gap in
+  let more : replicate (200 - rest - 1) 0 ≡ gap ++ 0 ∷ zeros =
+    ap (λ n. replicate n 0) omega
+      ∙ sym (replicate-append-replicate (rate - rest - 2) (200 - rate + 1) 0)
+      ∙ ap (λ l. gap ++ l) (one_more_zero (200 - rate + 1) (200 - rate) refl) in
+  let one : set block rest x ≡ front ++ 0 ∷ zeros =
+    ap (λ b. set b rest x) (before ∙ ap (λ l. R ++ l) (one_more_zero (200 - rest) (200 - rest - 1) omega))
+      ∙ set_at R (replicate (200 - rest - 1) 0) rest 0 x size
+      ∙ ap (λ l. R ++ x ∷ l) more
+      ∙ sym (append_assoc R (x ∷ gap) (0 ∷ zeros)) in
+  let place : rate - 1 ≡ length front =
+    omega (length-append R (x ∷ gap), length-replicate {A = ℕ} (rate - rest - 2) 0) in
+  let two : set (set block rest x) (rate - 1) 128 ≡ (front ++ [ 128 ]) ++ zeros =
+    ap (λ b. set b (rate - 1) 128) one ∙ set_at front zeros (rate - 1) 0 128 place
+      ∙ sym (append_assoc front [ 128 ] zeros) in
+  let long : rate ≡ length (front ++ [ 128 ]) = omega (length-append front [ 128 ], place) in
+  ap (λ l. take rate l) two ∙ ap (λ n. take n ((front ++ [ 128 ]) ++ zeros)) long
+    ∙ take_left (front ++ [ 128 ]) zeros
+    ∙ append_assoc R (x ∷ gap) [ 128 ]
