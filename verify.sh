@@ -35,9 +35,10 @@ targets=(
     //sha3:stack_sha3
     //ed25519:stack_ed25519
     //blake2b:stack_blake2b
+    //minisig:stack_minisig
     //examples/roundtrip:roundtrip //examples/frame:frame //examples/cursor:cursor
     //examples/stream:stream //examples/compressed_receiver:compressed_receiver
-    //examples/sealed:sealed
+    //examples/sealed:sealed //examples/minisign:minisign_verify
 )
 executables=(
     //ascii/tests:ascii_vectors //math/tests:rsqrt_vectors //binary/tests:binary_vectors //linear/tests:linear_vectors
@@ -69,6 +70,7 @@ executables=(
     //sha3/tests:sha3_vectors
     //ed25519/tests:ed25519_vectors
     //blake2b/tests:blake2b_vectors
+    //minisig/tests:minisig_vectors
 )
 
 case "${1:-full}" in

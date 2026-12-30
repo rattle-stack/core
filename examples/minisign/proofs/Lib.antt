@@ -1,0 +1,219 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Events
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from Rattle.minisign_verify.crate.needs use
+    hash_input-loop-buffer-init-goal, hash_input-loop-buffer-preserved-goal, hash_input-read-always-goal,
+    hash_input-returns-in-Err-goal, hash_input-returns-in-None-goal, hash_input-returns-then-count-eq0-goal,
+    main-hash_input-digest-always-goal, main-print-always-goal, main-returns-else-hash_input-goal, main-returns-else-request-goal,
+    main-returns-else-verified_comment-goal, main-returns-goal, print-loop-bytes-init-goal,
+    print-loop-bytes-preserved-goal, print-returns-goal, print-returns-in-Err-goal, print-returns-then-written-eq0-goal, print-write-always-goal
+from Rattle.minisign_verify.crate.proofs.Events use
+    fits, input_grew, is_empty, read_all, read_failed, still_reading, still_succeeding, was_count, was_error,
+    write_failed, wrote_nothing
+from Rattle.minisign_verify.specs use
+    Allowed, Asks, Exits, Passes, ReadAll, Reading, Reporting, has_succeeded
+from Rattle.std.specs.Lemmas.Claims use only_own
+from Rattle.std.specs.System.Io use WritesOn, bytes_in, count_of, no_write_yet, one_more_write
+from Rattle.stack_blake2b.specs.Defs use blake2b
+from Rattle.stack_blake2b.specs.Stream use Represents
+from Rattle.stack_minisig.specs.Defs use Verified
+from RattleLanguage.Options use all
+from RattleIntegers.Integer use pos
+from RattleStatements.Proofs.OwnCalls use own_steps
+from native.List use drop, length, length-append, length-take_of_le, take
+from std.Bool use false, true
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (with_elements)
+
+pub print-loop-bytes-init {𝓁} : print-loop-bytes-init-goal {𝓁}
+print-loop-bytes-init known = no_write_yet
+
+pub print-write-always {𝓁} : print-write-always-goal {𝓁}
+print-write-always known =
+  own_steps λ now it. (_, one_more_write _ now known.loop-bytes.bytes.now known.loop-bytes.invariant it)
+
+pub print-returns-in-Err {𝓁} : print-returns-in-Err-goal {𝓁}
+print-returns-in-Err known =
+  let written = known.write.ensures.io in
+  let error = was_error written.0.call.result _ (sym written.1 ∙ known.in-Err.is) in
+  record { plain = tt; io = write_failed written.0 error.0 error.1 }
+
+pub print-returns-then-written-eq0 {𝓁} : print-returns-then-written-eq0-goal {𝓁}
+print-returns-then-written-eq0 known =
+  let written = known.write.ensures.io in
+  let answered =
+    was_count written.0.call.result _ (sym written.1 ∙ known.in-Ok.is) ∙ ap pos known.if-written-eq0.is in
+  record { plain = tt; io = wrote_nothing written.0 answered }
+
+pub print-loop-bytes-preserved {𝓁} : print-loop-bytes-preserved-goal {𝓁}
+print-loop-bytes-preserved known =
+  let written = known.write.ensures.io in
+  let it = written.0 in
+  let waiting = known.loop-bytes.bytes.now in
+  let counts = was_count it.call.result _ (sym written.1 ∙ known.in-Ok.is) in
+  subst (WritesOn 1 known.args.text.now known.io.old known.write.io)
+    (ap (λ answer. drop (count_of (record it.call { result = answer })) waiting) counts
+      ∙ sym known.split_at-bytes.ensures.rest)
+    (one_more_write _ _ waiting known.loop-bytes.invariant it)
+
+pub print-returns {𝓁} : print-returns-goal {𝓁}
+print-returns known =
+  let now = known.loop-bytes in
+  let none : length now.bytes.now ≤ 0 = omega only (known.loop-bytes-test.is, known.len.ensures.value) in
+  record {
+    plain = tt;
+    io = subst (WritesOn 1 known.args.text.now known.io.old now.io) (is_empty now.bytes.now none) now.invariant;
+  }
+
+pub main-returns-else-request {𝓁} : main-returns-else-request-goal {𝓁}
+main-returns-else-request known _ ends =
+  rw (only_own ends) (record {
+    plain = tt;
+    io = inr (inr (refl, inl (refl, λ key signature asks.
+        known.request-key.ensures.misused known.in-None.is key signature
+          (subst (λ l. Asks l key signature) (sym known.args-1.ensures.value) asks))));
+  })
+
+pub hash_input-loop-buffer-init {𝓁} : hash_input-loop-buffer-init-goal {𝓁}
+hash_input-loop-buffer-init known =
+  subst
+    (λ calls. Reading calls × (all has_succeeded calls ≡ true) × (0 ≡ length (bytes_in 0 calls))
+      × Represents known.new-hasher.result 64 [] (bytes_in 0 calls))
+    known.requires.io (refl, refl, refl, known.new-hasher.ensures.empty)
+
+pub hash_input-read-always {𝓁} : hash_input-read-always-goal {𝓁}
+hash_input-read-always known = own_steps λ now it. still_reading it known.loop-buffer.invariant.0
+
+pub hash_input-returns-in-Err {𝓁} : hash_input-returns-in-Err-goal {𝓁}
+hash_input-returns-in-Err known =
+  let done = known.read.ensures.io in
+  let error = was_error done.0.call.result _ (sym done.2 ∙ known.in-Err.is) in
+  record { plain = tt; io = inl (read_failed done.0 error.0 error.1) }
+
+pub hash_input-returns-then-count-eq0 {𝓁} : hash_input-returns-then-count-eq0-goal {𝓁}
+hash_input-returns-then-count-eq0 known =
+  let before = known.loop-buffer.invariant in
+  let done = known.read.ensures.io in
+  let answered = was_count done.0.call.result _ (sym done.2 ∙ known.in-Ok.is) ∙ ap pos known.if-count-eq0.is in
+  let same_input : bytes_in 0 known.read.io ≡ bytes_in 0 known.loop-buffer.io =
+    input_grew done.0 0 known.borrow-read.new answered done.1 ∙ append-nil (bytes_in 0 known.loop-buffer.io) in
+  record {
+    plain = tt;
+    io = (read_all done.0 answered before.0 before.1,
+      known.finish.ensures.value [] (bytes_in 0 known.loop-buffer.io) before.3
+        ∙ ap (blake2b 64 []) (sym same_input));
+  }
+
+pub hash_input-returns-in-None {𝓁} : hash_input-returns-in-None-goal {𝓁}
+hash_input-returns-in-None known =
+  let before = known.loop-buffer.invariant in
+  let done = known.read.ensures.io in
+  let count = known.in-Ok.field-0 in
+  let answered = was_count done.0.call.result _ (sym done.2 ∙ known.in-Ok.is) in
+  let grew = input_grew done.0 count known.borrow-read.new answered done.1 in
+  let few : count ≤ length known.borrow-read.new =
+    omega only (known.read.ensures.plain.at_most count known.in-Ok.is, known.read.ensures.plain.same_length) in
+  let size : length (bytes_in 0 known.read.io) ≡ known.loop-buffer.total + count =
+    ap length grew ∙ length-append (bytes_in 0 known.loop-buffer.io) (take count known.borrow-read.new)
+      ∙ omega only (before.2, length-take_of_le count known.borrow-read.new few) in
+  let large : 2 ^ 64 ≤ known.loop-buffer.total + count =
+    grind only (known.checked_add.ensures.value, known.in-None.is) in
+  record { plain = tt; io = inr (still_reading done.0 before.0, omega only (size, large)) }
+
+pub hash_input-loop-buffer-preserved {𝓁} : hash_input-loop-buffer-preserved-goal {𝓁}
+hash_input-loop-buffer-preserved known =
+  let before = known.loop-buffer.invariant in
+  let done = known.read.ensures.io in
+  let count = known.in-Ok.field-0 in
+  let seen = bytes_in 0 known.loop-buffer.io in
+  let piece = known.split_at.result.0.now in
+  let answered = was_count done.0.call.result _ (sym done.2 ∙ known.in-Ok.is) in
+  let grew : seen ++ piece ≡ bytes_in 0 known.read.io =
+    ap (λ l. seen ++ l) known.split_at.ensures.front
+      ∙ sym (input_grew done.0 count known.borrow-read.new answered done.1) in
+  let few : count ≤ length known.borrow-read.new =
+    omega only (known.read.ensures.plain.at_most count known.in-Ok.is, known.read.ensures.plain.same_length) in
+  let sum : known.in-Some.field-0 ≡ known.loop-buffer.total + count =
+    grind only (known.checked_add.ensures.value, known.in-Some.is) in
+  let size : known.in-Some.field-0 ≡ length (seen ++ piece) =
+    omega only (sum, before.2, length-append seen piece, ap length known.split_at.ensures.front,
+      length-take_of_le count known.borrow-read.new few) in
+  (still_reading done.0 before.0, still_succeeding done.0 count answered before.1, size ∙ ap length grew,
+    subst (Represents known.borrow-update.new 64 []) grew
+      (known.update.ensures.appended 64 [] seen before.3
+        (fits (seen ++ piece) known.in-Some.field-0 size known.ranges-sum.sum)))
+
+pub main-hash_input-digest-always {𝓁} : main-hash_input-digest-always-goal {𝓁}
+main-hash_input-digest-always known = own_steps λ now reading. inl reading
+
+pub main-print-always {𝓁} : main-print-always-goal {𝓁}
+main-print-always known =
+  let key = known.in-Some.field-0.0 in
+  let signature = known.in-Some.field-0.1 in
+  let hashed = rw known.in-Some-hash_input.is at known.hash_input-digest.ensures.io in
+  let checked =
+    known.verified_comment-comment.ensures.verified known.in-Some-verified_comment.field-0
+      known.in-Some-verified_comment.is in
+  let asks : Asks _ key signature =
+    subst (λ l. Asks l key signature) known.args-1.ensures.value
+      (known.request-key.ensures.asked key signature known.in-Some.is) in
+  let line : known.as_slice.result.now ≡ signature.comment.now ++ [ 10 ] =
+    known.as_slice.ensures.value ∙ known.with_newline-line.ensures.value ∙ ap (λ l. l ++ [ 10 ]) checked.1 in
+  own_steps λ now it.
+    inr (it.0, (key, signature, known.hash_input-digest.io, asks, hashed.0,
+      subst (Verified key signature) hashed.1 checked.0,
+      subst (λ l. WritesOn 1 l known.hash_input-digest.io now it.0) line it.1))
+
+pub main-returns-else-hash_input {𝓁} : main-returns-else-hash_input-goal {𝓁}
+main-returns-else-hash_input known _ ends =
+  rw (only_own ends) (record {
+    plain = tt;
+    io = inr (inr (refl, inr (rw known.in-None-hash_input.is at known.hash_input-digest.ensures.io)));
+  })
+
+pub main-returns-else-verified_comment {𝓁} : main-returns-else-verified_comment-goal {𝓁}
+main-returns-else-verified_comment known _ ends =
+  let key = known.in-Some.field-0.0 in
+  let signature = known.in-Some.field-0.1 in
+  let hashed = rw known.in-Some-hash_input.is at known.hash_input-digest.ensures.io in
+  rw (only_own ends) (record {
+    plain = tt;
+    io = inr (inl (refl, (key, signature,
+      subst (λ l. Asks l key signature) known.args-1.ensures.value
+        (known.request-key.ensures.asked key signature known.in-Some.is),
+      hashed.0,
+      λ passes. known.verified_comment-comment.ensures.refused known.in-None-verified_comment.is
+        (subst (Verified key signature) (sym hashed.1) passes))));
+  })
+
+pub main-returns {𝓁} : main-returns-goal {𝓁}
+main-returns known _ ends =
+  let key = known.in-Some.field-0.0 in
+  let signature = known.in-Some.field-0.1 in
+  let hashed = rw known.in-Some-hash_input.is at known.hash_input-digest.ensures.io in
+  let checked =
+    known.verified_comment-comment.ensures.verified known.in-Some-verified_comment.field-0
+      known.in-Some-verified_comment.is in
+  let line : known.as_slice.result.now ≡ signature.comment.now ++ [ 10 ] =
+    known.as_slice.ensures.value ∙ known.with_newline-line.ensures.value ∙ ap (λ l. l ++ [ 10 ]) checked.1 in
+  rw (only_own ends) (elim known.if-print.branch
+    [ inl way ↦ record {
+        plain = tt;
+        io = inl (way.value-is, (key, signature, known.hash_input-digest.io,
+          subst (λ l. Asks l key signature) known.args-1.ensures.value
+            (known.request-key.ensures.asked key signature known.in-Some.is),
+          hashed.0, subst (Verified key signature) hashed.1 checked.0,
+          subst (λ l. WritesOn 1 l known.hash_input-digest.io known.print.io []) line
+            (rw way.if-print.is at known.print.ensures.io)));
+      }
+    | inr way ↦ record {
+        plain = tt;
+        io = inr (inr (way.value-is, inr (inl (rw way.if-print.is at known.print.ensures.io))));
+      } ])

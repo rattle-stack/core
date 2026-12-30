@@ -1,0 +1,109 @@
+//! minisign_verify PUBLIC_KEY "SIGNATURE TEXT" < file
+//!
+//! Exits with 0 and prints the trusted comment if the signature is right for the file, with 1 if it
+//! is not, and with 2 for wrong arguments or a failed read or write. The contract of `main` says so.
+
+#![never_panics]
+
+use stack_blake2b::Blake2b;
+use stack_minisig::{Key, Signature, parse_key, parse_signature, verified_comment};
+use std::env::{self, Args};
+use std::io;
+
+ghost { from Rattle.stack_blake2b.specs.Defs use blake2b };
+ghost { from Rattle.std.specs.System.Io use WritesOn, bytes_in };
+
+const INPUT: u32 = 0;
+const OUTPUT: u32 = 1;
+
+/// The key and the signature file, if there are two arguments after the name and both are well formed.
+fn request(mut arguments: Args) -> Option<(Key, Signature<'static>)>
+    ensures asked {
+        (key : _) (signature : _) → result ≡ Some (key, signature) → specs.Asks arguments key signature
+    }
+    ensures misused { result ≡ None → (key : _) (signature : _) → specs.Asks arguments key signature → ⊥ }
+{
+    let Some(_name) = arguments.next_bytes() else { return None; };
+    let Some(key_text) = arguments.next_bytes() else { return None; };
+    let Some(signature_text) = arguments.next_bytes() else { return None; };
+    if let Some(_extra) = arguments.next_bytes() {
+        return None;
+    }
+    let Some(key) = parse_key(key_text) else { return None; };
+    let Some(signature) = parse_signature(signature_text) else { return None; };
+    Some((key, signature))
+}
+
+/// The BLAKE2b-512 hash of standard input. None if a read fails or the input is too long.
+fn hash_input() -> Option<[u8; 64]>
+    requires io { [] ≡ io.old }
+    always io { specs.Own specs.Reading io.log }
+    ensures io {
+        elim result [
+          | Some digest ↦ specs.ReadAll io.new × digest ≡ blake2b 64 [] (bytes_in 0 io.new)
+          | None ↦ specs.HasFailed io.new ⊎ specs.IsTooLong io.new
+        ]
+    }
+{
+    let mut hasher = Blake2b::new();
+    let mut total: u64 = 0;
+    let mut buffer = [0u8; 65536];
+    loop {
+        let count = match io::read(INPUT, &mut buffer) {
+            Ok(count) => count,
+            Err(_) => return None,
+        };
+        if count == 0 {
+            return Some(hasher.finish());
+        }
+        total = match total.checked_add(count as u64) {
+            Some(sum) => sum,
+            None => return None,
+        };
+        hasher.update(buffer.split_at(count).0);
+    }
+}
+
+fn with_newline(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ text.now ++ [ 10 ] }
+{
+    let mut line = Vec::new();
+    line.extend_from_slice(text);
+    line.push(b'\n');
+    line
+}
+
+/// Write all the bytes to standard output. A write may take only some of them.
+/// False if one fails or takes none.
+fn print(text: &[u8]) -> bool
+    always io { specs.Own (λ calls. (left : List ℕ) × WritesOn 1 text.now io.old calls left) io.log }
+    ensures io {
+        elim result [ true ↦ WritesOn 1 text.now io.old io.new [] | false ↦ specs.HasFailed io.new ]
+    }
+{
+    let mut bytes = text;
+    while bytes.len() > 0 {
+        match io::write(OUTPUT, bytes) {
+            Ok(written) => {
+                if written == 0 {
+                    return false;
+                }
+                bytes = bytes.split_at(written).1;
+            }
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
+#[never_panics]
+fn main() -> u8
+    always io { specs.Own (specs.Allowed this-call.inputs.arguments) io.log }
+    ensures io { specs.Exits this-call.inputs.arguments result (specs.all_calls io.log) }
+{
+    let Some((key, signature)) = request(env::args()) else { return 2; };
+    let Some(digest) = hash_input() else { return 2; };
+    let Some(comment) = verified_comment(&key, &signature, &digest) else { return 1; };
+    let line = with_newline(comment);
+    if print(line.as_slice()) { 0 } else { 2 }
+}

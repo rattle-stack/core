@@ -35,6 +35,7 @@ TARGETS = {
     "linear": ["math"],
     "math": [],
     "matrix": ["linear"],
+    "minisig": ["base64", "ed25519"],
     "numbers": [],
     "poly1305": [],
     "queue": [],

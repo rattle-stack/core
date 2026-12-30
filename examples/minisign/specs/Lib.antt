@@ -1,0 +1,86 @@
+-- What the program claims of its arguments and its system calls.
+
+from Prim.Native.Nat use ℕ, ◌^◌, ◌≤◌
+from Rattle.stack_blake2b.specs.Defs use blake2b
+from Rattle.stack_minisig.specs.Defs use IsKey, IsSignature, Verified
+from Rattle.stack_minisig.types use Key, Signature
+pub from Rattle.std.specs.System.Io use Own, all_calls
+from Rattle.std.specs.System.Io use Exchange, WritesOn, bytes_in, is_transfer
+from RattleIntegers.Integer use negsuc, pos
+from RattleLanguage.Options use all
+from native.List use length
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- The arguments are the program's name, a public key and the text of a signature file.
+abbrev pub Asks : (arguments : List (List ℕ)) → Key → Signature → Type 0
+Asks arguments key signature =
+  (name key_text signature_text : List ℕ)
+  × (arguments ≡ name ∷ key_text ∷ signature_text ∷ [])
+  × IsKey key_text key × IsSignature signature_text signature
+
+abbrev pub EndsWith : List Exchange → (Exchange → Type 0) → Type 0
+EndsWith calls Holds =
+  (earlier : List Exchange) × (last : Exchange) × (earlier ++ [ last ] ≡ calls) × Holds last
+
+abbrev pub has_succeeded : Exchange → Bool
+has_succeeded call = elim call.result [ pos _ ↦ true | negsuc _ ↦ false ]
+
+-- Every call so far is a read of standard input.
+abbrev pub Reading : List Exchange → Type 0
+Reading calls = all (is_transfer "read" 0) calls ≡ true
+
+-- Every call was a read of standard input, none failed, and the last found the end. So the input is
+-- `bytes_in 0 calls`.
+abbrev pub ReadAll : List Exchange → Type 0
+ReadAll calls =
+  Reading calls × (all has_succeeded calls ≡ true)
+  × EndsWith calls (λ last. (is_transfer "read" 0 last ≡ true) × (last.result ≡ pos 0))
+
+-- The signature is right for the bytes that these calls read.
+abbrev pub Passes : Key → Signature → List Exchange → Type 0
+Passes key signature calls = Verified key signature (blake2b 64 [] (bytes_in 0 calls))
+
+-- The program has read all its input, the signature is right for it, and each call since then was a
+-- write to standard output of what was left of the trusted comment and a newline. Now `left` is left.
+abbrev pub Reporting : (arguments : List (List ℕ)) (calls : List Exchange) (left : List ℕ) → Type 0
+Reporting arguments calls left =
+  (key : Key) × (signature : Signature) × (reads : List Exchange)
+  × Asks arguments key signature × ReadAll reads × Passes key signature reads
+  × WritesOn 1 (signature.comment.now ++ [ 10 ]) reads calls left
+
+-- At every moment: so far it has only read, or the signature has passed and it writes the comment.
+abbrev pub Allowed : (arguments : List (List ℕ)) → List Exchange → Type 0
+Allowed arguments calls = Reading calls ⊎ ((left : List ℕ) × Reporting arguments calls left)
+
+-- The last call gave an error, or was a write that took nothing.
+abbrev pub HasFailed : List Exchange → Type 0
+HasFailed calls =
+  EndsWith calls λ last.
+    ((error : ℕ) × (last.result ≡ negsuc error))
+    ⊎ ((is_transfer "write" 1 last ≡ true) × (last.result ≡ pos 0))
+
+-- The input has 2^64 bytes or more. The program counts them in 64 bits.
+abbrev pub IsTooLong : List Exchange → Type 0
+IsTooLong calls = Reading calls × (2 ^ 64 ≤ length (bytes_in 0 calls))
+
+abbrev pub Accepted : (arguments : List (List ℕ)) → List Exchange → Type 0
+Accepted arguments calls = Reporting arguments calls []
+
+abbrev pub Refused : (arguments : List (List ℕ)) → List Exchange → Type 0
+Refused arguments calls =
+  (key : Key) × (signature : Signature)
+  × Asks arguments key signature × ReadAll calls × ¬ (Passes key signature calls)
+
+-- The arguments are not a key and a signature file, and the program has made no call.
+abbrev pub Misused : (arguments : List (List ℕ)) → List Exchange → Type 0
+Misused arguments calls =
+  ([] ≡ calls) × ((key : Key) (signature : Signature) → ¬ (Asks arguments key signature))
+
+abbrev pub Exits : (arguments : List (List ℕ)) (status : ℕ) → List Exchange → Type 0
+Exits arguments status calls =
+  ((status ≡ 0) × Accepted arguments calls)
+  ⊎ (((status ≡ 1) × Refused arguments calls)
+    ⊎ ((status ≡ 2) × (Misused arguments calls ⊎ (HasFailed calls ⊎ IsTooLong calls))))

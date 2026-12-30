@@ -1,0 +1,77 @@
+-- The formats of a minisign public key and signature file, and what it means that a signature is
+-- right. Written from the page https://jedisct1.github.io/minisign/, whose words are quoted below.
+-- A byte is a natural number below 256, and a text is the list of its bytes.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.stack_base64.specs.Defs use Bytes, encode
+from Rattle.stack_ed25519.specs.Defs use verify
+from Rattle.stack_minisig.types use Key, Signature
+from native.List use length
+from std.Bool use true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌, ◌⊎◌
+from std.Path use ◌≡◌
+from text.TextBytes use bytes
+
+-- A given number of bytes.
+abbrev pub SomeBytes : (count : ℕ) → List ℕ → Type 0
+SomeBytes count list = (length list ≡ count) × Bytes list
+
+-- "Public key format": base64(<signature_algorithm> || <key_id> || <public_key>), where the algorithm
+-- is `Ed`, the key id is 8 random bytes and the Ed25519 public key has 32 bytes. This is the second
+-- line of a public key file, without the end of the line.
+abbrev pub IsKey : (text : List ℕ) → Key → Type 0
+IsKey text key =
+  (text ≡ encode (bytes "Ed" ++ (key.id ++ key.point))) × SomeBytes 8 key.id × SomeBytes 32 key.point
+
+-- The byte is nowhere in the list.
+abbrev pub Lacks : (byte : ℕ) → List ℕ → Type 0
+Lacks byte [] = Unit {0}
+Lacks byte (first ∷ rest) = (first ≢ byte) × Lacks byte rest
+
+-- The last line may end in a newline (10) or without one. Nothing may follow it.
+abbrev pub Ended : (rest line : List ℕ) → Type 0
+Ended rest line = (rest ≡ line) ⊎ (rest ≡ line ++ [ 10 ])
+
+-- The text has just these four lines.
+abbrev pub Lines : (text one two three four : List ℕ) → Type 0
+Lines text one two three four =
+  (rest : List ℕ)
+  × (text ≡ one ++ (10 ∷ (two ++ (10 ∷ (three ++ (10 ∷ rest))))))
+  × Ended rest four
+  × Lacks 10 one × Lacks 10 two × Lacks 10 three × Lacks 10 four
+
+-- No control character of ASCII but the tab (9). This is not in the format's description. The
+-- comment is meant for a terminal, which would obey some of the others.
+abbrev pub Printable : List ℕ → Type 0
+Printable [] = Unit {0}
+Printable (first ∷ rest) = ((first ≡ 9) ⊎ ((32 ≤ first) × (first ≢ 127))) × Printable rest
+
+-- "Signature format":
+--   untrusted comment: <arbitrary text>
+--   base64(<signature_algorithm> || <key_id> || <signature>)
+--   trusted comment: <arbitrary text>
+--   base64(<global_signature>)
+-- The algorithm is `Ed` (legacy) or `ED` (hashed), the key id has 8 bytes, and an Ed25519 signature
+-- has 64. The limit of 8192 bytes is this library's. The minisign program itself takes a little less.
+abbrev pub IsSignature : (text : List ℕ) → Signature → Type 0
+IsSignature text it =
+  ((untrusted : List ℕ)
+    × Lines text
+        (bytes "untrusted comment: " ++ untrusted)
+        (encode (it.algorithm ++ (it.id ++ it.signature)))
+        (bytes "trusted comment: " ++ it.comment.now)
+        (encode it.global))
+  × ((it.algorithm ≡ bytes "Ed") ⊎ (it.algorithm ≡ bytes "ED"))
+  × SomeBytes 8 it.id × SomeBytes 64 it.signature × SomeBytes 64 it.global
+  × Printable it.comment.now × (length it.comment.now ≤ 8192)
+
+-- The signature is right for a file whose BLAKE2b-512 hash is `digest`:
+--   signature (prehashed): ed25519(Blake2b-512(<file data>))
+--   global_signature: ed25519(<signature> || <trusted_comment>)
+-- `verify` is RFC 8032's, with the factor 8.
+pub record Verified (key : Key) (it : Signature) (digest : List ℕ) : Type 0 where
+  pub same_id : it.id ≡ key.id
+  pub hashed : it.algorithm ≡ bytes "ED"
+  pub file : verify key.point digest it.signature ≡ true
+  pub comment : verify key.point (it.signature ++ it.comment.now) it.global ≡ true

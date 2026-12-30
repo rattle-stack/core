@@ -1,0 +1,78 @@
+-- The steps of the proofs, stated on plain lists.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, take_next, written_next
+from Rattle.stack_minisig.specs.Defs use Lacks, Lines, Printable
+from native.List use
+    drop, drop-drop, get_elem?, length, length-drop, set, take, take-append-drop,
+    take_of_length-le
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Copying
+
+pub copied :
+  (out from : List ℕ) (i next v : ℕ) → i < length out → next ≡ i + 1 → get_elem? from i ≡ some v
+  → take i out ≡ take i from → take next (set out i v) ≡ take next from
+copied out from i next v fits is found before =
+  ap (λ n. take n (set out i v)) is ∙ written_next out i v fits ∙ ap (λ l. l ++ [ v ]) before
+    ∙ sym (take_next from i found) ∙ ap (λ n. take n from) (sym is)
+
+pub appended :
+  (buffer start list : List ℕ) (at i next v : ℕ) → at + i < length buffer → next ≡ i + 1
+  → get_elem? list i ≡ some v → take (at + i) buffer ≡ start ++ take i list
+  → take (at + next) (set buffer (at + i) v) ≡ start ++ take next list
+appended buffer start list at i next v fits is found before =
+  let place : at + next ≡ (at + i) + 1 = omega only is in
+  ap (λ n. take n (set buffer (at + i) v)) place ∙ written_next buffer (at + i) v fits
+    ∙ ap (λ l. l ++ [ v ]) before ∙ append_assoc start (take i list) [ v ]
+    ∙ ap (λ l. start ++ l) (sym (take_next list i found) ∙ ap (λ n. take n list) (sym is))
+
+-- ---- Lists without a byte, and printable lists
+
+pub lacks-end : (byte v : ℕ) (list : List ℕ) → Lacks byte list → v ≢ byte → Lacks byte (list ++ [ v ])
+lacks-end byte v [] _ other = (other, tt)
+lacks-end byte v (x ∷ list) lacks other = (lacks.0, lacks-end byte v list lacks.1 other)
+
+abbrev pub Allowed : ℕ → Type 0
+Allowed v = (v ≡ 9) ⊎ ((32 ≤ v) × (v ≢ 127))
+
+pub printable-end : (v : ℕ) (list : List ℕ) → Printable list → Allowed v → Printable (list ++ [ v ])
+printable-end v [] _ fine = (fine, tt)
+printable-end v (x ∷ list) before fine = (before.0, printable-end v list before.1 fine)
+
+pub printable-at : (list : List ℕ) (i v : ℕ) → Printable list → get_elem? list i ≡ some v → Allowed v
+printable-at [] i v _ found = absurd (grind only found)
+printable-at (x ∷ list) zero v all found = let same : x ≡ v = cc only found in subst Allowed same all.0
+printable-at (x ∷ list) (suc i) v all found = printable-at list i v all.1 found
+
+-- A line, the newline at place i, and the rest.
+pub cut_at :
+  (text : List ℕ) (i : ℕ) → get_elem? text i ≡ some 10 → text ≡ take i text ++ (10 ∷ drop (i + 1) text)
+cut_at text i found =
+  sym (take-append-drop i text) ∙ ap (λ l. take i text ++ l) (drop_next text i found)
+
+-- ---- Fields
+
+-- The three fields are the whole.
+pub three_fields :
+  (packed : List ℕ) (n : ℕ) → length packed ≡ 10 + n
+  → packed ≡ take 2 packed ++ (take 8 (drop 2 packed) ++ take n (drop 10 packed))
+three_fields packed n size =
+  let left : length (drop 10 packed) ≤ n = omega only (length-drop 10 packed, size) in
+  let tail : take n (drop 10 packed) ≡ drop 8 (drop 2 packed) =
+    take_of_length-le (drop 10 packed) left ∙ sym (drop-drop 8 2 packed) in
+  sym (take-append-drop 2 packed)
+    ∙ ap (λ l. take 2 packed ++ l)
+        (sym (take-append-drop 8 (drop 2 packed)) ∙ ap (λ l. take 8 (drop 2 packed) ++ l) (sym tail))
+
+-- The same lines, written in another way.
+pub moved_lines :
+  (text : List ℕ) {a b c d a' b' c' d' : List ℕ} → a ≡ a' → b ≡ b' → c ≡ c' → d ≡ d'
+  → Lines text a b c d → Lines text a' b' c' d'
+moved_lines text {a} {b} {c} {d} {a'} {b'} {c'} {d'} one two three four lines =
+  subst (Lines text a' b' c') four
+    (subst (λ l. Lines text a' b' l d) three
+      (subst (λ l. Lines text a' l c d) two (subst (λ l. Lines text l b c d) one lines)))

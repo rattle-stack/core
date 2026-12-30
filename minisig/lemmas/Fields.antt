@@ -1,0 +1,106 @@
+-- The fields of a key and of a signature file are determined by the text. So `IsKey` and
+-- `IsSignature` hold for one key and one signature at most, and a program cannot both accept and
+-- refuse the same arguments.
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌
+from Rattle.stack_base64.specs.Defs use Bytes, decode, encode
+from Rattle.stack_base64.specs.Lemmas.RoundTrip use decode-encode
+from Rattle.stack_minisig.specs.Defs use IsKey, IsSignature, Lines, SomeBytes
+from Rattle.stack_minisig.specs.Lemmas.Lines use lines_same
+from Rattle.stack_minisig.types use Key, Signature
+from native.List use drop, length, length-append
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+pub bytes-append : (a b : List ℕ) → Bytes a → Bytes b → Bytes (a ++ b)
+bytes-append [] b _ all = all
+bytes-append (x ∷ a) b all all' = (all.0, bytes-append a b all.1 all')
+
+pub joined :
+  (m n : ℕ) (a b : List ℕ) → SomeBytes m a → SomeBytes n b → SomeBytes (m + n) (a ++ b)
+joined m n a b one other =
+  (omega only (length-append a b, one.0, other.0), bytes-append a b one.1 other.1)
+
+-- Base64 gives different texts to different bytes.
+pub encode-injective : (a b : List ℕ) → Bytes a → Bytes b → encode a ≡ encode b → a ≡ b
+encode-injective a b all all' same = sym (decode-encode a all) ∙ ap decode same ∙ decode-encode b all'
+
+-- What follows a prefix is determined.
+pub same_rest : (front a b : List ℕ) → front ++ a ≡ front ++ b → a ≡ b
+same_rest [] a b same = same
+same_rest (x ∷ front) a b same = same_rest front a b (ap (drop 1) same)
+
+-- Two parts are determined by the whole and the length of the first.
+pub same_parts :
+  (a a' b b' : List ℕ) → length a ≡ length a' → a ++ b ≡ a' ++ b' → (a ≡ a') × (b ≡ b')
+same_parts [] [] b b' _ same = (refl, same)
+same_parts [] (x ∷ a') b b' size _ = absurd (omega only size)
+same_parts (x ∷ a) [] b b' size _ = absurd (omega only size)
+same_parts (x ∷ a) (y ∷ a') b b' size same =
+  let tails = same_parts a a' b b' (omega only size) (ap (drop 1) same) in
+  let head : x ≡ y = cc only same in
+  ((λ i. head i ∷ tails.0 i), tails.1)
+
+pub algorithm_bytes :
+  (algorithm : List ℕ) → (algorithm ≡ bytes "Ed") ⊎ (algorithm ≡ bytes "ED") → SomeBytes 2 algorithm
+algorithm_bytes algorithm (inl is) = subst (SomeBytes 2) (sym is) (refl, (omega, (omega, tt)))
+algorithm_bytes algorithm (inr is) = subst (SomeBytes 2) (sym is) (refl, (omega, (omega, tt)))
+
+-- What the Base64 of a key stands for.
+pub key_payload :
+  (text : List ℕ) (key : Key) → IsKey text key → SomeBytes 42 (bytes "Ed" ++ (key.id ++ key.point))
+key_payload text key is =
+  joined 2 40 (bytes "Ed") (key.id ++ key.point) (algorithm_bytes (bytes "Ed") (inl refl))
+    (joined 8 32 key.id key.point is.1 is.2)
+
+-- What the second line of a signature file stands for.
+pub payload :
+  (text : List ℕ) (it : Signature) → IsSignature text it
+  → SomeBytes 74 (it.algorithm ++ (it.id ++ it.signature))
+payload text it is =
+  joined 2 72 it.algorithm (it.id ++ it.signature) (algorithm_bytes it.algorithm is.1)
+    (joined 8 64 it.id it.signature is.2 is.3)
+
+-- Lines that were found are the lines of the definition.
+pub these_lines :
+  (text one two three four : List ℕ) (it : Signature) → Lines text one two three four
+  → (is : IsSignature text it)
+  → (one ≡ bytes "untrusted comment: " ++ (is.0).0)
+    × (two ≡ encode (it.algorithm ++ (it.id ++ it.signature)))
+    × (three ≡ bytes "trusted comment: " ++ it.comment.now)
+    × (four ≡ encode it.global)
+these_lines text one two three four it lines is =
+  lines_same text one two three four _ _ _ _ lines (is.0).1
+
+-- One text is one key.
+pub key_unique : (text : List ℕ) (a b : Key) → IsKey text a → IsKey text b → a ≡ b
+key_unique text a b one other =
+  let whole =
+    encode-injective (bytes "Ed" ++ (a.id ++ a.point)) (bytes "Ed" ++ (b.id ++ b.point))
+      (key_payload text a one).1 (key_payload text b other).1 (sym one.0 ∙ other.0) in
+  let parts =
+    same_parts a.id b.id a.point b.point ((one.1).0 ∙ sym (other.1).0) (same_rest (bytes "Ed") _ _ whole) in
+  λ i. record { id = parts.0 i; point = parts.1 i }
+
+-- One text is one signature.
+pub signature_unique :
+  (text : List ℕ) (a b : Signature) → IsSignature text a → IsSignature text b → a ≡ b
+signature_unique text a b one other =
+  let lines =
+    these_lines text (bytes "untrusted comment: " ++ (one.0).0) (encode (a.algorithm ++ (a.id ++ a.signature)))
+      (bytes "trusted comment: " ++ a.comment.now) (encode a.global) b (one.0).1 other in
+  let whole =
+    encode-injective (a.algorithm ++ (a.id ++ a.signature)) (b.algorithm ++ (b.id ++ b.signature))
+      (payload text a one).1 (payload text b other).1 lines.1 in
+  let front =
+    same_parts a.algorithm b.algorithm (a.id ++ a.signature) (b.id ++ b.signature)
+      ((algorithm_bytes a.algorithm one.1).0 ∙ sym (algorithm_bytes b.algorithm other.1).0) whole in
+  let back = same_parts a.id b.id a.signature b.signature ((one.2).0 ∙ sym (other.2).0) front.1 in
+  let comment = same_rest (bytes "trusted comment: ") a.comment.now b.comment.now lines.2 in
+  let global = encode-injective a.global b.global (one.4).1 (other.4).1 lines.3 in
+  λ i. record {
+    algorithm = front.0 i; id = back.0 i; signature = back.1 i;
+    comment = record { now = comment i }; global = global i;
+  }

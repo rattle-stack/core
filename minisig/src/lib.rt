@@ -1,0 +1,265 @@
+//! Checking the signature files of minisign, https://jedisct1.github.io/minisign/.
+//!
+//! `parse_key` and `parse_signature` read the two texts, and `verify_hashed` decides whether the
+//! signature is right for a file, given the file's BLAKE2b-512 hash. The definitions are in
+//! `specs/Defs.antt`. Nothing here is secret, and the time depends on all of it.
+
+use stack_base64::decode;
+use stack_ed25519::verify;
+
+ghost { from native.List use drop, take };
+ghost { from text.TextBytes use bytes };
+ghost { from Rattle.stack_base64.specs.Defs use Bytes, encode };
+ghost { from Rattle.stack_ed25519.specs.Defs use verify as ed25519_verify };
+
+/// The longest trusted comment, in bytes.
+pub const LONGEST_COMMENT: usize = 8192;
+
+/// A minisign public key for Ed25519.
+#[derive(Clone, Copy)]
+pub struct Key {
+    /// Eight random bytes that tell which key made a signature. They prove nothing by themselves.
+    pub id: [u8; 8],
+    /// The Ed25519 public key.
+    pub point: [u8; 32],
+}
+
+/// A signature file that was read and not yet verified. `verified_comment` gives its trusted comment,
+/// and nothing else does.
+#[derive(Clone, Copy)]
+pub struct Signature<'a> {
+    algorithm: [u8; 2],
+    id: [u8; 8],
+    signature: [u8; 64],
+    comment: &'a [u8],
+    global: [u8; 64],
+
+    ghost short: { length comment.now ≤ 8192 },
+}
+
+/// N bytes of a list, from the given place on.
+#[total]
+fn part<const N: usize>(list: &[u8], from: usize) -> [u8; N]
+    requires { from + N ≤ length list.now }
+    ensures value { result ≡ take N (drop from list.now) }
+{
+    let mut out = [0u8; N];
+    let mut i: usize = 0;
+    while i < N {
+        out[i] = list[from + i];
+        i += 1;
+    }
+    out
+}
+
+/// Write a list into the buffer at `at`. What is before it stays.
+#[total]
+fn append(buffer: &mut [u8], at: usize, list: &[u8])
+    requires { at + length list.now ≤ length buffer.old }
+    ensures size { length buffer.new ≡ length buffer.old }
+    ensures value { take (at + length list.now) buffer.new ≡ take at buffer.old ++ list.now }
+{
+    let mut i: usize = 0;
+    while i < list.len() {
+        buffer[at + i] = list[i];
+        i += 1;
+    }
+}
+
+/// The text before the first newline and the text after it. None if there is no newline.
+#[total]
+fn cut(text: &[u8]) -> Option<(&[u8], &[u8])>
+    ensures found {
+        (line rest : _) → result ≡ Some (line, rest)
+            → text.now ≡ line.now ++ (10 ∷ rest.now) × specs.Lacks 10 line.now
+    }
+    ensures missing { result ≡ None → specs.Lacks 10 text.now }
+{
+    let mut end: usize = 0;
+    while end < text.len() {
+        if text[end] == 10 {
+            return Some((text.split_at(end).0, text.split_at(end + 1).1));
+        }
+        end += 1;
+    }
+    None
+}
+
+/// The last line, with its newline taken off if it has one. None if anything follows that newline.
+#[total]
+fn last_line(text: &[u8]) -> Option<&[u8]>
+    ensures found { (line : _) → result ≡ Some line → specs.Ended text.now line.now × specs.Lacks 10 line.now }
+    ensures refused { result ≡ None → (line : List ℕ) → specs.Ended text.now line → specs.Lacks 10 line → ⊥ }
+{
+    match cut(text) {
+        None => Some(text),
+        Some((line, rest)) => if rest.len() == 0 { Some(line) } else { None },
+    }
+}
+
+/// The four lines of a signature file, without their newlines. None if there are not exactly four.
+#[total]
+fn four_lines(text: &[u8]) -> Option<(&[u8], &[u8], &[u8], &[u8])>
+    ensures found {
+        (one two three four : _) → result ≡ Some (one, two, three, four)
+            → specs.Lines text.now one.now two.now three.now four.now
+    }
+    ensures refused {
+        result ≡ None → (one two three four : List ℕ) → specs.Lines text.now one two three four → ⊥
+    }
+{
+    let Some((one, after_one)) = cut(text) else { return None; };
+    let Some((two, after_two)) = cut(after_one) else { return None; };
+    let Some((three, after_three)) = cut(after_two) else { return None; };
+    let Some(four) = last_line(after_three) else { return None; };
+    Some((one, two, three, four))
+}
+
+/// Whether two lists of bytes are equal.
+#[total]
+fn same(one: &[u8], other: &[u8]) -> bool
+    ensures yes { result ≡ true → one.now ≡ other.now }
+    ensures no { result ≡ false → one.now ≡ other.now → ⊥ }
+{
+    one == other
+}
+
+/// What follows a prefix. None if the text does not start with it.
+#[total]
+fn after<'a>(text: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]>
+    ensures found { (rest : _) → result ≡ Some rest → text.now ≡ prefix.now ++ rest.now }
+    ensures refused { result ≡ None → (rest : List ℕ) → text.now ≡ prefix.now ++ rest → ⊥ }
+{
+    if text.len() < prefix.len() {
+        return None;
+    }
+    let (front, rest) = text.split_at(prefix.len());
+    if same(front, prefix) { Some(rest) } else { None }
+}
+
+/// Whether the text has no control character but tabs.
+#[total]
+fn printable(text: &[u8]) -> bool
+    ensures yes { result ≡ true → specs.Printable text.now }
+    ensures no { result ≡ false → specs.Printable text.now → ⊥ }
+{
+    let mut i: usize = 0;
+    while i < text.len() {
+        let byte = text[i];
+        if byte != 9 && (byte < 32 || byte == 127) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Fill `out` from the Base64 text that stands for exactly as many bytes.
+#[total]
+fn unpack(text: &[u8], out: &mut [u8]) -> bool
+    ensures size { length out.new ≡ length out.old }
+    ensures value { result ≡ true → text.now ≡ encode out.new }
+    ensures refused {
+        result ≡ false → (list : List ℕ) → specs.SomeBytes (length out.old) list → text.now ≡ encode list → ⊥
+    }
+{
+    let (count, ok) = decode(text, out);
+    ok && count == out.len()
+}
+
+/// Read a public key: the 56 characters of Base64 in the second line of a public key file, or after
+/// `minisign -P`. None for any other text, which includes one with a newline or a space at its end.
+#[total]
+pub fn parse_key(text: &[u8]) -> Option<Key>
+    ensures parsed { (key : types.Key) → result ≡ Some key → specs.IsKey text.now key }
+    ensures refused { result ≡ None → (key : types.Key) → specs.IsKey text.now key → ⊥ }
+{
+    let mut packed = [0u8; 42];
+    if !unpack(text, &mut packed) {
+        return None;
+    }
+    if !same(packed.split_at(2).0, b"Ed") {
+        return None;
+    }
+    let id: [u8; 8] = part(&packed, 2);
+    let point: [u8; 32] = part(&packed, 10);
+    Some(Key { id, point })
+}
+
+/// Read a signature file. None if it is not one, by `specs.IsSignature`.
+#[total]
+pub fn parse_signature(text: &[u8]) -> Option<Signature<'_>>
+    ensures parsed { (it : types.Signature) → result ≡ Some it → specs.IsSignature text.now it }
+    ensures refused { result ≡ None → (it : types.Signature) → specs.IsSignature text.now it → ⊥ }
+{
+    let Some((one, two, three, four)) = four_lines(text) else { return None; };
+    let Some(_untrusted) = after(one, b"untrusted comment: ") else { return None; };
+    let Some(comment) = after(three, b"trusted comment: ") else { return None; };
+    if comment.len() > LONGEST_COMMENT {
+        return None;
+    }
+    if !printable(comment) {
+        return None;
+    }
+    let mut packed = [0u8; 74];
+    if !unpack(two, &mut packed) {
+        return None;
+    }
+    let mut global = [0u8; 64];
+    if !unpack(four, &mut global) {
+        return None;
+    }
+    let algorithm: [u8; 2] = part(&packed, 0);
+    if !same(&algorithm, b"ED") {
+        if !same(&algorithm, b"Ed") {
+            return None;
+        }
+    }
+    let id: [u8; 8] = part(&packed, 2);
+    let signature: [u8; 64] = part(&packed, 10);
+    Some(Signature { algorithm, id, signature, comment, global })
+}
+
+/// Whether the global signature is right: it signs the 64 bytes of the first signature and then the
+/// trusted comment.
+#[total]
+fn comment_passes(point: &[u8; 32], signature: &[u8; 64], comment: &[u8], global: &[u8; 64]) -> bool
+    requires { length comment.now ≤ 8192 }
+    ensures value { result ≡ ed25519_verify point.now (signature.now ++ comment.now) global.now }
+{
+    let mut buffer = [0u8; 8256];
+    append(&mut buffer, 0, signature);
+    append(&mut buffer, 64, comment);
+    verify(point, buffer.split_at(64 + comment.len()).0, global)
+}
+
+/// Whether the signature file is right for this key and for a file with this BLAKE2b-512 hash. All
+/// four parts of `specs.Verified` are needed. A legacy signature, with the algorithm `Ed`, is refused.
+#[total]
+pub fn verify_hashed(key: &Key, signature: &Signature<'_>, digest: &[u8; 64]) -> bool
+    ensures sound { result ≡ true → specs.Verified key.now signature.now digest.now }
+    ensures complete { specs.Verified key.now signature.now digest.now → result ≡ true }
+{
+    if !same(&signature.id, &key.id) {
+        return false;
+    }
+    if !same(&signature.algorithm, b"ED") {
+        return false;
+    }
+    if !verify(&key.point, digest, &signature.signature) {
+        return false;
+    }
+    comment_passes(&key.point, &signature.signature, signature.comment, &signature.global)
+}
+
+/// The trusted comment, if the signature file is right. This is the only way to get it.
+#[total]
+pub fn verified_comment<'a>(key: &Key, signature: &Signature<'a>, digest: &[u8; 64]) -> Option<&'a [u8]>
+    ensures verified {
+        (comment : _) → result ≡ Some comment
+            → specs.Verified key.now signature.now digest.now × comment.now ≡ signature.now.comment.now
+    }
+    ensures refused { result ≡ None → specs.Verified key.now signature.now digest.now → ⊥ }
+{
+    if verify_hashed(key, signature, digest) { Some(signature.comment) } else { None }
+}

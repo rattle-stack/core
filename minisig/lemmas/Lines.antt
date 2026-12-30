@@ -1,0 +1,46 @@
+-- A text can be cut into lines in one way only, and so a signature file can be read in one way only.
+
+from Prim.Native.Nat use ℕ
+from Rattle.stack_minisig.specs.Defs use Ended, Lacks, Lines
+from native.List use drop
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The first line, and what follows its newline.
+pub first_line :
+  (byte : ℕ) (a a' b b' : List ℕ) → Lacks byte a → Lacks byte a' → a ++ (byte ∷ b) ≡ a' ++ (byte ∷ b')
+  → (a ≡ a') × (b ≡ b')
+first_line byte [] [] b b' _ _ same = (refl, ap (drop 1) same)
+first_line byte [] (x ∷ a') b b' _ lacks same = absurd (lacks.0 (cc only same))
+first_line byte (x ∷ a) [] b b' lacks _ same = absurd (lacks.0 (cc only same))
+first_line byte (x ∷ a) (y ∷ a') b b' lacks lacks' same =
+  let tails = first_line byte a a' b b' lacks.1 lacks'.1 (ap (drop 1) same) in
+  let head : x ≡ y = cc only same in
+  ((λ i. head i ∷ tails.0 i), tails.1)
+
+-- A text without the byte has no such cut.
+pub no_line : (byte : ℕ) (text a b : List ℕ) → Lacks byte text → text ≡ a ++ (byte ∷ b) → ⊥
+no_line byte [] [] b _ same = absurd (cc only same)
+no_line byte [] (x ∷ a) b _ same = absurd (cc only same)
+no_line byte (y ∷ text) [] b lacks same = lacks.0 (cc only same)
+no_line byte (y ∷ text) (x ∷ a) b lacks same = no_line byte text a b lacks.1 (ap (drop 1) same)
+
+pub ended_same :
+  (rest a b : List ℕ) → Ended rest a → Ended rest b → Lacks 10 a → Lacks 10 b → a ≡ b
+ended_same rest a b (inl p) (inl q) _ _ = sym p ∙ q
+ended_same rest a b (inl p) (inr q) lacks _ = absurd (no_line 10 a b [] lacks (sym p ∙ q))
+ended_same rest a b (inr p) (inl q) _ lacks = absurd (no_line 10 b a [] lacks (sym q ∙ p))
+ended_same rest a b (inr p) (inr q) lacks lacks' = (first_line 10 a b [] [] lacks lacks' (sym p ∙ q)).0
+
+-- The four lines of a text are determined by the text.
+pub lines_same :
+  (text a b c d a' b' c' d' : List ℕ) → Lines text a b c d → Lines text a' b' c' d'
+  → (a ≡ a') × (b ≡ b') × (c ≡ c') × (d ≡ d')
+lines_same text a b c d a' b' c' d' one other =
+  let first = first_line 10 a a' _ _ one.3 other.3 (sym one.1 ∙ other.1) in
+  let second = first_line 10 b b' _ _ one.4 other.4 first.1 in
+  let third = first_line 10 c c' _ _ one.5 other.5 second.1 in
+  (first.0, second.0, third.0,
+    ended_same one.0 d d' one.2
+      (elim other.2 [ inl p ↦ inl (third.1 ∙ p) | inr p ↦ inr (third.1 ∙ p) ]) one.6 other.6)
