@@ -6,7 +6,7 @@
 
 [![Verify libraries](https://github.com/rattle-stack/core/actions/workflows/verify.yml/badge.svg)](https://github.com/rattle-stack/core/actions/workflows/verify.yml)
 
-Thirty-four [Rattle](https://github.com/anthropics/rattle) libraries for byte streams, text, encodings, checksums, cryptography, dates, bit fields and number theory. Select the targets your application needs. Each library ships with its public contracts, source and AnTT proof modules.
+Thirty-five [Rattle](https://github.com/anthropics/rattle) libraries for byte streams, text, encodings, checksums, cryptography, dates, bit fields and number theory. Select the targets your application needs. Each library ships with its public contracts, source and AnTT proof modules.
 
 ## Pick a library
 
@@ -36,6 +36,7 @@ Thirty-four [Rattle](https://github.com/anthropics/rattle) libraries for byte st
 | [SHA-256](sha256/) | SHA-256 of a message, whole or in pieces, proved equal to FIPS 180-4. | None |
 | [SHA-512](sha512/) | SHA-512 and SHA-384 of a message, whole or in pieces, proved equal to FIPS 180-4. | None |
 | [SHA-3](sha3/) | SHA3-256, SHA3-512, and SHAKE128 and SHAKE256 with output of any length, proved equal to FIPS 202. | None |
+| [BLAKE2b](blake2b/) | BLAKE2b of a message, with or without a key, whole or in pieces, proved equal to RFC 7693. | None |
 | [BLAKE2s](blake2s/) | BLAKE2s of a message, with or without a key, whole or in pieces, proved equal to RFC 7693. | None |
 | [ChaCha20](chacha20/) | The RFC 8439 stream cipher, with a lemma that decryption gives the message back. No authentication on its own. | None |
 | [Tag comparison](tagcmp/) | Compare two authentication tags without an early exit. | None |

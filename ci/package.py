@@ -19,6 +19,7 @@ TARGETS = {
     "base64": [],
     "binary": ["bytes"],
     "bits": [],
+    "blake2b": [],
     "blake2s": [],
     "bytes": [],
     "calendar": [],

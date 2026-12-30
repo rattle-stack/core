@@ -123,7 +123,8 @@ assumption about BLAKE2s itself.
 
 ## What is not here
 
-- BLAKE2b, and the parallel or tree modes BLAKE2sp and BLAKE2Xs.
+- The parallel or tree modes BLAKE2sp and BLAKE2Xs. BLAKE2b has a
+  [library of its own](../blake2b/README.md).
 - The salt, the personalization and the other fields of the parameter
   block, which the RFC leaves at zero.
 - A function that verifies a tag.

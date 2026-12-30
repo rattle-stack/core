@@ -1,0 +1,35 @@
+//! Negative control: `Blake2b::push`, on plain values and with one deliberate bug, under the same clause.
+ghost { from Rattle.stack_blake2b.specs.Stream use Holds };
+
+use stack_blake2b::compress;
+
+/// The hash value, the buffer and the counter after one more byte.
+#[total]
+pub fn push_eager(state: [u64; 8], buffer: [u8; 128], total: u128, byte: u8) -> ([u64; 8], [u8; 128], u128)
+    ensures appended {
+        (nn kk : ℕ) (bytes : List ℕ) → Holds state buffer total nn kk bytes → length bytes + 1 < 2 ^ 128
+            → Holds result.0 result.1 result.2 nn kk (bytes ++ [ byte ])
+    }
+{
+    let at = (total % 128) as usize;
+    if at == 127 {
+        // Wrong: the library's `push` has no such branch. This byte fills the buffer, and if none
+        // follows it, then this block is the last one, which needs the final flag. The buffer must
+        // stay as it is until the next byte, or `finish`, comes. Without this branch every goal is
+        // proved.
+        let mut full = buffer;
+        full[127] = byte;
+        let count = total.wrapping_add(1);
+        return (compress(state, &full, count, false), full, count);
+    }
+    let mut hash = state;
+    let mut block = buffer;
+    if at == 0 {
+        if total > 0 {
+            hash = compress(state, &buffer, total, false);
+        }
+        block = [0u8; 128];
+    }
+    block[at] = byte;
+    (hash, block, total.wrapping_add(1))
+}

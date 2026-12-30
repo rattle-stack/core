@@ -1,0 +1,170 @@
+//! BLAKE2b known answers. Each failing case returns a distinct process exit code.
+#![total]
+
+mod cases;
+
+use stack_blake2b::{Blake2b, blake2b512, blake2b512_keyed, blake2b_into, compress};
+
+ghost { from Rattle.stack_blake2b.specs.Defs use blake2b as blake2b_spec };
+
+/// The digest of "abc". The contract is proved from the lemma `blake2b-abc`, so the build itself
+/// shows that this call returns the digest in appendix A of the RFC.
+fn abc() -> [u8; 64]
+    ensures value {
+        result ≡ 0xba ∷ 0x80 ∷ 0xa5 ∷ 0x3f ∷ 0x98 ∷ 0x1c ∷ 0x4d ∷ 0x0d ∷ 0x6a ∷ 0x27 ∷ 0x97 ∷ 0xb6 ∷ 0x9f ∷ 0x12 ∷
+          0xf6 ∷ 0xe9 ∷ 0x4c ∷ 0x21 ∷ 0x2f ∷ 0x14 ∷ 0x68 ∷ 0x5a ∷ 0xc4 ∷ 0xb7 ∷ 0x4b ∷ 0x12 ∷ 0xbb ∷ 0x6f ∷
+          0xdb ∷ 0xff ∷ 0xa2 ∷ 0xd1 ∷ 0x7d ∷ 0x87 ∷ 0xc5 ∷ 0x39 ∷ 0x2a ∷ 0xab ∷ 0x79 ∷ 0x2d ∷ 0xc2 ∷ 0x52 ∷
+          0xd5 ∷ 0xde ∷ 0x45 ∷ 0x33 ∷ 0xcc ∷ 0x95 ∷ 0x18 ∷ 0xd3 ∷ 0x8a ∷ 0xa8 ∷ 0xdb ∷ 0xf1 ∷ 0x92 ∷ 0x5a ∷
+          0xb9 ∷ 0x23 ∷ 0x86 ∷ 0xed ∷ 0xd4 ∷ 0x00 ∷ 0x99 ∷ 0x23 ∷ []
+    }
+{
+    blake2b512(&[0x61, 0x62, 0x63])
+}
+
+/// Hash two slices without joining them. The contract is proved from the streaming contracts alone.
+fn blake2b_of_two(first: &[u8], second: &[u8]) -> [u8; 64]
+    ensures value {
+        length (first.now ++ second.now) < 2 ^ 128 → result ≡ blake2b_spec 64 [] (first.now ++ second.now)
+    }
+{
+    let mut hasher = Blake2b::new();
+    hasher.update(first);
+    hasher.update(second);
+    hasher.finish()
+}
+
+fn same(left: &[u8], right: &[u8]) -> bool {
+    left == right
+}
+
+/// The three one-shot functions, as far as each applies.
+fn check_whole(message: &[u8], key: &[u8], expected: &[u8]) -> bool {
+    let mut out = [0u8; 64];
+    if expected.len() > 64 { return false; }
+    if !blake2b_into(&mut out[..expected.len()], key, message) { return false; }
+    if !same(&out[..expected.len()], expected) { return false; }
+    if expected.len() < 64 { return true; }
+    if key.len() == 0 {
+        if !same(&blake2b512(message), expected) { return false; }
+    }
+    match blake2b512_keyed(key, message) {
+        Some(digest) => same(&digest, expected),
+        None => false,
+    }
+}
+
+/// The same message in two pieces with an empty one between them, and then byte by byte.
+fn check_split(first: &[u8], second: &[u8], key: &[u8], expected: &[u8]) -> bool {
+    if key.len() == 0 {
+        if !same(&blake2b_of_two(first, second), expected) { return false; }
+    }
+    match Blake2b::with_key(64, key) {
+        Some(start) => {
+            let mut hasher = start;
+            hasher.update(first);
+            hasher.update(&[]);
+            hasher.update(second);
+            let mut slow = start;
+            for &byte in first { slow.update(&[byte]); }
+            for &byte in second { slow.update(&[byte]); }
+            same(&hasher.finish(), expected) & same(&slow.finish(), expected)
+        }
+        None => false,
+    }
+}
+
+/// Too long a key, and digest lengths of 0 and 65, are refused, and `out` stays as it was.
+fn check_refusals() -> bool {
+    let key = [7u8; 65];
+    let mut out = [9u8; 65];
+    let long_key = match blake2b512_keyed(&key, &[]) {
+        Some(_) => false,
+        None => true,
+    };
+    let long_key_into = !blake2b_into(&mut out[..64], &key, &[]);
+    let no_digest = !blake2b_into(&mut out[..0], &key[..64], &[]);
+    let long_digest = !blake2b_into(&mut out, &key[..64], &[]);
+    long_key & long_key_into & no_digest & long_digest & same(&out, &[9u8; 65])
+}
+
+/// The block of "abc" through F itself, from the first hash value.
+fn check_block() -> bool {
+    let mut block = [0u8; 128];
+    block[0] = 0x61;
+    block[1] = 0x62;
+    block[2] = 0x63;
+    let start: [u64; 8] = [
+        0x6a09e667f2bdc948, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
+        0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179,
+    ];
+    let end = compress(start, &block, 3, true);
+    (end[0] == 0x0d4d1c983fa580ba) & (end[1] == 0xe9f6129fb697276a) & (end[2] == 0xb7c45a68142f214c)
+        & (end[3] == 0xd1a2ffdb6fbb124b) & (end[4] == 0x2d79ab2a39c5877d) & (end[5] == 0x95cc3345ded552c2)
+        & (end[6] == 0x5a92f1dba88ad318) & (end[7] == 0x239900d4ed8623b9)
+}
+
+/// A copy of a hasher goes on by itself: the original is not changed by it.
+fn check_copy() -> bool {
+    let mut one = Blake2b::new();
+    one.update(&[0x61]);
+    let mut other = one;
+    other.update(&[0x7a]);
+    one.update(&[0x62, 0x63]);
+    same(&one.finish(), &abc())
+}
+
+/// The self-test's input of appendix E: `selftest_seq` with the length as its seed.
+fn sequence(out: &mut [u8]) {
+    let mut a = 0xdead4badu32.wrapping_mul((out.len() % 65536) as u32);
+    let mut b = 1u32;
+    let mut i: usize = 0;
+    while i < out.len() {
+        let t = a.wrapping_add(b);
+        a = b;
+        b = t;
+        out[i] = (t / 0x100_0000) as u8;
+        i += 1;
+    }
+}
+
+/// Appendix E: 48 digests of four lengths, half of them keyed, hashed together to 32 bytes.
+fn self_test() -> [u8; 32] {
+    let sizes: [usize; 4] = [20, 32, 48, 64];
+    let lengths: [usize; 6] = [0, 3, 128, 129, 255, 1024];
+    let mut digest = [0u8; 32];
+    let mut all = match Blake2b::with_key(32, &[]) {
+        Some(hasher) => hasher,
+        None => return digest,
+    };
+    let mut input = [0u8; 1024];
+    let mut key = [0u8; 64];
+    let mut out = [0u8; 64];
+    for size in sizes {
+        for length in lengths {
+            if (size <= 64) & (length <= 1024) {
+                sequence(&mut input[..length]);
+                blake2b_into(&mut out[..size], &[], &input[..length]);
+                all.update(&out[..size]);
+                sequence(&mut key[..size]);
+                blake2b_into(&mut out[..size], &key[..size], &input[..length]);
+                all.update(&out[..size]);
+            }
+        }
+    }
+    // The first 32 bytes are the digest of a hasher that was started for 32.
+    let full = all.finish();
+    for i in 0..32 {
+        digest[i] = full[i];
+    }
+    digest
+}
+
+fn main() -> u8 {
+    if !same(&abc(), &cases::ABC) { return 1; }
+    if !same(&self_test(), &cases::SELF_TEST) { return 2; }
+    if !check_block() { return 3; }
+    if !check_copy() { return 4; }
+    if !check_refusals() { return 5; }
+    if !same(&blake2b_of_two(&[0x61], &[0x62, 0x63]), &cases::ABC) { return 6; }
+    cases::run()
+}

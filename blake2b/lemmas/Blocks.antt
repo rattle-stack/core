@@ -1,0 +1,188 @@
+-- Facts about blocks, padding and one more byte, stated on plain lists. Other crates may use them.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_blake2b.specs.Defs use
+    F, blake2b, block_at, chain, finalize, h0, hash_input, input, last_block, little_endian, pad, serialize
+from Rattle.stack_blake2b.specs.Stream use Holds
+from native.List use
+    drop, drop-append_of_le, drop_of_length-le, length, length-append, length-drop, length-replicate,
+    length-take, replicate, set, take, take-append_of_le, take_of_length-le
+from std.Bool use false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A block that is already complete doesn't change when bytes follow.
+pub block_at-append :
+  (i : ℕ) (xs ys : List ℕ) → 128 * i + 128 ≤ length xs → block_at (xs ++ ys) i ≡ block_at xs i
+unfolding block_at
+block_at-append i xs ys room =
+  let here : 128 * i ≤ length xs = omega in
+  let left : 128 ≤ length (drop (128 * i) xs) = omega (length-drop (128 * i) xs) in
+  ap (λ l. pad (take 128 l)) (drop-append_of_le (128 * i) xs ys here)
+    ∙ ap pad (take-append_of_le 128 (drop (128 * i) xs) ys left)
+
+-- The hash value after some whole blocks depends on those blocks only.
+pub chain-append :
+  (count : ℕ) (h xs ys : List ℕ) → 128 * count ≤ length xs
+  → chain count h (xs ++ ys) ≡ chain count h xs
+chain-append zero _ _ _ _ = refl
+chain-append (suc i) h xs ys room =
+  let here : 128 * i ≤ length xs = omega in
+  let whole : 128 * i + 128 ≤ length xs = omega in
+  ap (λ c. F c (block_at (xs ++ ys) i) ((i + 1) * 128) false) (chain-append i h xs ys here)
+    ∙ ap (λ b. F (chain i h xs) b ((i + 1) * 128) false) (block_at-append i xs ys whole)
+
+-- Overwrite the first of some zeros.
+pub set-zeros :
+  (xs : List ℕ) (n b : ℕ)
+  → set (xs ++ replicate (suc n) 0) (length xs) b ≡ (xs ++ [ b ]) ++ replicate n 0
+unfolding replicate
+set-zeros [] n b = refl
+set-zeros (x ∷ xs) n b = ap (λ l. x ∷ l) (set-zeros xs n b)
+
+-- One more byte of a block that isn't full.
+pub set-pad :
+  (xs : List ℕ) (b : ℕ) → length xs < 128 → set (pad xs) (length xs) b ≡ pad (xs ++ [ b ])
+unfolding pad
+set-pad xs b room =
+  let before : 128 - length xs ≡ suc (127 - length xs) = omega in
+  let more : length (xs ++ [ b ]) ≡ length xs + 1 = length-append xs [ b ] in
+  let after : 127 - length xs ≡ 128 - length (xs ++ [ b ]) = omega in
+  ap (λ n. set (xs ++ replicate n 0) (length xs) b) before
+    ∙ set-zeros xs (127 - length xs) b
+    ∙ ap (λ n. (xs ++ [ b ]) ++ replicate n 0) after
+
+pub length-pad : (xs : List ℕ) → length xs ≤ 128 → length (pad xs) ≡ 128
+unfolding pad
+length-pad xs short =
+  omega (length-append xs (replicate (128 - length xs) 0), length-replicate {A = ℕ} (128 - length xs) 0)
+
+-- A full block needs no zeros.
+pub pad-full : (xs : List ℕ) → length xs ≡ 128 → pad xs ≡ xs
+unfolding pad replicate
+pad-full xs full =
+  let none : 128 - length xs ≡ 0 = omega in
+  ap (λ n. xs ++ replicate n 0) none ∙ append-nil xs
+
+-- One more byte in a buffer that is neither empty nor full.
+pub push_inside :
+  (state buffer : List ℕ) (total byte nn kk : ℕ) (bytes : List ℕ)
+  → total % 128 ≢ 0 → length bytes + 1 < 2 ^ 128 → Holds state buffer total nn kk bytes
+  → Holds state (set buffer (total % 128) byte) ((total + 1) % 2 ^ 128) nn kk (bytes ++ [ byte ])
+unfolding block_at last_block
+push_inside state buffer total byte nn kk bytes inside short (value, front, count) =
+  let n : ℕ = length bytes in
+  let k : ℕ = (length bytes - 1) / 128 in
+  let xs : List ℕ = drop (128 * ((length bytes - 1) / 128)) bytes in
+  let more : length (bytes ++ [ byte ]) ≡ length bytes + 1 = length-append bytes [ byte ] in
+  let blocks : (length (bytes ++ [ byte ]) - 1) / 128 ≡ (length bytes - 1) / 128 = omega in
+  let fits : 128 * ((length bytes - 1) / 128) ≤ length bytes = omega in
+  let size : length xs ≡ total % 128 = omega (length-drop (128 * k) bytes) in
+  let small : length xs ≤ 128 = omega in
+  let below : length xs < 128 = omega in
+  let one : length (xs ++ [ byte ]) ≤ 128 = omega (length-append xs [ byte ]) in
+  ( value ∙ sym (chain-append k (h0 nn kk) bytes [ byte ] fits)
+      ∙ ap (λ i. chain i (h0 nn kk) (bytes ++ [ byte ])) (sym blocks)
+  , ap (λ b. set b (total % 128) byte) (front ∙ ap pad (take_of_length-le xs small))
+      ∙ ap (λ i. set (pad xs) i byte) (sym size)
+      ∙ set-pad xs byte below
+      ∙ ap pad (sym (take_of_length-le (xs ++ [ byte ]) one))
+      ∙ ap (λ l. pad (take 128 l)) (sym (drop-append_of_le (128 * k) bytes [ byte ] fits))
+      ∙ ap (λ i. pad (take 128 (drop (128 * i) (bytes ++ [ byte ])))) (sym blocks)
+  , omega)
+
+-- The buffer when a byte starts a new block.
+fresh :
+  (total byte : ℕ) (bytes : List ℕ) → total ≡ length bytes → total % 128 ≡ 0
+  → set (replicate 128 0) (total % 128) byte
+      ≡ block_at (bytes ++ [ byte ]) (last_block (length (bytes ++ [ byte ])))
+unfolding block_at last_block pad
+fresh total byte bytes count start =
+  let more : length (bytes ++ [ byte ]) ≡ length bytes + 1 = length-append bytes [ byte ] in
+  let place : 128 * ((length (bytes ++ [ byte ]) - 1) / 128) ≡ length bytes = omega in
+  let all : length bytes ≤ length bytes = omega in
+  let rest : drop (length bytes) (bytes ++ [ byte ]) ≡ [ byte ] =
+    drop-append_of_le (length bytes) bytes [ byte ] all
+      ∙ ap (λ l. l ++ [ byte ]) (drop_of_length-le bytes all) in
+  ap (λ i. set (replicate 128 0) i byte) start
+    ∙ set-zeros [] 127 byte
+    ∙ ap (λ l. pad (take 128 l)) (sym rest)
+    ∙ ap (λ i. pad (take 128 (drop i (bytes ++ [ byte ])))) (sym place)
+
+-- The first byte of all.
+pub push_first :
+  (state buffer : List ℕ) (total byte nn kk : ℕ) (bytes : List ℕ)
+  → total ≡ 0 → Holds state buffer total nn kk bytes
+  → Holds state (set (replicate 128 0) (total % 128) byte) ((total + 1) % 2 ^ 128) nn kk (bytes ++ [ byte ])
+unfolding last_block
+push_first state buffer total byte nn kk bytes none (value, front, count) =
+  let more : length (bytes ++ [ byte ]) ≡ length bytes + 1 = length-append bytes [ byte ] in
+  let before : (length bytes - 1) / 128 ≡ 0 = omega in
+  let after : 0 ≡ (length (bytes ++ [ byte ]) - 1) / 128 = omega in
+  let start : total % 128 ≡ 0 = omega in
+  ( value ∙ ap (λ i. chain i (h0 nn kk) bytes) before
+      ∙ ap (λ i. chain i (h0 nn kk) (bytes ++ [ byte ])) after
+  , fresh total byte bytes count start
+  , omega)
+
+-- The byte after a full buffer. Only now is that buffer known not to be the last block.
+pub push_after_full :
+  (state buffer : List ℕ) (total byte nn kk : ℕ) (bytes : List ℕ)
+  → 0 < total → total % 128 ≡ 0 → length bytes + 1 < 2 ^ 128 → Holds state buffer total nn kk bytes
+  → Holds (F state buffer total false) (set (replicate 128 0) (total % 128) byte)
+      ((total + 1) % 2 ^ 128) nn kk (bytes ++ [ byte ])
+unfolding last_block
+push_after_full state buffer total byte nn kk bytes some start short (value, front, count) =
+  let k : ℕ = (length bytes - 1) / 128 in
+  let more : length (bytes ++ [ byte ]) ≡ length bytes + 1 = length-append bytes [ byte ] in
+  let blocks : suc ((length bytes - 1) / 128) ≡ (length (bytes ++ [ byte ]) - 1) / 128 = omega in
+  let fits : 128 * suc ((length bytes - 1) / 128) ≤ length bytes = omega in
+  let place : total ≡ ((length bytes - 1) / 128 + 1) * 128 = omega in
+  ( ap (λ h. F h buffer total false) value
+      ∙ ap (λ b. F (chain k (h0 nn kk) bytes) b total false) front
+      ∙ ap (λ t. F (chain k (h0 nn kk) bytes) (block_at bytes k) t false) place
+      ∙ sym (chain-append (suc k) (h0 nn kk) bytes [ byte ] fits)
+      ∙ ap (λ i. chain i (h0 nn kk) (bytes ++ [ byte ])) blocks
+  , fresh total byte bytes count start
+  , omega)
+
+-- The message follows the key's block.
+pub input-append :
+  (key xs ys : List ℕ) → input key (xs ++ ys) ≡ input key xs ++ ys
+input-append [] xs ys = refl
+input-append (k ∷ rest) xs ys = sym (append_assoc (pad (k ∷ rest)) xs ys)
+
+pub length-input :
+  (key message : List ℕ) → length key ≤ 128 → length (input key message) ≤ length message + 128
+length-input [] message _ = omega
+length-input (k ∷ rest) message short =
+  omega (length-append (pad (k ∷ rest)) message, length-pad (k ∷ rest) short)
+
+pub serialize-append : (xs ys : List ℕ) → serialize (xs ++ ys) ≡ serialize xs ++ serialize ys
+serialize-append [] ys = refl
+serialize-append (x ∷ xs) ys =
+  ap (λ l. little_endian 8 x ++ l) (serialize-append xs ys)
+    ∙ sym (append_assoc (little_endian 8 x) (serialize xs) (serialize ys))
+
+pub length-serialize : (words : List ℕ) → length (serialize words) ≡ 8 * length words
+length-serialize [] = refl
+length-serialize (x ∷ rest) = omega (length-serialize rest)
+
+-- A hash value has eight words.
+pub length-F : (h block : List ℕ) (t : ℕ) (final : _) → length (F h block t final) ≡ 8
+unfolding F finalize
+length-F _ _ _ _ = refl
+
+-- A digest has as many bytes as were asked for.
+pub length-blake2b :
+  (nn : ℕ) (key message : List ℕ) → nn ≤ 64 → length (blake2b nn key message) ≡ nn
+unfolding blake2b hash_input
+length-blake2b nn key message small =
+  let d : List ℕ = input key message in
+  let h : List ℕ =
+    F (chain (last_block (length d)) (h0 nn (length key)) d) (block_at d (last_block (length d)))
+      (length d) true in
+  let eight : length h ≡ 8 =
+    length-F (chain (last_block (length d)) (h0 nn (length key)) d)
+      (block_at d (last_block (length d))) (length d) true in
+  grind only (length-take nn (serialize h), length-serialize h, eight, small)

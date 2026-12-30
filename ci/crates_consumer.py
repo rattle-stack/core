@@ -50,6 +50,7 @@ TESTS = [
     ("sha512/tests", "sha512_vectors", "sha512"),
     ("sha3/tests", "sha3_vectors", "sha3"),
     ("ed25519/tests", "ed25519_vectors", "ed25519"),
+    ("blake2b/tests", "blake2b_vectors", "blake2b"),
 ]
 FOLDERS = ("src", "specs", "lemmas", "proofs")
 MODULE = """bazel_dep(name = "rattle")
