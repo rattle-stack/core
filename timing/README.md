@@ -28,7 +28,9 @@ On Linux with Rattle, Bazel, Python 3, binutils and Valgrind:
 bash timing/check.sh
 ```
 
-CI runs it on every change to main, on the same proved builds as the other test programs.
+CI runs it on every change to main, on builds made with their proofs. The comparison starts at
+`main`. The startup code before it never reads the secret, and on Linux its number of steps can change
+from run to run.
 
 ## What it does not show
 

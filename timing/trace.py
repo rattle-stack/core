@@ -6,7 +6,7 @@ trace.py [--leaky] PROGRAM...
 Each program holds the 32-byte marker below, once or more, where a secret would be. For every
 secret in SECRETS this writes a copy of the program with the marker replaced, and runs it under
 Valgrind's Lackey tool, which lists each instruction address and each memory address in order.
-The lists must be the same for every secret. A division in a library or in the program is
+From the start of `main` the lists must be the same for every secret. A division in a library or in the program is
 refused too, because on many processors its time depends on the numbers.
 
 With --leaky the programs are controls, and each of them must be caught.
@@ -61,8 +61,15 @@ def allow_stack(program: bytes) -> bytes:
     return probe.sub(lambda found: b"\x48\x83\xf8\xea\x90\xe9" + found[1], program)
 
 
-def trace(path: Path):
-    """Yield the addresses that one run touches, in order."""
+def trace(path: Path, main: int):
+    """Yield the addresses that one run touches, in order, from the start of `main`.
+
+    `main` is its address in the file. What runs before it never reads the secret, and is not the
+    same every time: Rattle's startup code looks for the end of the strings above the stack, and on
+    Linux it can walk through the kernel's 16 random bytes there until it meets a zero.
+    """
+    entry = int.from_bytes(path.read_bytes()[24:32], "little")
+    start = None
     read, write = os.pipe()
     process = subprocess.Popen(
         ["valgrind", "--tool=lackey", "--trace-mem=yes", f"--log-fd={write}", str(path)],
@@ -71,10 +78,21 @@ def trace(path: Path):
     os.close(write)
     with open(read, "rb") as lines:
         for line in lines:
-            if STEP.match(line):
-                yield line.split(b",")[0]
+            if not STEP.match(line):
+                continue
+            step = line.split(b",")[0]
+            if start is None:
+                # The first instruction is the program's entry point.
+                start = b"I  %08x" % (int(step.split()[1], 16) - entry + main)
+            if start:
+                if step != start:
+                    continue
+                start = b""
+            yield step
     if process.wait() < 0:
         raise ValueError(f"the program stopped on signal {-process.returncode}")
+    if start != b"":
+        raise ValueError("the program never reached `main`")
 
 
 def functions(path: Path):
@@ -98,6 +116,10 @@ def place(names, address: int) -> str:
 def check(path: Path) -> list[str]:
     program = allow_stack(path.read_bytes())
     names, divisions = functions(path)
+    mains = [address for address, name in names if re.fullmatch(r"timing_\w+::main", name)]
+    if len(mains) != 1:
+        raise ValueError(f"{path.name} has {len(mains)} functions named `main`")
+    main = mains[0]
     problems, count = [], 0
     with tempfile.TemporaryDirectory(prefix="rattlestack-timing-") as folder:
         copies = {}
@@ -109,34 +131,31 @@ def check(path: Path) -> list[str]:
         first, *others = copies
         visited, start = set(), None
         digest = hashlib.sha256()
-        for step in trace(copies[first]):
+        for step in trace(copies[first], main):
             digest.update(step)
             count += 1
             if step.startswith(b"I"):
                 start = start or step
                 visited.add(step)
-        if start is None:
-            raise ValueError("Valgrind listed no instructions")
         code = {int(step.split()[1], 16) for step in visited}
-        # The first instruction is the program's entry point, whose address in the file is in its header.
-        base = int(start.split()[1], 16) - int.from_bytes(program[24:32], "little")
+        base = int(start.split()[1], 16) - main
         for address, name in divisions.items():
             if address + base in code:
                 problems.append(f"{name} divides at {address:x}")
         for label in others:
             other = hashlib.sha256()
-            for step in trace(copies[label]):
+            for step in trace(copies[label], main):
                 other.update(step)
             if other.digest() != digest.digest():
-                problems.append(f"secret {label!r}: " + explain(copies[first], copies[label], names, base))
+                problems.append(f"secret {label!r}: " + explain(copies[first], copies[label], names, base, main))
     if not problems:
         print(f"{path.name}: {count} steps, the same for {len(SECRETS)} secrets")
     return problems
 
 
-def explain(one: Path, two: Path, names, base: int) -> str:
+def explain(one: Path, two: Path, names, base: int, main: int) -> str:
     last = 0
-    for left, right in zip_longest(trace(one), trace(two)):
+    for left, right in zip_longest(trace(one, main), trace(two, main)):
         if left != right:
             kind = "a jump" if left is None or right is None or left[:1] == b"I" or right[:1] == b"I" else "an address"
             return f"{kind} depends on it in {place(names, last - base)}, after {last - base:x}"
