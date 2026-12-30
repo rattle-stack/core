@@ -30,6 +30,7 @@ targets=(
     //poly1305:stack_poly1305
     //blake2s:stack_blake2s
     //aead:stack_aead
+    //x25519:stack_x25519
     //examples/roundtrip:roundtrip //examples/frame:frame //examples/cursor:cursor
     //examples/stream:stream //examples/compressed_receiver:compressed_receiver
 )
@@ -58,6 +59,7 @@ executables=(
     //poly1305/tests:poly1305_vectors
     //blake2s/tests:blake2s_vectors
     //aead/tests:aead_vectors
+    //x25519/tests:x25519_vectors
 )
 
 case "${1:-full}" in

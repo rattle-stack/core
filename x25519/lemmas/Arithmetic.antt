@@ -1,0 +1,144 @@
+-- Masks and the laws of arithmetic modulo p that the code uses. Nothing here needs p to be prime.
+
+from Prim.Native.Nat use bit_and, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from Rattle.stack_x25519.specs.Defs use cswap, fadd, fmul, fsub, limbs, p, power
+from native.Bits use
+    bit_and-two-pow-sub-one, bit_and_comm, bit_xor-lt-two-pow, bit_xor-zero, bit_xor_cancel_left,
+    bit_xor_comm, zero-bit_and
+from native.Nat use mod-eq_of_lt, mod-mul-mod, mul-mod-mod,
+    pow-add, pow-suc, pow-zero, two-pow-succ
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The mask of the code keeps the low 51 bits.
+pub mask-51 : (x : ℕ) → bit_and x 2251799813685247 ≡ x % 2 ^ 51
+mask-51 x = bit_and-two-pow-sub-one 51 x
+
+-- Reducing the operands first changes nothing.
+pub fadd-mod : (x y : ℕ) → (x + y) % p ≡ fadd (x % p) (y % p)
+unfolding fadd
+fadd-mod x y = omega
+
+pub fsub-mod : (x y z : ℕ) → z + y ≡ x + 2 * p → z % p ≡ fsub (x % p) (y % p)
+unfolding fsub
+fsub-mod x y z e = omega
+
+pub fmul-mod : (x y : ℕ) → x * y % p ≡ fmul (x % p) (y % p)
+unfolding fmul
+fmul-mod x y = sym (mul-mod-mod (x % p) y p ∙ mod-mul-mod x y p)
+
+pub fmul-small : (c x : ℕ) → c * x % p ≡ fmul c (x % p)
+unfolding fmul
+fmul-small c x = sym (mul-mod-mod c x p)
+
+-- What is a multiple of p goes.
+drop-multiple : (d k n : ℕ) → d + p * k ≡ n → d % p ≡ n % p
+drop-multiple d k n e = omega
+
+-- The 25 products of limbs, with those from 2^255 on moved down.
+fmul-limbs : (a0 a1 a2 a3 a4 b0 b1 b2 b3 b4 : ℕ) →
+    limbs (a0 * b0 + a1 * (b4 * 19) + a2 * (b3 * 19) + a3 * (b2 * 19) + a4 * (b1 * 19))
+          (a0 * b1 + a1 * b0 + a2 * (b4 * 19) + a3 * (b3 * 19) + a4 * (b2 * 19))
+          (a0 * b2 + a1 * b1 + a2 * b0 + a3 * (b4 * 19) + a4 * (b3 * 19))
+          (a0 * b3 + a1 * b2 + a2 * b1 + a3 * b0 + a4 * (b4 * 19))
+          (a0 * b4 + a1 * b3 + a2 * b2 + a3 * b1 + a4 * b0) % p
+      ≡ fmul (limbs a0 a1 a2 a3 a4 % p) (limbs b0 b1 b2 b3 b4 % p)
+fmul-limbs a0 a1 a2 a3 a4 b0 b1 b2 b3 b4 =
+  let high : ℕ = (a1 * b4 + a2 * b3 + a3 * b2 + a4 * b1) + (a2 * b4 + a3 * b3 + a4 * b2) * 2 ^ 51
+    + (a3 * b4 + a4 * b3) * 2 ^ 102 + a4 * b4 * 2 ^ 153 in
+  drop-multiple _ high (limbs a0 a1 a2 a3 a4 * limbs b0 b1 b2 b3 b4) omega
+    ∙ fmul-mod (limbs a0 a1 a2 a3 a4) (limbs b0 b1 b2 b3 b4)
+
+-- The same, for limbs and sums that have names of their own.
+pub fmul-dots : (a0 a1 a2 a3 a4 b0 b1 b2 b3 b4 s1 s2 s3 s4 d0 d1 d2 d3 d4 : ℕ) →
+    s1 ≡ b1 * 19 → s2 ≡ b2 * 19 → s3 ≡ b3 * 19 → s4 ≡ b4 * 19 →
+    d0 ≡ a0 * b0 + a1 * s4 + a2 * s3 + a3 * s2 + a4 * s1 →
+    d1 ≡ a0 * b1 + a1 * b0 + a2 * s4 + a3 * s3 + a4 * s2 →
+    d2 ≡ a0 * b2 + a1 * b1 + a2 * b0 + a3 * s4 + a4 * s3 →
+    d3 ≡ a0 * b3 + a1 * b2 + a2 * b1 + a3 * b0 + a4 * s4 →
+    d4 ≡ a0 * b4 + a1 * b3 + a2 * b2 + a3 * b1 + a4 * b0 →
+    limbs d0 d1 d2 d3 d4 % p ≡ fmul (limbs a0 a1 a2 a3 a4 % p) (limbs b0 b1 b2 b3 b4 % p)
+fmul-dots a0 a1 a2 a3 a4 b0 b1 b2 b3 b4 s1 s2 s3 s4 d0 d1 d2 d3 d4 e1 e2 e3 e4 h0 h1 h2 h3 h4 =
+  rw (h0, h1, h2, h3, h4, e1, e2, e3, e4) (fmul-limbs a0 a1 a2 a3 a4 b0 b1 b2 b3 b4)
+
+-- Powers: a product adds the exponents, and a squaring doubles one.
+pub power-add : (x m n : ℕ) → fmul (power x m) (power x n) ≡ power x (m + n)
+unfolding fmul power
+power-add x m n =
+  mul-mod-mod (x ^ m % p) (x ^ n) p ∙ mod-mul-mod (x ^ m) (x ^ n) p ∙ ap (λ k. k % p) (sym (pow-add x m n))
+
+pub power-two : (x : ℕ) → fmul x x ≡ power x (2 ^ 1)
+unfolding fmul power
+power-two x =
+  let e : x * x ≡ x ^ 2 = omega in ap (λ k. k % p) e
+
+pub power-double : (x i j : ℕ) → j ≡ i + 1 → fmul (power x (2 ^ i)) (power x (2 ^ i)) ≡ power x (2 ^ j)
+power-double x i j e =
+  let e' : suc i ≡ j = omega in
+  power-add x (2 ^ i) (2 ^ i) ∙ ap (power x) (sym (two-pow-succ i)) ∙ ap (λ k. power x (2 ^ k)) e'
+
+-- The mask is all ones or all zeros.
+pub cswap-mask : (swap x y mask : ℕ) → swap < 2 → x < 2 ^ 64 → y < 2 ^ 64 → mask ≡ (2 ^ 64 - swap) % 2 ^ 64 →
+    (bit_xor x (bit_and mask (bit_xor x y)), bit_xor y (bit_and mask (bit_xor x y))) ≡ cswap swap x y
+unfolding cswap
+cswap-mask zero x y mask s hx hy m =
+  let none : bit_and mask (bit_xor x y) ≡ 0 = ap (λ k. bit_and k (bit_xor x y)) m ∙ zero-bit_and (bit_xor x y) in
+  ap (λ k. (bit_xor x k, bit_xor y k)) none
+    ∙ ap (λ k. (k, bit_xor y 0)) (bit_xor-zero x) ∙ ap (λ k. (x, k)) (bit_xor-zero y)
+cswap-mask (suc zero) x y mask s hx hy m =
+  let all : bit_and mask (bit_xor x y) ≡ bit_xor x y =
+    ap (λ k. bit_and k (bit_xor x y)) m ∙ bit_and_comm (2 ^ 64 - 1) (bit_xor x y)
+      ∙ bit_and-two-pow-sub-one 64 (bit_xor x y) ∙ mod-eq_of_lt (bit_xor-lt-two-pow 64 x y hx hy) in
+  ap (λ k. (bit_xor x k, bit_xor y k)) all
+    ∙ ap (λ k. (k, bit_xor y (bit_xor x y))) (bit_xor_cancel_left x y)
+    ∙ ap (λ k. (y, k)) (ap (bit_xor y) (bit_xor_comm x y) ∙ bit_xor_cancel_left y x)
+cswap-mask (suc (suc n)) x y mask s hx hy m = absurd omega
+
+pub mask-25 : (x : ℕ) → bit_and x 33554431 ≡ x % 2 ^ 25
+mask-25 x = bit_and-two-pow-sub-one 25 x
+
+-- A swap flag stays a bit.
+pub xor-bit : (a b : ℕ) → a < 2 → b < 2 → bit_xor a b < 2
+xor-bit a b ha hb = bit_xor-lt-two-pow 1 a b ha hb
+
+-- The flag decides both halves of a swap.
+pub cswap-cases : (swap : ℕ) → swap < 2 →
+    ((x y : ℕ) → cswap swap x y ≡ (x, y)) ⊎ ((x y : ℕ) → cswap swap x y ≡ (y, x))
+unfolding cswap
+cswap-cases zero s = inl (λ x y. refl)
+cswap-cases (suc zero) s = inr (λ x y. refl)
+cswap-cases (suc (suc n)) s = absurd omega
+
+pub power-next : (x m : ℕ) → fmul (power x m) x ≡ power x (m + 1)
+unfolding fmul power
+power-next x m =
+  let e : m + 1 ≡ suc m = omega in
+  mod-mul-mod (x ^ m) x p ∙ ap (λ k. k % p) (sym (pow-suc x m)) ∙ ap (λ k. x ^ k % p) (sym e)
+
+pub power-power : (x a m : ℕ) → power (power x a) m ≡ power x (a * m)
+unfolding power
+power-power x a zero =
+  let e : a * 0 ≡ 0 = omega in
+  ap (λ k. k % p) (pow-zero (x ^ a % p) ∙ sym (pow-zero x)) ∙ ap (λ k. x ^ k % p) (sym e)
+power-power x a (suc m) =
+  let e : m + 1 ≡ suc m = omega in
+  let e' : a * m + a ≡ a * suc m = omega in
+  ap (power (power x a)) (sym e) ∙ sym (power-next (power x a) m)
+    ∙ ap (λ k. fmul k (power x a)) (power-power x a m) ∙ power-add x (a * m) a ∙ ap (power x) e'
+
+-- One link of the chain: from z^a and z^b to z^(a * 2^n + b).
+pub power-link : (z x y a b m c : ℕ) → x ≡ power z a → y ≡ power z b → c ≡ a * m + b →
+    fmul (power x m) y ≡ power z c
+power-link z x y a b m c hx hy e =
+  ap (λ k. fmul (power k m) y) hx ∙ ap (fmul (power (power z a) m)) hy
+    ∙ ap (λ k. fmul k (power z b)) (power-power z a m) ∙ power-add z (a * m) b ∙ ap (power z) (sym e)
+
+-- The same with z itself in place of z^b.
+pub power-link-one : (z x a m c : ℕ) → x ≡ power z a → c ≡ a * m + 1 → fmul (power x m) z ≡ power z c
+power-link-one z x a m c hx e =
+  ap (λ k. fmul (power k m) z) hx ∙ ap (λ k. fmul k z) (power-power z a m)
+    ∙ power-next z (a * m) ∙ ap (power z) (sym e)
+
+pub power-product : (z x y a b c : ℕ) → x ≡ power z a → y ≡ power z b → c ≡ a + b → fmul x y ≡ power z c
+power-product z x y a b c hx hy e =
+  ap (λ k. fmul k y) hx ∙ ap (fmul (power z a)) hy ∙ power-add z a b ∙ ap (power z) (sym e)

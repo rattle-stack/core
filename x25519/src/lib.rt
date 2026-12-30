@@ -1,0 +1,445 @@
+//! X25519 from RFC 7748: 32 bytes from a 32-byte scalar and a 32-byte u-coordinate.
+//! Every public function is proved equal to the definition in `specs/Defs.antt`, for every scalar
+//! and every u-coordinate.
+//!
+//! No branch, index, shift amount or division depends on the scalar, the u-coordinate or anything
+//! made from them. The ladder always takes 255 turns, and a bit of the scalar is used only as a
+//! mask. That is how the code is written. The proofs do not cover timing.
+//!
+//! A number modulo 2^255 - 19 is held in five limbs of 51 bits, the lowest first. Its limbs come
+//! back to size after each operation, and only `encode` reduces the number itself.
+
+use core::marker::Model;
+
+ghost { from native.List use replicate };
+
+/// The product of two words, which always fits 128 bits.
+#[total]
+fn wide(x: u64, y: u64) -> u128
+    ensures value { result ≡ x * y }
+{
+    (x as u128) * (y as u128)
+}
+
+/// The low 51 bits.
+#[total]
+fn low51(x: u128) -> u64
+    ensures value { result ≡ x % 2 ^ 51 }
+{
+    (x & 0x7_ffff_ffff_ffff) as u64
+}
+
+/// A number modulo 2^255 - 19, in five limbs of 51 bits, the lowest first.
+/// Contracts see it as that number, below 2^255 - 19.
+#[derive(Clone, Copy)]
+struct Fe {
+    l0: u64,
+    l1: u64,
+    l2: u64,
+    l3: u64,
+    l4: u64,
+    ghost reduced: { specs.IsReduced l0 l1 l2 l3 l4 },
+}
+
+impl Model for Fe {
+    ghost Value = { ℕ };
+    ghost Fe = { λ l0 l1 l2 l3 l4. specs.limbs l0 l1 l2 l3 l4 % specs.p };
+}
+
+/// Bring five wide limbs back to size. What passes 2^255 returns to the bottom, times 19.
+#[total]
+fn carry(d0: u128, d1: u128, d2: u128, d3: u128, d4: u128) -> Fe
+    requires { d0 < 2 ^ 111 × d1 < 2 ^ 111 × d2 < 2 ^ 111 × d3 < 2 ^ 111 × d4 < 2 ^ 111 }
+    ensures value { result ≡ specs.limbs d0 d1 d2 d3 d4 % specs.p }
+{
+    let e1 = d1 + (d0 >> 51);
+    let e2 = d2 + (e1 >> 51);
+    let e3 = d3 + (e2 >> 51);
+    let e4 = d4 + (e3 >> 51);
+    let low = (low51(d0) as u128) + (e4 >> 51) * 19;
+    let l1 = low51(e1) + (low >> 51) as u64;
+    Fe { l0: low51(low), l1, l2: low51(e2), l3: low51(e3), l4: low51(e4) }
+}
+
+/// x + y.
+#[total]
+fn add(x: &Fe, y: &Fe) -> Fe
+    ensures value { result ≡ specs.fadd x.now y.now }
+{
+    carry(
+        (x.l0 + y.l0) as u128,
+        (x.l1 + y.l1) as u128,
+        (x.l2 + y.l2) as u128,
+        (x.l3 + y.l3) as u128,
+        (x.l4 + y.l4) as u128,
+    )
+}
+
+/// x - y. Twice the modulus is added first, limb by limb, so that no limb goes below 0.
+#[total]
+fn sub(x: &Fe, y: &Fe) -> Fe
+    ensures value { result ≡ specs.fsub x.now y.now }
+{
+    carry(
+        (x.l0 + 0xf_ffff_ffff_ffda - y.l0) as u128,
+        (x.l1 + 0xf_ffff_ffff_fffe - y.l1) as u128,
+        (x.l2 + 0xf_ffff_ffff_fffe - y.l2) as u128,
+        (x.l3 + 0xf_ffff_ffff_fffe - y.l3) as u128,
+        (x.l4 + 0xf_ffff_ffff_fffe - y.l4) as u128,
+    )
+}
+
+/// x0 * y0 + x1 * y1 + x2 * y2 + x3 * y3 + x4 * y4.
+#[total]
+fn dot(x0: u64, y0: u64, x1: u64, y1: u64, x2: u64, y2: u64, x3: u64, y3: u64, x4: u64, y4: u64) -> u128
+    requires x { x0 < 2 ^ 52 × x1 < 2 ^ 52 × x2 < 2 ^ 52 × x3 < 2 ^ 52 × x4 < 2 ^ 52 }
+    requires y { y0 < 2 ^ 56 × y1 < 2 ^ 56 × y2 < 2 ^ 56 × y3 < 2 ^ 56 × y4 < 2 ^ 56 }
+    ensures value { result ≡ x0 * y0 + x1 * y1 + x2 * y2 + x3 * y3 + x4 * y4 }
+    ensures small { result < 2 ^ 111 }
+{
+    let a = wide(x0, y0);
+    let b = wide(x1, y1);
+    let c = wide(x2, y2);
+    let d = wide(x3, y3);
+    let e = wide(x4, y4);
+    prove! { a < 2 ^ 108 × b < 2 ^ 108 × c < 2 ^ 108 × d < 2 ^ 108 × e < 2 ^ 108 };
+    a + b + c + d + e
+}
+
+/// x * y. 2^255 is 19 modulo 2^255 - 19, so a product whose place is 2^255 or higher counts
+/// 19 times at the place that is 255 bits lower.
+#[total]
+fn mul(x: &Fe, y: &Fe) -> Fe
+    ensures value { result ≡ specs.fmul x.now y.now }
+{
+    let s1 = y.l1 * 19;
+    let s2 = y.l2 * 19;
+    let s3 = y.l3 * 19;
+    let s4 = y.l4 * 19;
+    let d0 = dot(x.l0, y.l0, x.l1, s4, x.l2, s3, x.l3, s2, x.l4, s1);
+    let d1 = dot(x.l0, y.l1, x.l1, y.l0, x.l2, s4, x.l3, s3, x.l4, s2);
+    let d2 = dot(x.l0, y.l2, x.l1, y.l1, x.l2, y.l0, x.l3, s4, x.l4, s3);
+    let d3 = dot(x.l0, y.l3, x.l1, y.l2, x.l2, y.l1, x.l3, y.l0, x.l4, s4);
+    let d4 = dot(x.l0, y.l4, x.l1, y.l3, x.l2, y.l2, x.l3, y.l1, x.l4, y.l0);
+    carry(d0, d1, d2, d3, d4)
+}
+
+/// x * x.
+#[total]
+fn square(x: &Fe) -> Fe
+    ensures value { result ≡ specs.fmul x.now x.now }
+{
+    mul(x, x)
+}
+
+/// 121665 * x.
+#[total]
+fn mul_a24(x: &Fe) -> Fe
+    ensures value { result ≡ specs.fmul specs.a24 x.now }
+{
+    carry(
+        wide(x.l0, 121665),
+        wide(x.l1, 121665),
+        wide(x.l2, 121665),
+        wide(x.l3, 121665),
+        wide(x.l4, 121665),
+    )
+}
+
+/// x to the power 2^n, by n squarings. The count is public.
+#[total]
+fn square_times(x: &Fe, n: u32) -> Fe
+    requires { 1 ≤ n }
+    ensures value { result ≡ specs.power x.now (2 ^ n) }
+{
+    let mut r = square(x);
+    let mut i = 1u32;
+    while i < n {
+        r = square(&r);
+        i += 1;
+    }
+    r
+}
+
+/// Two words that change places if swap is 1 and stay if it is 0. The mask is 0 - swap, all ones
+/// or all zeros, so what runs does not depend on it.
+#[total]
+fn cswap_word(swap: u64, x: u64, y: u64) -> (u64, u64)
+    requires { swap < 2 }
+    ensures value { result ≡ specs.cswap swap x y }
+{
+    let mask = swap.wrapping_neg();
+    let dummy = mask & (x ^ y);
+    (x ^ dummy, y ^ dummy)
+}
+
+/// Two field elements that change places if swap is 1 and stay if it is 0.
+#[total]
+fn cswap(swap: u64, x: &Fe, y: &Fe) -> (Fe, Fe)
+    requires { swap < 2 }
+    ensures value { result ≡ specs.cswap swap x.now y.now }
+{
+    let (a0, b0) = cswap_word(swap, x.l0, y.l0);
+    let (a1, b1) = cswap_word(swap, x.l1, y.l1);
+    let (a2, b2) = cswap_word(swap, x.l2, y.l2);
+    let (a3, b3) = cswap_word(swap, x.l3, y.l3);
+    let (a4, b4) = cswap_word(swap, x.l4, y.l4);
+    (Fe { l0: a0, l1: a1, l2: a2, l3: a3, l4: a4 }, Fe { l0: b0, l1: b1, l2: b2, l3: b3, l4: b4 })
+}
+
+/// The variables of the RFC's loop. Contracts see them as a `specs.Ladder`.
+#[derive(Clone, Copy)]
+struct Ladder {
+    x_2: Fe,
+    z_2: Fe,
+    x_3: Fe,
+    z_3: Fe,
+    swap: u64,
+    ghost bit: { swap < 2 },
+}
+
+impl Model for Ladder {
+    ghost Value = { specs.Ladder };
+    ghost Ladder = {
+        λ x_2 z_2 x_3 z_3 swap. record { x_2 = x_2; z_2 = z_2; x_3 = x_3; z_3 = z_3; swap = swap }
+    };
+}
+
+/// The body of the RFC's loop, for the bit k_t of the scalar. The names are the RFC's.
+#[total]
+fn ladder_step(x_1: &Fe, k_t: u64, s: &Ladder) -> Ladder
+    requires { k_t < 2 }
+    ensures value { result ≡ specs.ladder-step x_1.now k_t s.now }
+{
+    let swap = s.swap ^ k_t;
+    prove! { swap < 2 };
+    let (x_2, x_3) = cswap(swap, &s.x_2, &s.x_3);
+    let (z_2, z_3) = cswap(swap, &s.z_2, &s.z_3);
+    let a = add(&x_2, &z_2);
+    let aa = square(&a);
+    let b = sub(&x_2, &z_2);
+    let bb = square(&b);
+    let e = sub(&aa, &bb);
+    let c = add(&x_3, &z_3);
+    let d = sub(&x_3, &z_3);
+    let da = mul(&d, &a);
+    let cb = mul(&c, &b);
+    let sum = add(&da, &cb);
+    let difference = sub(&da, &cb);
+    let difference_squared = square(&difference);
+    let a24_e = mul_a24(&e);
+    let aa_a24_e = add(&aa, &a24_e);
+    Ladder {
+        x_2: mul(&aa, &bb),
+        z_2: mul(&e, &aa_a24_e),
+        x_3: square(&sum),
+        z_3: mul(x_1, &difference_squared),
+        swap: k_t,
+    }
+}
+
+/// x to the power 2^n, times y.
+#[total]
+fn raise(x: &Fe, n: u32, y: &Fe) -> Fe
+    requires { 1 ≤ n }
+    ensures value { result ≡ specs.fmul (specs.power x.now (2 ^ n)) y.now }
+{
+    let power = square_times(x, n);
+    mul(&power, y)
+}
+
+/// z to the power p - 2, by a fixed chain of 254 squarings and 11 products.
+/// The name e_n stands for z to the power 2^n - 1.
+#[total]
+fn power_p_minus_2(z: &Fe) -> Fe
+    ensures value { result ≡ specs.power z.now (specs.p - 2) }
+{
+    let z2 = square(z);
+    let z9 = raise(&z2, 2, z);
+    let z11 = mul(&z9, &z2);
+    let e_5 = raise(&z11, 1, &z9);
+    let e_10 = raise(&e_5, 5, &e_5);
+    let e_20 = raise(&e_10, 10, &e_10);
+    let e_40 = raise(&e_20, 20, &e_20);
+    let e_50 = raise(&e_40, 10, &e_10);
+    let e_100 = raise(&e_50, 50, &e_50);
+    let e_200 = raise(&e_100, 100, &e_100);
+    let e_250 = raise(&e_200, 50, &e_50);
+    raise(&e_250, 5, &z11)
+}
+
+/// The number below 2^255 - 19, in five limbs of 51 bits. There is no branch: `over` is 1 if the
+/// limbs stand for 2^255 - 19 or more and 0 if not, and taking the modulus away is adding 19 and
+/// dropping 2^255.
+#[total]
+fn freeze(x: &Fe) -> (u64, u64, u64, u64, u64)
+    ensures value { specs.limbs result.0 result.1 result.2 result.3 result.4 ≡ x.now }
+    ensures reduced { x.now < specs.p }
+    ensures small {
+        result.0 < 2 ^ 51 × result.1 < 2 ^ 51 × result.2 < 2 ^ 51 × result.3 < 2 ^ 51 × result.4 < 2 ^ 51
+    }
+{
+    let over = (x.l4 + ((x.l3 + ((x.l2 + ((x.l1 + ((x.l0 + 19) >> 51)) >> 51)) >> 51)) >> 51)) >> 51;
+    let c0 = x.l0 + over * 19;
+    let c1 = x.l1 + (c0 >> 51);
+    let c2 = x.l2 + (c1 >> 51);
+    let c3 = x.l3 + (c2 >> 51);
+    let c4 = x.l4 + (c3 >> 51);
+    (low51(c0 as u128), low51(c1 as u128), low51(c2 as u128), low51(c3 as u128), low51(c4 as u128))
+}
+
+/// The low and the high 16 bytes of a number, joined.
+#[total]
+fn join(low: u128, high: u128) -> [u8; 32]
+    ensures value { result ≡ specs.littleEndian 32 (low + high * 2 ^ 128) }
+{
+    let first = low.to_le_bytes();
+    let second = high.to_le_bytes();
+    let mut out = [0u8; 32];
+    let mut i = 0usize;
+    while i < 16 {
+        out[i] = first[i];
+        i += 1;
+    }
+    'second: while i < 32 {
+        out[i] = second[i - 16];
+        i += 1;
+    }
+    out
+}
+
+/// The 32 bytes of a field element, reduced below 2^255 - 19.
+#[total]
+fn encode(x: &Fe) -> [u8; 32]
+    ensures value { result ≡ specs.encodeUCoordinate x.now }
+{
+    let (t0, t1, t2, t3, t4) = freeze(x);
+    // The last shift drops the bits from 2^128 on. They open the other half.
+    let low = (t0 as u128) + ((t1 as u128) << 51) + ((t2 as u128) << 102);
+    let high = ((t2 >> 26) as u128) + ((t3 as u128) << 25) + ((t4 as u128) << 76);
+    join(low, high)
+}
+
+/// The field element of 32 bytes, all 256 bits of them.
+#[total]
+fn load(bytes: &[u8; 32]) -> Fe
+    ensures value { result ≡ specs.decodeLittleEndian bytes.now % specs.p }
+{
+    let mut first = [0u8; 16];
+    let mut second = [0u8; 16];
+    let mut i = 0usize;
+    while i < 16 {
+        first[i] = bytes[i];
+        second[i] = bytes[16 + i];
+        i += 1;
+    }
+    let low = u128::from_le_bytes(first);
+    let high = u128::from_le_bytes(second);
+    carry(
+        low51(low) as u128,
+        low51(low >> 51) as u128,
+        (low >> 102) + ((high & 0x1ff_ffff) << 26),
+        low51(high >> 25) as u128,
+        high >> 76,
+    )
+}
+
+/// decodeScalar25519 of the RFC, before the bytes are read as a number: the lowest three bits and
+/// the highest one are cleared, and the second highest is set.
+#[total]
+fn clamp(scalar: &[u8; 32]) -> [u8; 32]
+    ensures value { specs.decodeLittleEndian result ≡ specs.decodeScalar25519 scalar.now }
+{
+    let mut k = *scalar;
+    k[0] = k[0] & 248;
+    k[31] = (k[31] & 127) | 64;
+    k
+}
+
+/// decodeUCoordinate of the RFC, reduced: the highest bit is ignored.
+#[total]
+fn decode_u(u: &[u8; 32]) -> Fe
+    ensures value { result ≡ specs.decodeUCoordinate u.now % specs.p }
+{
+    let mut bytes = *u;
+    bytes[31] = bytes[31] & 127;
+    load(&bytes)
+}
+
+/// (k >> t) & 1. The position t is public.
+#[total]
+fn bit(k: &[u8; 32], t: usize) -> u64
+    requires { t < 256 }
+    ensures value { result ≡ specs.decodeLittleEndian k.now / 2 ^ t % 2 }
+{
+    ((k[t / 8] >> (t % 8)) & 1) as u64
+}
+
+/// A field element from one word below 2^51.
+#[total]
+fn small(n: u64) -> Fe
+    requires { n < 2 ^ 51 }
+    ensures value { result ≡ n }
+{
+    Fe { l0: n, l1: 0, l2: 0, l3: 0, l4: 0 }
+}
+
+/// X25519(k, u) of RFC 7748 section 5, for every scalar and every u-coordinate.
+#[total]
+pub fn x25519(scalar: &[u8; 32], u: &[u8; 32]) -> [u8; 32]
+    ensures value { result ≡ specs.X25519 scalar.now u.now }
+{
+    let k = clamp(scalar);
+    let x_1 = decode_u(u);
+    let mut s = Ladder { x_2: small(1), z_2: small(0), x_3: x_1, z_3: small(1), swap: 0 };
+    let mut t = 255usize;
+    while t > 0 {
+        t -= 1;
+        let k_t = bit(&k, t);
+        s = ladder_step(&x_1, k_t, &s);
+    }
+    let (x_2, _) = cswap(s.swap, &s.x_2, &s.x_3);
+    let (z_2, _) = cswap(s.swap, &s.z_2, &s.z_3);
+    let inverse = power_p_minus_2(&z_2);
+    let result = mul(&x_2, &inverse);
+    encode(&result)
+}
+
+/// X25519(k, 9): the public key of a secret scalar, as in RFC 7748 section 6.1.
+#[total]
+pub fn x25519_base(scalar: &[u8; 32]) -> [u8; 32]
+    ensures value { result ≡ specs.X25519 scalar.now specs.basepoint }
+{
+    let u = [
+        9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    x25519(scalar, &u)
+}
+
+/// Whether all 32 bytes are zero, by or-ing them. Every byte is read, whatever the others are.
+#[total]
+fn all_zero(bytes: &[u8; 32]) -> bool
+    ensures value { (result ≡ true) ↔ (bytes.now ≡ replicate 32 0) }
+{
+    let mut together = 0u8;
+    let mut i = 0usize;
+    while i < 32 {
+        together = together | bytes[i];
+        i += 1;
+    }
+    together == 0
+}
+
+/// The shared secret K = X25519(scalar, u) of RFC 7748 section 6.1, and whether it is all zeros.
+/// It is zero if u has a small order. The bytes are returned in that case too: the caller decides,
+/// and should stop.
+#[total]
+pub fn shared_secret(scalar: &[u8; 32], u: &[u8; 32]) -> ([u8; 32], bool)
+    ensures value { result.0 ≡ specs.X25519 scalar.now u.now }
+    ensures zero { (result.1 ≡ true) ↔ (specs.X25519 scalar.now u.now ≡ replicate 32 0) }
+{
+    let secret = x25519(scalar, u);
+    let zero = all_zero(&secret);
+    (secret, zero)
+}

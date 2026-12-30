@@ -44,6 +44,7 @@ TARGETS = {
     "tagcmp": [],
     "text": [],
     "varint": [],
+    "x25519": [],
 }
 
 

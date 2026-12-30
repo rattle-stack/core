@@ -46,6 +46,7 @@ TESTS = [
     ("poly1305/tests", "poly1305_vectors", "poly1305"),
     ("blake2s/tests", "blake2s_vectors", "blake2s"),
     ("aead/tests", "aead_vectors", "aead"),
+    ("x25519/tests", "x25519_vectors", "x25519"),
 ]
 FOLDERS = ("src", "specs", "lemmas", "proofs")
 MODULE = """bazel_dep(name = "rattle")

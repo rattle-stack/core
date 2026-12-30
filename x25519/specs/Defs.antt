@@ -1,0 +1,129 @@
+-- X25519, from RFC 7748. A byte is a natural number below 256, and a field element is a natural
+-- number below p. The names are the RFC's.
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from native.Bool use eqb
+from native.List use get_or, replicate, set
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+
+-- Section 4.1. The prime of curve25519.
+abbrev pub p : ℕ
+p = 2 ^ 255 - 19
+
+-- Section 5. decodeLittleEndian(b, bits): the sum of b[i] << 8*i.
+abbrev pub decodeLittleEndian : List ℕ → ℕ
+decodeLittleEndian [] = 0
+decodeLittleEndian (b ∷ rest) = b + 256 * decodeLittleEndian rest
+
+-- Section 5. decodeUCoordinate(u, 255): u_list[-1] &= (1 << 7) - 1, then decodeLittleEndian.
+-- A result from p to 2^255 - 1 is allowed.
+unfoldable pub decodeUCoordinate : List ℕ → ℕ
+decodeUCoordinate u = decodeLittleEndian (set u 31 (bit_and (get_or u 31 0) 127))
+
+-- `count` bytes of n, the lowest first: (n >> 8*i) & 0xff for i = 0, 1, ..
+abbrev pub littleEndian : ℕ → ℕ → List ℕ
+littleEndian zero n = []
+littleEndian (suc count) n = n % 256 ∷ littleEndian count (n / 256)
+
+-- Section 5. encodeUCoordinate(u, 255): u = u % p, then its 32 bytes.
+unfoldable pub encodeUCoordinate : ℕ → List ℕ
+encodeUCoordinate u = littleEndian 32 (u % p)
+
+-- Section 5. decodeScalar25519(k): k_list[0] &= 248, k_list[31] &= 127, k_list[31] |= 64.
+unfoldable pub decodeScalar25519 : List ℕ → ℕ
+decodeScalar25519 k =
+  decodeLittleEndian (set (set k 0 (bit_and (get_or k 0 0) 248)) 31 (bit_or (bit_and (get_or k 31 0) 127) 64))
+
+-- "All calculations are performed in GF(p)": sums, differences and products modulo p. Subtraction
+-- of natural numbers stops at 0, so p is added before y is taken away.
+unfoldable pub fadd : ℕ → ℕ → ℕ
+fadd x y = (x + y) % p
+
+unfoldable pub fsub : ℕ → ℕ → ℕ
+fsub x y = (x + (p - y % p)) % p
+
+unfoldable pub fmul : ℕ → ℕ → ℕ
+fmul x y = x * y % p
+
+-- x^n modulo p.
+unfoldable pub power : ℕ → ℕ → ℕ
+power x n = x ^ n % p
+
+-- The constant (486662 - 2) / 4.
+abbrev pub a24 : ℕ
+a24 = 121665
+
+-- Section 5. cswap(swap, x_2, x_3): the two values change places if swap is 1.
+unfoldable pub cswap : ℕ → ℕ → ℕ → ℕ × ℕ
+cswap swap x_2 x_3 = cond (eqb swap 1) (x_3, x_2) (x_2, x_3)
+
+-- The variables that one turn of the RFC's loop hands to the next.
+pub record Ladder : Type 0 where
+  pub x_2 : ℕ
+  pub z_2 : ℕ
+  pub x_3 : ℕ
+  pub z_3 : ℕ
+  pub swap : ℕ
+
+-- Section 5. The body of the loop, for the bit k_t of the scalar.
+unfoldable pub ladder-step : ℕ → ℕ → Ladder → Ladder
+ladder-step x_1 k_t s =
+  let swap : ℕ = bit_xor s.swap k_t in
+  let x_2 : ℕ = (cswap swap s.x_2 s.x_3).0 in
+  let x_3 : ℕ = (cswap swap s.x_2 s.x_3).1 in
+  let z_2 : ℕ = (cswap swap s.z_2 s.z_3).0 in
+  let z_3 : ℕ = (cswap swap s.z_2 s.z_3).1 in
+  let A : ℕ = fadd x_2 z_2 in
+  let AA : ℕ = fmul A A in
+  let B : ℕ = fsub x_2 z_2 in
+  let BB : ℕ = fmul B B in
+  let E : ℕ = fsub AA BB in
+  let C : ℕ = fadd x_3 z_3 in
+  let D : ℕ = fsub x_3 z_3 in
+  let DA : ℕ = fmul D A in
+  let CB : ℕ = fmul C B in
+  record {
+    x_3 = fmul (fadd DA CB) (fadd DA CB);
+    z_3 = fmul x_1 (fmul (fsub DA CB) (fsub DA CB));
+    x_2 = fmul AA BB;
+    z_2 = fmul E (fadd AA (fmul a24 E));
+    swap = k_t
+  }
+
+-- For t = count - 1 down to 0: k_t = (k >> t) & 1, then the body.
+unfoldable pub ladder : ℕ → ℕ → ℕ → Ladder → Ladder
+ladder k x_1 zero s = s
+ladder k x_1 (suc t) s = ladder k x_1 t (ladder-step x_1 (k / 2 ^ t % 2) s)
+
+-- Before the loop: x_2 = 1, z_2 = 0, x_3 = u, z_3 = 1, swap = 0.
+unfoldable pub ladder-start : ℕ → Ladder
+ladder-start u = record { x_2 = 1; z_2 = 0; x_3 = u; z_3 = 1; swap = 0 }
+
+-- After the loop: the last conditional swap, then x_2 * (z_2^(p - 2)).
+unfoldable pub ladder-end : Ladder → ℕ
+ladder-end s =
+  let x_2 : ℕ = (cswap s.swap s.x_2 s.x_3).0 in
+  let z_2 : ℕ = (cswap s.swap s.z_2 s.z_3).0 in
+  fmul x_2 (power z_2 (p - 2))
+
+-- Section 5. X25519(k, u) with bits = 255. "Implementations MUST accept non-canonical values and
+-- process them as if they had been reduced modulo the field prime", hence u % p.
+unfoldable pub X25519 : List ℕ → List ℕ → List ℕ
+X25519 k u =
+  let x_1 : ℕ = decodeUCoordinate u % p in
+  encodeUCoordinate (ladder-end (ladder (decodeScalar25519 k) x_1 255 (ladder-start x_1)))
+
+-- Section 6.1. The base point: a byte with value 9 followed by 31 zero bytes.
+unfoldable pub basepoint : List ℕ
+basepoint = 9 ∷ replicate 31 0
+
+-- What follows describes how the code holds a field element. It is not part of the RFC.
+
+-- The number that five limbs of 51 bits stand for. A limb may be larger than that.
+abbrev pub limbs : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+limbs l0 l1 l2 l3 l4 = l0 + l1 * 2 ^ 51 + l2 * 2 ^ 102 + l3 * 2 ^ 153 + l4 * 2 ^ 204
+
+-- The size of the limbs between two operations. Only the second may be a little too large.
+abbrev pub IsReduced : ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+IsReduced l0 l1 l2 l3 l4 =
+  (l0 < 2 ^ 51) × (l1 < 2 ^ 51 + 2 ^ 16) × (l2 < 2 ^ 51) × (l3 < 2 ^ 51) × (l4 < 2 ^ 51)

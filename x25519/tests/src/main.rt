@@ -1,0 +1,67 @@
+//! X25519 known answers. Each failing case returns a distinct process exit code.
+#![total]
+
+mod cases;
+
+use stack_x25519::{shared_secret, x25519, x25519_base};
+
+ghost { from Rattle.stack_x25519.specs.Lemmas.Vectors use result_5_2_1 };
+
+/// RFC 7748 section 5.2, the first vector. The contract is proved from the lemma `X25519-5-2-1`,
+/// so the build itself shows that this call returns the RFC's result.
+fn rfc_example() -> [u8; 32]
+    ensures value { result ≡ result_5_2_1 }
+{
+    let scalar = [
+        0xa5, 0x46, 0xe3, 0x6b, 0xf0, 0x52, 0x7c, 0x9d, 0x3b, 0x16, 0x15, 0x4b, 0x82, 0x46, 0x5e, 0xdd,
+        0x62, 0x14, 0x4c, 0x0a, 0xc1, 0xfc, 0x5a, 0x18, 0x50, 0x6a, 0x22, 0x44, 0xba, 0x44, 0x9a, 0xc4,
+    ];
+    let u = [
+        0xe6, 0xdb, 0x68, 0x67, 0x58, 0x30, 0x30, 0xdb, 0x35, 0x94, 0xc1, 0xa4, 0x24, 0xb1, 0x5f, 0x7c,
+        0x72, 0x66, 0x24, 0xec, 0x26, 0xb3, 0x35, 0x3b, 0x10, 0xa9, 0x03, 0xa6, 0xd0, 0xab, 0x1c, 0x4c,
+    ];
+    x25519(&scalar, &u)
+}
+
+fn same(one: &[u8; 32], other: &[u8; 32]) -> bool {
+    let one: &[u8] = one;
+    let other: &[u8] = other;
+    one == other
+}
+
+/// One call, and the same through `shared_secret`, whose flag must say whether the result is zero.
+fn check(scalar: &[u8; 32], u: &[u8; 32], expected: &[u8; 32]) -> bool {
+    let result = x25519(scalar, u);
+    let (secret, zero) = shared_secret(scalar, u);
+    let none = [0u8; 32];
+    same(&result, expected) & same(&secret, expected) & (zero == same(expected, &none))
+}
+
+/// The iterated test of section 5.2: k and u start as 9, and each turn sets k to X25519(k, u) and
+/// u to the old k.
+fn check_iterated(count: u32, expected: &[u8; 32]) -> bool {
+    let mut k = [0u8; 32];
+    k[0] = 9;
+    let mut u = k;
+    for _turn in 0..count {
+        let next = x25519(&k, &u);
+        u = k;
+        k = next;
+    }
+    same(&k, expected)
+}
+
+/// Section 6.1: each side's public key, and the secret that both sides get.
+fn check_exchange(
+    a: &[u8; 32], a_public: &[u8; 32], b: &[u8; 32], b_public: &[u8; 32], shared: &[u8; 32],
+) -> bool {
+    let a_result = x25519_base(a);
+    let b_result = x25519_base(b);
+    same(&a_result, a_public) & same(&b_result, b_public) & check(a, &b_result, shared) & check(b, &a_result, shared)
+}
+
+fn main() -> u8 {
+    let result = rfc_example();
+    if result[0] != 0xc3 || result[1] != 0xda || result[30] != 0x85 || result[31] != 0x52 { return 1; }
+    cases::run()
+}
