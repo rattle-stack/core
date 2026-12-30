@@ -1,5 +1,5 @@
 //! Allocation-free operations on half-open byte ranges [begin, end).
-//! The endpoint may be u32::MAX. No intermediate addition can wrap.
+//! The endpoint may be u32::MAX. No intermediate arithmetic can wrap.
 
 /// Clip a request at the end of a buffer, returning the exclusive endpoint.
 #[total]
@@ -40,4 +40,35 @@ pub fn split_lengths(begin: u32, end: u32, prefix: u32) -> (u32, u32)
 {
     let cut = clipped_end(begin, prefix, end);
     (cut - begin, end - cut)
+}
+
+/// Return the exclusive end of the last active row, without trailing padding.
+/// The stride must cover the row width even for zero rows, which end at base.
+/// An invalid stride or insufficient capacity returns (base, false).
+#[total]
+pub fn checked_strided_end(base: u32, rows: u32, width: u32, stride: u32, size: u32) -> (u32, bool)
+    ensures valid { result.1 ≡ true → width ≤ stride × base ≤ result.0 × result.0 ≤ size }
+    ensures empty { rows ≡ 0 → result.0 ≡ base }
+    ensures empty_fits { rows ≡ 0 → width ≤ stride → base ≤ size → result.1 ≡ true }
+    ensures fits {
+        0 < rows → width ≤ stride → base + (rows - 1) * stride + width ≤ size → result.1 ≡ true
+    }
+    ensures exact { 0 < rows → result.1 ≡ true → result.0 ≡ base + (rows - 1) * stride + width }
+    ensures kept { result.1 ≡ false → result.0 ≡ base }
+{
+    if stride < width || base > size {
+        return (base, false);
+    }
+    if rows == 0 {
+        return (base, true);
+    }
+    let offset = match (rows - 1).checked_mul(stride) {
+        Some(n) => n,
+        None => return (base, false),
+    };
+    let available = size - base;
+    if offset > available || width > available - offset {
+        return (base, false);
+    }
+    (base + offset + width, true)
 }

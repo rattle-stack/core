@@ -22,7 +22,7 @@ Twenty-one [Rattle](https://github.com/anthropics/rattle) libraries for byte str
 | [Linear algebra](linear/) | Compute vector products, 2D lengths, squared lengths and unit directions. | math |
 | [Math](math/) | Use an IEEE reciprocal square root or a two-step approximation on positive normal f32 values. | None |
 | [Bytes](bytes/src/lib.rt) | Encode and decode a word as individual bytes in wire order. | None |
-| [Spans](spans/src/lib.rt) | Clip ranges, consume exact lengths and split bounded spans. | None |
+| [Spans](spans/src/lib.rt) | Clip and split ranges, consume exact lengths and check strided row ends. | None |
 | [Numbers](numbers/) | Lemmas that other crates can import (Bezout's identity, modular inverses, lcm), and proved `gcd` and `lcm` functions. | None |
 | [Inverse](inverse/) | Modular inverse for 32-bit and 64-bit numbers: correct, unique, and reported absent only when there is none. | numbers |
 | [Checksum](checksum/) | Adler-32, Fletcher-16 and the Internet checksum, in one call or in pieces. | None |

@@ -29,6 +29,7 @@ executables=(
     //binary/tests/writer:writer_vectors //examples/stream/tests:stream_cases //text/tests:text_vectors
     //queue/tests:queue_vectors //matrix/tests:matrix_vectors //frames/tests:frame_vectors
     //rle/tests:rle_vectors //text/tests/utf8:utf8_vectors
+    //spans/tests:spans_vectors
     //examples/compressed_receiver/tests:receiver_cases //inverse/tests:inverse_vectors
     //calendar/tests:calendar_vectors
     //checksum/tests:checksum_vectors

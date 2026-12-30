@@ -19,6 +19,7 @@ to your change.
 | [ASCII parsing](ascii/README.md) | `python3 -B ascii/tests/reference.py` |
 | [Binary readers](binary/README.md) | `python3 -B binary/tests/reference.py` |
 | [Packet writers](binary/README.md) | `python3 -B binary/tests/writer/reference.py` |
+| [Strided byte ranges](spans/src/lib.rt) | `python3 -B spans/tests/reference.py` |
 | [Bounded search](text/README.md) | `python3 -B text/tests/reference.py` |
 | [UTF-8](text/README.md) | `python3 -B text/tests/utf8/reference.py` |
 | [Frame boundaries](frames/README.md) | `python3 -B frames/tests/reference.py` |

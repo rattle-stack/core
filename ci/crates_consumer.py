@@ -25,6 +25,7 @@ TESTS = [
     ("matrix/tests", "matrix_vectors", "matrix"),
     ("queue/tests", "queue_vectors", "queue"),
     ("rle/tests", "rle_vectors", "rle"),
+    ("spans/tests", "spans_vectors", "spans"),
     ("text/tests", "text_vectors", "text"),
     ("text/tests/utf8", "utf8_vectors", "text"),
     ("calendar/tests", "calendar_vectors", "calendar"),
