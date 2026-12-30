@@ -1,0 +1,844 @@
+//! Ed25519 from RFC 8032: public keys, signatures and their verification.
+//! Every public function is proved equal to the definition in `specs/Defs.antt`, for every input.
+//!
+//! No branch, index, shift amount or division in `public_key` and `sign` depends on the seed, the
+//! message or anything made from them. The loops take a fixed number of turns, and a secret bit is
+//! used only as a mask or a factor. That is how the code is written. The proofs do not cover timing.
+//! `verify` has only public inputs, and it does branch on them.
+//!
+//! A number modulo 2^255 - 19 is held in five limbs of 51 bits, the lowest first. Its limbs come
+//! back to size after each operation, and only `freeze` reduces the number itself.
+
+use core::marker::Model;
+use stack_sha512::{Sha512, sha512};
+
+ghost { from Rattle.stack_sha512.specs.Defs use sha512 as sha512_spec };
+
+/// The product of two words, which always fits 128 bits.
+#[total]
+fn wide(x: u64, y: u64) -> u128
+    ensures value { result ≡ x * y }
+{
+    (x as u128) * (y as u128)
+}
+
+/// The low 51 bits.
+#[total]
+fn low51(x: u128) -> u64
+    ensures value { result ≡ x % 2 ^ 51 }
+{
+    (x & 0x7_ffff_ffff_ffff) as u64
+}
+
+/// A number modulo 2^255 - 19, in five limbs of 51 bits, the lowest first.
+/// Contracts see it as that number, below 2^255 - 19.
+#[derive(Clone, Copy)]
+struct Fe {
+    l0: u64,
+    l1: u64,
+    l2: u64,
+    l3: u64,
+    l4: u64,
+    ghost reduced: { specs.IsReduced l0 l1 l2 l3 l4 },
+}
+
+impl Model for Fe {
+    ghost Value = { ℕ };
+    ghost Fe = { λ l0 l1 l2 l3 l4. specs.limbs l0 l1 l2 l3 l4 % specs.p };
+}
+
+/// Bring five wide limbs back to size. What passes 2^255 returns to the bottom, times 19.
+#[total]
+fn carry(d0: u128, d1: u128, d2: u128, d3: u128, d4: u128) -> Fe
+    requires { d0 < 2 ^ 111 × d1 < 2 ^ 111 × d2 < 2 ^ 111 × d3 < 2 ^ 111 × d4 < 2 ^ 111 }
+    ensures value { result ≡ specs.limbs d0 d1 d2 d3 d4 % specs.p }
+{
+    let e1 = d1 + (d0 >> 51);
+    let e2 = d2 + (e1 >> 51);
+    let e3 = d3 + (e2 >> 51);
+    let e4 = d4 + (e3 >> 51);
+    let low = (low51(d0) as u128) + (e4 >> 51) * 19;
+    let l1 = low51(e1) + (low >> 51) as u64;
+    Fe { l0: low51(low), l1, l2: low51(e2), l3: low51(e3), l4: low51(e4) }
+}
+
+/// x + y.
+#[total]
+fn add(x: &Fe, y: &Fe) -> Fe
+    ensures value { result ≡ specs.fadd x.now y.now }
+{
+    carry(
+        (x.l0 + y.l0) as u128,
+        (x.l1 + y.l1) as u128,
+        (x.l2 + y.l2) as u128,
+        (x.l3 + y.l3) as u128,
+        (x.l4 + y.l4) as u128,
+    )
+}
+
+/// x - y. Twice the modulus is added first, limb by limb, so that no limb goes below 0.
+#[total]
+fn sub(x: &Fe, y: &Fe) -> Fe
+    ensures value { result ≡ specs.fsub x.now y.now }
+{
+    carry(
+        (x.l0 + 0xf_ffff_ffff_ffda - y.l0) as u128,
+        (x.l1 + 0xf_ffff_ffff_fffe - y.l1) as u128,
+        (x.l2 + 0xf_ffff_ffff_fffe - y.l2) as u128,
+        (x.l3 + 0xf_ffff_ffff_fffe - y.l3) as u128,
+        (x.l4 + 0xf_ffff_ffff_fffe - y.l4) as u128,
+    )
+}
+
+/// x0 * y0 + x1 * y1 + x2 * y2 + x3 * y3 + x4 * y4.
+#[total]
+fn dot(x0: u64, y0: u64, x1: u64, y1: u64, x2: u64, y2: u64, x3: u64, y3: u64, x4: u64, y4: u64) -> u128
+    requires x { x0 < 2 ^ 52 × x1 < 2 ^ 52 × x2 < 2 ^ 52 × x3 < 2 ^ 52 × x4 < 2 ^ 52 }
+    requires y { y0 < 2 ^ 56 × y1 < 2 ^ 56 × y2 < 2 ^ 56 × y3 < 2 ^ 56 × y4 < 2 ^ 56 }
+    ensures value { result ≡ x0 * y0 + x1 * y1 + x2 * y2 + x3 * y3 + x4 * y4 }
+    ensures small { result < 2 ^ 111 }
+{
+    let a = wide(x0, y0);
+    let b = wide(x1, y1);
+    let c = wide(x2, y2);
+    let d = wide(x3, y3);
+    let e = wide(x4, y4);
+    prove! { a < 2 ^ 108 × b < 2 ^ 108 × c < 2 ^ 108 × d < 2 ^ 108 × e < 2 ^ 108 };
+    a + b + c + d + e
+}
+
+/// x * y. 2^255 is 19 modulo 2^255 - 19, so a product whose place is 2^255 or higher counts
+/// 19 times at the place that is 255 bits lower.
+#[total]
+fn mul(x: &Fe, y: &Fe) -> Fe
+    ensures value { result ≡ specs.fmul x.now y.now }
+{
+    let s1 = y.l1 * 19;
+    let s2 = y.l2 * 19;
+    let s3 = y.l3 * 19;
+    let s4 = y.l4 * 19;
+    let d0 = dot(x.l0, y.l0, x.l1, s4, x.l2, s3, x.l3, s2, x.l4, s1);
+    let d1 = dot(x.l0, y.l1, x.l1, y.l0, x.l2, s4, x.l3, s3, x.l4, s2);
+    let d2 = dot(x.l0, y.l2, x.l1, y.l1, x.l2, y.l0, x.l3, s4, x.l4, s3);
+    let d3 = dot(x.l0, y.l3, x.l1, y.l2, x.l2, y.l1, x.l3, y.l0, x.l4, s4);
+    let d4 = dot(x.l0, y.l4, x.l1, y.l3, x.l2, y.l2, x.l3, y.l1, x.l4, y.l0);
+    carry(d0, d1, d2, d3, d4)
+}
+
+/// x * x.
+#[total]
+fn square(x: &Fe) -> Fe
+    ensures value { result ≡ specs.fmul x.now x.now }
+{
+    mul(x, x)
+}
+
+/// x to the power 2^n, by n squarings. The count is public.
+#[total]
+fn square_times(x: &Fe, n: u32) -> Fe
+    requires { 1 ≤ n }
+    ensures value { result ≡ specs.power x.now (2 ^ n) }
+{
+    let mut r = square(x);
+    let mut i = 1u32;
+    while i < n {
+        r = square(&r);
+        i += 1;
+    }
+    r
+}
+
+/// x to the power 2^n, times y.
+#[total]
+fn raise(x: &Fe, n: u32, y: &Fe) -> Fe
+    requires { 1 ≤ n }
+    ensures value { result ≡ specs.fmul (specs.power x.now (2 ^ n)) y.now }
+{
+    let power = square_times(x, n);
+    mul(&power, y)
+}
+
+/// z to the power 11 and z to the power 2^250 - 1, by a fixed chain of 249 squarings and 10 products.
+/// The name e_n stands for z to the power 2^n - 1.
+#[total]
+fn power_chain(z: &Fe) -> (Fe, Fe)
+    ensures z11 { result.0 ≡ specs.power z.now 11 }
+    ensures e_250 { result.1 ≡ specs.power z.now (2 ^ 250 - 1) }
+{
+    let z2 = square(z);
+    let z9 = raise(&z2, 2, z);
+    let z11 = mul(&z9, &z2);
+    let e_5 = raise(&z11, 1, &z9);
+    let e_10 = raise(&e_5, 5, &e_5);
+    let e_20 = raise(&e_10, 10, &e_10);
+    let e_40 = raise(&e_20, 20, &e_20);
+    let e_50 = raise(&e_40, 10, &e_10);
+    let e_100 = raise(&e_50, 50, &e_50);
+    let e_200 = raise(&e_100, 100, &e_100);
+    let e_250 = raise(&e_200, 50, &e_50);
+    (z11, e_250)
+}
+
+/// z to the power p - 2, which section 5.1.1 uses for the inverse.
+#[total]
+fn invert(z: &Fe) -> Fe
+    ensures value { result ≡ specs.power z.now (specs.p - 2) }
+{
+    let (z11, e_250) = power_chain(z);
+    raise(&e_250, 5, &z11)
+}
+
+/// z to the power (p - 5) / 8, for the square root.
+#[total]
+fn power_p58(z: &Fe) -> Fe
+    ensures value { result ≡ specs.power z.now ((specs.p - 5) / 8) }
+{
+    let (_, e_250) = power_chain(z);
+    raise(&e_250, 2, z)
+}
+
+/// The number below 2^255 - 19, in five limbs of 51 bits. There is no branch: `over` is 1 if the
+/// limbs stand for 2^255 - 19 or more and 0 if not, and taking the modulus away is adding 19 and
+/// dropping 2^255.
+#[total]
+fn freeze(x: &Fe) -> (u64, u64, u64, u64, u64)
+    ensures value { specs.limbs result.0 result.1 result.2 result.3 result.4 ≡ x.now }
+    ensures reduced { x.now < specs.p }
+    ensures small {
+        result.0 < 2 ^ 51 × result.1 < 2 ^ 51 × result.2 < 2 ^ 51 × result.3 < 2 ^ 51 × result.4 < 2 ^ 51
+    }
+{
+    let over = (x.l4 + ((x.l3 + ((x.l2 + ((x.l1 + ((x.l0 + 19) >> 51)) >> 51)) >> 51)) >> 51)) >> 51;
+    let c0 = x.l0 + over * 19;
+    let c1 = x.l1 + (c0 >> 51);
+    let c2 = x.l2 + (c1 >> 51);
+    let c3 = x.l3 + (c2 >> 51);
+    let c4 = x.l4 + (c3 >> 51);
+    (low51(c0 as u128), low51(c1 as u128), low51(c2 as u128), low51(c3 as u128), low51(c4 as u128))
+}
+
+/// The low and the high 16 bytes of a number, joined.
+#[total]
+fn join(low: u128, high: u128) -> [u8; 32]
+    ensures value { result ≡ specs.littleEndian 32 (low + high * 2 ^ 128) }
+{
+    let first = low.to_le_bytes();
+    let second = high.to_le_bytes();
+    let mut out = [0u8; 32];
+    let mut i = 0usize;
+    while i < 16 {
+        out[i] = first[i];
+        i += 1;
+    }
+    'second: while i < 32 {
+        out[i] = second[i - 16];
+        i += 1;
+    }
+    out
+}
+
+/// The low and the high 16 bytes of 32, as numbers.
+#[total]
+fn halves(bytes: &[u8; 32]) -> (u128, u128)
+    ensures value { result.0 + result.1 * 2 ^ 128 ≡ specs.decodeLittleEndian bytes.now }
+{
+    let mut first = [0u8; 16];
+    let mut second = [0u8; 16];
+    let mut i = 0usize;
+    while i < 16 {
+        first[i] = bytes[i];
+        second[i] = bytes[16 + i];
+        i += 1;
+    }
+    (u128::from_le_bytes(first), u128::from_le_bytes(second))
+}
+
+/// A field element from the low and the high 128 bits of a number.
+#[total]
+fn from_halves(low: u128, high: u128) -> Fe
+    ensures value { result ≡ (low + high * 2 ^ 128) % specs.p }
+{
+    carry(
+        low51(low) as u128,
+        low51(low >> 51) as u128,
+        (low >> 102) + ((high & 0x1ff_ffff) << 26),
+        low51(high >> 25) as u128,
+        high >> 76,
+    )
+}
+
+/// A field element from one word below 2^51.
+#[total]
+fn small(n: u64) -> Fe
+    requires { n < 2 ^ 51 }
+    ensures value { result ≡ n }
+{
+    Fe { l0: n, l1: 0, l2: 0, l3: 0, l4: 0 }
+}
+
+/// Whether two field elements are the same number. All limbs are read, and there is no early end.
+#[total]
+fn equal(x: &Fe, y: &Fe) -> bool
+    ensures value { result ≡ eqb x.now y.now }
+{
+    let (x0, x1, x2, x3, x4) = freeze(x);
+    let (y0, y1, y2, y3, y4) = freeze(y);
+    (x0 == y0) & (x1 == y1) & (x2 == y2) & (x3 == y3) & (x4 == y4)
+}
+
+/// The lowest bit of the number, which is below 2^255 - 19.
+#[total]
+fn parity(x: &Fe) -> u64
+    ensures value { result ≡ x.now % 2 }
+    ensures reduced { x.now < specs.p }
+{
+    let (x0, _, _, _, _) = freeze(x);
+    x0 & 1
+}
+
+/// One of two words: y if bit is 1, and x if it is 0. The mask is 0 - bit, all ones or all zeros, so
+/// what runs does not depend on it.
+#[total]
+fn select_word(bit: u64, x: u64, y: u64) -> u64
+    requires { bit < 2 }
+    ensures value { result ≡ cond (eqb bit 1) y x }
+{
+    let mask = bit.wrapping_neg();
+    x ^ (mask & (x ^ y))
+}
+
+/// One of two field elements: y if bit is 1, and x if it is 0.
+#[total]
+fn select(bit: u64, x: &Fe, y: &Fe) -> Fe
+    requires { bit < 2 }
+    ensures value { result ≡ cond (eqb bit 1) y.now x.now }
+{
+    let l0 = select_word(bit, x.l0, y.l0);
+    let l1 = select_word(bit, x.l1, y.l1);
+    let l2 = select_word(bit, x.l2, y.l2);
+    let l3 = select_word(bit, x.l3, y.l3);
+    let l4 = select_word(bit, x.l4, y.l4);
+    Fe { l0, l1, l2, l3, l4 }
+}
+
+/// A point in extended coordinates. Contracts see it as a `specs.Point`.
+#[derive(Clone, Copy)]
+struct Point {
+    x: Fe,
+    y: Fe,
+    z: Fe,
+    t: Fe,
+}
+
+impl Model for Point {
+    ghost Value = { specs.Point };
+    ghost Point = { λ x y z t. record { X = x; Y = y; Z = z; T = t } };
+}
+
+/// 2 * d modulo p.
+#[total]
+fn twice_d() -> Fe
+    ensures value { result ≡ specs.fmul 2 specs.d }
+{
+    Fe {
+        l0: 0x69b9426b2f159,
+        l1: 0x35050762add7a,
+        l2: 0x3cf44c0038052,
+        l3: 0x6738cc7407977,
+        l4: 0x2406d9dc56dff,
+    }
+}
+
+/// The point (0, 1).
+#[total]
+fn neutral() -> Point
+    ensures value { result ≡ specs.neutral }
+{
+    Point { x: small(0), y: small(1), z: small(1), t: small(0) }
+}
+
+/// The base point B of table 1.
+#[total]
+fn base() -> Point
+    ensures value { result ≡ specs.B }
+{
+    let x = Fe {
+        l0: 0x62d608f25d51a,
+        l1: 0x412a4b4f6592a,
+        l2: 0x75b7171a4b31d,
+        l3: 0x1ff60527118fe,
+        l4: 0x216936d3cd6e5,
+    };
+    let y = Fe {
+        l0: 0x6666666666658,
+        l1: 0x4cccccccccccc,
+        l2: 0x1999999999999,
+        l3: 0x3333333333333,
+        l4: 0x6666666666666,
+    };
+    let t = mul(&x, &y);
+    Point { x, y, z: small(1), t }
+}
+
+/// The addition of section 5.1.4. The names are the RFC's.
+#[total]
+fn point_add(p: &Point, q: &Point) -> Point
+    ensures value { result ≡ specs.point_add p.now q.now }
+{
+    let p_minus = sub(&p.y, &p.x);
+    let q_minus = sub(&q.y, &q.x);
+    let p_plus = add(&p.y, &p.x);
+    let q_plus = add(&q.y, &q.x);
+    let a = mul(&p_minus, &q_minus);
+    let b = mul(&p_plus, &q_plus);
+    let d2 = twice_d();
+    let t_d2 = mul(&p.t, &d2);
+    let c = mul(&t_d2, &q.t);
+    let zz = mul(&p.z, &q.z);
+    let d = add(&zz, &zz);
+    let e = sub(&b, &a);
+    let f = sub(&d, &c);
+    let g = add(&d, &c);
+    let h = add(&b, &a);
+    Point { x: mul(&e, &f), y: mul(&g, &h), z: mul(&f, &g), t: mul(&e, &h) }
+}
+
+/// The doubling of section 5.1.4. The names are the RFC's.
+#[total]
+fn point_double(p: &Point) -> Point
+    ensures value { result ≡ specs.point_double p.now }
+{
+    let a = square(&p.x);
+    let b = square(&p.y);
+    let zz = square(&p.z);
+    let c = add(&zz, &zz);
+    let h = add(&a, &b);
+    let sum = add(&p.x, &p.y);
+    let sum_squared = square(&sum);
+    let e = sub(&h, &sum_squared);
+    let g = sub(&a, &b);
+    let f = add(&c, &g);
+    Point { x: mul(&e, &f), y: mul(&g, &h), z: mul(&f, &g), t: mul(&e, &h) }
+}
+
+/// One of two points: q if bit is 1, and p if it is 0.
+#[total]
+fn point_select(bit: u64, p: &Point, q: &Point) -> Point
+    requires { bit < 2 }
+    ensures value { result ≡ cond (eqb bit 1) q.now p.now }
+{
+    Point {
+        x: select(bit, &p.x, &q.x),
+        y: select(bit, &p.y, &q.y),
+        z: select(bit, &p.z, &q.z),
+        t: select(bit, &p.t, &q.t),
+    }
+}
+
+/// Bit i of a number in bytes. The position i is public.
+#[total]
+fn bit(k: &[u8], i: usize) -> u64
+    requires { i < 8 * length k.now }
+    ensures value { result ≡ specs.decodeLittleEndian k.now / 2 ^ i % 2 }
+{
+    ((k[i / 8] >> (i % 8)) & 1) as u64
+}
+
+/// [s]P for a number s in bytes, the lowest first. Every turn adds and doubles, and the bit of s only
+/// selects which sum is kept. The number of bytes is public.
+#[total]
+fn point_mul(s: &[u8], point: &Point) -> Point
+    requires { length s.now ≤ 64 }
+    ensures value {
+        result ≡ specs.point_mul (8 * length s.now) (specs.decodeLittleEndian s.now) point.now
+    }
+{
+    let turns = 8 * s.len();
+    let mut p = *point;
+    let mut q = neutral();
+    let mut i = 0usize;
+    while i < turns {
+        let sum = point_add(&q, &p);
+        q = point_select(bit(s, i), &q, &sum);
+        p = point_double(&p);
+        i += 1;
+    }
+    q
+}
+
+/// The encoding of section 5.1.2.
+#[total]
+fn encode(p: &Point) -> [u8; 32]
+    ensures value { result ≡ specs.encodePoint p.now }
+{
+    let inverse = invert(&p.z);
+    let x = mul(&p.x, &inverse);
+    let y = mul(&p.y, &inverse);
+    let (t0, t1, t2, t3, t4) = freeze(&y);
+    let sign = parity(&x);
+    // The last shift of the first line drops the bits from 2^128 on. They open the other half.
+    let low = (t0 as u128) + ((t1 as u128) << 51) + ((t2 as u128) << 102);
+    let high = ((t2 >> 26) as u128) + ((t3 as u128) << 25) + ((t4 as u128) << 76) + ((sign as u128) << 127);
+    join(low, high)
+}
+
+/// Section 5.1.3, step 2: the candidate for the square root of u / v.
+#[total]
+fn candidate(u: &Fe, v: &Fe) -> Fe
+    ensures value { result ≡ specs.candidate u.now v.now }
+{
+    let v2 = square(v);
+    let v3 = mul(&v2, v);
+    let v6 = square(&v3);
+    let v7 = mul(&v6, v);
+    let uv3 = mul(u, &v3);
+    let uv7 = mul(u, &v7);
+    let root = power_p58(&uv7);
+    mul(&uv3, &root)
+}
+
+/// 2 to the power (p - 1) / 4, a square root of -1.
+#[total]
+fn sqrt_minus_1() -> Fe
+    ensures value { result ≡ specs.power 2 ((specs.p - 1) / 4) }
+{
+    Fe {
+        l0: 0x61b274a0ea0b0,
+        l1: 0xd5a5fc8f189d,
+        l2: 0x7ef5e9cbd0c60,
+        l3: 0x78595a6804c9e,
+        l4: 0x2b8324804fc1d,
+    }
+}
+
+/// Section 5.1.3, step 3. The inputs are public.
+#[total]
+fn square_root(u: &Fe, v: &Fe, x: &Fe) -> Option<Fe>
+    ensures value { result ≡ specs.square_root u.now v.now x.now }
+{
+    let xx = square(x);
+    let vxx = mul(v, &xx);
+    if equal(&vxx, u) {
+        return Some(*x);
+    }
+    let zero = small(0);
+    let minus_u = sub(&zero, u);
+    if equal(&vxx, &minus_u) {
+        let i = sqrt_minus_1();
+        return Some(mul(x, &i));
+    }
+    None
+}
+
+/// Section 5.1.3, step 4. The inputs are public.
+#[total]
+fn choose_root(x_0: u64, x: &Fe) -> Option<Fe>
+    requires { x_0 < 2 }
+    ensures value { result ≡ specs.choose_root x_0 (Some x.now) }
+{
+    let zero = small(0);
+    let is_zero = equal(x, &zero);
+    if is_zero & (x_0 == 1) {
+        return None;
+    }
+    if x_0 == parity(x) {
+        return Some(*x);
+    }
+    Some(sub(&zero, x))
+}
+
+/// Section 5.1.3, steps 2 to 4. The inputs are public.
+#[total]
+fn recover(y: &Fe, x_0: u64) -> Option<Point>
+    requires { x_0 < 2 }
+    ensures value { result ≡ specs.recover y.now x_0 }
+{
+    let one = small(1);
+    let yy = square(y);
+    let u = sub(&yy, &one);
+    let d = Fe {
+        l0: 0x34dca135978a3,
+        l1: 0x1a8283b156ebd,
+        l2: 0x5e7a26001c029,
+        l3: 0x739c663a03cbb,
+        l4: 0x52036cee2b6ff,
+    };
+    let dyy = mul(&d, &yy);
+    let v = add(&dyy, &one);
+    let x = candidate(&u, &v);
+    match square_root(&u, &v, &x) {
+        None => None,
+        Some(root) => match choose_root(x_0, &root) {
+            None => None,
+            Some(x) => Some(Point { x, y: *y, z: one, t: mul(&x, y) }),
+        },
+    }
+}
+
+/// The decoding of section 5.1.3. The bytes are public.
+#[total]
+fn decode(bytes: &[u8; 32]) -> Option<Point>
+    ensures value { result ≡ specs.decodePoint bytes.now }
+{
+    let (low, high) = halves(bytes);
+    let x_0 = (high >> 127) as u64;
+    let y_high = high & 0x7fff_ffff_ffff_ffff_ffff_ffff_ffff_ffff;
+    // p is 2^255 - 19.
+    if y_high == 0x7fff_ffff_ffff_ffff_ffff_ffff_ffff_ffff && low >= 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffed {
+        return None;
+    }
+    let y = from_halves(low, y_high);
+    recover(&y, x_0)
+}
+
+/// 32 of 64 bytes, from the given place on. The place is public.
+#[total]
+fn part(bytes: &[u8; 64], from: usize) -> [u8; 32]
+    requires { from ≤ 32 }
+    ensures value { result ≡ take 32 (drop from bytes.now) }
+{
+    let mut out = [0u8; 32];
+    let mut i = 0usize;
+    while i < 32 {
+        out[i] = bytes[from + i];
+        i += 1;
+    }
+    out
+}
+
+/// The SHA-512 digest of two slices, one after the other.
+#[total]
+fn hash_two(a: &[u8], b: &[u8]) -> [u8; 64]
+    ensures value { result ≡ sha512_spec (a.now ++ b.now) }
+{
+    let mut hasher = Sha512::new();
+    hasher.update(a);
+    hasher.update(b);
+    hasher.finish()
+}
+
+/// The SHA-512 digest of three slices, one after the other.
+#[total]
+fn hash_three(a: &[u8], b: &[u8], c: &[u8]) -> [u8; 64]
+    ensures value { result ≡ sha512_spec (a.now ++ b.now ++ c.now) }
+{
+    let mut hasher = Sha512::new();
+    hasher.update(a);
+    hasher.update(b);
+    hasher.update(c);
+    hasher.finish()
+}
+
+/// [8]P, by three doublings.
+#[total]
+fn times_8(p: &Point) -> Point
+    ensures value { result ≡ specs.times_8 p.now }
+{
+    let p2 = point_double(p);
+    let p4 = point_double(&p2);
+    point_double(&p4)
+}
+
+/// Whether two points are equal, without an inverse. The points are public.
+#[total]
+fn point_equal(p: &Point, q: &Point) -> bool
+    ensures value { result ≡ specs.point_equal p.now q.now }
+{
+    let x1 = mul(&p.x, &q.z);
+    let x2 = mul(&q.x, &p.z);
+    let y1 = mul(&p.y, &q.z);
+    let y2 = mul(&q.y, &p.z);
+    equal(&x1, &x2) & equal(&y1, &y2)
+}
+
+/// Whether a number in 32 bytes is below L, which is 2^124 * 2^128 and a low half. It is public.
+#[total]
+fn below_order(s: &[u8; 32]) -> bool
+    ensures value { result ≡ ltb (specs.decodeLittleEndian s.now) specs.L }
+{
+    let (low, high) = halves(s);
+    high < 0x1000_0000_0000_0000_0000_0000_0000_0000
+        || high == 0x1000_0000_0000_0000_0000_0000_0000_0000 && low < 0x14de_f9de_a2f7_9cd6_5812_631a_5cf5_d3ed
+}
+
+/// Whether `signature` is a signature of `message` by the owner of `public_key`, as in RFC 8032
+/// section 5.1.7. The equation is the one with the factor 8: [8][S]B = [8]R + [8][k]A'. All inputs
+/// are public, and the time depends on them.
+#[total]
+pub fn verify(public_key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bool
+    ensures value { result ≡ specs.verify public_key.now message.now signature.now }
+{
+    let r_bytes = part(signature, 0);
+    let s_bytes = part(signature, 32);
+    let k = hash_three(&r_bytes, public_key, message);
+    let in_range = below_order(&s_bytes);
+    match decode(&r_bytes) {
+        None => false,
+        Some(r) => match decode(public_key) {
+            None => false,
+            Some(a) => {
+                let b = base();
+                let s_b = point_mul(&s_bytes, &b);
+                let left = times_8(&s_b);
+                let k_a = point_mul(&k, &a);
+                let r_8 = times_8(&r);
+                let k_a_8 = times_8(&k_a);
+                let right = point_add(&r_8, &k_a_8);
+                in_range & point_equal(&left, &right)
+            }
+        },
+    }
+}
+
+/// A number below L, as its lowest 126 bits and the rest. Contracts see it as that number.
+#[derive(Clone, Copy)]
+struct Scalar {
+    low: u128,
+    high: u128,
+    ghost small: { low < 2 ^ 126 },
+    ghost below: { low + high * 2 ^ 126 < specs.L },
+}
+
+impl Model for Scalar {
+    ghost Value = { ℕ };
+    ghost Scalar = { λ low high. low + high * 2 ^ 126 };
+}
+
+/// x + y modulo L. There is no branch: `over` is 1 if the sum is L or more and 0 if not. L is
+/// 2^126 * 2^126 and a low part, and 2^253 - L is added to see whether the sum passes 2^253.
+#[total]
+fn scalar_add(x: &Scalar, y: &Scalar) -> Scalar
+    ensures value { result ≡ (x.now + y.now) % specs.L }
+{
+    let sum = x.low + y.low;
+    let low = sum & 0x3fff_ffff_ffff_ffff_ffff_ffff_ffff_ffff;
+    let high = x.high + y.high + (sum >> 126);
+    let carried = (low + 0x2b21_0621_5d08_6329_a7ed_9ce5_a30a_2c13) >> 126;
+    let over = (high + 0x3fff_ffff_ffff_ffff_ffff_ffff_ffff_ffff + carried) >> 127;
+    // 2^126 is lent to the low part, and what is left of it goes back.
+    let lent = low + 0x4000_0000_0000_0000_0000_0000_0000_0000 - over * 0x14de_f9de_a2f7_9cd6_5812_631a_5cf5_d3ed;
+    let back = lent >> 126;
+    Scalar {
+        low: lent & 0x3fff_ffff_ffff_ffff_ffff_ffff_ffff_ffff,
+        high: high + back - 1 - over * 0x4000_0000_0000_0000_0000_0000_0000_0000,
+    }
+}
+
+/// x if bit is 1, and 0 if it is 0.
+#[total]
+fn scalar_if(bit: u64, x: &Scalar) -> Scalar
+    requires { bit < 2 }
+    ensures value { result ≡ bit * x.now }
+{
+    let bit = bit as u128;
+    Scalar { low: bit * x.low, high: bit * x.high }
+}
+
+/// n * s modulo L, for a number n in bytes, the lowest first. Each turn doubles the result and adds s
+/// if the next bit of n is 1, from the highest bit down. The number of bytes is public.
+#[total]
+fn scalar_mul(n: &[u8], s: &Scalar) -> Scalar
+    requires { length n.now ≤ 64 }
+    ensures value { result ≡ specs.decodeLittleEndian n.now * s.now % specs.L }
+{
+    let mut r = Scalar { low: 0, high: 0 };
+    let mut i = 8 * n.len();
+    while i > 0 {
+        i -= 1;
+        let doubled = scalar_add(&r, &r);
+        let next = scalar_if(bit(n, i), s);
+        r = scalar_add(&doubled, &next);
+    }
+    r
+}
+
+/// A number in bytes, reduced modulo L.
+#[total]
+fn scalar_reduce(n: &[u8]) -> Scalar
+    requires { length n.now ≤ 64 }
+    ensures value { result ≡ specs.decodeLittleEndian n.now % specs.L }
+{
+    let one = Scalar { low: 1, high: 0 };
+    scalar_mul(n, &one)
+}
+
+/// The 32 bytes of a number below L.
+#[total]
+fn scalar_bytes(x: &Scalar) -> [u8; 32]
+    ensures value { result ≡ specs.littleEndian 32 x.now }
+{
+    // The shift drops the bits from 2^128 on. They open the other half.
+    join(x.low + (x.high << 126), x.high >> 2)
+}
+
+/// Section 5.1.5, step 2: the first half of the digest of the seed, pruned.
+#[total]
+fn prune(h: &[u8; 64]) -> [u8; 32]
+    ensures value { result ≡ specs.prune h.now }
+{
+    let mut s = part(h, 0);
+    s[0] = s[0] & 248;
+    s[31] = (s[31] & 127) | 64;
+    s
+}
+
+/// 64 bytes from two halves.
+#[total]
+fn concat(first: &[u8; 32], second: &[u8; 32]) -> [u8; 64]
+    ensures value { result ≡ first.now ++ second.now }
+{
+    let mut out = [0u8; 64];
+    let mut i = 0usize;
+    while i < 32 {
+        out[i] = first[i];
+        i += 1;
+    }
+    'second: while i < 64 {
+        out[i] = second[i - 32];
+        i += 1;
+    }
+    out
+}
+
+/// The encoding of [s]B.
+#[total]
+fn encoded_multiple(s: &[u8; 32]) -> [u8; 32]
+    ensures value { result ≡ specs.encodePoint (specs.point_mul 256 (specs.decodeLittleEndian s.now) specs.B) }
+{
+    let b = base();
+    let point = point_mul(s, &b);
+    encode(&point)
+}
+
+/// The public key of a secret seed, as in RFC 8032 section 5.1.5. The RFC calls the seed the private
+/// key: 32 random bytes.
+#[total]
+pub fn public_key(seed: &[u8; 32]) -> [u8; 32]
+    ensures value { result ≡ specs.public_key seed.now }
+{
+    let h = sha512(seed);
+    let s = prune(&h);
+    encoded_multiple(&s)
+}
+
+/// The signature of `message` with a secret seed, as in RFC 8032 section 5.1.6. The public key is
+/// computed again each time, so that a wrong one cannot be passed in.
+#[total]
+pub fn sign(seed: &[u8; 32], message: &[u8]) -> [u8; 64]
+    ensures value { result ≡ specs.sign seed.now message.now }
+{
+    let h = sha512(seed);
+    let s = prune(&h);
+    let prefix = part(&h, 32);
+    let a_bytes = encoded_multiple(&s);
+    let r_hash = hash_two(&prefix, message);
+    let r = scalar_reduce(&r_hash);
+    let r_scalar = scalar_bytes(&r);
+    let r_bytes = encoded_multiple(&r_scalar);
+    let k = hash_three(&r_bytes, &a_bytes, message);
+    let s_reduced = scalar_reduce(&s);
+    let k_s = scalar_mul(&k, &s_reduced);
+    let sum = scalar_add(&r, &k_s);
+    let s_bytes = scalar_bytes(&sum);
+    concat(&r_bytes, &s_bytes)
+}

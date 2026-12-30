@@ -33,6 +33,7 @@ targets=(
     //x25519:stack_x25519
     //sha512:stack_sha512
     //sha3:stack_sha3
+    //ed25519:stack_ed25519
     //examples/roundtrip:roundtrip //examples/frame:frame //examples/cursor:cursor
     //examples/stream:stream //examples/compressed_receiver:compressed_receiver
     //examples/sealed:sealed
@@ -65,6 +66,7 @@ executables=(
     //x25519/tests:x25519_vectors
     //sha512/tests:sha512_vectors
     //sha3/tests:sha3_vectors
+    //ed25519/tests:ed25519_vectors
 )
 
 case "${1:-full}" in

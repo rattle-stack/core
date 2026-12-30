@@ -1,0 +1,198 @@
+-- Masks and the laws of arithmetic modulo p that the code uses. Nothing here needs p to be prime.
+
+from Prim.Native.Nat use bit_and, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from Rattle.stack_ed25519.specs.Defs use L, fadd, fmul, fsub, limbs, p, power
+from native.Bits use
+    bit_and-two-pow-sub-one, bit_and_comm, bit_xor-lt-two-pow, bit_xor-zero, bit_xor_cancel_left,
+    zero-bit_and
+from native.Nat use mod-eq_of_lt, mod-mul-mod, mul-mod-mod, pow-add, pow-suc, pow-zero, two-pow-succ
+from native.Bool use eqb
+from std.Bool use cond
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The mask of the code keeps the low 51 bits.
+pub mask-51 : (x : ℕ) → bit_and x 2251799813685247 ≡ x % 2 ^ 51
+mask-51 x = bit_and-two-pow-sub-one 51 x
+
+-- Reducing the operands first changes nothing.
+pub fadd-mod : (x y : ℕ) → (x + y) % p ≡ fadd (x % p) (y % p)
+unfolding fadd
+fadd-mod x y = omega
+
+pub fsub-mod : (x y z : ℕ) → z + y ≡ x + 2 * p → z % p ≡ fsub (x % p) (y % p)
+unfolding fsub
+fsub-mod x y z e = omega
+
+pub fmul-mod : (x y : ℕ) → x * y % p ≡ fmul (x % p) (y % p)
+unfolding fmul
+fmul-mod x y = sym (mul-mod-mod (x % p) y p ∙ mod-mul-mod x y p)
+
+-- What is a multiple of p goes.
+drop-multiple : (d k n : ℕ) → d + p * k ≡ n → d % p ≡ n % p
+drop-multiple d k n e = omega
+
+-- The 25 products of limbs, with those from 2^255 on moved down.
+fmul-limbs : (a0 a1 a2 a3 a4 b0 b1 b2 b3 b4 : ℕ) →
+    limbs (a0 * b0 + a1 * (b4 * 19) + a2 * (b3 * 19) + a3 * (b2 * 19) + a4 * (b1 * 19))
+          (a0 * b1 + a1 * b0 + a2 * (b4 * 19) + a3 * (b3 * 19) + a4 * (b2 * 19))
+          (a0 * b2 + a1 * b1 + a2 * b0 + a3 * (b4 * 19) + a4 * (b3 * 19))
+          (a0 * b3 + a1 * b2 + a2 * b1 + a3 * b0 + a4 * (b4 * 19))
+          (a0 * b4 + a1 * b3 + a2 * b2 + a3 * b1 + a4 * b0) % p
+      ≡ fmul (limbs a0 a1 a2 a3 a4 % p) (limbs b0 b1 b2 b3 b4 % p)
+fmul-limbs a0 a1 a2 a3 a4 b0 b1 b2 b3 b4 =
+  let high : ℕ = (a1 * b4 + a2 * b3 + a3 * b2 + a4 * b1) + (a2 * b4 + a3 * b3 + a4 * b2) * 2 ^ 51
+    + (a3 * b4 + a4 * b3) * 2 ^ 102 + a4 * b4 * 2 ^ 153 in
+  drop-multiple _ high (limbs a0 a1 a2 a3 a4 * limbs b0 b1 b2 b3 b4) omega
+    ∙ fmul-mod (limbs a0 a1 a2 a3 a4) (limbs b0 b1 b2 b3 b4)
+
+-- The same, for limbs and sums that have names of their own.
+pub fmul-dots : (a0 a1 a2 a3 a4 b0 b1 b2 b3 b4 s1 s2 s3 s4 d0 d1 d2 d3 d4 : ℕ) →
+    s1 ≡ b1 * 19 → s2 ≡ b2 * 19 → s3 ≡ b3 * 19 → s4 ≡ b4 * 19 →
+    d0 ≡ a0 * b0 + a1 * s4 + a2 * s3 + a3 * s2 + a4 * s1 →
+    d1 ≡ a0 * b1 + a1 * b0 + a2 * s4 + a3 * s3 + a4 * s2 →
+    d2 ≡ a0 * b2 + a1 * b1 + a2 * b0 + a3 * s4 + a4 * s3 →
+    d3 ≡ a0 * b3 + a1 * b2 + a2 * b1 + a3 * b0 + a4 * s4 →
+    d4 ≡ a0 * b4 + a1 * b3 + a2 * b2 + a3 * b1 + a4 * b0 →
+    limbs d0 d1 d2 d3 d4 % p ≡ fmul (limbs a0 a1 a2 a3 a4 % p) (limbs b0 b1 b2 b3 b4 % p)
+fmul-dots a0 a1 a2 a3 a4 b0 b1 b2 b3 b4 s1 s2 s3 s4 d0 d1 d2 d3 d4 e1 e2 e3 e4 h0 h1 h2 h3 h4 =
+  rw (h0, h1, h2, h3, h4, e1, e2, e3, e4) (fmul-limbs a0 a1 a2 a3 a4 b0 b1 b2 b3 b4)
+
+-- Powers: a product adds the exponents, and a squaring doubles one.
+pub power-add : (x m n : ℕ) → fmul (power x m) (power x n) ≡ power x (m + n)
+unfolding fmul power
+power-add x m n =
+  mul-mod-mod (x ^ m % p) (x ^ n) p ∙ mod-mul-mod (x ^ m) (x ^ n) p ∙ ap (λ k. k % p) (sym (pow-add x m n))
+
+pub power-two : (x : ℕ) → fmul x x ≡ power x (2 ^ 1)
+unfolding fmul power
+power-two x =
+  let e : x * x ≡ x ^ 2 = omega in ap (λ k. k % p) e
+
+pub power-double : (x i j : ℕ) → j ≡ i + 1 → fmul (power x (2 ^ i)) (power x (2 ^ i)) ≡ power x (2 ^ j)
+power-double x i j e =
+  let e' : suc i ≡ j = omega in
+  power-add x (2 ^ i) (2 ^ i) ∙ ap (power x) (sym (two-pow-succ i)) ∙ ap (λ k. power x (2 ^ k)) e'
+
+-- The mask is all ones or all zeros.
+pub select-mask : (bit x y mask : ℕ) → bit < 2 → x < 2 ^ 64 → y < 2 ^ 64 → mask ≡ (2 ^ 64 - bit) % 2 ^ 64 →
+    bit_xor x (bit_and mask (bit_xor x y)) ≡ cond (eqb bit 1) y x
+select-mask zero x y mask s hx hy m =
+  let none : bit_and mask (bit_xor x y) ≡ 0 = ap (λ k. bit_and k (bit_xor x y)) m ∙ zero-bit_and (bit_xor x y) in
+  ap (bit_xor x) none ∙ bit_xor-zero x
+select-mask (suc zero) x y mask s hx hy m =
+  let all : bit_and mask (bit_xor x y) ≡ bit_xor x y =
+    ap (λ k. bit_and k (bit_xor x y)) m ∙ bit_and_comm (2 ^ 64 - 1) (bit_xor x y)
+      ∙ bit_and-two-pow-sub-one 64 (bit_xor x y) ∙ mod-eq_of_lt (bit_xor-lt-two-pow 64 x y hx hy) in
+  ap (bit_xor x) all ∙ bit_xor_cancel_left x y
+select-mask (suc (suc n)) x y mask s hx hy m = absurd omega
+
+pub mask-25 : (x : ℕ) → bit_and x 33554431 ≡ x % 2 ^ 25
+mask-25 x = bit_and-two-pow-sub-one 25 x
+
+pub mask-127 : (x : ℕ) → bit_and x 170141183460469231731687303715884105727 ≡ x % 2 ^ 127
+mask-127 x = bit_and-two-pow-sub-one 127 x
+
+pub mask-1 : (x : ℕ) → bit_and x 1 ≡ x % 2
+mask-1 x = bit_and-two-pow-sub-one 1 x
+
+-- The flag decides all the limbs of a selection.
+pub select-cases : (bit : ℕ) → bit < 2 →
+    ((x y : ℕ) → cond (eqb bit 1) y x ≡ x) ⊎ ((x y : ℕ) → cond (eqb bit 1) y x ≡ y)
+select-cases zero s = inl (λ x y. refl)
+select-cases (suc zero) s = inr (λ x y. refl)
+select-cases (suc (suc n)) s = absurd omega
+
+-- Doubling is adding a number to itself.
+pub twice-is : (x : ℕ) → fmul 2 x ≡ fadd x x
+unfolding fmul fadd
+twice-is x =
+  let e : 2 * x ≡ x + x = omega in ap (λ k. k % p) e
+
+pub twice-product : (x y : ℕ) → fmul (fmul x 2) y ≡ fadd (fmul x y) (fmul x y)
+unfolding fmul fadd
+twice-product x y =
+  let e : x * 2 * y ≡ x * y + x * y = omega in
+  let half : (x * y + x * y) % p ≡ (x * y % p + x * y % p) % p = omega in
+  mod-mul-mod (x * 2) y p ∙ ap (λ k. k % p) e ∙ half
+
+-- The order in which three factors are multiplied changes nothing.
+pub fmul-assoc : (x y z : ℕ) → fmul (fmul x y) z ≡ fmul x (fmul y z)
+unfolding fmul
+fmul-assoc x y z =
+  let e : x * y * z ≡ x * (y * z) = omega in
+  mod-mul-mod (x * y) z p ∙ ap (λ k. k % p) e ∙ sym (mul-mod-mod x (y * z) p)
+
+pub power-next : (x m : ℕ) → fmul (power x m) x ≡ power x (m + 1)
+unfolding fmul power
+power-next x m =
+  let e : m + 1 ≡ suc m = omega in
+  mod-mul-mod (x ^ m) x p ∙ ap (λ k. k % p) (sym (pow-suc x m)) ∙ ap (λ k. x ^ k % p) (sym e)
+
+pub power-power : (x a m : ℕ) → power (power x a) m ≡ power x (a * m)
+unfolding power
+power-power x a zero =
+  let e : a * 0 ≡ 0 = omega in
+  ap (λ k. k % p) (pow-zero (x ^ a % p) ∙ sym (pow-zero x)) ∙ ap (λ k. x ^ k % p) (sym e)
+power-power x a (suc m) =
+  let e : m + 1 ≡ suc m = omega in
+  let e' : a * m + a ≡ a * suc m = omega in
+  ap (power (power x a)) (sym e) ∙ sym (power-next (power x a) m)
+    ∙ ap (λ k. fmul k (power x a)) (power-power x a m) ∙ power-add x (a * m) a ∙ ap (power x) e'
+
+-- One link of the chain: from z^a and z^b to z^(a * 2^n + b).
+pub power-link : (z x y a b m c : ℕ) → x ≡ power z a → y ≡ power z b → c ≡ a * m + b →
+    fmul (power x m) y ≡ power z c
+power-link z x y a b m c hx hy e =
+  ap (λ k. fmul (power k m) y) hx ∙ ap (fmul (power (power z a) m)) hy
+    ∙ ap (λ k. fmul k (power z b)) (power-power z a m) ∙ power-add z (a * m) b ∙ ap (power z) (sym e)
+
+-- The same with z itself in place of z^b.
+pub power-link-one : (z x a m c : ℕ) → x ≡ power z a → c ≡ a * m + 1 → fmul (power x m) z ≡ power z c
+power-link-one z x a m c hx e =
+  ap (λ k. fmul (power k m) z) hx ∙ ap (λ k. fmul k z) (power-power z a m)
+    ∙ power-next z (a * m) ∙ ap (power z) (sym e)
+
+pub power-product : (z x y a b c : ℕ) → x ≡ power z a → y ≡ power z b → c ≡ a + b → fmul x y ≡ power z c
+power-product z x y a b c hx hy e =
+  ap (λ k. fmul k y) hx ∙ ap (fmul (power z a)) hy ∙ power-add z a b ∙ ap (power z) (sym e)
+
+-- The powers in the candidate for a square root.
+pub cube-is : (v : ℕ) → fmul (fmul v v) v ≡ power v 3
+cube-is v = ap (λ k. fmul k v) (power-two v) ∙ power-next v 2
+
+pub seventh-is : (v : ℕ) → fmul (fmul (power v 3) (power v 3)) v ≡ power v 7
+seventh-is v = ap (λ k. fmul k v) (power-add v 3 3) ∙ power-next v 6
+
+-- The other root of a number that is not 0.
+pub other-root : (x : ℕ) → x < p → x ≢ 0 → fsub 0 x ≡ p - x
+unfolding fsub
+other-root x h n = omega
+
+-- The code splits a number modulo L at bit 126.
+pub mask-126 : (x : ℕ) → bit_and x 85070591730234615865843651857942052863 ≡ x % 2 ^ 126
+mask-126 x = bit_and-two-pow-sub-one 126 x
+
+-- One turn of the loop that multiplies modulo L: from the bits m to the bits 2 * m + b.
+pub turn-mod-L : (m m' b s r doubled next r' : ℕ) → m' ≡ 2 * m + b → r ≡ m * s % L → doubled ≡ (r + r) % L →
+    next ≡ b * s → r' ≡ (doubled + next) % L → r' ≡ m' * s % L
+turn-mod-L m m' b s r doubled next r' bits before twice product sum =
+  let q : ℕ = m * s in
+  let q' : ℕ = b * s in
+  let whole : m' * s ≡ 2 * q + q' = ap (λ k. k * s) bits ∙ omega in
+  let steps : (((q % L) + (q % L)) % L + q') % L ≡ (2 * q + q') % L = omega in
+  sum ∙ ap (λ k. (k + next) % L) (twice ∙ ap (λ k. (k + k) % L) before)
+    ∙ ap (λ k. (((q % L) + (q % L)) % L + k) % L) product
+    ∙ steps ∙ ap (λ k. k % L) (sym whole)
+
+-- Reducing k * s in two steps, and the sum after it.
+pub sum-mod-L : (r k s : ℕ) → (r + k * (s % L) % L) % L ≡ (r + k * s) % L
+sum-mod-L r k s =
+  let product : k * (s % L) % L ≡ k * s % L = mul-mod-mod k s L in
+  let q : ℕ = k * s in
+  let sum : (r + q % L) % L ≡ (r + q) % L = omega in
+  ap (λ n. (r + n) % L) product ∙ sum
+
+-- What the loop starts from.
+pub zero-times : (s : ℕ) → 0 ≡ 0 * s % L
+zero-times s = omega

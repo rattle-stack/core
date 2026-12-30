@@ -1,0 +1,215 @@
+-- Ed25519, from RFC 8032 section 5.1. A byte is a natural number below 256, and a field element is a
+-- natural number below p. These definitions are a procedure on numbers and lists of bytes. Nothing
+-- here says that they form a group. Section numbers are those of RFC 8032.
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.stack_sha512.specs.Defs use sha512
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_or, set, take
+from std.Bool use Bool, cond, false, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- Table 1. The prime p, the constant d of the curve, and the order L of the base point.
+abbrev pub p : ℕ
+p = 2 ^ 255 - 19
+
+unfoldable pub d : ℕ
+d = 37095705934669439343138083508754565189542113879843219016388785533085940283555
+
+abbrev pub L : ℕ
+L = 2 ^ 252 + 27742317777372353535851937790883648493
+
+-- Arithmetic modulo p. Subtraction of natural numbers stops at 0, so p is added before y is taken
+-- away.
+unfoldable pub fadd : ℕ → ℕ → ℕ
+fadd x y = (x + y) % p
+
+unfoldable pub fsub : ℕ → ℕ → ℕ
+fsub x y = (x + (p - y % p)) % p
+
+unfoldable pub fmul : ℕ → ℕ → ℕ
+fmul x y = x * y % p
+
+-- x^n modulo p.
+unfoldable pub power : ℕ → ℕ → ℕ
+power x n = x ^ n % p
+
+-- Section 5.1.1. "For inversion modulo p, it is recommended to use the identity x^-1 = x^(p-2)".
+abbrev pub inverse : ℕ → ℕ
+inverse x = power x (p - 2)
+
+-- Section 5.1.2. "The 32-octet string h h[0],...h[31] represents the integer
+-- h[0] + 2^8 * h[1] + ... + 2^248 * h[31]".
+abbrev pub decodeLittleEndian : List ℕ → ℕ
+decodeLittleEndian [] = 0
+decodeLittleEndian (b ∷ rest) = b + 256 * decodeLittleEndian rest
+
+-- `count` bytes of n, the lowest first.
+abbrev pub littleEndian : ℕ → ℕ → List ℕ
+littleEndian zero n = []
+littleEndian (suc count) n = n % 256 ∷ littleEndian count (n / 256)
+
+-- Section 5.1.4. "A point (x,y) is represented in extended homogeneous coordinates (X, Y, Z, T),
+-- with x = X/Z, y = Y/Z, x * y = T/Z".
+pub record Point : Type 0 where
+  pub X : ℕ
+  pub Y : ℕ
+  pub Z : ℕ
+  pub T : ℕ
+
+-- The neutral point (0, Z, Z, 0), with Z = 1.
+unfoldable pub neutral : Point
+neutral = record { X = 0; Y = 1; Z = 1; T = 0 }
+
+-- A point from x and y, with Z = 1.
+unfoldable pub affine : ℕ → ℕ → Point
+affine x y = record { X = x; Y = y; Z = 1; T = fmul x y }
+
+-- Table 1. The base point B.
+unfoldable pub B : Point
+B =
+  affine 15112221349535400772501151409588531511454012693041857206046113283949847762202
+    46316835694926478169428394003475163141307993866256225615783033603165251855960
+
+-- Section 5.1.4. The formulas for adding two points.
+unfoldable pub point_add : Point → Point → Point
+point_add P Q =
+  let A : ℕ = fmul (fsub P.Y P.X) (fsub Q.Y Q.X) in
+  let B : ℕ = fmul (fadd P.Y P.X) (fadd Q.Y Q.X) in
+  let C : ℕ = fmul (fmul (fmul P.T 2) d) Q.T in
+  let D : ℕ = fmul (fmul P.Z 2) Q.Z in
+  let E : ℕ = fsub B A in
+  let F : ℕ = fsub D C in
+  let G : ℕ = fadd D C in
+  let H : ℕ = fadd B A in
+  record { X = fmul E F; Y = fmul G H; T = fmul E H; Z = fmul F G }
+
+-- Section 5.1.4. The formulas for doubling a point.
+unfoldable pub point_double : Point → Point
+point_double P =
+  let A : ℕ = fmul P.X P.X in
+  let B : ℕ = fmul P.Y P.Y in
+  let C : ℕ = fmul 2 (fmul P.Z P.Z) in
+  let H : ℕ = fadd A B in
+  let E : ℕ = fsub H (fmul (fadd P.X P.Y) (fadd P.X P.Y)) in
+  let G : ℕ = fsub A B in
+  let F : ℕ = fadd C G in
+  record { X = fmul E F; Y = fmul G H; T = fmul E H; Z = fmul F G }
+
+-- The loop of `point_mul` in section 6. One turn adds P to Q if the lowest bit of s is 1, doubles P,
+-- and halves s. The RFC's loop stops when s is 0, and this one takes a fixed number of turns.
+-- Lemmas.Points proves that the turns after s has reached 0 change nothing.
+unfoldable pub mul_loop : (turns s : ℕ) → Point → Point → Point
+mul_loop zero s Q P = Q
+mul_loop (suc turns) s Q P =
+  mul_loop turns (s / 2) (cond (eqb (s % 2) 1) (point_add Q P) Q) (point_double P)
+
+-- [s]P for s below 2^turns.
+unfoldable pub point_mul : (turns s : ℕ) → Point → Point
+point_mul turns s P = mul_loop turns s neutral P
+
+-- [8]P.
+unfoldable pub times_8 : Point → Point
+times_8 P = point_double (point_double (point_double P))
+
+-- Whether two points are equal: `point_equal` in section 6.
+-- x1 / z1 = x2 / z2 if x1 * z2 = x2 * z1, and the same for y.
+unfoldable pub point_equal : Point → Point → Bool
+point_equal P Q = eqb (fmul P.X Q.Z) (fmul Q.X P.Z) && eqb (fmul P.Y Q.Z) (fmul Q.Y P.Z)
+
+-- Section 5.1.2. The y-coordinate in 255 bits, then the lowest bit of the x-coordinate.
+unfoldable pub encodePoint : Point → List ℕ
+encodePoint P =
+  let x : ℕ = fmul P.X (inverse P.Z) in
+  let y : ℕ = fmul P.Y (inverse P.Z) in
+  littleEndian 32 (y + x % 2 * 2 ^ 255)
+
+-- Section 5.1.3, step 2. The candidate x = u v^3 (u v^7)^((p-5)/8).
+unfoldable pub candidate : (u v : ℕ) → ℕ
+candidate u v = fmul (fmul u (power v 3)) (power (fmul u (power v 7)) ((p - 5) / 8))
+
+-- Section 5.1.3, step 3. The square root of u / v, if the candidate x gives one.
+unfoldable pub square_root : (u v x : ℕ) → Option ℕ
+square_root u v x =
+  cond (eqb (fmul v (fmul x x)) u) (some x)
+    (cond (eqb (fmul v (fmul x x)) (fsub 0 u)) (some (fmul x (power 2 ((p - 1) / 4)))) none)
+
+-- Section 5.1.3, step 4. The root whose lowest bit is x_0. "If x = 0, and x_0 = 1, decoding fails."
+unfoldable pub choose_root : (x_0 : ℕ) → Option ℕ → Option ℕ
+choose_root x_0 none = none
+choose_root x_0 (some x) =
+  cond (eqb x 0 && eqb x_0 1) none (some (cond (eqb x_0 (x % 2)) x (p - x)))
+
+unfoldable pub point_at : (y : ℕ) → Option ℕ → Option Point
+point_at y none = none
+point_at y (some x) = some (affine x y)
+
+-- Section 5.1.3, steps 2 to 4, with u = y^2 - 1 and v = d y^2 + 1.
+unfoldable pub recover : (y x_0 : ℕ) → Option Point
+recover y x_0 =
+  let u : ℕ = fsub (fmul y y) 1 in
+  let v : ℕ = fadd (fmul d (fmul y y)) 1 in
+  point_at y (choose_root x_0 (square_root u v (candidate u v)))
+
+-- Section 5.1.3. Bit 255 is x_0, and the bits below it are y. "If the resulting value is >= p,
+-- decoding fails."
+unfoldable pub decodePoint : List ℕ → Option Point
+decodePoint bytes =
+  let y : ℕ = decodeLittleEndian bytes % 2 ^ 255 in
+  let x_0 : ℕ = decodeLittleEndian bytes / 2 ^ 255 in
+  cond (leb p y) none (recover y x_0)
+
+-- Section 5.1.7, step 3, once all is decoded: 0 <= S < L and [8][S]B = [8]R + [8][k]A'.
+unfoldable pub equation : (R A : Option Point) (S k : ℕ) → Bool
+equation none A S k = false
+equation (some R) none S k = false
+equation (some R) (some A) S k =
+  ltb S L
+    && point_equal (times_8 (point_mul 256 S B)) (point_add (times_8 R) (times_8 (point_mul 512 k A)))
+
+-- Section 5.1.7. R and S are the halves of the signature, and k = SHA512(R || A || M).
+unfoldable pub verify : (public_key message signature : List ℕ) → Bool
+verify public_key message signature =
+  let R : List ℕ = take 32 signature in
+  let S : List ℕ = drop 32 signature in
+  equation (decodePoint R) (decodePoint public_key) (decodeLittleEndian S)
+    (decodeLittleEndian (sha512 (R ++ public_key ++ message)))
+
+-- Section 5.1.5, step 2. The buffer h, pruned, and only its first 32 bytes.
+unfoldable pub prune : List ℕ → List ℕ
+prune h =
+  set (set (take 32 h) 0 (bit_and (get_or (take 32 h) 0 0) 248)) 31
+    (bit_or (bit_and (get_or (take 32 h) 31 0) 127) 64)
+
+-- Section 5.1.5, steps 1 to 3. The secret scalar s.
+unfoldable pub secret_scalar : (seed : List ℕ) → ℕ
+secret_scalar seed = decodeLittleEndian (prune (sha512 seed))
+
+-- Section 5.1.5, steps 3 and 4. The encoding of [s]B.
+unfoldable pub public_key : (seed : List ℕ) → List ℕ
+public_key seed = encodePoint (point_mul 256 (secret_scalar seed) B)
+
+-- Section 5.1.6, step 2, and the start of step 3: r = SHA512(prefix || M), reduced modulo L. The
+-- prefix is the second half of the digest of the seed.
+unfoldable pub nonce : (seed message : List ℕ) → ℕ
+nonce seed message = decodeLittleEndian (sha512 (drop 32 (sha512 seed) ++ message)) % L
+
+-- Section 5.1.6. R is the encoding of [r]B, k = SHA512(R || A || M), and S = (r + k * s) mod L.
+unfoldable pub sign : (seed message : List ℕ) → List ℕ
+sign seed message =
+  let r : ℕ = nonce seed message in
+  let R : List ℕ = encodePoint (point_mul 256 r B) in
+  let k : ℕ = decodeLittleEndian (sha512 (R ++ public_key seed ++ message)) in
+  R ++ littleEndian 32 ((r + k * secret_scalar seed) % L)
+
+-- What follows describes how the code holds numbers. It is not part of the RFC.
+
+-- The number that five limbs of 51 bits stand for. A limb may be larger than that.
+abbrev pub limbs : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+limbs l0 l1 l2 l3 l4 = l0 + l1 * 2 ^ 51 + l2 * 2 ^ 102 + l3 * 2 ^ 153 + l4 * 2 ^ 204
+
+-- The size of the limbs between two operations. Only the second may be a little too large.
+abbrev pub IsReduced : ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+IsReduced l0 l1 l2 l3 l4 =
+  (l0 < 2 ^ 51) × (l1 < 2 ^ 51 + 2 ^ 16) × (l2 < 2 ^ 51) × (l3 < 2 ^ 51) × (l4 < 2 ^ 51)

@@ -25,6 +25,7 @@ TARGETS = {
     "chacha20": [],
     "checksum": [],
     "crc": [],
+    "ed25519": ["sha512"],
     "frames": ["binary"],
     "hex": [],
     "hkdf": ["hmac", "sha256"],

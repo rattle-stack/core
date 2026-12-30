@@ -1,0 +1,204 @@
+-- TEST 1 of RFC 8032 section 7.1, computed from the definitions by the checker itself: the public key,
+-- the signature and its verification. They show that the definitions in Defs are the RFC's functions
+-- at these inputs.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.stack_ed25519.specs.Defs use
+    B, L, Point, affine, candidate, choose_root, d, decodeLittleEndian, decodePoint, encodePoint,
+    equation, fadd, fmul, fsub, littleEndian, mul_loop, neutral, nonce, p, point_add, point_at,
+    point_double, point_equal, point_mul, power, prune, public_key, recover, secret_scalar, sign,
+    square_root, times_8, verify
+from Rattle.stack_ed25519.specs.Lemmas.Powers use fast, fast-is, odd-factor, root-of-minus-1
+from Rattle.stack_sha512.specs.Defs use
+    Ch, H512, K, Maj, T1, T2, add_words, compress, hash_padded, next_word, round, sha512, with_next,
+    word_at, Σ0, Σ1, σ0, σ1
+from native.Bool use eqb, leb
+from native.List use drop, replicate, take
+from std.Bool use cond, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The secret key, the public key and the two halves of the signature. The message is empty.
+abbrev pub seed_1 : List ℕ
+seed_1 =
+    157 ∷ 97 ∷ 177 ∷ 157 ∷ 239 ∷ 253 ∷ 90 ∷ 96 ∷ 186 ∷ 132 ∷ 74 ∷ 244 ∷ 146 ∷ 236 ∷ 44 ∷ 196
+    ∷ 68 ∷ 73 ∷ 197 ∷ 105 ∷ 123 ∷ 50 ∷ 105 ∷ 25 ∷ 112 ∷ 59 ∷ 172 ∷ 3 ∷ 28 ∷ 174 ∷ 127 ∷ 96 ∷ []
+
+abbrev pub key_1 : List ℕ
+key_1 =
+    215 ∷ 90 ∷ 152 ∷ 1 ∷ 130 ∷ 177 ∷ 10 ∷ 183 ∷ 213 ∷ 75 ∷ 254 ∷ 211 ∷ 201 ∷ 100 ∷ 7 ∷ 58
+    ∷ 14 ∷ 225 ∷ 114 ∷ 243 ∷ 218 ∷ 166 ∷ 35 ∷ 37 ∷ 175 ∷ 2 ∷ 26 ∷ 104 ∷ 247 ∷ 7 ∷ 81 ∷ 26 ∷ []
+
+abbrev pub r_1 : List ℕ
+r_1 =
+    229 ∷ 86 ∷ 67 ∷ 0 ∷ 195 ∷ 96 ∷ 172 ∷ 114 ∷ 144 ∷ 134 ∷ 226 ∷ 204 ∷ 128 ∷ 110 ∷ 130 ∷ 138
+    ∷ 132 ∷ 135 ∷ 127 ∷ 30 ∷ 184 ∷ 229 ∷ 217 ∷ 116 ∷ 216 ∷ 115 ∷ 224 ∷ 101 ∷ 34 ∷ 73 ∷ 1 ∷ 85 ∷ []
+
+abbrev pub s_1 : List ℕ
+s_1 =
+    95 ∷ 184 ∷ 130 ∷ 21 ∷ 144 ∷ 163 ∷ 59 ∷ 172 ∷ 198 ∷ 30 ∷ 57 ∷ 112 ∷ 28 ∷ 249 ∷ 180 ∷ 107
+    ∷ 210 ∷ 91 ∷ 245 ∷ 240 ∷ 89 ∷ 91 ∷ 190 ∷ 36 ∷ 101 ∷ 81 ∷ 65 ∷ 67 ∷ 142 ∷ 122 ∷ 16 ∷ 11 ∷ []
+
+-- The digests on the way: of the secret key, for r, and for k.
+abbrev pub digest_1 : List ℕ
+digest_1 =
+    53 ∷ 124 ∷ 131 ∷ 134 ∷ 79 ∷ 40 ∷ 51 ∷ 203 ∷ 66 ∷ 122 ∷ 46 ∷ 241 ∷ 192 ∷ 10 ∷ 1 ∷ 60
+    ∷ 253 ∷ 255 ∷ 39 ∷ 104 ∷ 217 ∷ 128 ∷ 192 ∷ 163 ∷ 165 ∷ 32 ∷ 240 ∷ 6 ∷ 144 ∷ 77 ∷ 233 ∷ 15
+    ∷ 155 ∷ 79 ∷ 10 ∷ 254 ∷ 40 ∷ 11 ∷ 116 ∷ 106 ∷ 119 ∷ 134 ∷ 132 ∷ 231 ∷ 84 ∷ 66 ∷ 80 ∷ 32
+    ∷ 87 ∷ 183 ∷ 71 ∷ 58 ∷ 3 ∷ 240 ∷ 143 ∷ 150 ∷ 245 ∷ 163 ∷ 142 ∷ 146 ∷ 135 ∷ 224 ∷ 31 ∷ 143 ∷ []
+
+abbrev pub r_digest_1 : List ℕ
+r_digest_1 =
+    182 ∷ 177 ∷ 156 ∷ 216 ∷ 224 ∷ 66 ∷ 111 ∷ 89 ∷ 131 ∷ 250 ∷ 17 ∷ 45 ∷ 137 ∷ 161 ∷ 67 ∷ 170
+    ∷ 151 ∷ 218 ∷ 184 ∷ 188 ∷ 93 ∷ 235 ∷ 141 ∷ 91 ∷ 98 ∷ 83 ∷ 201 ∷ 40 ∷ 182 ∷ 82 ∷ 114 ∷ 244
+    ∷ 4 ∷ 64 ∷ 152 ∷ 194 ∷ 169 ∷ 144 ∷ 3 ∷ 156 ∷ 222 ∷ 91 ∷ 106 ∷ 72 ∷ 24 ∷ 223 ∷ 11 ∷ 251
+    ∷ 110 ∷ 64 ∷ 220 ∷ 93 ∷ 238 ∷ 84 ∷ 36 ∷ 128 ∷ 50 ∷ 150 ∷ 35 ∷ 35 ∷ 231 ∷ 1 ∷ 53 ∷ 45 ∷ []
+
+abbrev pub k_digest_1 : List ℕ
+k_digest_1 =
+    39 ∷ 113 ∷ 6 ∷ 43 ∷ 107 ∷ 83 ∷ 111 ∷ 231 ∷ 255 ∷ 189 ∷ 218 ∷ 3 ∷ 32 ∷ 195 ∷ 130 ∷ 123
+    ∷ 3 ∷ 93 ∷ 241 ∷ 13 ∷ 40 ∷ 77 ∷ 243 ∷ 240 ∷ 130 ∷ 34 ∷ 240 ∷ 77 ∷ 188 ∷ 167 ∷ 164 ∷ 194
+    ∷ 14 ∷ 241 ∷ 91 ∷ 220 ∷ 152 ∷ 138 ∷ 34 ∷ 199 ∷ 32 ∷ 116 ∷ 17 ∷ 55 ∷ 124 ∷ 51 ∷ 242 ∷ 172
+    ∷ 9 ∷ 177 ∷ 232 ∷ 106 ∷ 4 ∷ 98 ∷ 52 ∷ 40 ∷ 55 ∷ 104 ∷ 238 ∷ 123 ∷ 160 ∷ 60 ∷ 14 ∷ 159 ∷ []
+
+digest-1-is : sha512 seed_1 ≡ digest_1
+unfolding Ch H512 K Maj T1 T2 add_words compress hash_padded next_word round sha512 with_next word_at Σ0 Σ1 σ0 σ1 replicate
+digest-1-is = refl
+
+r_digest-1-is : sha512 (drop 32 digest_1 ++ []) ≡ r_digest_1
+unfolding Ch H512 K Maj T1 T2 add_words compress hash_padded next_word round sha512 with_next word_at Σ0 Σ1 σ0 σ1 replicate
+r_digest-1-is = refl
+
+k_digest-1-is : sha512 (r_1 ++ key_1 ++ []) ≡ k_digest_1
+unfolding Ch H512 K Maj T1 T2 add_words compress hash_padded next_word round sha512 with_next word_at Σ0 Σ1 σ0 σ1 replicate
+k_digest-1-is = refl
+
+-- An encoding whose inverse is computed by repeated squaring.
+encode-fast : Point → List ℕ
+encode-fast P =
+  littleEndian 32 (fmul P.Y (fast 255 P.Z (p - 2)) + fmul P.X (fast 255 P.Z (p - 2)) % 2 * 2 ^ 255)
+
+encode-fast-is : (P : Point) → encode-fast P ≡ encodePoint P
+unfolding encode-fast encodePoint
+encode-fast-is P =
+  let small : p - 2 < 2 ^ 255 = omega in
+  ap (λ z. littleEndian 32 (fmul P.Y z + fmul P.X z % 2 * 2 ^ 255)) (fast-is 255 P.Z (p - 2) small)
+
+-- The two multiples of B.
+s-times-B : encodePoint (point_mul 256 36144925721603087658594284515452164870581325872720374094707712194495455132720 B) ≡ key_1
+unfolding
+    encode-fast fast odd-factor point_mul mul_loop neutral affine B d point_add point_double fadd fsub fmul
+s-times-B = sym (encode-fast-is (point_mul 256 36144925721603087658594284515452164870581325872720374094707712194495455132720 B)) ∙ refl
+
+r-times-B : encodePoint (point_mul 256 2015312323900227545039973048451112962192803170366412514267238242679089760755 B) ≡ r_1
+unfolding
+    encode-fast fast odd-factor point_mul mul_loop neutral affine B d point_add point_double fadd fsub fmul
+r-times-B = sym (encode-fast-is (point_mul 256 2015312323900227545039973048451112962192803170366412514267238242679089760755 B)) ∙ refl
+
+secret_scalar-1 : secret_scalar seed_1 ≡ 36144925721603087658594284515452164870581325872720374094707712194495455132720
+unfolding secret_scalar prune
+secret_scalar-1 = ap (λ h. decodeLittleEndian (prune h)) digest-1-is ∙ refl
+
+nonce-1 : nonce seed_1 [] ≡ 2015312323900227545039973048451112962192803170366412514267238242679089760755
+unfolding nonce
+nonce-1 =
+  ap (λ h. decodeLittleEndian (sha512 (drop 32 h ++ [])) % L) digest-1-is
+    ∙ ap (λ h. decodeLittleEndian h % L) r_digest-1-is ∙ refl
+
+-- The public key.
+pub public_key-1 : public_key seed_1 ≡ key_1
+unfolding public_key
+public_key-1 = ap (λ n. encodePoint (point_mul 256 n B)) secret_scalar-1 ∙ s-times-B
+
+-- The signature.
+pub sign-1 : sign seed_1 [] ≡ r_1 ++ s_1
+unfolding sign
+sign-1 =
+  let R : List ℕ = encodePoint (point_mul 256 (nonce seed_1 []) B) in
+  let first : R ≡ r_1 = ap (λ n. encodePoint (point_mul 256 n B)) nonce-1 ∙ r-times-B in
+  let k : sha512 (R ++ public_key seed_1 ++ []) ≡ k_digest_1 =
+    ap (λ l. sha512 (l ++ public_key seed_1 ++ [])) first ∙ ap (λ l. sha512 (r_1 ++ l ++ [])) public_key-1
+      ∙ k_digest-1-is in
+  ap (λ l. l ++ littleEndian 32
+        ((nonce seed_1 [] + decodeLittleEndian (sha512 (R ++ public_key seed_1 ++ [])) * secret_scalar seed_1) % L))
+      first
+    ∙ ap (λ l. r_1 ++ littleEndian 32 ((nonce seed_1 [] + decodeLittleEndian l * secret_scalar seed_1) % L)) k
+    ∙ ap (λ n. r_1 ++ littleEndian 32 ((n + decodeLittleEndian k_digest_1 * secret_scalar seed_1) % L)) nonce-1
+    ∙ ap (λ n. r_1 ++ littleEndian 32 ((2015312323900227545039973048451112962192803170366412514267238242679089760755 + decodeLittleEndian k_digest_1 * n) % L)) secret_scalar-1
+    ∙ refl
+
+-- Decoding with its powers computed by repeated squaring.
+candidate-fast : (u v : ℕ) → ℕ
+candidate-fast u v = fmul (fmul u (fast 2 v 3)) (fast 255 (fmul u (fast 3 v 7)) ((p - 5) / 8))
+
+candidate-fast-is : (u v : ℕ) → candidate-fast u v ≡ candidate u v
+unfolding candidate-fast candidate
+candidate-fast-is u v =
+  let few : 3 < 2 ^ 2 = omega in
+  let some_more : 7 < 2 ^ 3 = omega in
+  let small : (p - 5) / 8 < 2 ^ 255 = omega in
+  ap (λ n. fmul (fmul u n) (fast 255 (fmul u (fast 3 v 7)) ((p - 5) / 8))) (fast-is 2 v 3 few)
+    ∙ ap (λ n. fmul (fmul u (power v 3)) (fast 255 (fmul u n) ((p - 5) / 8))) (fast-is 3 v 7 some_more)
+    ∙ ap (fmul (fmul u (power v 3))) (fast-is 255 (fmul u (power v 7)) ((p - 5) / 8) small)
+
+root-fast : (u v x i : ℕ) → Option ℕ
+root-fast u v x i =
+  cond (eqb (fmul v (fmul x x)) u) (some x) (cond (eqb (fmul v (fmul x x)) (fsub 0 u)) (some (fmul x i)) none)
+
+decode-fast : List ℕ → Option Point
+decode-fast bytes =
+  let y : ℕ = decodeLittleEndian bytes % 2 ^ 255 in
+  let u : ℕ = fsub (fmul y y) 1 in
+  let v : ℕ = fadd (fmul d (fmul y y)) 1 in
+  cond (leb p y) none
+    (point_at y (choose_root (decodeLittleEndian bytes / 2 ^ 255)
+      (root-fast u v (candidate-fast u v)
+        19681161376707505956807079304988542015446066515923890162744021073123829784752)))
+
+decode-fast-is : (bytes : List ℕ) → decode-fast bytes ≡ decodePoint bytes
+unfolding decode-fast decodePoint recover root-fast square_root
+decode-fast-is bytes =
+  let y : ℕ = decodeLittleEndian bytes % 2 ^ 255 in
+  let u : ℕ = fsub (fmul y y) 1 in
+  let v : ℕ = fadd (fmul d (fmul y y)) 1 in
+  let x_0 : ℕ = decodeLittleEndian bytes / 2 ^ 255 in
+  ap (λ i. cond (leb p y) none (point_at y (choose_root x_0 (root-fast u v (candidate-fast u v) i))))
+      (sym root-of-minus-1)
+    ∙ ap (λ x. cond (leb p y) none
+          (point_at y (choose_root x_0 (root-fast u v x (power 2 ((p - 1) / 4))))))
+        (candidate-fast-is u v)
+
+decode-key-1 : decodePoint key_1 ≡ some (affine 38815646466658113194383306759739515082307681141926459231621296960732224964046
+    11903303657706407974989296177215005343713679411332034699907763981919547054807)
+unfolding
+    decode-fast candidate-fast root-fast fast odd-factor choose_root point_at affine d fadd fsub fmul
+decode-key-1 = sym (decode-fast-is key_1) ∙ refl
+
+decode-r-1 : decodePoint r_1 ≡ some (affine 44370630452101398467924320556439323233869374150616132215183787387252341590058
+    38448863731492799660668882834560725606410712239157980760146247592118262650597)
+unfolding
+    decode-fast candidate-fast root-fast fast odd-factor choose_root point_at affine d fadd fsub fmul
+decode-r-1 = sym (decode-fast-is r_1) ∙ refl
+
+equation-1 :
+  equation (some (affine 44370630452101398467924320556439323233869374150616132215183787387252341590058
+    38448863731492799660668882834560725606410712239157980760146247592118262650597))
+    (some (affine 38815646466658113194383306759739515082307681141926459231621296960732224964046
+    11903303657706407974989296177215005343713679411332034699907763981919547054807)) 5004556735901913393272427758925840403246877222315506387332009764265656498271
+    8330418374318453877305593039963243118404516881534716497174855478949682536611872763612979590919748364595573691387620693640258212958029701128430630950301991 ≡ true
+unfolding
+    equation times_8 point_equal point_mul mul_loop neutral affine B d point_add point_double fadd fsub fmul
+equation-1 = refl
+
+-- The signature is valid.
+pub verify-1 : verify key_1 [] (r_1 ++ s_1) ≡ true
+unfolding verify
+verify-1 =
+  ap (λ h. equation (decodePoint r_1) (decodePoint key_1) (decodeLittleEndian s_1) (decodeLittleEndian h))
+      k_digest-1-is
+    ∙ ap (λ o. equation o (decodePoint key_1) (decodeLittleEndian s_1) (decodeLittleEndian k_digest_1)) decode-r-1
+    ∙ ap (λ o. equation (some (affine 44370630452101398467924320556439323233869374150616132215183787387252341590058
+    38448863731492799660668882834560725606410712239157980760146247592118262650597)) o
+          (decodeLittleEndian s_1) (decodeLittleEndian k_digest_1)) decode-key-1
+    ∙ equation-1

@@ -1,0 +1,45 @@
+-- Powers modulo p that the checker can compute.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.stack_ed25519.specs.Defs use fmul, p, power
+from Rattle.stack_ed25519.specs.Lemmas.Arithmetic use power-next, power-power, power-two
+from native.Nat use pow-zero, two-pow-succ
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- x^n modulo p by repeated squaring, which the checker can compute. The definition in Defs
+-- would first write out a number of about 2^255 digits.
+unfoldable pub odd-factor : ℕ → ℕ → ℕ → ℕ
+odd-factor zero x y = y
+odd-factor (suc n) x y = fmul y x
+
+unfoldable pub fast : ℕ → ℕ → ℕ → ℕ
+fast zero x n = 1
+fast (suc fuel) x n = odd-factor (n % 2) x (fast fuel (fmul x x) (n / 2))
+
+odd-factor-is : (r x m n : ℕ) → r < 2 → m + r ≡ n → odd-factor r x (power x m) ≡ power x n
+unfolding odd-factor
+odd-factor-is zero x m n h e =
+  let e' : m ≡ n = omega in ap (power x) e'
+odd-factor-is (suc zero) x m n h e = power-next x m ∙ ap (power x) e
+odd-factor-is (suc (suc r)) x m n h e = absurd omega
+
+pub fast-is : (fuel x n : ℕ) → n < 2 ^ fuel → fast fuel x n ≡ power x n
+unfolding fast power
+fast-is zero x n h =
+  let none : 0 ≡ n = omega in
+  ap (λ k. k % p) (sym (pow-zero x)) ∙ ap (power x) none
+fast-is (suc fuel) x n h =
+  let half : n / 2 < 2 ^ fuel = omega (two-pow-succ fuel) in
+  let whole : 2 * (n / 2) + n % 2 ≡ n = omega in
+  let few : n % 2 < 2 = omega in
+  ap (odd-factor (n % 2) x)
+      (fast-is fuel (fmul x x) (n / 2) half ∙ ap (λ y. power y (n / 2)) (power-two x) ∙ power-power x 2 (n / 2))
+    ∙ odd-factor-is (n % 2) x (2 * (n / 2)) n few whole
+
+-- The number that the code holds as five limbs.
+pub root-of-minus-1 :
+    power 2 ((p - 1) / 4) ≡ 19681161376707505956807079304988542015446066515923890162744021073123829784752
+unfolding fast odd-factor fmul
+root-of-minus-1 =
+  let small : (p - 1) / 4 < 2 ^ 255 = omega in
+  sym (fast-is 255 2 ((p - 1) / 4) small) ∙ refl

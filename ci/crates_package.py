@@ -49,6 +49,7 @@ ABOUT = {
     "chacha20": "The ChaCha20 stream cipher of RFC 8439, with a lemma that decryption gives the message back",
     "checksum": "Adler-32, Fletcher-16 and the Internet checksum, each equal to its definition, in one piece or several",
     "crc": "CRC-32 (bitwise and nibble table) and CRC-16/CCITT-FALSE, each equal to its bit-by-bit definition",
+    "ed25519": "Ed25519 public keys, signatures and verification, proved equal to the procedure of RFC 8032",
     "frames": "Frames with a two-byte length prefix: write a header, read a frame that may be incomplete",
     "hex": "Hexadecimal text to bytes and back, with the round trip proved",
     "hkdf": "HKDF-SHA-256 of RFC 5869, extract and expand",
