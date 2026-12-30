@@ -1,0 +1,65 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌^◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.stack_aead.crate.needs use
+    compute_tag-returns-goal, length_block-returns-goal, one_time_key-loop-i-preserved-goal,
+    one_time_key-returns-goal
+from Rattle.stack_aead.specs.Defs use le64, mac_data, one_time_key as key_of, tag
+from Rattle.stack_aead.specs.Lemmas.Lengths use two-lengths
+from Rattle.stack_chacha20.specs.Defs use block
+from Rattle.stack_poly1305.specs.Defs use bytes, pad16, poly1305
+from Rattle.stack_poly1305.specs.Lemmas.Blocks use length-pad16, whole-append
+from Rattle.stack_poly1305.specs.Lemmas.Buffers use bytes-of, fill-next
+from native.List use length, replicate, take
+from std.List use List, [], append-nil, append_assoc, ◌++◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto)
+
+pub one_time_key-loop-i-preserved {𝓁} : one_time_key-loop-i-preserved-goal {𝓁}
+one_time_key-loop-i-preserved known =
+  (omega only (known.loop-i-test.is, known.i.is),
+    fill-next 32 known.loop-i.i known.i.result known.block-pad.result known.loop-i.out _
+      known.loop-i-test.is known.i.is known.element-pad.is known.loop-i.invariant.1)
+
+pub one_time_key-returns {𝓁} : one_time_key-returns-goal {𝓁}
+unfolding key_of replicate
+one_time_key-returns known =
+  let pad = known.block-pad.result in
+  let all : known.loop-i.i ≡ 32 = omega only (known.loop-i-test.is, known.loop-i.invariant.0) in
+  known.loop-i.invariant.1
+    ∙ ap (λ k. take k pad ++ replicate (32 - k) 0) all
+    ∙ append-nil (take 32 pad)
+    ∙ ap (take 32) known.block-pad.ensures.value
+
+pub length_block-returns {𝓁} : length_block-returns-goal {𝓁}
+length_block-returns known =
+  let aad = known.args.aad in
+  let sent = known.args.sent in
+  known.to_le_bytes.ensures.value ∙ bytes-of 16 (aad + sent * 2 ^ 64)
+    ∙ two-lengths aad sent known.ranges.aad
+
+-- Follow the authenticated bytes through the calls: each `extends` clause adds a piece.
+pub compute_tag-returns {𝓁} : compute_tag-returns-goal {𝓁}
+unfolding tag mac_data
+compute_tag-returns known =
+  let aad = known.args.aad.now in
+  let sent = known.args.sent.now in
+  let key = known.one_time_key-mac_key.result in
+  let a = pad16 aad in
+  let b = pad16 sent in
+  let one = known.absorb_padded.ensures.extends key [] refl known.new-state.ensures.value in
+  let two = known.absorb_padded-2.ensures.extends key a (length-pad16 aad) one in
+  let three = known.absorb.ensures.extends key (a ++ b)
+    (whole-append a b (length-pad16 aad) (length-pad16 sent)) two in
+  let lengths : known.length_block-lengths.result ≡ le64 (length aad) ++ le64 (length sent) =
+    known.length_block-lengths.ensures.value
+      ∙ ap (λ n. le64 n ++ le64 known.len-2.result) known.len.ensures.value
+      ∙ ap (λ n. le64 (length aad) ++ le64 n) known.len-2.ensures.value in
+  known.finish.ensures.complete key (a ++ b ++ known.length_block-lengths.result) three
+    ∙ ap (λ l. poly1305 key (a ++ b ++ l)) lengths
+    ∙ ap (poly1305 key) (sym (append_assoc (a ++ b) (le64 (length aad)) (le64 (length sent))))
+    ∙ ap (λ k. poly1305 k (a ++ b ++ le64 (length aad) ++ le64 (length sent)))
+        known.one_time_key-mac_key.ensures.value

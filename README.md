@@ -6,7 +6,7 @@
 
 [![Verify libraries](https://github.com/rattle-stack/core/actions/workflows/verify.yml/badge.svg)](https://github.com/rattle-stack/core/actions/workflows/verify.yml)
 
-Twenty-nine [Rattle](https://github.com/anthropics/rattle) libraries for byte streams, text, encodings, checksums, cryptography, dates, bit fields and number theory. Select the targets your application needs. Each library ships with its public contracts, source and AnTT proof modules.
+Thirty [Rattle](https://github.com/anthropics/rattle) libraries for byte streams, text, encodings, checksums, cryptography, dates, bit fields and number theory. Select the targets your application needs. Each library ships with its public contracts, source and AnTT proof modules.
 
 ## Pick a library
 
@@ -41,6 +41,7 @@ Twenty-nine [Rattle](https://github.com/anthropics/rattle) libraries for byte st
 | [HMAC](hmac/) | HMAC-SHA-256, whole or in pieces, and a check that compares whole tags. | sha256, tagcmp |
 | [HKDF](hkdf/) | Derive keys with HKDF-SHA-256, extract and expand. | hmac, sha256 |
 | [Poly1305](poly1305/) | The RFC 8439 one-time authenticator, whole or in blocks. | None |
+| [AEAD](aead/) | ChaCha20-Poly1305 of RFC 8439: encrypt and authenticate in place. Opening checks the tag before it decrypts, and is proved to give the message back. | chacha20, poly1305, tagcmp |
 
 ## Start a project
 

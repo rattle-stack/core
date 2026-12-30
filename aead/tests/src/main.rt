@@ -1,0 +1,87 @@
+//! AEAD_CHACHA20_POLY1305 known answers. Each failing case returns a distinct process exit code.
+#![total]
+
+mod cases;
+
+use stack_aead::{open, seal};
+
+ghost { from Rattle.stack_aead.specs.Defs use max_length };
+ghost { from Rattle.stack_aead.specs.Lemmas.Vectors use rfc_tag };
+
+/// Seal, then open with the same key, nonce and associated data. The message comes back, and the
+/// tag is accepted, for every message of an allowed length. A longer one is left as it was.
+fn there_and_back(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], data: &mut [u8]) -> bool
+    ensures same { data.new ≡ data.old }
+    ensures opened { length data.old ≤ max_length → result ≡ true }
+{
+    let (tag, sealed) = seal(key, nonce, aad, data);
+    if !sealed {
+        return false;
+    }
+    open(key, nonce, aad, data, &tag)
+}
+
+/// RFC 8439 section 2.8.2. The contract is proved from the lemma `seal-rfc`, so the build itself
+/// shows that this call returns the RFC's tag.
+fn rfc_example() -> [u8; 16]
+    ensures value { result ≡ rfc_tag }
+{
+    let key = [
+        0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x8b, 0x8c, 0x8d, 0x8e, 0x8f,
+        0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0x9b, 0x9c, 0x9d, 0x9e, 0x9f,
+    ];
+    let nonce = [0x07, 0x00, 0x00, 0x00, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47];
+    let aad = [0x50, 0x51, 0x52, 0x53, 0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7];
+    let mut data = [
+        0x4c, 0x61, 0x64, 0x69, 0x65, 0x73, 0x20, 0x61, 0x6e, 0x64, 0x20, 0x47, 0x65, 0x6e, 0x74, 0x6c,
+        0x65, 0x6d, 0x65, 0x6e, 0x20, 0x6f, 0x66, 0x20, 0x74, 0x68, 0x65, 0x20, 0x63, 0x6c, 0x61, 0x73,
+        0x73, 0x20, 0x6f, 0x66, 0x20, 0x27, 0x39, 0x39, 0x3a, 0x20, 0x49, 0x66, 0x20, 0x49, 0x20, 0x63,
+        0x6f, 0x75, 0x6c, 0x64, 0x20, 0x6f, 0x66, 0x66, 0x65, 0x72, 0x20, 0x79, 0x6f, 0x75, 0x20, 0x6f,
+        0x6e, 0x6c, 0x79, 0x20, 0x6f, 0x6e, 0x65, 0x20, 0x74, 0x69, 0x70, 0x20, 0x66, 0x6f, 0x72, 0x20,
+        0x74, 0x68, 0x65, 0x20, 0x66, 0x75, 0x74, 0x75, 0x72, 0x65, 0x2c, 0x20, 0x73, 0x75, 0x6e, 0x73,
+        0x63, 0x72, 0x65, 0x65, 0x6e, 0x20, 0x77, 0x6f, 0x75, 0x6c, 0x64, 0x20, 0x62, 0x65, 0x20, 0x69,
+        0x74, 0x2e,
+    ];
+    seal(&key, &nonce, &aad, &mut data).0
+}
+
+/// One message: `data` holds it when the call starts. It is sealed, compared, and opened again.
+fn check(
+    key: &[u8; 32], nonce: &[u8; 12], aad: &[u8],
+    message: &[u8], data: &mut [u8], sent: &[u8], tag: &[u8; 16],
+) -> bool {
+    let (actual, sealed) = seal(key, nonce, aad, data);
+    let mac: &[u8] = &actual;
+    let expected: &[u8] = tag;
+    let same_tag = mac == expected;
+    let bytes: &[u8] = data;
+    let encrypted = bytes == sent;
+    let opened = open(key, nonce, aad, data, tag);
+    let bytes: &[u8] = data;
+    let decrypted = bytes == message;
+    sealed & same_tag & encrypted & opened & decrypted
+}
+
+/// Something was changed on the way. The answer must be false and the ciphertext untouched.
+fn check_refused(
+    key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], sent: &[u8], data: &mut [u8], tag: &[u8; 16],
+) -> bool {
+    let opened = open(key, nonce, aad, data, tag);
+    let bytes: &[u8] = data;
+    let kept = bytes == sent;
+    !opened & kept
+}
+
+fn main() -> u8 {
+    let tag = rfc_example();
+    if tag[0] != 0x1a || tag[1] != 0xe1 || tag[2] != 0x0b || tag[3] != 0x59 { return 1; }
+    if tag[12] != 0xd0 || tag[13] != 0x60 || tag[14] != 0x06 || tag[15] != 0x91 { return 2; }
+
+    let key = [7u8; 32];
+    let nonce = [9u8; 12];
+    let mut data = [1u8, 2, 3, 4, 5];
+    if !there_and_back(&key, &nonce, &[6, 7], &mut data) { return 3; }
+    if data[0] != 1 || data[1] != 2 || data[2] != 3 || data[3] != 4 || data[4] != 5 { return 4; }
+    if !there_and_back(&key, &nonce, &[], &mut []) { return 5; }
+    cases::run()
+}

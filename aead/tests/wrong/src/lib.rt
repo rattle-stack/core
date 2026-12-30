@@ -1,0 +1,31 @@
+//! Negative control. The tag must be checked before anything is decrypted.
+use stack_chacha20::xor_stream;
+use stack_tagcmp::equal16;
+
+ghost { from Rattle.stack_aead.specs.Defs use decrypt, max_length, tag as spec_tag };
+
+/// A copy of `open` in src/lib.rt with one deliberate bug. `compute_tag` is private to that crate,
+/// so the right tag comes in as an argument, `expected`.
+#[total]
+pub fn decrypt_first(
+    key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], data: &mut [u8], tag: &[u8; 16],
+    expected: &[u8; 16],
+) -> bool
+    requires { expected.now ≡ spec_tag key.now nonce.now aad.now data.old }
+    ensures accepts {
+        length data.old ≤ max_length → tag.now ≡ spec_tag key.now nonce.now aad.now data.old
+            → result ≡ true
+    }
+    ensures allowed { result ≡ true → length data.old ≤ max_length }
+    ensures authentic { result ≡ true → tag.now ≡ spec_tag key.now nonce.now aad.now data.old }
+    ensures value { result ≡ true → data.new ≡ decrypt key.now nonce.now data.old }
+    ensures size { length data.new ≡ length data.old }
+    ensures kept { result ≡ false → data.new ≡ data.old }
+{
+    // Wrong: a forged message has been decrypted by the time its tag is refused, and the
+    // unauthenticated plaintext stays in `data`. The comparison must come first.
+    if !xor_stream(key, 1, nonce, data) {
+        return false;
+    }
+    equal16(expected, tag)
+}

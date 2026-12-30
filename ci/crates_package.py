@@ -38,6 +38,7 @@ name, release {version}. Core names its crates `stack_NAME`; this package names 
 Apache-2.0. Not affiliated with Anthropic.
 """
 ABOUT = {
+    "aead": "ChaCha20-Poly1305 authenticated encryption of RFC 8439, with a proved round trip",
     "ascii": "Decimal and hex digit values, and a decimal accumulator that reports overflow",
     "base64": "Base64 (RFC 4648) encode and decode with padding, with both round trips proved",
     "binary": "16- and 32-bit big- and little-endian reads and writes at a cursor in a byte slice",

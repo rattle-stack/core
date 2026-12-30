@@ -1,0 +1,96 @@
+//! AEAD_CHACHA20_POLY1305 from RFC 8439 section 2.8: encryption with a tag that also covers
+//! associated data. Both functions are proved equal to the definitions in `specs/Defs.antt`.
+//! A nonce must never be used twice with one key.
+//!
+//! No branch, index, shift amount or division depends on key, message, keystream or computed tag
+//! bytes. Only the lengths and the final answer of the comparison decide what runs. That is how
+//! the code is written. The proofs do not cover timing.
+
+use stack_chacha20::{block, xor_stream};
+use stack_poly1305::Poly1305;
+use stack_tagcmp::equal16;
+
+/// The one-time Poly1305 key of section 2.6: the first half of the block with counter 0.
+#[total]
+fn one_time_key(key: &[u8; 32], nonce: &[u8; 12]) -> [u8; 32]
+    ensures value { result ≡ specs.one_time_key key.now nonce.now }
+{
+    let pad = block(key, 0, nonce);
+    let mut out = [0u8; 32];
+    let mut i = 0usize;
+    while i < 32 {
+        out[i] = pad[i];
+        i += 1;
+    }
+    out
+}
+
+/// The two lengths that end the authenticated bytes, each as 8 little-endian bytes.
+#[total]
+fn length_block(aad: u64, sent: u64) -> [u8; 16]
+    ensures value { result ≡ specs.le64 aad ++ specs.le64 sent }
+{
+    ((aad as u128) + (sent as u128) * 0x1_0000_0000_0000_0000).to_le_bytes()
+}
+
+/// The tag of associated data and a ciphertext. Nothing is joined in memory.
+#[total]
+fn compute_tag(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], sent: &[u8]) -> [u8; 16]
+    ensures value { result ≡ specs.tag key.now nonce.now aad.now sent.now }
+{
+    let mac_key = one_time_key(key, nonce);
+    let lengths = length_block(aad.len() as u64, sent.len() as u64);
+    let mut state = Poly1305::new(&mac_key);
+    state.absorb_padded(aad);
+    state.absorb_padded(sent);
+    state.absorb(&lengths);
+    state.finish()
+}
+
+/// Encrypt `data` in place and return the tag and true. If `data` is longer than the RFC allows,
+/// 64 * (2^32 - 1) bytes, return a tag of zeros and false, and leave `data` as it was.
+/// `data` is then still plaintext, so check the flag before sending it.
+#[total]
+pub fn seal(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], data: &mut [u8]) -> ([u8; 16], bool)
+    ensures accepts { length data.old ≤ specs.max_length → result.1 ≡ true }
+    ensures valid { result.1 ≡ true → length data.old ≤ specs.max_length }
+    ensures value { result.1 ≡ true → data.new ≡ specs.encrypt key.now nonce.now data.old }
+    ensures tag {
+        result.1 ≡ true
+            → result.0 ≡ specs.tag key.now nonce.now aad.now (specs.encrypt key.now nonce.now data.old)
+    }
+    ensures size { length data.new ≡ length data.old }
+    ensures kept { result.1 ≡ false → data.new ≡ data.old }
+    ensures blank { result.1 ≡ false → result.0 ≡ specs.no_tag }
+{
+    if !xor_stream(key, 1, nonce, data) {
+        return ([0u8; 16], false);
+    }
+    (compute_tag(key, nonce, aad, data), true)
+}
+
+/// Check the tag of the ciphertext in `data`, and only then decrypt it in place.
+/// The result is true exactly when `tag` is the right tag and the length is allowed.
+/// If it is false, `data` is still the ciphertext: no decrypted byte is ever written.
+#[total]
+pub fn open(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], data: &mut [u8], tag: &[u8; 16]) -> bool
+    ensures accepts {
+        length data.old ≤ specs.max_length → tag.now ≡ specs.tag key.now nonce.now aad.now data.old
+            → result ≡ true
+    }
+    ensures allowed { result ≡ true → length data.old ≤ specs.max_length }
+    ensures authentic { result ≡ true → tag.now ≡ specs.tag key.now nonce.now aad.now data.old }
+    ensures value { result ≡ true → data.new ≡ specs.decrypt key.now nonce.now data.old }
+    ensures size { length data.new ≡ length data.old }
+    ensures kept { result ≡ false → data.new ≡ data.old }
+{
+    // 64 * (2^32 - 1). `xor_stream` would refuse too, but only after the whole tag was computed.
+    if data.len() as u64 > 0x3f_ffff_ffc0 {
+        return false;
+    }
+    let expected = compute_tag(key, nonce, aad, data);
+    if !equal16(&expected, tag) {
+        return false;
+    }
+    xor_stream(key, 1, nonce, data)
+}

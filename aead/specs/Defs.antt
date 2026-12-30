@@ -1,0 +1,56 @@
+-- AEAD_CHACHA20_POLY1305, from RFC 8439 sections 2.6 and 2.8. A byte is a natural number below 256.
+-- ChaCha20 (section 2.4) and Poly1305 (section 2.5) are the definitions of the crates
+-- stack_chacha20 and stack_poly1305.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌-◌, ◌^◌, ◌≤◌
+from Rattle.stack_chacha20.specs.Defs use block, chacha20
+from Rattle.stack_poly1305.specs.Defs use bytes, pad16, poly1305
+from native.List use length, replicate, take
+from std.List use List, ◌++◌
+from std.Path use ◌≡◌
+
+-- Section 2.6, poly1305_key_gen(key, nonce): block = chacha20_block(key, 0, nonce),
+-- return block[0..31].
+unfoldable pub one_time_key : List ℕ → List ℕ → List ℕ
+one_time_key key nonce = take 32 (block key 0 nonce)
+
+-- num_to_8_le_bytes. It means that only for a number below 2 ^ 64.
+abbrev pub le64 : ℕ → List ℕ
+le64 n = bytes 8 n
+
+-- Section 2.8. The bytes that Poly1305 authenticates:
+--   mac_data = aad | pad16(aad)
+--   mac_data |= ciphertext | pad16(ciphertext)
+--   mac_data |= num_to_8_le_bytes(aad.length)
+--   mac_data |= num_to_8_le_bytes(ciphertext.length)
+-- `pad16 xs` is xs with its padding.
+unfoldable pub mac_data : List ℕ → List ℕ → List ℕ
+mac_data aad sent = pad16 aad ++ pad16 sent ++ le64 (length aad) ++ le64 (length sent)
+
+-- Section 2.8. ciphertext = chacha20_encrypt(key, 1, nonce, plaintext).
+abbrev pub encrypt : List ℕ → List ℕ → List ℕ → List ℕ
+encrypt key nonce text = chacha20 key 1 nonce text
+
+-- Decryption is the same operation, on the ciphertext.
+abbrev pub decrypt : List ℕ → List ℕ → List ℕ → List ℕ
+decrypt key nonce sent = chacha20 key 1 nonce sent
+
+-- Section 2.8. tag = poly1305_mac(mac_data, otk), for a ciphertext `sent`.
+unfoldable pub tag : List ℕ → List ℕ → List ℕ → List ℕ → List ℕ
+tag key nonce aad sent = poly1305 (one_time_key key nonce) (mac_data aad sent)
+
+-- Section 2.8. P_MAX, 274,877,906,880 bytes: block 0 is the one-time key, and 2 ^ 32 - 1 are left.
+abbrev pub max_length : ℕ
+max_length = 64 * (2 ^ 32 - 1)
+
+-- Section 2.8, chacha20_aead_encrypt(aad, key, iv, constant, plaintext): the ciphertext and the tag.
+abbrev pub seal : List ℕ → List ℕ → List ℕ → List ℕ → List ℕ × List ℕ
+seal key nonce aad text = (encrypt key nonce text, tag key nonce aad (encrypt key nonce text))
+
+-- What the receiver accepts, and what it then reads: `sent` with the tag `mac` opens to `text`.
+abbrev pub Opens : List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → Type 0
+Opens key nonce aad sent mac text =
+  (length sent ≤ max_length) × (mac ≡ tag key nonce aad sent) × (text ≡ decrypt key nonce sent)
+
+-- What the Rattle function `seal` returns in place of a tag when it refuses. Not in the RFC.
+abbrev pub no_tag : List ℕ
+no_tag = replicate 16 0
