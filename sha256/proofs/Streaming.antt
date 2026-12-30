@@ -1,0 +1,110 @@
+-- One pass of the digest's and the hasher's loops, stated on plain lists and numbers.
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next, take_written, written_next
+from Rattle.stack_sha256.specs.Defs use big_endian, compress, hash_blocks, serialize
+from Rattle.stack_sha256.specs.Lemmas.Blocks use hash_blocks-append, serialize-append
+from Rattle.stack_sha256.specs.Stream use Holds
+from native.List use
+    drop, drop-append_of_le, drop_of_length-le, get_elem?, length, length-append, length-set, replicate,
+    replicate-append-replicate, set, take, take_of_length-le
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Logic use ◌≢◌
+
+-- Four writes in a row.
+pub four_written :
+  (out : List ℕ) (j a b c d : ℕ) → j + 4 ≤ length out
+  → take (j + 4) (set (set (set (set out j a) (j + 1) b) (j + 2) c) (j + 3) d)
+      ≡ take j out ++ a ∷ b ∷ c ∷ d ∷ []
+four_written out j a b c d room =
+  let o1 : List ℕ = set out j a in
+  let o2 : List ℕ = set o1 (j + 1) b in
+  let o3 : List ℕ = set o2 (j + 2) c in
+  let s1 : length o1 ≡ length out = length-set out j a in
+  let s2 : length o2 ≡ length out = length-set o1 (j + 1) b ∙ s1 in
+  let s3 : length o3 ≡ length out = length-set o2 (j + 2) c ∙ s2 in
+  let t4 : take (j + 4) (set o3 (j + 3) d) ≡ take (j + 3) o3 ++ [ d ] =
+    ap (λ n. take n (set o3 (j + 3) d)) omega ∙ written_next o3 (j + 3) d (omega (s3, room)) in
+  let t3 : take (j + 3) o3 ≡ take (j + 2) o2 ++ [ c ] =
+    ap (λ n. take n o3) omega ∙ written_next o2 (j + 2) c (omega (s2, room)) in
+  let t2 : take (j + 2) o2 ≡ take (j + 1) o1 ++ [ b ] =
+    ap (λ n. take n o2) omega ∙ written_next o1 (j + 1) b (omega (s1, room)) in
+  let t1 : take (j + 1) o1 ≡ take j out ++ [ a ] = written_next out j a omega in
+  grind only (t4, t3, t2, t1, append_assoc)
+
+-- One more word of the digest.
+pub digest_step :
+  (state out new_out : List ℕ) (i k x : ℕ) → k ≡ i + 1 → get_elem? state i ≡ some x
+  → take (4 * i + 4) new_out ≡ take (4 * i) out ++ big_endian 4 x
+  → take (4 * i) out ≡ serialize (take i state)
+  → take (4 * k) new_out ≡ serialize (take k state)
+digest_step state out new_out i k x next is written before =
+  let four : 4 * k ≡ 4 * i + 4 = omega in
+  ap (λ n. take n new_out) four ∙ written ∙ ap (λ l. l ++ big_endian 4 x) before
+    ∙ sym (serialize-append (take i state) [ x ])
+    ∙ ap serialize (sym (take_next state i is))
+    ∙ ap (λ n. serialize (take n state)) (sym next)
+
+-- One byte that doesn't fill the buffer.
+pub push_below :
+  (state buffer : List ℕ) (total byte : ℕ) (seen : List ℕ)
+  → length buffer ≡ 64 → total % 64 ≢ 63 → Holds state buffer total seen
+  → Holds state (set buffer (total % 64) byte) ((total + 1) % 2 ^ 64) (seen ++ [ byte ])
+push_below state buffer total byte seen size below (value, front, count) =
+  let more : length (seen ++ [ byte ]) ≡ length seen + 1 = length-append seen [ byte ] in
+  let place : total % 64 ≡ length seen % 64 = omega in
+  let blocks : length (seen ++ [ byte ]) / 64 ≡ length seen / 64 = omega in
+  let rest : length (seen ++ [ byte ]) % 64 ≡ suc (length seen % 64) = omega in
+  let fits : 64 * (length seen / 64) ≤ length seen = omega in
+  ( value ∙ sym (hash_blocks-append (length seen / 64) seen [ byte ] fits)
+      ∙ ap (λ n. hash_blocks n (seen ++ [ byte ])) (sym blocks)
+  , ap (λ n. take n (set buffer (total % 64) byte)) rest
+      ∙ ap (λ i. take (suc (length seen % 64)) (set buffer i byte)) place
+      ∙ take_written buffer (length seen % 64) byte omega
+      ∙ ap (λ l. l ++ [ byte ]) front
+      ∙ sym (drop-append_of_le (64 * (length seen / 64)) seen [ byte ] fits)
+      ∙ ap (λ n. drop (64 * n) (seen ++ [ byte ])) (sym blocks)
+  , omega)
+
+-- The byte that fills it.
+pub push_full :
+  (state buffer : List ℕ) (total byte : ℕ) (seen : List ℕ)
+  → length buffer ≡ 64 → total % 64 ≡ 63 → Holds state buffer total seen
+  → Holds (compress state (set buffer (total % 64) byte)) (set buffer (total % 64) byte)
+      ((total + 1) % 2 ^ 64) (seen ++ [ byte ])
+push_full state buffer total byte seen size full (value, front, count) =
+  let all : List ℕ = seen ++ [ byte ] in
+  let block : List ℕ = set buffer (total % 64) byte in
+  let more : length all ≡ length seen + 1 = length-append seen [ byte ] in
+  let place : total % 64 ≡ length seen % 64 = omega in
+  let blocks : length all / 64 ≡ suc (length seen / 64) = omega in
+  let none : length all % 64 ≡ 0 = omega in
+  let last : 64 ≡ suc (length seen % 64) = omega in
+  let fits : 64 * (length seen / 64) ≤ length seen = omega in
+  let block_size : length block ≡ 64 = length-set buffer (total % 64) byte ∙ size in
+  let filled : take 64 block ≡ drop (64 * (length seen / 64)) all =
+    ap (λ n. take n block) last
+      ∙ ap (λ i. take (suc (length seen % 64)) (set buffer i byte)) place
+      ∙ take_written buffer (length seen % 64) byte omega
+      ∙ ap (λ l. l ++ [ byte ]) front
+      ∙ sym (drop-append_of_le (64 * (length seen / 64)) seen [ byte ] fits) in
+  let is_block : block ≡ take 64 (drop (64 * (length seen / 64)) all) =
+    let whole : take 64 block ≡ block = take_of_length-le block {i = 64} (omega block_size) in
+    sym whole ∙ ap (λ l. take 64 l) (sym whole ∙ filled) in
+  ( ap (λ h. compress h block) (value ∙ sym (hash_blocks-append (length seen / 64) seen [ byte ] fits))
+      ∙ ap (λ b. compress (hash_blocks (length seen / 64) all) b) is_block
+      ∙ ap (λ n. hash_blocks n all) (sym blocks)
+  , ap (λ n. take n block) none
+      ∙ sym (drop_of_length-le all (omega (more, blocks, none)))
+  , omega)
+
+-- One more zero byte of padding.
+pub zero_step :
+  (seen : List ℕ) (i k : ℕ) → k ≡ i + 1
+  → (seen ++ 128 ∷ replicate i 0) ++ [ 0 ] ≡ seen ++ 128 ∷ replicate k 0
+unfolding replicate
+zero_step seen i k next =
+  let one : replicate i 0 ++ [ 0 ] ≡ replicate (i + 1) 0 = replicate-append-replicate i 1 0 in
+  append_assoc seen (128 ∷ replicate i 0) [ 0 ]
+    ∙ ap (λ l. seen ++ 128 ∷ l) (one ∙ ap (λ n. replicate n 0) (sym next))

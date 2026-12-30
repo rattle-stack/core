@@ -1,0 +1,28 @@
+"""A library that is missing from one list would ship without its proofs being checked, or not ship at all."""
+from pathlib import Path
+import re
+import subprocess
+import unittest
+
+import crates_consumer
+import crates_package
+import package
+
+
+class ListTests(unittest.TestCase):
+    def test_every_library_is_proved_packed_and_described(self):
+        root = package.ROOT
+        folders = {p.parent.name for p in Path(root).glob("*/BUILD.bazel") if (p.parent / "src/lib.rt").exists()}
+        labels = subprocess.check_output(["bash", "verify.sh", "--labels"], cwd=root, text=True).split()
+        proved = {m[1] for m in (re.fullmatch(r"//\w+:stack_(\w+)", label) for label in labels) if m}
+        self.assertEqual(proved, folders)
+        self.assertEqual(set(package.TARGETS), folders)
+        self.assertEqual(set(crates_package.ABOUT), folders)
+        tests = {f"//{folder}:{target}" for folder, target, _ in crates_consumer.TESTS}
+        self.assertLessEqual(tests, set(labels))
+        for folder in folders:
+            self.assertIn(f"]({folder}/", (Path(root) / "README.md").read_text(encoding="utf-8"), folder)
+
+
+if __name__ == "__main__":
+    unittest.main()

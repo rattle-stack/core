@@ -1,0 +1,126 @@
+//! ChaCha20 from RFC 8439: 256-bit key, 96-bit nonce, 32-bit block counter.
+//! Every function is proved equal to the definition in `specs/Defs.antt`.
+//! This is encryption without authentication, and a nonce must never be used twice with one key.
+//!
+//! No branch, index, shift amount or division depends on key, keystream or data bytes.
+//! Only the data's length and the position in it decide what runs. That is how the code is
+//! written. The proofs do not cover timing.
+
+/// The quarter round of RFC 8439 section 2.1 on four words.
+#[total]
+pub fn quarter_round(a: u32, b: u32, c: u32, d: u32) -> (u32, u32, u32, u32)
+    ensures value { result ≡ specs.quarter a b c d }
+{
+    let a1 = a.wrapping_add(b);
+    let d1 = (d ^ a1).rotate_left(16);
+    let c1 = c.wrapping_add(d1);
+    let b1 = (b ^ c1).rotate_left(12);
+    let a2 = a1.wrapping_add(b1);
+    let d2 = (d1 ^ a2).rotate_left(8);
+    let c2 = c1.wrapping_add(d2);
+    let b2 = (b1 ^ c2).rotate_left(7);
+    (a2, b2, c2, d2)
+}
+
+/// QUARTERROUND(x, y, z, w) of section 2.2, on four places of the state.
+#[total]
+fn quarter_at(state: &mut [u32; 16], x: usize, y: usize, z: usize, w: usize)
+    requires { x < 16 × y < 16 × z < 16 × w < 16 }
+    ensures value { state.new ≡ specs.quarter_at state.old x y z w }
+{
+    let (a, b, c, d) = quarter_round(state[x], state[y], state[z], state[w]);
+    state[x] = a;
+    state[y] = b;
+    state[z] = c;
+    state[w] = d;
+}
+
+/// A column round and a diagonal round, the `inner_block` of section 2.3.
+#[total]
+fn double_round(state: &mut [u32; 16])
+    ensures value { state.new ≡ specs.double_round state.old }
+{
+    quarter_at(state, 0, 4, 8, 12);
+    quarter_at(state, 1, 5, 9, 13);
+    quarter_at(state, 2, 6, 10, 14);
+    quarter_at(state, 3, 7, 11, 15);
+    quarter_at(state, 0, 5, 10, 15);
+    quarter_at(state, 1, 6, 11, 12);
+    quarter_at(state, 2, 7, 8, 13);
+    quarter_at(state, 3, 4, 9, 14);
+}
+
+/// Read four bytes as a little-endian word.
+#[total]
+fn load(bytes: &[u8], at: usize) -> u32
+    requires { at + 4 ≤ length bytes.now }
+    ensures value { result ≡ specs.word bytes.now at }
+{
+    (bytes[at] as u32) + (bytes[at + 1] as u32) * 256 + (bytes[at + 2] as u32) * 65536
+        + (bytes[at + 3] as u32) * 16777216
+}
+
+/// Write a word as four little-endian bytes.
+#[total]
+fn store(out: &mut [u8; 64], at: usize, word: u32)
+    requires { at + 4 ≤ 64 }
+    ensures value { out.new ≡ specs.store out.old at word }
+{
+    out[at] = (word % 256) as u8;
+    out[at + 1] = (word / 256 % 256) as u8;
+    out[at + 2] = (word / 65536 % 256) as u8;
+    out[at + 3] = (word / 16777216 % 256) as u8;
+}
+
+/// The block function of section 2.3: 64 bytes of keystream for one value of the counter.
+#[total]
+pub fn block(key: &[u8; 32], counter: u32, nonce: &[u8; 12]) -> [u8; 64]
+    ensures value { result ≡ specs.block key.now counter nonce.now }
+{
+    let first = [
+        0x6170_7865, 0x3320_646e, 0x7962_2d32, 0x6b20_6574,
+        load(key, 0), load(key, 4), load(key, 8), load(key, 12),
+        load(key, 16), load(key, 20), load(key, 24), load(key, 28),
+        counter, load(nonce, 0), load(nonce, 4), load(nonce, 8),
+    ];
+    let mut state = first;
+    let mut left = 10usize;
+    'mix: while left > 0 {
+        double_round(&mut state);
+        left -= 1;
+    }
+    let mut out = [0u8; 64];
+    let mut i = 0usize;
+    'write: while i < 16 {
+        store(&mut out, 4 * i, state[i].wrapping_add(first[i]));
+        i += 1;
+    }
+    out
+}
+
+/// Encrypt or decrypt `data` in place, with the first keystream block numbered `counter`
+/// (section 2.4). Return false and leave `data` as it was if a block number would pass 2^32 - 1,
+/// that is, if `data` is longer than 64 * (2^32 - counter) bytes.
+#[total]
+pub fn xor_stream(key: &[u8; 32], counter: u32, nonce: &[u8; 12], data: &mut [u8]) -> bool
+    ensures accepts { length data.old ≤ 64 * (2 ^ 32 - counter) → result ≡ true }
+    ensures valid { result ≡ true → length data.old ≤ 64 * (2 ^ 32 - counter) }
+    ensures value { result ≡ true → data.new ≡ specs.chacha20 key.now counter nonce.now data.old }
+    ensures size { length data.new ≡ length data.old }
+    ensures kept { result ≡ false → data.new ≡ data.old }
+{
+    if data.len() as u64 > 64 * (0x1_0000_0000 - counter as u64) {
+        return false;
+    }
+    let mut pad = [0u8; 64];
+    let mut pos = 0usize;
+    while pos < data.len() {
+        // Which branch runs depends only on the position.
+        if pos % 64 == 0 {
+            pad = block(key, counter + (pos / 64) as u32, nonce);
+        }
+        data[pos] = data[pos] ^ pad[pos % 64];
+        pos += 1;
+    }
+    true
+}

@@ -1,0 +1,91 @@
+//! SHA-256 known answers. Each failing case returns a distinct process exit code.
+#![total]
+
+mod cases;
+
+use stack_sha256::{Sha256, compress, sha256};
+
+ghost { from Rattle.stack_sha256.specs.Defs use sha256 as sha256_spec };
+
+/// The digest of "abc". The contract is proved from the lemma `sha256-abc`, so the build itself
+/// shows that this call returns the digest that FIPS 180-4's example gives.
+fn abc() -> [u8; 32]
+    ensures value {
+        result ≡ 0xba ∷ 0x78 ∷ 0x16 ∷ 0xbf ∷ 0x8f ∷ 0x01 ∷ 0xcf ∷ 0xea ∷ 0x41 ∷ 0x41 ∷ 0x40 ∷ 0xde ∷ 0x5d ∷ 0xae ∷
+          0x22 ∷ 0x23 ∷ 0xb0 ∷ 0x03 ∷ 0x61 ∷ 0xa3 ∷ 0x96 ∷ 0x17 ∷ 0x7a ∷ 0x9c ∷ 0xb4 ∷ 0x10 ∷ 0xff ∷ 0x61 ∷
+          0xf2 ∷ 0x00 ∷ 0x15 ∷ 0xad ∷ []
+    }
+{
+    sha256(&[0x61, 0x62, 0x63])
+}
+
+/// Hash two slices without joining them, as HMAC does with its key block and message.
+/// The contract is proved from the streaming contracts alone.
+fn sha256_of_two(first: &[u8], second: &[u8]) -> [u8; 32]
+    ensures value {
+        length (first.now ++ second.now) < 2 ^ 61 → result ≡ sha256_spec (first.now ++ second.now)
+    }
+{
+    let mut hasher = Sha256::new();
+    hasher.update(first);
+    hasher.update(second);
+    hasher.finish()
+}
+
+fn same(digest: &[u8; 32], expected: &[u8; 32]) -> bool {
+    let left: &[u8] = digest;
+    let right: &[u8] = expected;
+    left == right
+}
+
+fn check_whole(message: &[u8], expected: &[u8; 32]) -> bool {
+    same(&sha256(message), expected)
+}
+
+fn check_split(first: &[u8], second: &[u8], expected: &[u8; 32]) -> bool {
+    same(&sha256_of_two(first, second), expected)
+}
+
+/// A million times the letter a, NIST's long message, in 1000 pieces of 1000 bytes.
+fn million() -> [u8; 32] {
+    let piece = [0x61u8; 1000];
+    let mut hasher = Sha256::new();
+    for _ in 0..1000 {
+        hasher.update(&piece);
+    }
+    hasher.finish()
+}
+
+/// The padded block of "abc", compressed from the initial hash value.
+fn check_block() -> bool {
+    let mut block = [0u8; 64];
+    block[0] = 0x61;
+    block[1] = 0x62;
+    block[2] = 0x63;
+    block[3] = 0x80;
+    block[63] = 24;
+    let start: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    let end = compress(start, &block);
+    (end[0] == 0xba7816bf) & (end[1] == 0x8f01cfea) & (end[2] == 0x414140de) & (end[3] == 0x5dae2223)
+        & (end[4] == 0xb00361a3) & (end[5] == 0x96177a9c) & (end[6] == 0xb410ff61) & (end[7] == 0xf20015ad)
+}
+
+/// A copy of a hasher goes on by itself: the original is not changed by it.
+fn check_copy() -> bool {
+    let mut one = Sha256::new();
+    one.update(&[0x61]);
+    let mut other = one;
+    other.update(&[0x7a]);
+    one.update(&[0x62, 0x63]);
+    same(&one.finish(), &abc())
+}
+
+fn main() -> u8 {
+    if !same(&abc(), &cases::ABC) { return 1; }
+    if !same(&million(), &cases::MILLION) { return 2; }
+    if !check_block() { return 3; }
+    if !check_copy() { return 4; }
+    cases::run()
+}

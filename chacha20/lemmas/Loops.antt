@@ -1,0 +1,243 @@
+-- What the loops of the library keep: a list that is finished up to n, and one step of each loop.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.stack_chacha20.specs.Defs use
+    add_words, block, double_round, initial, keystream, rounds, serialise, store, xor_first, xor_from
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from native.List use
+    drop, drop_of_length-le, get_elem?, get_elem?-eq-get_or, get_or, length, set, take, take_of_length-le
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- What a program reads at place i is what `get_or` gives there.
+pub get_or-of : (xs : List ℕ) (i : ℕ) {v : ℕ} → get_elem? xs i ≡ some v → get_or xs i 0 ≡ v
+get_or-of xs i found = grind_qf only (found, get_elem?-eq-get_or xs 0 (at_bound xs i found))
+
+-- Xoring one more number moves the finished part on by one.
+pub xor_first-step : (stream : ℕ → ℕ) (i n : ℕ) (xs : List ℕ) →
+    set (xor_first stream i n xs) n (bit_xor (get_or (xor_first stream i n xs) n 0) (stream (i + n)))
+      ≡ xor_first stream i (suc n) xs
+unfolding xor_first
+xor_first-step stream i zero [] = refl
+xor_first-step stream i zero (x ∷ xs) =
+  let e : i + 0 ≡ i = omega in ap (λ k. bit_xor x (stream k) ∷ xs) e
+xor_first-step stream i (suc n) [] = refl
+xor_first-step stream i (suc n) (x ∷ xs) =
+  let e : i + suc n ≡ suc i + n = omega in
+  let rest : List ℕ = xor_first stream (suc i) n xs in
+  ap (λ k. bit_xor x (stream i) ∷ set rest n (bit_xor (get_or rest n 0) (stream k))) e
+    ∙ ap (λ t. bit_xor x (stream i) ∷ t) (xor_first-step stream (suc i) n xs)
+
+-- When every number is done, the finished list is the whole xor.
+pub xor_first-all : (stream : ℕ → ℕ) (i : ℕ) (xs : List ℕ) →
+    xor_first stream i (length xs) xs ≡ xor_from stream i xs
+unfolding xor_first
+xor_first-all stream i [] = refl
+xor_first-all stream i (x ∷ xs) =
+  ap (λ t. bit_xor x (stream i) ∷ t) (xor_first-all stream (suc i) xs)
+
+pub xor_first-none : (stream : ℕ → ℕ) (i : ℕ) (xs : List ℕ) → xor_first stream i 0 xs ≡ xs
+unfolding xor_first
+xor_first-none stream i xs = refl
+
+-- One turn of the encryption loop, with the places written as a program writes them.
+pub xor_first-next : (stream : ℕ → ℕ) (n : ℕ) (xs ys : List ℕ) (v w : ℕ) →
+    ys ≡ xor_first stream 0 n xs → get_elem? ys n ≡ some v → w ≡ stream n →
+    set ys n (bit_xor v w) ≡ xor_first stream 0 (n + 1) xs
+xor_first-next stream n xs ys v w held found key =
+  let place : n ≡ 0 + n = omega in
+  let next : suc n ≡ n + 1 = omega in
+  let now : v ≡ get_or (xor_first stream 0 n xs) n 0 =
+    sym (get_or-of ys n found) ∙ ap (λ l. get_or l n 0) held in
+  ap (λ l. set l n (bit_xor v w)) held
+    ∙ ap (λ a. set (xor_first stream 0 n xs) n (bit_xor a w)) now
+    ∙ ap (λ b. set (xor_first stream 0 n xs) n (bit_xor (get_or (xor_first stream 0 n xs) n 0) b))
+        (key ∙ ap stream place)
+    ∙ xor_first-step stream 0 n xs ∙ ap (λ k. xor_first stream 0 k xs) next
+
+-- A byte read from the current block is the keystream's byte.
+pub keystream-at : (key : List ℕ) (counter : ℕ) (nonce : List ℕ) (i : ℕ) (pad : List ℕ) (v : ℕ) →
+    pad ≡ block key (counter + i / 64) nonce → get_elem? pad (i % 64) ≡ some v →
+    v ≡ keystream key counter nonce i
+unfolding keystream
+keystream-at key counter nonce i pad v is found =
+  sym (get_or-of pad (i % 64) found) ∙ ap (λ l. get_or l (i % 64) 0) is
+
+-- One double round of those that are left.
+pub rounds-next : (n : ℕ) (s : List ℕ) → 0 < n → rounds (n - 1) (double_round s) ≡ rounds n s
+unfolding rounds
+rounds-next zero s p = absurd omega
+rounds-next (suc n) s p =
+  let e : suc n - 1 ≡ n = omega in ap (λ k. rounds k (double_round s)) e
+
+-- A list whose first n places come from `done`, and the others from `old`.
+pub overlay-step : (n : ℕ) (done old : List ℕ) → n < length done → n < length old →
+    set (take n done ++ drop n old) n (get_or done n 0) ≡ take (suc n) done ++ drop (suc n) old
+overlay-step n [] old p q = absurd omega
+overlay-step n (x ∷ xs) [] p q = absurd omega
+overlay-step zero (x ∷ xs) (y ∷ ys) p q = refl
+overlay-step (suc n) (x ∷ xs) (y ∷ ys) p q =
+  let p' : n < length xs = omega in
+  let q' : n < length ys = omega in
+  ap (λ t. x ∷ t) (overlay-step n xs ys p' q')
+
+-- Place i of a sum of two states.
+pub get_or-add_words : (xs ys : List ℕ) (i : ℕ) → i < length xs → i < length ys →
+    get_or (add_words xs ys) i 0 ≡ (get_or xs i 0 + get_or ys i 0) % 2 ^ 32
+unfolding add_words
+get_or-add_words [] ys i p q = absurd omega
+get_or-add_words (x ∷ xs) [] i p q = absurd omega
+get_or-add_words (x ∷ xs) (y ∷ ys) zero p q = refl
+get_or-add_words (x ∷ xs) (y ∷ ys) (suc i) p q =
+  let p' : i < length xs = omega in
+  let q' : i < length ys = omega in
+  get_or-add_words xs ys i p' q'
+
+pub length-add_words : (xs ys : List ℕ) → length xs ≡ length ys → length (add_words xs ys) ≡ length xs
+unfolding add_words
+length-add_words [] ys e = refl
+length-add_words (x ∷ xs) [] e = absurd omega
+length-add_words (x ∷ xs) (y ∷ ys) e =
+  let e' : length xs ≡ length ys = omega in ap suc (length-add_words xs ys e')
+
+pub length-serialise : (ws : List ℕ) → length (serialise ws) ≡ 4 * length ws
+unfolding serialise
+length-serialise [] = refl
+length-serialise (w ∷ ws) = omega (length-serialise ws)
+
+-- The four bytes of word i of a serialised list.
+pub serialise-byte0 : (i : ℕ) (ws : List ℕ) → i < length ws →
+    get_or (serialise ws) (4 * i) 0 ≡ get_or ws i 0 % 256
+unfolding serialise
+serialise-byte0 i [] p = absurd omega
+serialise-byte0 zero (w ∷ ws) p = refl
+serialise-byte0 (suc i) (w ∷ ws) p =
+  let e : 4 * suc i ≡ suc (suc (suc (suc (4 * i)))) = omega in
+  let p' : i < length ws = omega in
+  ap (λ k. get_or (serialise (w ∷ ws)) k 0) e ∙ serialise-byte0 i ws p'
+
+pub serialise-byte1 : (i : ℕ) (ws : List ℕ) → i < length ws →
+    get_or (serialise ws) (4 * i + 1) 0 ≡ get_or ws i 0 / 256 % 256
+unfolding serialise
+serialise-byte1 i [] p = absurd omega
+serialise-byte1 zero (w ∷ ws) p = refl
+serialise-byte1 (suc i) (w ∷ ws) p =
+  let e : 4 * suc i + 1 ≡ suc (suc (suc (suc (4 * i + 1)))) = omega in
+  let p' : i < length ws = omega in
+  ap (λ k. get_or (serialise (w ∷ ws)) k 0) e ∙ serialise-byte1 i ws p'
+
+pub serialise-byte2 : (i : ℕ) (ws : List ℕ) → i < length ws →
+    get_or (serialise ws) (4 * i + 2) 0 ≡ get_or ws i 0 / 65536 % 256
+unfolding serialise
+serialise-byte2 i [] p = absurd omega
+serialise-byte2 zero (w ∷ ws) p = refl
+serialise-byte2 (suc i) (w ∷ ws) p =
+  let e : 4 * suc i + 2 ≡ suc (suc (suc (suc (4 * i + 2)))) = omega in
+  let p' : i < length ws = omega in
+  ap (λ k. get_or (serialise (w ∷ ws)) k 0) e ∙ serialise-byte2 i ws p'
+
+pub serialise-byte3 : (i : ℕ) (ws : List ℕ) → i < length ws →
+    get_or (serialise ws) (4 * i + 3) 0 ≡ get_or ws i 0 / 16777216 % 256
+unfolding serialise
+serialise-byte3 i [] p = absurd omega
+serialise-byte3 zero (w ∷ ws) p = refl
+serialise-byte3 (suc i) (w ∷ ws) p =
+  let e : 4 * suc i + 3 ≡ suc (suc (suc (suc (4 * i + 3)))) = omega in
+  let p' : i < length ws = omega in
+  ap (λ k. get_or (serialise (w ∷ ws)) k 0) e ∙ serialise-byte3 i ws p'
+
+-- One step of `overlay-step`, with the places written as a program writes them.
+overlay-at : (done old : List ℕ) (n m b : ℕ) → n < length done → n < length old → get_or done n 0 ≡ b →
+    n + 1 ≡ m → set (take n done ++ drop n old) n b ≡ take m done ++ drop m old
+overlay-at done old n m b p q is next =
+  let e : suc n ≡ m = omega in
+  ap (λ v. set (take n done ++ drop n old) n v) (sym is) ∙ overlay-step n done old p q
+    ∙ ap (λ k. take k done ++ drop k old) e
+
+-- Storing word i when the first 4 * i bytes are done makes the first 4 * (i + 1) bytes done.
+pub serialise-step : (i : ℕ) (ws old : List ℕ) → i < length ws → 4 * i + 4 ≤ length old →
+    store (take (4 * i) (serialise ws) ++ drop (4 * i) old) (4 * i) (get_or ws i 0)
+      ≡ take (4 * (i + 1)) (serialise ws) ++ drop (4 * (i + 1)) old
+unfolding store
+serialise-step i ws old p q =
+  let w : ℕ = get_or ws i 0 in
+  let n : ℕ = 4 * i in
+  let done : List ℕ = serialise ws in
+  let long : length done ≡ 4 * length ws = length-serialise ws in
+  let a0 : 4 * i < length done = omega in
+  let a1 : 4 * i + 1 < length done = omega in
+  let a2 : 4 * i + 2 < length done = omega in
+  let a3 : 4 * i + 3 < length done = omega in
+  let b0 : 4 * i < length old = omega in
+  let b1 : 4 * i + 1 < length old = omega in
+  let b2 : 4 * i + 2 < length old = omega in
+  let b3 : 4 * i + 3 < length old = omega in
+  let n2 : 4 * i + 1 + 1 ≡ 4 * i + 2 = omega in
+  let n3 : 4 * i + 2 + 1 ≡ 4 * i + 3 = omega in
+  let n4 : 4 * i + 3 + 1 ≡ 4 * (i + 1) = omega in
+  ap (λ t. set (set (set t (n + 1) (w / 256 % 256)) (n + 2) (w / 65536 % 256)) (n + 3) (w / 16777216 % 256))
+      (overlay-at done old (4 * i) (4 * i + 1) (w % 256) a0 b0 (serialise-byte0 i ws p) refl)
+    ∙ ap (λ t. set (set t (n + 2) (w / 65536 % 256)) (n + 3) (w / 16777216 % 256))
+      (overlay-at done old (4 * i + 1) (4 * i + 2) (w / 256 % 256) a1 b1 (serialise-byte1 i ws p) n2)
+    ∙ ap (λ t. set t (n + 3) (w / 16777216 % 256))
+      (overlay-at done old (4 * i + 2) (4 * i + 3) (w / 65536 % 256) a2 b2 (serialise-byte2 i ws p) n3)
+    ∙ overlay-at done old (4 * i + 3) (4 * (i + 1)) (w / 16777216 % 256) a3 b3 (serialise-byte3 i ws p) n4
+
+-- After all sixteen words the finished list is the whole serialised list.
+pub overlay-all : (n : ℕ) (done old : List ℕ) → length done ≡ n → length old ≡ n →
+    take n done ++ drop n old ≡ done
+overlay-all n done old p q =
+  let p' : length done ≤ n = omega in
+  let q' : length old ≤ n = omega in
+  rw (take_of_length-le done p', drop_of_length-le old q') (append-nil done)
+
+-- One turn of the loop over double rounds, with the places written as a program writes them.
+pub mix-next : (n n' : ℕ) (s s' first : List ℕ) → 0 < n → n' ≡ n - 1 → s' ≡ double_round s →
+    rounds n s ≡ rounds 10 first → rounds n' s' ≡ rounds 10 first
+mix-next n n' s s' first more fewer turned held =
+  ap (λ k. rounds k s') fewer ∙ ap (λ t. rounds (n - 1) t) turned ∙ rounds-next n s more ∙ held
+
+-- One turn of the loop that adds the first state and writes the sum out.
+pub write-next : (i i' : ℕ) (state first zeros out out' : List ℕ) (a b w : ℕ) →
+    length state ≡ 16 → length first ≡ 16 → length zeros ≡ 64 → i < 16 → i' ≡ i + 1 →
+    out ≡ take (4 * i) (serialise (add_words state first)) ++ drop (4 * i) zeros →
+    get_elem? state i ≡ some a → get_elem? first i ≡ some b → w ≡ (a + b) % 2 ^ 32 →
+    out' ≡ store out (4 * i) w →
+    out' ≡ take (4 * i') (serialise (add_words state first)) ++ drop (4 * i') zeros
+write-next i i' state first zeros out out' a b w ls lf lz more next held ga gb sum stored =
+  let total : List ℕ = add_words state first in
+  let same : length state ≡ length first = omega in
+  let long : length (add_words state first) ≡ length state = length-add_words state first same in
+  let is : i < length state = omega in
+  let ff : i < length first = omega in
+  let it : i < length (add_words state first) = omega in
+  let room : 4 * i + 4 ≤ length zeros = omega in
+  let word : w ≡ get_or (add_words state first) i 0 =
+    sum ∙ ap (λ k. (k + b) % 2 ^ 32) (sym (get_or-of state i ga))
+      ∙ ap (λ k. (get_or state i 0 + k) % 2 ^ 32) (sym (get_or-of first i gb))
+      ∙ sym (get_or-add_words state first i is ff) in
+  stored ∙ ap (λ l. store l (4 * i) w) held
+    ∙ ap (λ v. store (take (4 * i) (serialise total) ++ drop (4 * i) zeros) (4 * i) v) word
+    ∙ serialise-step i total zeros it room
+    ∙ ap (λ k. take (4 * k) (serialise total) ++ drop (4 * k) zeros) (sym next)
+
+-- When both loops are over, the bytes written are the block.
+pub block-end : (key : List ℕ) (counter : ℕ) (nonce : List ℕ) (n i : ℕ) (state zeros out : List ℕ) →
+    n ≤ 0 → i ≤ 16 → 16 ≤ i → length state ≡ 16 → length zeros ≡ 64 →
+    rounds n state ≡ rounds 10 (initial key counter nonce) →
+    out ≡ take (4 * i) (serialise (add_words state (initial key counter nonce))) ++ drop (4 * i) zeros →
+    out ≡ block key counter nonce
+unfolding block rounds initial
+block-end key counter nonce n i state zeros out over most least ls lz mixed held =
+  let first : List ℕ = initial key counter nonce in
+  let none : 0 ≡ n = omega in
+  let all : 4 * i ≡ 64 = omega in
+  let ends : state ≡ rounds 10 first = ap (λ k. rounds k state) none ∙ mixed in
+  let long : length (add_words state first) ≡ length state = length-add_words state first ls in
+  let bytes : length (serialise (add_words state first)) ≡ 4 * length (add_words state first) =
+    length-serialise (add_words state first) in
+  let whole : length (serialise (add_words state first)) ≡ 64 = omega in
+  held ∙ ap (λ k. take k (serialise (add_words state first)) ++ drop k zeros) all
+    ∙ overlay-all 64 (serialise (add_words state first)) zeros whole lz
+    ∙ ap (λ s. serialise (add_words s first)) ends

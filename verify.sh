@@ -21,6 +21,8 @@ targets=(
     //varint:stack_varint
     //bits:stack_bits
     //base64:stack_base64
+    //sha256:stack_sha256
+    //chacha20:stack_chacha20
     //examples/roundtrip:roundtrip //examples/frame:frame //examples/cursor:cursor
     //examples/stream:stream //examples/compressed_receiver:compressed_receiver
 )
@@ -40,6 +42,8 @@ executables=(
     //numbers/tests:numbers_vectors
     //bits/tests:bits_vectors
     //base64/tests:base64_vectors
+    //sha256/tests:sha256_vectors
+    //chacha20/tests:chacha20_vectors
 )
 
 case "${1:-full}" in

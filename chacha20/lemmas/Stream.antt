@@ -1,0 +1,106 @@
+-- Facts about the cipher as a whole: length, decryption, and processing a message in pieces.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌
+from Rattle.stack_chacha20.specs.Defs use
+    add_words, block, chacha20, column_round, diagonal_round, double_round, initial, keystream,
+    quarter_at, rounds, xor_from
+from Rattle.stack_chacha20.specs.Lemmas.Loops use length-add_words, length-serialise
+from native.Bits use bit_xor_cancel_right
+from native.List use get_or, length, length-set
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Xor with any stream keeps the length.
+pub length-xor_from : (stream : ℕ → ℕ) (i : ℕ) (xs : List ℕ) → length (xor_from stream i xs) ≡ length xs
+length-xor_from stream i [] = refl
+length-xor_from stream i (x ∷ xs) = grind (length-xor_from stream (suc i) xs)
+
+-- Xor with the same stream twice gives the list back.
+pub xor_from-twice :
+  (stream : ℕ → ℕ) (i : ℕ) (xs : List ℕ) → xor_from stream i (xor_from stream i xs) ≡ xs
+xor_from-twice stream i [] = refl
+xor_from-twice stream i (x ∷ xs) =
+  cc (bit_xor_cancel_right x (stream i), xor_from-twice stream (suc i) xs)
+
+-- The second part of a list meets the stream where the first part stopped.
+pub xor_from-append : (stream : ℕ → ℕ) (i : ℕ) (xs ys : List ℕ) →
+    xor_from stream i (xs ++ ys) ≡ xor_from stream i xs ++ xor_from stream (i + length xs) ys
+xor_from-append stream i [] ys =
+  let e : i ≡ i + 0 = omega in ap (λ k. xor_from stream k ys) e
+xor_from-append stream i (x ∷ xs) ys =
+  let e : suc i + length xs ≡ i + suc (length xs) = omega in
+  ap (λ t. bit_xor x (stream i) ∷ t)
+    (xor_from-append stream (suc i) xs ys
+      ∙ ap (λ k. xor_from stream (suc i) xs ++ xor_from stream k ys) e)
+
+-- Two streams that agree up to a shift of the position act alike.
+pub xor_from-shift : (one other : ℕ → ℕ) (i j : ℕ) (xs : List ℕ) →
+    ((k : ℕ) → one (i + k) ≡ other (j + k)) → xor_from one i xs ≡ xor_from other j xs
+xor_from-shift one other i j [] same = refl
+xor_from-shift one other i j (x ∷ xs) same =
+  let ei : i + 0 ≡ i = omega in
+  let ej : j + 0 ≡ j = omega in
+  let head : one i ≡ other j = ap one (sym ei) ∙ same 0 ∙ ap other ej in
+  let next : (k : ℕ) → one (suc i + k) ≡ other (suc j + k) = λ k.
+    let fi : suc i + k ≡ i + suc k = omega in
+    let fj : j + suc k ≡ suc j + k = omega in
+    ap one fi ∙ same (suc k) ∙ ap other fj in
+  cc (head, xor_from-shift one other (suc i) (suc j) xs next)
+
+-- The ciphertext is as long as the message.
+pub chacha20-length : (key : List ℕ) (counter : ℕ) (nonce bytes : List ℕ) →
+    length (chacha20 key counter nonce bytes) ≡ length bytes
+chacha20-length key counter nonce bytes = length-xor_from (keystream key counter nonce) 0 bytes
+
+-- Decryption is encryption: the same key, counter and nonce give the message back.
+pub chacha20-twice : (key : List ℕ) (counter : ℕ) (nonce bytes : List ℕ) →
+    chacha20 key counter nonce (chacha20 key counter nonce bytes) ≡ bytes
+chacha20-twice key counter nonce bytes = xor_from-twice (keystream key counter nonce) 0 bytes
+
+-- After n whole blocks the keystream is the one that starts at counter + n.
+pub keystream-blocks : (key : List ℕ) (counter : ℕ) (nonce : List ℕ) (n i : ℕ) →
+    keystream key counter nonce (64 * n + i) ≡ keystream key (counter + n) nonce i
+unfolding keystream
+keystream-blocks key counter nonce n i =
+  let number : counter + (64 * n + i) / 64 ≡ counter + n + i / 64 = omega in
+  let place : (64 * n + i) % 64 ≡ i % 64 = omega in
+  ap (λ c. get_or (block key c nonce) ((64 * n + i) % 64) 0) number
+    ∙ ap (λ p. get_or (block key (counter + n + i / 64) nonce) p 0) place
+
+-- A message cut after n whole blocks can be processed in two pieces. The second starts at counter + n.
+pub chacha20-append : (key : List ℕ) (counter : ℕ) (nonce : List ℕ) (n : ℕ) (xs ys : List ℕ) →
+    length xs ≡ 64 * n →
+    chacha20 key counter nonce (xs ++ ys)
+      ≡ chacha20 key counter nonce xs ++ chacha20 key (counter + n) nonce ys
+chacha20-append key counter nonce n xs ys whole =
+  let one : ℕ → ℕ = keystream key counter nonce in
+  let other : ℕ → ℕ = keystream key (counter + n) nonce in
+  let start : 0 + length xs ≡ 64 * n = omega whole in
+  let same : (k : ℕ) → one (64 * n + k) ≡ other (0 + k) = λ k.
+    let e : k ≡ 0 + k = omega in keystream-blocks key counter nonce n k ∙ ap other e in
+  xor_from-append one 0 xs ys
+    ∙ ap (λ p. xor_from one 0 xs ++ xor_from one p ys) start
+    ∙ ap (λ t. xor_from one 0 xs ++ t) (xor_from-shift one other (64 * n) 0 ys same)
+
+-- A quarter round keeps the length of the state, and so does everything built from it.
+length-quarter_at : (s : List ℕ) (x y z w : ℕ) → length (quarter_at s x y z w) ≡ length s
+unfolding quarter_at
+length-quarter_at s x y z w = simp length-set refl
+
+length-double_round : (s : List ℕ) → length (double_round s) ≡ length s
+unfolding double_round column_round diagonal_round
+length-double_round s = simp length-quarter_at refl
+
+pub length-rounds : (n : ℕ) (s : List ℕ) → length (rounds n s) ≡ length s
+unfolding rounds
+length-rounds zero s = refl
+length-rounds (suc n) s = length-rounds n (double_round s) ∙ length-double_round s
+
+-- A block has 64 bytes, whatever the key and nonce are.
+pub block-length : (key : List ℕ) (counter : ℕ) (nonce : List ℕ) → length (block key counter nonce) ≡ 64
+unfolding block initial
+block-length key counter nonce =
+  let first : List ℕ = initial key counter nonce in
+  let mixed : length (rounds 10 first) ≡ 16 = length-rounds 10 first in
+  length-serialise (add_words (rounds 10 first) first)
+    ∙ ap (λ n. 4 * n) (length-add_words (rounds 10 first) first mixed ∙ mixed)

@@ -1,0 +1,146 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from Rattle.stack_chacha20.crate.needs use
+    block-mix-preserved-goal, block-returns-goal, block-write-preserved-goal, double_round-returns-goal,
+    load-returns-goal, quarter_at-returns-goal, quarter_round-returns-goal, store-returns-goal,
+    xor_stream-loop-pos-init-goal, xor_stream-loop-pos-preserved-goal, xor_stream-returns-goal
+from Rattle.stack_chacha20.specs.Defs use
+    add_words, block, column_round, diagonal_round, double_round, initial, keystream, quarter, quarter_at,
+    rounds, serialise, store, word, xor_first
+from Rattle.stack_chacha20.specs.Lemmas.Loops use
+    block-end, get_or-of, keystream-at, mix-next, write-next, xor_first-all, xor_first-next, xor_first-none
+from Rattle.stack_chacha20.specs.Lemmas.Words use rotl-12, rotl-16, rotl-7, rotl-8
+from native.Bits use bit_xor-lt-two-pow
+from native.List use drop, length, length-replicate, replicate, take
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (with_elements)
+
+-- Each value the code computes is the one that the definition's line of the same name computes.
+pub quarter_round-returns {𝓁} : quarter_round-returns-goal {𝓁}
+unfolding quarter
+quarter_round-returns known =
+  let a1 = known.wrapping_add-a1.ensures.value in
+  let d1 = known.rotate_left-d1.ensures.value
+    ∙ rotl-16 _ (bit_xor-lt-two-pow 32 _ _ known.ranges.d known.wrapping_add-a1.range) in
+  let c1 = known.wrapping_add-c1.ensures.value in
+  let b1 = known.rotate_left-b1.ensures.value
+    ∙ rotl-12 _ (bit_xor-lt-two-pow 32 _ _ known.ranges.b known.wrapping_add-c1.range) in
+  let a2 = known.wrapping_add-a2.ensures.value in
+  let d2 = known.rotate_left-d2.ensures.value
+    ∙ rotl-8 _ (bit_xor-lt-two-pow 32 _ _ known.rotate_left-d1.range known.wrapping_add-a2.range) in
+  let c2 = known.wrapping_add-c2.ensures.value in
+  let b2 = known.rotate_left-b2.ensures.value
+    ∙ rotl-7 _ (bit_xor-lt-two-pow 32 _ _ known.rotate_left-b1.range known.wrapping_add-c2.range) in
+  cc only (a1, d1, c1, b1, a2, d2, c2, b2)
+
+-- The four words read are the four places that the definition names.
+pub quarter_at-returns {𝓁} : quarter_at-returns-goal {𝓁}
+unfolding quarter_at
+quarter_at-returns known =
+  let old = known.args.state.old in
+  let a = get_or-of old known.args.x known.element-state.is in
+  let b = get_or-of old known.args.y known.element-state-2.is in
+  let c = get_or-of old known.args.z known.element-state-3.is in
+  let d = get_or-of old known.args.w known.element-state-4.is in
+  cc only (known.end-state, known.quarter_round-a.ensures.value, a, b, c, d)
+
+pub double_round-returns {𝓁} : double_round-returns-goal {𝓁}
+unfolding double_round column_round diagonal_round
+double_round-returns known =
+  cc only (known.quarter_at.ensures.value, known.quarter_at-2.ensures.value, known.quarter_at-3.ensures.value,
+    known.quarter_at-4.ensures.value, known.quarter_at-5.ensures.value, known.quarter_at-6.ensures.value,
+    known.quarter_at-7.ensures.value, known.quarter_at-8.ensures.value)
+
+pub load-returns {𝓁} : load-returns-goal {𝓁}
+unfolding word
+load-returns known =
+  let bytes = known.args.bytes.now in
+  let at = known.args.at in
+  cc only (get_or-of bytes at known.element-bytes.is, get_or-of bytes (at + 1) known.element-bytes-2.is,
+    get_or-of bytes (at + 2) known.element-bytes-3.is, get_or-of bytes (at + 3) known.element-bytes-4.is)
+
+pub store-returns {𝓁} : store-returns-goal {𝓁}
+unfolding store
+store-returns known = known.end-out
+
+pub xor_stream-loop-pos-init {𝓁} : xor_stream-loop-pos-init-goal {𝓁}
+xor_stream-loop-pos-init known =
+  let args = known.args in
+  (omega, sym (xor_first-none (keystream args.key.now args.counter args.nonce.now) 0 args.data.old),
+    λ inside. absurd omega)
+
+pub xor_stream-loop-pos-preserved {𝓁} : xor_stream-loop-pos-preserved-goal {𝓁}
+xor_stream-loop-pos-preserved known =
+  let key = known.args.key.now in
+  let counter = known.args.counter in
+  let nonce = known.args.nonce.now in
+  let p = known.loop-pos.pos in
+  let inv = known.loop-pos.invariant in
+  -- Whether the block was just computed or kept, it is the block of the current position.
+  let pad : known.if-pos-eq0.pad ≡ block key (counter + p / 64) nonce = elim known.if-pos-eq0.branch [
+      inl way ↦ way.pad-is ∙ way.block-pad.ensures.value
+    | inr way ↦ way.pad-is ∙ inv.2 (grind only (way.if-pos-eq0.is))
+    ] in
+  let next : known.pos.result ≡ p + 1 = known.pos.is in
+  let bound : known.pos.result ≤ length known.args.data.old =
+    omega (known.loop-pos-test.is, known.len-2.ensures.value, known.loop-pos.data-keeps_length, next) in
+  let byte = keystream-at key counter nonce p known.if-pos-eq0.pad known.element-pad.value pad known.element-pad.is in
+  let done = xor_first-next (keystream key counter nonce) p known.args.data.old known.loop-pos.data
+    known.element-data.value known.element-pad.value inv.1 known.element-data.is byte in
+  (bound, done ∙ ap (λ k. xor_first (keystream key counter nonce) 0 k known.args.data.old) (sym next),
+    λ inside.
+      let same : p / 64 ≡ known.pos.result / 64 = omega (next, inside) in
+      pad ∙ ap (λ n. block key (counter + n) nonce) same)
+
+pub xor_stream-returns {𝓁} : xor_stream-returns-goal {𝓁}
+xor_stream-returns known _ =
+  let stream = keystream known.args.key.now known.args.counter known.args.nonce.now in
+  let old = known.args.data.old in
+  let inv = known.loop-pos.invariant in
+  let all : known.loop-pos.pos ≡ length old =
+    omega (known.loop-pos-test.is, known.len-2.ensures.value, known.loop-pos.data-keeps_length, inv.0) in
+  known.end-data ∙ inv.1 ∙ ap (λ k. xor_first stream 0 k old) all ∙ xor_first-all stream 0 old
+
+pub block-mix-preserved {𝓁} : block-mix-preserved-goal {𝓁}
+block-mix-preserved known =
+  mix-next known.mix.left known.left.result known.mix.state known.borrow-double_round.new _
+    known.mix-test.is known.left.is known.double_round.ensures.value known.mix.invariant
+
+pub block-write-preserved {𝓁} : block-write-preserved-goal {𝓁}
+block-write-preserved known =
+  let i = known.write.i in
+  let next : known.i.result ≡ i + 1 = known.i.is in
+  let bound : known.i.result ≤ 16 = omega (next, known.write-test.is) in
+  (bound, write-next i known.i.result known.mix.state _ _ known.write.out known.borrow-store.new
+    known.element-state.value known.element-first.value known.wrapping_add.result
+    known.ranges-mix.state-length refl (length-replicate 64 0) known.write-test.is next known.write.invariant.1
+    known.element-state.is known.element-first.is known.wrapping_add.ensures.value known.store.ensures.value)
+
+-- The words that the code loaded are the ones that the first state names.
+pub block-returns {𝓁} : block-returns-goal {𝓁}
+unfolding initial
+block-returns known =
+  let key = known.args.key.now in
+  let nonce = known.args.nonce.now in
+  let words : List ℕ =
+      1634760805 ∷ 857760878 ∷ 2036477234 ∷ 1797285236
+      ∷ known.load.result ∷ known.load-2.result ∷ known.load-3.result ∷ known.load-4.result
+      ∷ known.load-5.result ∷ known.load-6.result ∷ known.load-7.result ∷ known.load-8.result
+      ∷ known.args.counter ∷ known.load-9.result ∷ known.load-10.result ∷ known.load-11.result ∷ [] in
+  let first : words ≡ initial key known.args.counter nonce =
+    cc only (known.load.ensures.value, known.load-2.ensures.value, known.load-3.ensures.value,
+      known.load-4.ensures.value, known.load-5.ensures.value, known.load-6.ensures.value,
+      known.load-7.ensures.value, known.load-8.ensures.value, known.load-9.ensures.value,
+      known.load-10.ensures.value, known.load-11.ensures.value) in
+  let state = known.mix.state in
+  block-end key known.args.counter nonce known.mix.left known.write.i state _ known.write.out
+    known.mix-test.is known.write.invariant.0 known.write-test.is known.ranges-mix.state-length (length-replicate 64 0)
+    (known.mix.invariant ∙ ap (λ l. rounds 10 l) first)
+    (known.write.invariant.1
+      ∙ ap (λ l. take (4 * known.write.i) (serialise (add_words state l)) ++ drop (4 * known.write.i) (replicate 64 0)) first)

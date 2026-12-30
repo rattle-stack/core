@@ -1,0 +1,86 @@
+//! ChaCha20 known answers. Each failing case returns a distinct process exit code.
+#![total]
+
+mod cases;
+
+use stack_chacha20::{block, quarter_round, xor_stream};
+
+ghost { from Rattle.stack_chacha20.specs.Defs use chacha20 };
+
+/// The quarter round of RFC 8439 section 2.1.1. The contract is proved from the lemma
+/// `quarter-rfc`, so the build itself shows that this call returns the RFC's four words.
+fn rfc_quarter() -> (u32, u32, u32, u32)
+    ensures value { result ≡ (3928658676, 3407673550, 1166100270, 1484899515) }
+{
+    quarter_round(0x1111_1111, 0x0102_0304, 0x9b8d_6f43, 0x0123_4567)
+}
+
+/// Encrypt, then decrypt with the same key, counter and nonce. The data comes back unchanged,
+/// whatever it is. The contract is proved from the lemma `chacha20-twice`.
+fn there_and_back(key: &[u8; 32], counter: u32, nonce: &[u8; 12], data: &mut [u8]) -> bool
+    ensures same { data.new ≡ data.old }
+{
+    let sent = xor_stream(key, counter, nonce, data);
+    let received = xor_stream(key, counter, nonce, data);
+    sent & received
+}
+
+/// Encrypt a message held in two pieces, the first of them `blocks` whole blocks long.
+/// By the lemma `chacha20-append` the pieces join to the encryption of the whole message.
+fn two_pieces(
+    key: &[u8; 32], counter: u32, nonce: &[u8; 12], blocks: u32, head: &mut [u8], tail: &mut [u8],
+) -> bool
+    requires { length head.old ≡ 64 * blocks × counter + blocks < 2 ^ 32 }
+    ensures whole {
+        result ≡ true →
+            head.new ++ tail.new ≡ chacha20 key.now counter nonce.now (head.old ++ tail.old)
+    }
+{
+    let first = xor_stream(key, counter, nonce, head);
+    let second = xor_stream(key, counter + blocks, nonce, tail);
+    first & second
+}
+
+fn check_quarter(before: (u32, u32, u32, u32), after: (u32, u32, u32, u32)) -> bool {
+    let (a, b, c, d) = quarter_round(before.0, before.1, before.2, before.3);
+    (a == after.0) & (b == after.1) & (c == after.2) & (d == after.3)
+}
+
+fn check_block(key: &[u8; 32], counter: u32, nonce: &[u8; 12], expected: &[u8]) -> bool {
+    let bytes = block(key, counter, nonce);
+    let actual: &[u8] = &bytes;
+    actual == expected
+}
+
+/// One message: the bytes and the flag after the call, and the message again after a second call.
+fn check_stream(
+    key: &[u8; 32], counter: u32, nonce: &[u8; 12],
+    message: &[u8], data: &mut [u8], expected: &[u8], accepted: bool,
+) -> bool {
+    let first = xor_stream(key, counter, nonce, data);
+    let sent: &[u8] = data;
+    let encrypted = sent == expected;
+    let second = xor_stream(key, counter, nonce, data);
+    let received: &[u8] = data;
+    let decrypted = received == message;
+    encrypted & decrypted & (first == accepted) & (second == accepted)
+}
+
+fn main() -> u8 {
+    let (a, b, c, d) = rfc_quarter();
+    if a != 0xea2a_92f4 || b != 0xcb1c_f8ce || c != 0x4581_472e || d != 0x5881_c4bb { return 1; }
+
+    let key = [7u8; 32];
+    let nonce = [9u8; 12];
+    let mut data = [1u8, 2, 3, 4, 5];
+    if !there_and_back(&key, 0, &nonce, &mut data) { return 2; }
+    if data[0] != 1 || data[1] != 2 || data[2] != 3 || data[3] != 4 || data[4] != 5 { return 3; }
+
+    // Zeros encrypt to the keystream, so the second piece must be the start of block 4 + 1.
+    let mut head = [0u8; 64];
+    let mut tail = [0u8; 3];
+    if !two_pieces(&key, 4, &nonce, 1, &mut head, &mut tail) { return 4; }
+    let next = block(&key, 5, &nonce);
+    if tail[0] != next[0] || tail[1] != next[1] || tail[2] != next[2] { return 5; }
+    cases::run()
+}

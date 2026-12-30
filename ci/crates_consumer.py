@@ -37,6 +37,8 @@ TESTS = [
     ("numbers/tests", "numbers_vectors", "numbers"),
     ("bits/tests", "bits_vectors", "bits"),
     ("base64/tests", "base64_vectors", "base64"),
+    ("sha256/tests", "sha256_vectors", "sha256"),
+    ("chacha20/tests", "chacha20_vectors", "chacha20"),
 ]
 FOLDERS = ("src", "specs", "lemmas", "proofs")
 MODULE = """bazel_dep(name = "rattle")

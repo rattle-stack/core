@@ -33,6 +33,8 @@ Twenty-one [Rattle](https://github.com/anthropics/rattle) libraries for byte str
 | [SLIP](slip/) | Frame and unframe packets for a serial link (RFC 1055). | None |
 | [Bits](bits/) | Align to a power of two, and get, set, extract or insert bit fields in a 32-bit word. | None |
 | [Calendar](calendar/) | Leap years, month lengths, dates to day numbers and back, weekdays. | None |
+| [SHA-256](sha256/) | SHA-256 of a message, whole or in pieces, proved equal to FIPS 180-4. | None |
+| [ChaCha20](chacha20/) | The RFC 8439 stream cipher, with a lemma that decryption gives the message back. No authentication on its own. | None |
 
 ## Start a project
 
