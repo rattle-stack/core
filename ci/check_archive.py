@@ -50,6 +50,9 @@ def run(output: Path | None = None) -> None:
         print('archive_override(module_name = "rattlestack_core",', file=out)
         print(f'    urls = [{json.dumps(archive.as_uri())}], sha256 = "{info["sha256"]}",', file=out)
         print(f'    strip_prefix = "{info["strip_prefix"]}")', file=out)
+    # The two consumers below build the same files from the ZIP and from the tarball. A cache of
+    # their own lets the second reuse a proof only when every input byte is the same.
+    cache = "--disk_cache=" + str(dest / "bazel-cache")
     flags = ["--override_module=rattle=" + str(module), "--noshow_progress"]
     bazel = ["bazel", "--ignore_all_rc_files"]
     libraries = info["libraries"]
@@ -61,13 +64,13 @@ def run(output: Path | None = None) -> None:
         if found != expected:
             sys.exit(f"{name} dependency closure {found} differs from {expected}")
         print(name, sorted(found), flush=True)
-    subprocess.run([*bazel, "build", *flags, "--jobs=3",
+    subprocess.run([*bazel, "build", *flags, cache, "--jobs=3",
                     *(entry["label"] for entry in libraries.values())],
                    cwd=consumer, check=True)
     subprocess.run(["bash", "check.sh"], cwd=consumer, check=True)
     subprocess.run(["bash", "negative.sh"], cwd=consumer, check=True)
     print(f"All {len(libraries)} targets loaded from the release archive.", flush=True)
-    check_registry(dist, dest, module)
+    check_registry(dist, dest, module, cache)
 
 
 class RegistryHandler(SimpleHTTPRequestHandler):
@@ -76,7 +79,7 @@ class RegistryHandler(SimpleHTTPRequestHandler):
         pass
 
 
-def check_registry(dist: Path, dest: Path, module: Path) -> None:
+def check_registry(dist: Path, dest: Path, module: Path, cache: str) -> None:
     """Load by name from a scratch Bazel registry. No Core path or archive override."""
     registry = dest / "registry"
     info = stage(dist, registry)
@@ -103,18 +106,19 @@ def check_registry(dist: Path, dest: Path, module: Path) -> None:
         worker = Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
-            check_locked_build(consumer, module, info, registry, base)
+            check_locked_build(consumer, module, info, registry, base, cache)
         finally:
             server.shutdown()
             worker.join()
 
 
-def check_locked_build(consumer: Path, module: Path, info: dict, registry: Path, base: str) -> None:
+def check_locked_build(consumer: Path, module: Path, info: dict, registry: Path, base: str,
+                       cache: str) -> None:
     flags = [f"--registry={base}", "--registry=https://bcr.bazel.build",
              "--override_module=rattle=" + str(module), "--noshow_progress"]
     bazel = ["bazel", "--ignore_all_rc_files"]
     targets = [v["label"] for v in info["libraries"].values()]
-    cmd = [*bazel, "build", *flags, "--jobs=" + os.environ.get("RATTLE_JOBS", "3"),
+    cmd = [*bazel, "build", *flags, cache, "--jobs=" + os.environ.get("RATTLE_JOBS", "3"),
            "//:consumer", *targets]
     subprocess.run(cmd, cwd=consumer, check=True)
     lock = (consumer / "MODULE.bazel.lock").read_bytes()
