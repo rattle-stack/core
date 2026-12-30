@@ -1,0 +1,70 @@
+//! One encrypted message between two sides that know only each other's public keys.
+//! X25519 agrees on a secret, HKDF turns it into a key, and ChaCha20-Poly1305 seals the message.
+//!
+//! This shows how the libraries fit together. It is not a protocol to deploy: nothing here proves
+//! who owns a public key.
+
+use stack_aead::{open, seal};
+use stack_hkdf::{expand, extract};
+use stack_x25519::shared_secret;
+
+ghost { use Rattle.stack_aead.specs as aead };
+ghost { use Rattle.stack_hkdf.specs as hkdf };
+ghost { use Rattle.stack_x25519.specs as x25519 };
+ghost { from native.List use replicate };
+
+/// The key that both sides derive. `transcript` is both public keys, the sender's first.
+/// The answer is false, and the key is all zeros, if the other side's public key forces the secret
+/// to be zero.
+#[total]
+pub fn message_key(secret: &[u8; 32], their_public: &[u8; 32], transcript: &[u8; 64]) -> ([u8; 32], bool)
+    ensures value {
+        result.1 ≡ true
+            → result.0
+                ≡ hkdf.expand
+                    (hkdf.extract transcript.now (x25519.X25519 secret.now their_public.now))
+                    transcript.now
+                    32
+    }
+    ensures refused {
+        result.1 ≡ false ↔ x25519.X25519 secret.now their_public.now ≡ replicate 32 0
+    }
+{
+    let mut key = [0u8; 32];
+    let (shared, zero) = shared_secret(secret, their_public);
+    if zero {
+        return (key, false);
+    }
+    let prk = extract(transcript, &shared);
+    let filled = expand(&prk, transcript, &mut key);
+    (key, filled)
+}
+
+/// Encrypt a message in place for the other side and return its tag. Never use a nonce twice with
+/// one key.
+#[total]
+pub fn send(key: &[u8; 32], nonce: &[u8; 12], transcript: &[u8; 64], message: &mut [u8]) -> ([u8; 16], bool)
+    ensures value { result.1 ≡ true → message.new ≡ aead.encrypt key.now nonce.now message.old }
+    ensures tag { result.1 ≡ true → result.0 ≡ aead.tag key.now nonce.now transcript.now message.new }
+    ensures kept { result.1 ≡ false → message.new ≡ message.old }
+{
+    seal(key, nonce, transcript, message)
+}
+
+/// Decrypt a message in place, but only if its tag is right. A refused message stays as it was.
+#[total]
+pub fn receive(
+    key: &[u8; 32],
+    nonce: &[u8; 12],
+    transcript: &[u8; 64],
+    message: &mut [u8],
+    tag: &[u8; 16],
+) -> bool
+    ensures authentic {
+        result ≡ true → tag.now ≡ aead.tag key.now nonce.now transcript.now message.old
+    }
+    ensures value { result ≡ true → message.new ≡ aead.decrypt key.now nonce.now message.old }
+    ensures kept { result ≡ false → message.new ≡ message.old }
+{
+    open(key, nonce, transcript, message, tag)
+}

@@ -89,6 +89,8 @@ A truncated word returns the original cursor, zero and `false`. A zero word can 
 
 [Read a 16-bit message type and a 32-bit sequence number](binary/README.md) in this checkout. The 32-bit readers first shipped in Core 0.2.0.
 
+[Agree on a key and send an encrypted message](examples/sealed/) joins X25519, HKDF and ChaCha20-Poly1305 in three short proved functions.
+
 [Retry a split frame](examples/stream/) shows how to preserve a length header when a message arrives in pieces. The example reads a real slice and handles consecutive frames, empty payloads and short reads.
 
 ## Receive compressed telemetry

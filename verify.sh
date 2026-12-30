@@ -33,10 +33,11 @@ targets=(
     //x25519:stack_x25519
     //examples/roundtrip:roundtrip //examples/frame:frame //examples/cursor:cursor
     //examples/stream:stream //examples/compressed_receiver:compressed_receiver
+    //examples/sealed:sealed
 )
 executables=(
     //ascii/tests:ascii_vectors //math/tests:rsqrt_vectors //binary/tests:binary_vectors //linear/tests:linear_vectors
-    //binary/tests/writer:writer_vectors //examples/stream/tests:stream_cases //text/tests:text_vectors
+    //binary/tests/writer:writer_vectors //examples/stream/tests:stream_cases //examples/sealed/tests:sealed_cases //text/tests:text_vectors
     //queue/tests:queue_vectors //matrix/tests:matrix_vectors //frames/tests:frame_vectors
     //rle/tests:rle_vectors //text/tests/utf8:utf8_vectors
     //spans/tests:spans_vectors

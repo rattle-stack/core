@@ -1,0 +1,59 @@
+//! Two sides agree on a key and exchange one message. Returns 0, or the number of the first
+//! step that went wrong.
+#![total]
+
+use sealed::{message_key, receive, send};
+use stack_x25519::x25519_base;
+
+/// Both public keys, the sender's first.
+fn transcript(sender: &[u8; 32], receiver: &[u8; 32]) -> [u8; 64] {
+    let mut both = [0u8; 64];
+    for i in 0..32 {
+        both[i] = sender[i];
+        both[32 + i] = receiver[i];
+    }
+    both
+}
+
+fn same(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    for i in 0..32 {
+        if a[i] != b[i] { return false; }
+    }
+    true
+}
+
+fn main() -> u8 {
+    let alice_secret = [0x11u8; 32];
+    let bob_secret = [0x22u8; 32];
+    let alice_public = x25519_base(&alice_secret);
+    let bob_public = x25519_base(&bob_secret);
+    let both = transcript(&alice_public, &bob_public);
+
+    // Each side uses its own secret and the other's public key.
+    let (alice_key, alice_ok) = message_key(&alice_secret, &bob_public, &both);
+    let (bob_key, bob_ok) = message_key(&bob_secret, &alice_public, &both);
+    if !alice_ok || !bob_ok { return 1; }
+    if !same(&alice_key, &bob_key) { return 2; }
+
+    let nonce = [0u8; 12];
+    let plain = *b"meet at the old mill at midnight";
+    let mut message = plain;
+    let (tag, sent) = send(&alice_key, &nonce, &both, &mut message);
+    if !sent { return 3; }
+    if same(&message, &plain) { return 4; }
+
+    // One changed bit is refused, and the message stays as it arrived.
+    let mut changed = message;
+    changed[5] = changed[5] ^ 1;
+    let before = changed;
+    if receive(&bob_key, &nonce, &both, &mut changed, &tag) { return 5; }
+    if !same(&changed, &before) { return 6; }
+
+    if !receive(&bob_key, &nonce, &both, &mut message, &tag) { return 7; }
+    if !same(&message, &plain) { return 8; }
+
+    // A public key of zeros would force the shared secret to zero.
+    let (_, accepted) = message_key(&alice_secret, &[0u8; 32], &both);
+    if accepted { return 9; }
+    0
+}
