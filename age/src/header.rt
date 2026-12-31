@@ -2,6 +2,8 @@
 
 use stack_base64::decode;
 
+ghost { use Rattle.stack_age.specs.Header as spec };
+
 /// Read 32 bytes from 43 characters of Base64 without padding. None for any other text, which
 /// includes one with its `=` and one that sets a bit after the last byte.
 #[total]
@@ -17,4 +19,60 @@ pub fn decode32(text: &[u8]) -> Option<[u8; 32]>
     let mut value = [0u8; 32];
     let (count, ok) = decode(&padded, &mut value);
     if ok && count == 32 { Some(value) } else { None }
+}
+
+/// How many bytes come before the first newline, or all of them if there is none.
+#[total]
+fn line(text: &[u8]) -> usize
+    ensures value { result ≡ spec.line text.now }
+{
+    let mut count = 0;
+    for &c in text {
+        if c == 10 {
+            return count;
+        }
+        count += 1;
+    }
+    count
+}
+
+/// Whether arguments are well formed. `gap` says whether a space came just before them.
+#[total]
+fn arguments(start: bool, text: &[u8]) -> bool
+    ensures value { result ≡ spec.arguments start text.now }
+{
+    let mut gap = start;
+    for &c in text {
+        if c == 32 {
+            if gap {
+                return false;
+            }
+            gap = true;
+        } else {
+            if c < 33 || c > 126 {
+                return false;
+            }
+            gap = false;
+        }
+    }
+    !gap
+}
+
+/// Read one line of a stanza's body, which has at most 64 characters, into `out`. The result is how
+/// many bytes it stands for, and None for a text that is not Base64 without padding.
+#[total]
+fn decode_line(text: &[u8], out: &mut [u8; 48]) -> Option<usize>
+    requires { length text.now ≤ 64 }
+    ensures read {
+        (count : ℕ) → result ≡ Some count → (count ≤ 48) × spec.EncodesLine text.now (take count out.new)
+    }
+{
+    let short = (4 - text.len() % 4) % 4;
+    let whole = text.len() + short;
+    let mut padded = [0u8; 68];
+    let equals: &[u8] = b"===";
+    crate::append(&mut padded, 0, text);
+    crate::append(&mut padded, text.len(), equals.split_at(short).0);
+    let (count, ok) = decode(padded.split_at(whole).0, out);
+    if ok && count <= 48 { Some(count) } else { None }
 }
