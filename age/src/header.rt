@@ -2,6 +2,8 @@
 
 use stack_base64::decode;
 
+use crate::{Unwrapped, unwrap};
+
 ghost { use Rattle.stack_age.specs.Header as spec };
 
 /// Read 32 bytes from 43 characters of Base64 without padding. None for any other text, which
@@ -135,5 +137,73 @@ fn stanza(text: &[u8]) -> Option<usize>
     match body(text.split_at(first + 1).1) {
         Some(size) => Some(first + 1 + size),
         None => None,
+    }
+}
+
+/// What a stanza is to an identity.
+#[derive(Clone, Copy)]
+enum Found {
+    /// It holds this file key.
+    Key([u8; 16]),
+    /// It is for somebody else, or of a type that this library does not know.
+    Other,
+    /// It is an X25519 stanza that breaks a rule. The file must be refused.
+    Refused,
+}
+
+/// Whether a text starts with a word.
+#[total]
+fn starts(text: &[u8], word: &[u8]) -> bool
+    ensures yes { result ≡ true → take (length word.now) text.now ≡ word.now }
+{
+    if text.len() < word.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < word.len() {
+        if text[i] != word[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether the text of a stanza names the type X25519.
+#[total]
+fn is_x25519(text: &[u8]) -> bool {
+    starts(text, b"-> X25519 ") || starts(text, b"-> X25519\n")
+}
+
+/// Try a stanza with an identity.
+#[total]
+fn find_key(secret: &[u8; 32], text: &[u8]) -> Found
+    ensures key { (key : List ℕ) → result ≡ types.header-Found.Key key → spec.IsKeyStanza secret.now key text.now }
+{
+    if !is_x25519(text) {
+        return Found::Other;
+    }
+    if text.len() != 98 {
+        return Found::Refused;
+    }
+    if !starts(text, b"-> X25519 ") || text[53] != 10 || text[97] != 10 {
+        return Found::Refused;
+    }
+    let share_text = text.split_at(10).1.split_at(43).0;
+    let body_text = text.split_at(54).1.split_at(43).0;
+    let share = match decode32(share_text) {
+        Some(value) => value,
+        None => return Found::Refused,
+    };
+    let body = match decode32(body_text) {
+        Some(value) => value,
+        None => return Found::Refused,
+    };
+    let sent = *body.first_chunk::<16>().unwrap();
+    let tag = *body.last_chunk::<16>().unwrap();
+    match unwrap(secret, &share, &sent, &tag) {
+        Unwrapped::Key(key) => Found::Key(key),
+        Unwrapped::Other => Found::Other,
+        Unwrapped::Zero => Found::Refused,
     }
 }

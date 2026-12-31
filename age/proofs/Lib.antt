@@ -10,16 +10,18 @@ from Rattle.stack_age.crate.needs use
     append-loop-i-init-goal, append-loop-i-preserved-goal, append-returns-goal,
     header-body-loop-at-preserved-goal, header-body-returns-then-size-lt64-clause-read-goal,
     header-decode32-returns-clause-read-goal, header-decode_line-returns-clause-read-goal,
-    header-stanza-returns-clause-read-goal, identity-five-returns-goal,
+    header-find_key-returns-clause-key-goal, header-stanza-returns-clause-read-goal,
+    header-starts-loop-i-preserved-goal, header-starts-returns-clause-yes-goal, identity-five-returns-goal,
     identity-has_bits-loop-i-preserved-goal, identity-has_prefix-loop-i-preserved-goal, unwrap-returns-clause-key-goal,
     unwrap-returns-clause-other-goal
 from Rattle.stack_aead.specs.Defs use decrypt, tag
-from Rattle.stack_age.crate.proofs.Steps use got, join, next_line, one_more, past, stanza_whole
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from Rattle.stack_age.crate.proofs.Steps use got, join, layout, next_line, one_more, past, stanza_whole, take_one
 from Rattle.stack_base64.specs.Defs use encode
 from Rattle.stack_base64.specs.Lemmas.Canonical use encode-decode
-from Rattle.stack_age.specs.Defs use derive, wrap_key
+from Rattle.stack_age.specs.Defs use Unwraps, derive, wrap_key
 from Rattle.stack_age.specs.Header use
-    Body, EncodesLine, IsStanza, arguments, full_line, is_scrypt, last_line, line, missing
+    Body, Encodes32, EncodesLine, IsKeyStanza, IsStanza, arguments, full_line, is_scrypt, last_line, line, missing
 from Rattle.stack_age.specs.Identity use five, lower, value
 from Rattle.stack_x25519.specs.Defs use X25519, basepoint
 from native.List use
@@ -293,3 +295,63 @@ header-stanza-returns-clause-read known size is =
             ends = subst Body (ap (take m) rest-is) read.1;
           })
     | inr way ↦ absurd (cc only (way.value-is, is)) ]
+
+pub header-starts-loop-i-preserved {𝓁} : header-starts-loop-i-preserved-goal {𝓁}
+header-starts-loop-i-preserved known =
+  let text = known.args.text.now in
+  let word = known.args.word.now in
+  let i = known.loop-i.i in
+  let same : known.element-text.value ≡ known.element-word.value = known.if-text-word.is in
+  (omega only (known.i.is, at_bound word i known.element-word.is),
+    ap (λ n. take n text) known.i.is ∙ take_one text i known.element-text.is
+      ∙ (λ k. known.loop-i.invariant.1 k ++ [ same k ])
+      ∙ sym (take_one word i known.element-word.is) ∙ ap (λ n. take n word) (sym known.i.is))
+
+pub header-starts-returns-clause-yes {𝓁} : header-starts-returns-clause-yes-goal {𝓁}
+header-starts-returns-clause-yes known _ =
+  let text = known.args.text.now in
+  let word = known.args.word.now in
+  let all : known.loop-i.i ≡ length word =
+    omega only (known.loop-i-test.is, known.len-3.ensures.value, known.loop-i.invariant.0) in
+  let short : length word ≤ known.loop-i.i = omega only all in
+  ap (λ n. take n text) (sym all) ∙ known.loop-i.invariant.1 ∙ take_of_length-le word short
+
+pub header-find_key-returns-clause-key {𝓁} : header-find_key-returns-clause-key-goal {𝓁}
+header-find_key-returns-clause-key known key is =
+  let text = known.args.text.now in
+  let share = known.in-Some.field-0 in
+  let body = known.in-Some-decode32.field-0 in
+  let long : length text ≡ 98 = omega only (known.len.ensures.value, known.if-len-ne98.is) in
+  let share-is : known.split_at-share_text.result.0.now ≡ take 43 (drop 10 text) =
+    known.split_at-share_text.ensures.front ∙ ap (take 43) known.split_at.ensures.rest in
+  let body-is : known.split_at-body_text.result.0.now ≡ take 43 (drop 54 text) =
+    known.split_at-body_text.ensures.front ∙ ap (take 43) known.split_at-2.ensures.rest in
+  let sent-is : known.unwrap-sent.result.now ≡ take 16 body =
+    (rw known.unwrap-sent.ensures.value at known.first_chunk.ensures.value).1 in
+  let tag-place : length body - 16 ≡ 16 = omega only known.ranges-value-2.value-length in
+  let tag-is : known.unwrap-tag.result.now ≡ drop 16 body =
+    (rw known.unwrap-tag.ensures.value at known.last_chunk.ensures.value).1 ∙ ap (λ n. drop n body) tag-place in
+  elim known.match-unwrap.branch
+    [ inl way ↦
+        let same : way.in-Key.field-0 ≡ key = cc only (way.value-is, is) in
+        record {
+          share_text = take 43 (drop 10 text);
+          share = share;
+          body_text = take 43 (drop 54 text);
+          body = body;
+          whole =
+            layout text (bytes "-> X25519 ") long (known.starts.ensures.yes known.if-not-starts.is)
+              (known.element-text.is ∙ ap some known.if-text-ne10.is)
+              (known.element-text-2.is ∙ ap some known.if-text-ne10-else-text-ne10.is);
+          share_read =
+            subst (λ l. Encodes32 l share) share-is (known.decode32.ensures.read share known.in-Some.is);
+          body_read =
+            subst (λ l. Encodes32 l body) body-is (known.decode32-2.ensures.read body known.in-Some-decode32.is);
+          unwraps =
+            subst (λ k. Unwraps known.args.secret.now share (take 16 body) (drop 16 body) k) same
+              (subst (λ t. Unwraps known.args.secret.now share (take 16 body) t way.in-Key.field-0) tag-is
+                (subst (λ m. Unwraps known.args.secret.now share m known.unwrap-tag.result.now way.in-Key.field-0)
+                  sent-is (known.unwrap.ensures.key way.in-Key.field-0 way.in-Key.is)));
+        }
+    | inr (inl way) ↦ absurd (cc only (way.value-is, is))
+    | inr (inr way) ↦ absurd (cc only (way.value-is, is)) ]
