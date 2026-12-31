@@ -1,7 +1,24 @@
-//! The payload of age files, one chunk at a time. See the README for what is and is not proved.
+//! The keys and the payload of age files. See the README for what is and is not proved.
 #![total]
 
 use stack_aead::open;
+use stack_hkdf::{expand, extract};
+use stack_hmac::verify;
+use stack_x25519::{shared_secret, x25519_base};
+
+/// What became of one X25519 stanza.
+#[derive(Clone, Copy)]
+pub enum Unwrapped {
+    /// The stanza is for this identity. This is the key of the file.
+    Key([u8; 16]),
+    /// The tag is wrong: the stanza is for somebody else, or it is damaged.
+    Other,
+    /// The shared secret is zero. The file must be refused.
+    Zero,
+}
+
+ghost { from Rattle.stack_x25519.specs.Defs use X25519 };
+ghost { from native.List use replicate };
 
 /// The nonce of a chunk: its number in 11 bytes, the most significant first, and then 1 for the last
 /// chunk or 0 for any other.
@@ -34,4 +51,80 @@ pub fn open_chunk(key: &[u8; 32], count: u64, last: bool, data: &mut [u8], tag: 
     ensures kept { result ≡ false → data.new ≡ data.old }
 {
     open(key, &nonce(count, last), &[], data, tag)
+}
+
+/// HKDF-SHA-256 with 32 bytes of output.
+#[total]
+fn derive(input: &[u8], salt: &[u8], info: &[u8]) -> [u8; 32]
+    ensures value { result ≡ specs.derive input.now salt.now info.now }
+{
+    let mut key = [0u8; 32];
+    expand(&extract(salt, input), info, &mut key);
+    key
+}
+
+/// Write a list into the buffer at `at`. What is before it stays.
+#[total]
+fn append(buffer: &mut [u8], at: usize, list: &[u8])
+    requires { at + length list.now ≤ length buffer.old }
+    ensures size { length buffer.new ≡ length buffer.old }
+    ensures value { take (at + length list.now) buffer.new ≡ take at buffer.old ++ list.now }
+{
+    let mut i: usize = 0;
+    while i < list.len() {
+        buffer[at + i] = list[i];
+        i += 1;
+    }
+}
+
+/// The bytes of `one` and then those of `other`.
+#[total]
+fn joined(one: &[u8; 32], other: &[u8; 32]) -> [u8; 64]
+    ensures value { result ≡ one.now ++ other.now }
+{
+    let mut out = [0u8; 64];
+    append(&mut out, 0, one);
+    append(&mut out, 32, other);
+    out
+}
+
+/// Try to take the file key out of an X25519 stanza: `share` is its argument, and its body is the 16
+/// bytes `sent` and then the 16 bytes `tag`.
+#[total]
+pub fn unwrap(secret: &[u8; 32], share: &[u8; 32], sent: &[u8; 16], tag: &[u8; 16]) -> Unwrapped
+    ensures key {
+        (key : List ℕ) → result ≡ types.Unwrapped.Key key
+            → specs.Unwraps secret.now share.now sent.now tag.now key
+    }
+    ensures zero { result ≡ types.Unwrapped.Zero → X25519 secret.now share.now ≡ replicate 32 0 }
+    ensures other {
+        result ≡ types.Unwrapped.Other → (key : List ℕ) → specs.Unwraps secret.now share.now sent.now tag.now key → ⊥
+    }
+{
+    let (shared, zero) = shared_secret(secret, share);
+    if zero {
+        return Unwrapped::Zero;
+    }
+    let public = x25519_base(secret);
+    let salt = joined(share, &public);
+    let key = derive(&shared, &salt, b"age-encryption.org/v1/X25519");
+    let mut body = *sent;
+    if open(&key, &[0u8; 12], &[], &mut body, tag) { Unwrapped::Key(body) } else { Unwrapped::Other }
+}
+
+/// Whether `mac` is the MAC of the header, given up to and including its `---`.
+#[total]
+pub fn header_passes(file_key: &[u8; 16], header: &[u8], mac: &[u8; 32]) -> bool
+    ensures sound { result ≡ true → mac.now ≡ specs.header_mac file_key.now header.now }
+    ensures complete { mac.now ≡ specs.header_mac file_key.now header.now → result ≡ true }
+{
+    verify(&derive(file_key, &[], b"header"), header, mac)
+}
+
+/// The key of the payload. `salt` is the 16 bytes that follow the header.
+#[total]
+pub fn payload_key(file_key: &[u8; 16], salt: &[u8; 16]) -> [u8; 32]
+    ensures value { result ≡ specs.payload_key file_key.now salt.now }
+{
+    derive(file_key, salt, b"payload")
 }

@@ -1,12 +1,17 @@
--- The payload of an age file (age-encryption.org/v1), from c2sp.org/age, on lists of bytes.
--- A byte is a natural number below 256. ChaCha20-Poly1305 is the definition of the crate stack_aead.
+-- The keys and the payload of an age file (age-encryption.org/v1), from c2sp.org/age, on lists of
+-- bytes. A byte is a natural number below 256. X25519, HKDF-SHA-256, HMAC-SHA-256 and
+-- ChaCha20-Poly1305 are the definitions of the crates with those names.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌/◌, ◌^◌
 from Rattle.stack_aead.specs.Defs use Opens
-from native.List use length
+from Rattle.stack_hkdf.specs.Defs use expand, extract
+from Rattle.stack_hmac.specs.Defs use hmac
+from Rattle.stack_x25519.specs.Defs use X25519, basepoint
+from native.List use length, replicate
 from std.Bool use Bool, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Path use ◌≡◌
+from text.TextBytes use bytes
 
 -- A number as `size` bytes, the most significant first.
 abbrev pub big_endian : (size number : ℕ) → List ℕ
@@ -28,3 +33,30 @@ abbrev pub ChunkOpens : (key : List ℕ) (count : ℕ) (last : Bool) (box text :
 ChunkOpens key count last box text =
   (sent mac : List ℕ) × (box ≡ sent ++ mac) × (length mac ≡ 16)
   × Opens key (nonce count last) [] sent mac text
+
+-- "HKDF-Extract with the specified salt followed by HKDF-Expand with the specified info [...] The
+-- length of the output keying material is always 32 bytes."
+abbrev pub derive : (input salt info : List ℕ) → List ℕ
+derive input salt info = expand (extract salt input) info 32
+
+-- "salt = ephemeral share || recipient", "info = age-encryption.org/v1/X25519", and
+-- "wrap key = HKDF-SHA-256(ikm = shared secret, salt, info)".
+abbrev pub wrap_key : (secret share : List ℕ) → List ℕ
+wrap_key secret share =
+  derive (X25519 secret share) (share ++ X25519 secret basepoint) (bytes "age-encryption.org/v1/X25519")
+
+-- The body of an X25519 stanza opens to `file_key`. "the ChaCha20-Poly1305 nonce is fixed as 12 0x00
+-- bytes", and "If the shared secret is all 0x00 bytes, the identity implementation MUST abort."
+abbrev pub Unwraps : (secret share sent mac file_key : List ℕ) → Type 0
+Unwraps secret share sent mac file_key =
+  (X25519 secret share ≡ replicate 32 0 → ⊥)
+  × Opens (wrap_key secret share) (replicate 12 0) [] sent mac file_key
+
+-- "HMAC key = HKDF-SHA-256(ikm = file key, salt = empty, info = "header")". The MAC is over the header
+-- up to and including the `---` mark.
+abbrev pub header_mac : (file_key header : List ℕ) → List ℕ
+header_mac file_key header = hmac (derive file_key [] (bytes "header")) header
+
+-- "payload key = HKDF-SHA-256(ikm = file key, salt = nonce, info = "payload")".
+abbrev pub payload_key : (file_key salt : List ℕ) → List ℕ
+payload_key file_key salt = derive file_key salt (bytes "payload")

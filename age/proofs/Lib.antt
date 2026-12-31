@@ -1,4 +1,107 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
-pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next, written_next
+from Rattle.stack_age.crate.needs use
+    append-loop-i-init-goal, append-loop-i-preserved-goal, append-returns-goal, unwrap-returns-clause-key-goal,
+    unwrap-returns-clause-other-goal
+from Rattle.stack_aead.specs.Defs use decrypt, tag
+from Rattle.stack_age.specs.Defs use derive, wrap_key
+from Rattle.stack_x25519.specs.Defs use X25519, basepoint
+from native.List use get_elem?, length, length-set, replicate, set, take, take_of_length-le
+from std.Bool use false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+pub ruleset default_tactic = (auto)
+
+pub appended :
+  (buffer start list : List ℕ) (at i next v : ℕ) → at + i < length buffer → next ≡ i + 1
+  → get_elem? list i ≡ some v → take (at + i) buffer ≡ start ++ take i list
+  → take (at + next) (set buffer (at + i) v) ≡ start ++ take next list
+appended buffer start list at i next v fits is found before =
+  let place : at + next ≡ (at + i) + 1 = omega only is in
+  ap (λ n. take n (set buffer (at + i) v)) place ∙ written_next buffer (at + i) v fits
+    ∙ ap (λ l. l ++ [ v ]) before ∙ append_assoc start (take i list) [ v ]
+    ∙ ap (λ l. start ++ l) (sym (take_next list i found) ∙ ap (λ n. take n list) (sym is))
+
+pub append-loop-i-init {𝓁} : append-loop-i-init-goal {𝓁}
+append-loop-i-init known =
+  let at = known.args.at in
+  let old = known.args.buffer.old in
+  let place : at + 0 ≡ at = omega in
+  (omega, refl, ap (λ n. take n old) place ∙ sym (append-nil (take at old)))
+
+pub append-loop-i-preserved {𝓁} : append-loop-i-preserved-goal {𝓁}
+append-loop-i-preserved known =
+  let i = known.loop-i.i in
+  let list = known.args.list.now in
+  let at = known.args.at in
+  let inside : i < length list = omega only (known.loop-i-test.is, known.len.ensures.value) in
+  let fits : at + i < length known.loop-i.buffer =
+    omega only (inside, known.requires, known.loop-i.invariant.1) in
+  (omega only (inside, known.i.is), length-set known.loop-i.buffer (at + i) known.element-list.value ∙ known.loop-i.invariant.1,
+    appended known.loop-i.buffer (take at known.args.buffer.old) list at i known.i.result
+      known.element-list.value fits known.i.is known.element-list.is known.loop-i.invariant.2)
+
+pub append-returns {𝓁} : append-returns-goal {𝓁}
+append-returns known =
+  let i = known.loop-i.i in
+  let list = known.args.list.now in
+  let at = known.args.at in
+  let all : i ≡ length list =
+    omega only (known.loop-i-test.is, known.len.ensures.value, known.loop-i.invariant.0) in
+  let full : length list ≤ i = omega only all in
+  ap (take (at + length list)) known.end-buffer
+    ∙ ap (λ n. take (at + n) known.loop-i.buffer) (sym all) ∙ known.loop-i.invariant.2
+    ∙ ap (λ l. take at known.args.buffer.old ++ l) (take_of_length-le list full)
+
+-- The key that `unwrap` derives is the wrap key.
+pub same_wrap_key :
+  (secret share shared public salt key : List ℕ) → shared ≡ X25519 secret share → public ≡ X25519 secret basepoint
+  → salt ≡ share ++ public → key ≡ derive shared salt (bytes "age-encryption.org/v1/X25519")
+  → key ≡ wrap_key secret share
+same_wrap_key secret share shared public salt key shared_is public_is salt_is key_is =
+  let whole : salt ≡ share ++ X25519 secret basepoint = salt_is ∙ ap (λ l. share ++ l) public_is in
+  key_is ∙ λ i. derive (shared_is i) (whole i) (bytes "age-encryption.org/v1/X25519")
+
+pub unwrap-returns-clause-key {𝓁} : unwrap-returns-clause-key-goal {𝓁}
+unfolding replicate
+unwrap-returns-clause-key known key is =
+  let secret = known.args.secret.now in
+  let share = known.args.share.now in
+  let sent = known.args.sent.now in
+  let shared = known.shared_secret-shared in
+  let wrap = same_wrap_key secret share _ _ _ _ shared.ensures.value known.x25519_base-public.ensures.value
+    known.joined-salt.ensures.value known.derive-key.ensures.value in
+  elim known.if-open.branch
+    [ inl way ↦
+        let opened = way.if-open.is in
+        let text : key ≡ known.borrow-open.new = cc only (way.value-is, is) in
+        ((λ none. absurd (cc only (shared.ensures.zero.1 none, known.if-zero.is))),
+          (known.open.ensures.allowed opened,
+            subst (λ k. known.args.tag.now ≡ tag k (replicate 12 0) [] sent) wrap
+              (known.open.ensures.authentic opened),
+            text ∙ subst (λ k. known.borrow-open.new ≡ decrypt k (replicate 12 0) sent) wrap
+              (known.open.ensures.value opened)))
+    | inr way ↦ absurd (cc only (way.value-is, is)) ]
+
+pub unwrap-returns-clause-other {𝓁} : unwrap-returns-clause-other-goal {𝓁}
+unfolding replicate
+unwrap-returns-clause-other known is key opens =
+  let secret = known.args.secret.now in
+  let share = known.args.share.now in
+  let sent = known.args.sent.now in
+  let wrap = same_wrap_key secret share _ _ _ _ known.shared_secret-shared.ensures.value
+    known.x25519_base-public.ensures.value known.joined-salt.ensures.value known.derive-key.ensures.value in
+  elim known.if-open.branch
+    [ inl way ↦ absurd (cc only (way.value-is, is))
+    | inr way ↦
+        let accepted = known.open.ensures.accepts opens.1.0
+          (subst (λ k. known.args.tag.now ≡ tag k (replicate 12 0) [] sent) (sym wrap) opens.1.1) in
+        absurd (cc only (accepted, way.if-open.is)) ]
