@@ -1,0 +1,51 @@
+//! age_decrypt: decrypts an age file, and writes nothing unless the whole file is right.
+
+#![never_panics]
+
+use stack_age::open_chunk;
+
+const CHUNK: usize = 65536;
+
+fn add(list: &mut Vec<u8>, more: &[u8])
+    ensures { list.new ≡ list.old ++ more.now }
+{
+    list.extend_from_slice(more);
+}
+
+/// Decrypt all the chunks after the payload's nonce. None if any of them is refused, or if the last
+/// one is missing.
+fn open_payload(key: &[u8; 32], payload: &[u8]) -> Option<Vec<u8>>
+    ensures opened { (text : List ℕ) → result ≡ Some text → specs.Payload key.now 0 payload.now text }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let mut at = 0;
+    let mut count: u64 = 0;
+    loop {
+        let rest = payload.split_at(at).1;
+        if rest.len() < 16 {
+            return None;
+        }
+        let last = rest.len() <= CHUNK + 16;
+        let size = if last { rest.len() - 16 } else { CHUNK };
+        if size == 0 && count != 0 {
+            return None;
+        }
+        let (sent, after) = rest.split_at(size);
+        let Some(tag) = after.first_chunk::<16>() else { return None; };
+        let mut chunk: Vec<u8> = Vec::new();
+        add(&mut chunk, sent);
+        if !open_chunk(key, count, last, chunk.as_mut_slice(), tag) {
+            return None;
+        }
+        add(&mut out, chunk.as_slice());
+        if last {
+            return Some(out);
+        }
+        at += CHUNK + 16;
+        count += 1;
+    }
+}
+
+fn main() -> u8 {
+    0
+}
