@@ -6,7 +6,7 @@
 
 [![Verify libraries](https://github.com/rattle-stack/core/actions/workflows/verify.yml/badge.svg)](https://github.com/rattle-stack/core/actions/workflows/verify.yml)
 
-Thirty-six [Rattle](https://github.com/anthropics/rattle) libraries for byte streams, text, encodings, checksums, cryptography, dates, bit fields and number theory. Select the targets your application needs. Each library ships with its public contracts, source and AnTT proof modules.
+Thirty-seven [Rattle](https://github.com/anthropics/rattle) libraries for byte streams, text, encodings, checksums, cryptography, dates, bit fields and number theory. Select the targets your application needs. Each library ships with its public contracts, source and AnTT proof modules.
 
 A proof is only as good as its contract, so we [attacked our own contracts](docs/contract-attacks/) with 171 wrong programs. The prover refused 158. The page shows the 13 that got through and what we changed.
 
@@ -50,6 +50,7 @@ A proof is only as good as its contract, so we [attacked our own contracts](docs
 | [X25519](x25519/) | Agree on a shared secret, equal to the procedure of RFC 7748 for every key. Derive keys from it with HKDF. | None |
 | [Ed25519](ed25519/) | Public keys, signatures and their verification, equal to the procedure of RFC 8032 for every input. The mathematics of the curve is not part of the proof. | sha512 |
 | [minisig](minisig/) | Reads minisign keys and signature files, and accepts exactly the signatures that its written definition does. The [command](examples/minisign/) checks a download. | base64, ed25519 |
+| [age](age/) | Reads files that age encrypts to an X25519 recipient: the identity, the header and each chunk of the payload. The caller puts the chunks together. | aead, base64, hkdf, hmac, x25519 |
 
 The cryptography libraries are proved equal to their published standards. The proofs do not cover timing, so a separate [timing test](timing/) runs the compiled code with different secrets and fails if any jump, memory address or division depends on them. Nobody has audited these libraries. Do not protect real secrets with them.
 

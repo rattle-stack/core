@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MODULE = "rattlestack_core"
 TARGETS = {
     "aead": ["chacha20", "poly1305", "tagcmp"],
+    "age": ["aead", "base64", "hkdf", "hmac", "x25519"],
     "ascii": [],
     "base64": [],
     "binary": ["bytes"],

@@ -53,6 +53,7 @@ TESTS = [
     ("ed25519/tests", "ed25519_vectors", "ed25519"),
     ("blake2b/tests", "blake2b_vectors", "blake2b"),
     ("minisig/tests", "minisig_vectors", "minisig"),
+    ("age/tests", "age_vectors", "age"),
 ]
 FOLDERS = ("src", "specs", "lemmas", "proofs")
 MODULE = """bazel_dep(name = "rattle")
