@@ -19,7 +19,11 @@ There is no error message: only the exit code tells.
 
 **Nothing is written before the whole file has passed.** The age program writes each chunk of 64 KiB once that
 chunk is right, so a file that was cut short or damaged further on can leave a part of its text behind. This
-program holds the file and its text in memory instead, so it needs about twice the file's size.
+program holds the file and its text in memory instead, so it needs memory for the file several times
+over: 506 MB for a file of 100 MB.
+
+We tried both on a file of 300,000 bytes with its last byte missing. Both exit with 1. age 1.1.1 had written
+262,144 bytes by then, and this program none.
 
 It takes one identity, no passphrase and no armor. [`stack_age`](../../age/README.md) lists what it accepts.
 
