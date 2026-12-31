@@ -9,15 +9,17 @@ from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next, written_next
 from Rattle.stack_age.crate.needs use
     append-loop-i-init-goal, append-loop-i-preserved-goal, append-returns-goal,
     header-body-loop-at-preserved-goal, header-body-returns-then-size-lt64-clause-read-goal,
-    header-decode32-returns-clause-read-goal, header-decode_line-returns-clause-read-goal, identity-five-returns-goal,
+    header-decode32-returns-clause-read-goal, header-decode_line-returns-clause-read-goal,
+    header-stanza-returns-clause-read-goal, identity-five-returns-goal,
     identity-has_bits-loop-i-preserved-goal, identity-has_prefix-loop-i-preserved-goal, unwrap-returns-clause-key-goal,
     unwrap-returns-clause-other-goal
 from Rattle.stack_aead.specs.Defs use decrypt, tag
-from Rattle.stack_age.crate.proofs.Steps use got, join, next_line, one_more, past
+from Rattle.stack_age.crate.proofs.Steps use got, join, next_line, one_more, past, stanza_whole
 from Rattle.stack_base64.specs.Defs use encode
 from Rattle.stack_base64.specs.Lemmas.Canonical use encode-decode
 from Rattle.stack_age.specs.Defs use derive, wrap_key
-from Rattle.stack_age.specs.Header use Body, EncodesLine, full_line, last_line, line, missing
+from Rattle.stack_age.specs.Header use
+    Body, EncodesLine, IsStanza, arguments, full_line, is_scrypt, last_line, line, missing
 from Rattle.stack_age.specs.Identity use five, lower, value
 from Rattle.stack_x25519.specs.Defs use X25519, basepoint
 from native.List use
@@ -258,3 +260,36 @@ header-body-loop-at-preserved known =
     λ more is-body. subst Body
       (sym (ap (λ l. l ++ more) whole ∙ join (take at text) (take n rest ++ [ 10 ]) more))
       (known.loop-at.invariant.1 ((take n rest ++ [ 10 ]) ++ more) (full_line full read is-body)))
+
+pub header-stanza-returns-clause-read {𝓁} : header-stanza-returns-clause-read-goal {𝓁}
+header-stanza-returns-clause-read known size is =
+  let text = known.args.text.now in
+  let n = known.line-first.result in
+  let list = drop 3 (take n text) in
+  let list-is : known.split_at-list.result.1.now ≡ list =
+    known.split_at-list.ensures.rest ∙ ap (drop 3) known.split_at.ensures.front in
+  let room : n < length text = omega only (known.if-first-len.is, known.len.ensures.value) in
+  let rest-is : known.split_at-2.result.1.now ≡ drop (n + 1) text = known.split_at-2.ensures.rest in
+  let left : length (drop (n + 1) text) ≡ length text - (n + 1) = length-drop (n + 1) text in
+  elim known.match-body.branch
+    [ inl way ↦
+        let m = way.in-Some.field-0 in
+        let same : size ≡ n + 1 + m = cc only (way.value-is, is) in
+        let read = known.body.ensures.read m way.in-Some.is in
+        let inside : m ≤ length text - (n + 1) =
+          omega only (read.0, ap length rest-is, left) in
+        (omega only (same, inside, room),
+          record {
+            list = list;
+            rest = take m (drop (n + 1) text);
+            whole =
+              stanza_whole text n m size known.line-first.ensures.value room known.if-first-lt3.is same
+                (known.element-text.is ∙ ap some known.if-text-ne45.is)
+                (known.element-text-2.is ∙ ap some known.if-text-ne62.is)
+                (known.element-text-3.is ∙ ap some known.if-text-ne32.is);
+            formed =
+              ap (arguments true) (sym list-is) ∙ sym known.arguments.ensures.value ∙ known.if-not-arguments.is;
+            other = ap is_scrypt (sym list-is) ∙ sym known.is_scrypt.ensures.value ∙ known.if-is_scrypt.is;
+            ends = subst Body (ap (take m) rest-is) read.1;
+          })
+    | inr way ↦ absurd (cc only (way.value-is, is)) ]
