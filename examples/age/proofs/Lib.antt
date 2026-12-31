@@ -6,21 +6,34 @@ pub mod Steps
 
 from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.age_decrypt.crate.needs use
-    open_payload-loop-rest-preserved-goal, open_payload-returns-then-last-clause-opened-goal,
+    decrypt-returns-clause-decrypted-goal, main-print-always-goal, main-read_all-file-always-goal,
+    main-read_all-key_text-always-goal, main-returns-else-decrypt-goal, main-returns-else-read_all-2-goal,
+    main-returns-else-read_all-goal, main-returns-else-read_key-goal, main-returns-goal,
+    print-loop-bytes-init-goal, print-loop-bytes-preserved-goal, print-returns-goal, print-returns-in-Err-goal,
+    print-returns-then-written-eq0-goal, print-write-always-goal, read_key-loop-rest-preserved-goal,
+    read_key-returns-then-rest-eq10-clause-read-goal, read_key-returns-then-rest-ne35-clause-read-goal,
+       open_payload-loop-rest-preserved-goal, open_payload-returns-then-last-clause-opened-goal,
     read_all-loop-file-init-goal, read_all-loop-file-preserved-goal, read_all-read-always-goal,
     read_all-returns-in-Err-goal, read_all-returns-then-count-eq0-goal
-from Rattle.age_decrypt.crate.proofs.Events use read_failed, was_count, was_error
-from Rattle.age_decrypt.crate.proofs.Steps use join, take_drop, take_more
-from Rattle.age_decrypt.specs use Payload, ReadsOn, last_chunk, next_chunk, no_read_yet, one_more_read
+from Rattle.age_decrypt.crate.proofs.Events use only_reads, was_count, was_error, write_failed, wrote_nothing
+from Rattle.age_decrypt.crate.proofs.Steps use
+    comment_line, is_empty, join, next_line, one_line, take_drop, take_more, take_one
+from Rattle.age_decrypt.specs use
+    Decrypts, KeyText, Payload, ReadsOn, Reporting, after_comment, bare, ended, is_comment, is_one_line,
+    last_chunk, next_chunk, no_read_yet, one_more_read
 from Rattle.core.specs.Lemmas.Auto use with_elements
-from Rattle.stack_age.specs.Defs use ChunkOpens
-from Rattle.std.specs.System.Io use count_of
+from Rattle.stack_age.specs.Defs use ChunkOpens, payload_key
+from Rattle.std.specs.System.Io use WritesOn, count_of, no_write_yet, one_more_write
+from Rattle.std.specs.Lemmas.Claims use only_own
+from Rattle.stack_age.specs.Header use IsHeader, line
+from Rattle.stack_age.specs.Identity use IsIdentity
 from RattleIntegers.Integer use pos
 from RattleStatements.Proofs.OwnCalls use own_steps
-from native.List use drop, length, length-drop, length-take_of_le, take, take_of_length-le
+from native.List use drop, get_elem?, length, length-drop, length-take_of_le, take, take_of_length-le
 from std.Bool use Bool, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 pub ruleset default_tactic = (with_elements)
@@ -129,8 +142,7 @@ read_all-loop-file-init known =
 pub read_all-returns-in-Err {𝓁} : read_all-returns-in-Err-goal {𝓁}
 read_all-returns-in-Err known =
   let done = known.read.ensures.io in
-  let error = was_error done.0.call.result _ (sym done.2 ∙ known.in-Err.is) in
-  record { plain = tt; io = read_failed done.0 error.0 error.1 }
+  record { plain = tt; io = (_, one_more_read known.loop-file.invariant done.0) }
 
 pub read_all-returns-then-count-eq0 {𝓁} : read_all-returns-then-count-eq0-goal {𝓁}
 read_all-returns-then-count-eq0 known =
@@ -153,3 +165,241 @@ read_all-loop-file-preserved known =
 
 pub read_all-read-always {𝓁} : read_all-read-always-goal {𝓁}
 read_all-read-always known = own_steps λ now it. (_, one_more_read known.loop-file.invariant it)
+
+pub print-loop-bytes-init {𝓁} : print-loop-bytes-init-goal {𝓁}
+print-loop-bytes-init known = no_write_yet
+
+pub print-write-always {𝓁} : print-write-always-goal {𝓁}
+print-write-always known =
+  own_steps λ now it. (_, one_more_write _ now known.loop-bytes.bytes.now known.loop-bytes.invariant it)
+
+pub print-returns-in-Err {𝓁} : print-returns-in-Err-goal {𝓁}
+print-returns-in-Err known =
+  let written = known.write.ensures.io in
+  let error = was_error written.0.call.result _ (sym written.1 ∙ known.in-Err.is) in
+  record {
+    plain = tt;
+    io = ((_, one_more_write _ _ known.loop-bytes.bytes.now known.loop-bytes.invariant written.0),
+      write_failed written.0 error.0 error.1);
+  }
+
+pub print-returns-then-written-eq0 {𝓁} : print-returns-then-written-eq0-goal {𝓁}
+print-returns-then-written-eq0 known =
+  let written = known.write.ensures.io in
+  let answered =
+    was_count written.0.call.result _ (sym written.1 ∙ known.in-Ok.is) ∙ ap pos known.if-written-eq0.is in
+  record {
+    plain = tt;
+    io = ((_, one_more_write _ _ known.loop-bytes.bytes.now known.loop-bytes.invariant written.0),
+      wrote_nothing written.0 answered);
+  }
+
+pub print-loop-bytes-preserved {𝓁} : print-loop-bytes-preserved-goal {𝓁}
+print-loop-bytes-preserved known =
+  let written = known.write.ensures.io in
+  let it = written.0 in
+  let waiting = known.loop-bytes.bytes.now in
+  let counts = was_count it.call.result _ (sym written.1 ∙ known.in-Ok.is) in
+  subst (WritesOn 1 known.args.text.now known.io.old known.write.io)
+    (ap (λ answer. drop (count_of (record it.call { result = answer })) waiting) counts
+      ∙ sym known.split_at-bytes.ensures.rest)
+    (one_more_write _ _ waiting known.loop-bytes.invariant it)
+
+pub print-returns {𝓁} : print-returns-goal {𝓁}
+print-returns known =
+  let now = known.loop-bytes in
+  let none : length now.bytes.now ≤ 0 = omega only (known.loop-bytes-test.is, known.len.ensures.value) in
+  record {
+    plain = tt;
+    io = subst (WritesOn 1 known.args.text.now known.io.old now.io) (is_empty now.bytes.now none) now.invariant;
+  }
+
+pub read_key-returns-then-rest-eq10-clause-read {𝓁} : read_key-returns-then-rest-eq10-clause-read-goal {𝓁}
+read_key-returns-then-rest-eq10-clause-read known secret is =
+  let text = known.args.text.now in
+  let at = known.loop-rest.at in
+  let rest = drop at text in
+  let end = known.end.result in
+  let rest-is : known.split_at-rest.result.1.now ≡ rest = known.split_at-rest.ensures.rest in
+  let newline : get_elem? rest end ≡ some 10 =
+    ap (λ l. get_elem? l end) (sym rest-is) ∙ known.element-rest-2.is ∙ ap some known.if-rest-eq10.is in
+  let short : length rest ≤ end + 1 =
+    grind only (known.end.is, known.len-then-rest-ne35.ensures.value, ap length rest-is) in
+  let whole : rest ≡ take end rest ++ [ 10 ] = sym (take_of_length-le rest short) ∙ take_one rest end newline in
+  let identity : IsIdentity (take end rest) secret =
+    subst (λ l. IsIdentity l secret) (known.split_at.ensures.front ∙ ap (take end) rest-is)
+      (known.parse_identity.ensures.parsed secret is) in
+  subst (KeyText secret) (take_drop at text)
+    (known.loop-rest.invariant.1 secret rest (subst (KeyText secret) (sym whole) (ended identity)))
+
+pub read_key-returns-then-rest-ne35-clause-read {𝓁} : read_key-returns-then-rest-ne35-clause-read-goal {𝓁}
+read_key-returns-then-rest-ne35-clause-read known secret is =
+  let text = known.args.text.now in
+  let rest = drop known.loop-rest.at text in
+  let identity : IsIdentity rest secret =
+    subst (λ l. IsIdentity l secret) known.split_at-rest.ensures.rest
+      (known.parse_identity-then-rest-ne35.ensures.parsed secret is) in
+  subst (KeyText secret) (take_drop known.loop-rest.at text)
+    (known.loop-rest.invariant.1 secret rest (bare identity))
+
+pub read_key-loop-rest-preserved {𝓁} : read_key-loop-rest-preserved-goal {𝓁}
+read_key-loop-rest-preserved known =
+  let text = known.args.text.now in
+  let at = known.loop-rest.at in
+  let rest = drop at text in
+  let n = known.line-size.result in
+  let rest-is : known.split_at-rest.result.1.now ≡ rest = known.split_at-rest.ensures.rest in
+  let n-is : n ≡ line rest = known.line-size.ensures.value ∙ ap line rest-is in
+  let room : n < length rest =
+    omega only (known.if-size-len.is, known.len-2.ensures.value, ap length rest-is) in
+  let whole : take known.at.result text ≡ take at text ++ (take n rest ++ [ 10 ]) =
+    next_line text at n known.at.result n-is room known.at.is in
+  let hash : get_elem? rest 0 ≡ some 35 =
+    ap (λ l. get_elem? l 0) (sym rest-is) ∙ known.element-rest.is ∙ ap some known.if-rest-ne35.is in
+  let comment : is_comment (take n rest) ≡ true =
+    subst (λ m. is_comment (take m rest) ≡ true) (sym n-is) (comment_line rest hash) in
+  let single : is_one_line (take n rest) ≡ true =
+    subst (λ m. is_one_line (take m rest) ≡ true) (sym n-is) (one_line rest) in
+  (omega only (known.at.is, room, length-drop at text),
+    λ secret more key.
+      subst (KeyText secret)
+        (sym (ap (λ l. l ++ more) whole ∙ join (take at text) (take n rest ++ [ 10 ]) more))
+        (known.loop-rest.invariant.1 secret ((take n rest ++ [ 10 ]) ++ more) (after_comment comment single key)))
+
+pub decrypt-returns-clause-decrypted {𝓁} : decrypt-returns-clause-decrypted-goal {𝓁}
+decrypt-returns-clause-decrypted known text is =
+  let secret = known.args.secret.now in
+  let file = known.args.file.now in
+  let header = known.in-Some.field-0 in
+  let rest = drop header.size file in
+  let rest-is : known.split_at-rest.result.1.now ≡ rest = known.split_at-rest.ensures.rest in
+  let nonce = known.in-Some-first_chunk.field-0.now in
+  let nonce-is : nonce ≡ take 16 rest =
+    (rw known.in-Some-first_chunk.is at known.first_chunk-nonce.ensures.value).1 ∙ ap (take 16) rest-is in
+  let boxes-is : known.split_at.result.1.now ≡ drop 16 rest = known.split_at.ensures.rest ∙ ap (drop 16) rest-is in
+  let low : 16 ≤ length rest = omega only (known.if-len-lt16.is, known.len-2.ensures.value, ap length rest-is) in
+  record {
+    header = take header.size file;
+    file_key = header.key;
+    nonce = nonce;
+    boxes = drop 16 rest;
+    whole =
+      sym (take_drop header.size file)
+        ∙ ap (λ l. take header.size file ++ l) (sym (take_drop 16 rest) ∙ ap (λ l. l ++ drop 16 rest) (sym nonce-is));
+    opens = (known.open_header-header.ensures.opened header known.in-Some.is).1;
+    nonce_size = ap length nonce-is ∙ length-take_of_le 16 rest low;
+    payload =
+      subst (λ k. Payload k 0 (drop 16 rest) text) known.payload_key.ensures.value
+        (subst (λ l. Payload known.payload_key.result 0 l text) boxes-is (known.open_payload.ensures.opened text is));
+  }
+
+pub main-read_all-key_text-always {𝓁} : main-read_all-key_text-always-goal {𝓁}
+main-read_all-key_text-always known = own_steps λ now it. inl (now, it.0, [], it.1, no_read_yet)
+
+pub main-returns-else-read_all {𝓁} : main-returns-else-read_all-goal {𝓁}
+main-returns-else-read_all known _ ends =
+  let it = rw known.in-None.is at known.read_all-key_text.ensures.io in
+  rw (only_own ends) (record {
+    plain = tt;
+    io = inr ((λ clash. absurd (omega only clash)), inl (known.read_all-key_text.io, it.0, [], it.1, no_read_yet));
+  })
+
+pub main-returns-else-read_key {𝓁} : main-returns-else-read_key-goal {𝓁}
+main-returns-else-read_key known _ ends =
+  let it = only_reads (rw known.in-Some.is at known.read_all-key_text.ensures.io) in
+  rw (only_own ends) (record {
+    plain = tt;
+    io = inr ((λ clash. absurd (omega only clash)), inl (known.read_all-key_text.io, it.0, [], it.1, no_read_yet));
+  })
+
+pub main-read_all-file-always {𝓁} : main-read_all-file-always-goal {𝓁}
+main-read_all-file-always known =
+  let key = only_reads (rw known.in-Some.is at known.read_all-key_text.ensures.io) in
+  own_steps λ now it. inl (known.read_all-key_text.io, key.0, it.0, key.1, it.1)
+
+pub main-returns-else-read_all-2 {𝓁} : main-returns-else-read_all-2-goal {𝓁}
+main-returns-else-read_all-2 known _ ends =
+  let key = only_reads (rw known.in-Some.is at known.read_all-key_text.ensures.io) in
+  let it = rw known.in-None-read_all.is at known.read_all-file.ensures.io in
+  rw (only_own ends) (record {
+    plain = tt;
+    io = inr ((λ clash. absurd (omega only clash)), inl (known.read_all-key_text.io, key.0, it.0, key.1, it.1));
+  })
+
+pub main-returns-else-decrypt {𝓁} : main-returns-else-decrypt-goal {𝓁}
+main-returns-else-decrypt known _ ends =
+  let key = only_reads (rw known.in-Some.is at known.read_all-key_text.ensures.io) in
+  let it = only_reads (rw known.in-Some-read_all.is at known.read_all-file.ensures.io) in
+  rw (only_own ends) (record {
+    plain = tt;
+    io = inr ((λ clash. absurd (omega only clash)), inl (known.read_all-key_text.io, key.0, it.0, key.1, it.1));
+  })
+
+pub main-print-always {𝓁} : main-print-always-goal {𝓁}
+main-print-always known = own_steps λ now it. inr (it.0, (record {
+        middle = known.read_all-key_text.io;
+        reads = known.read_all-file.io;
+        key_text = known.in-Some.field-0;
+        secret = known.in-Some-read_key.field-0;
+        file = known.in-Some-read_all.field-0;
+        text = known.in-Some-decrypt.field-0;
+        key_read = rw known.in-Some.is at known.read_all-key_text.ensures.io;
+        key =
+          subst (KeyText known.in-Some-read_key.field-0) known.as_slice.ensures.value
+            (known.read_key-secret.ensures.read known.in-Some-read_key.field-0 known.in-Some-read_key.is);
+        file_read = rw known.in-Some-read_all.is at known.read_all-file.ensures.io;
+        decrypts =
+          subst (λ l. Decrypts known.in-Some-read_key.field-0 l known.in-Some-decrypt.field-0)
+            known.as_slice-2.ensures.value
+            (known.decrypt-text.ensures.decrypted known.in-Some-decrypt.field-0 known.in-Some-decrypt.is);
+        writes = subst (λ l. WritesOn 1 l known.read_all-file.io now it.0) known.as_slice-3.ensures.value (it.1);
+      }))
+
+pub main-returns {𝓁} : main-returns-goal {𝓁}
+main-returns known _ ends =
+  rw (only_own ends) (elim known.if-print.branch
+    [ inl way ↦ record {
+        plain = tt;
+        io = inl (way.value-is, (record {
+        middle = known.read_all-key_text.io;
+        reads = known.read_all-file.io;
+        key_text = known.in-Some.field-0;
+        secret = known.in-Some-read_key.field-0;
+        file = known.in-Some-read_all.field-0;
+        text = known.in-Some-decrypt.field-0;
+        key_read = rw known.in-Some.is at known.read_all-key_text.ensures.io;
+        key =
+          subst (KeyText known.in-Some-read_key.field-0) known.as_slice.ensures.value
+            (known.read_key-secret.ensures.read known.in-Some-read_key.field-0 known.in-Some-read_key.is);
+        file_read = rw known.in-Some-read_all.is at known.read_all-file.ensures.io;
+        decrypts =
+          subst (λ l. Decrypts known.in-Some-read_key.field-0 l known.in-Some-decrypt.field-0)
+            known.as_slice-2.ensures.value
+            (known.decrypt-text.ensures.decrypted known.in-Some-decrypt.field-0 known.in-Some-decrypt.is);
+        writes = subst (λ l. WritesOn 1 l known.read_all-file.io known.print.io []) known.as_slice-3.ensures.value (rw way.if-print.is at known.print.ensures.io);
+      }));
+      }
+    | inr way ↦
+        let it = rw way.if-print.is at known.print.ensures.io in
+        record {
+          plain = tt;
+          io = inr ((λ clash. absurd (omega only (clash, way.value-is))),
+            inr ((it.0.0, (record {
+        middle = known.read_all-key_text.io;
+        reads = known.read_all-file.io;
+        key_text = known.in-Some.field-0;
+        secret = known.in-Some-read_key.field-0;
+        file = known.in-Some-read_all.field-0;
+        text = known.in-Some-decrypt.field-0;
+        key_read = rw known.in-Some.is at known.read_all-key_text.ensures.io;
+        key =
+          subst (KeyText known.in-Some-read_key.field-0) known.as_slice.ensures.value
+            (known.read_key-secret.ensures.read known.in-Some-read_key.field-0 known.in-Some-read_key.is);
+        file_read = rw known.in-Some-read_all.is at known.read_all-file.ensures.io;
+        decrypts =
+          subst (λ l. Decrypts known.in-Some-read_key.field-0 l known.in-Some-decrypt.field-0)
+            known.as_slice-2.ensures.value
+            (known.decrypt-text.ensures.decrypted known.in-Some-decrypt.field-0 known.in-Some-decrypt.is);
+        writes = subst (λ l. WritesOn 1 l known.read_all-file.io known.print.io it.0.0) known.as_slice-3.ensures.value (it.0.1);
+      })), it.1));
+        } ])

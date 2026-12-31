@@ -1,10 +1,20 @@
-//! age_decrypt: decrypts an age file, and writes nothing unless the whole file is right.
+//! age_decrypt 3< key.txt < file.age > file
+//!
+//! Decrypts an age file, and writes nothing unless the whole file is right. Exits with 0 if all of the
+//! text was written, with 1 if the file was refused, and with 2 for a key file that is not one or a
+//! failed read or write. The contract of `main` says so.
 
 #![never_panics]
 
-use stack_age::open_chunk;
+use stack_age::{open_chunk, open_header, parse_identity, payload_key};
 use std::io;
 
+ghost { from Rattle.stack_age.specs.Header use line as line_size };
+ghost { from Rattle.std.specs.System.Io use WritesOn };
+
+const INPUT: u32 = 0;
+const OUTPUT: u32 = 1;
+const KEY: u32 = 3;
 const CHUNK: usize = 65536;
 
 fn add(list: &mut Vec<u8>, more: &[u8])
@@ -47,11 +57,14 @@ fn open_payload(key: &[u8; 32], payload: &[u8]) -> Option<Vec<u8>>
     }
 }
 
-/// Read all the bytes of an open file. None if a read fails.
+/// Read all the bytes of an open file. None if a read fails. Either way it only reads that file.
 fn read_all(file: u32) -> Option<Vec<u8>>
     always io { specs.Own (λ calls. (bytes : List ℕ) × specs.ReadsOn file io.old calls bytes) io.log }
     ensures io {
-        elim result [ Some bytes ↦ specs.ReadsAll file io.old io.new bytes | None ↦ specs.HasFailed io.new ]
+        elim result [
+          | Some bytes ↦ specs.ReadsAll file io.old io.new bytes
+          | None ↦ (bytes : List ℕ) × specs.ReadsOn file io.old io.new bytes
+        ]
     }
 {
     let mut bytes: Vec<u8> = Vec::new();
@@ -68,6 +81,96 @@ fn read_all(file: u32) -> Option<Vec<u8>>
     }
 }
 
-fn main() -> u8 {
-    0
+/// How many bytes come before the first newline, or all of them if there is none.
+fn line(text: &[u8]) -> usize
+    ensures value { result ≡ line_size text.now }
+    ensures within { result ≤ length text.now }
+{
+    let mut count = 0;
+    for &c in text {
+        if c == 10 {
+            return count;
+        }
+        count += 1;
+    }
+    count
+}
+
+/// The secret of the identity in a key file.
+fn read_key(text: &[u8]) -> Option<[u8; 32]>
+    ensures read { (secret : List ℕ) → result ≡ Some secret → specs.KeyText secret text.now }
+{
+    let mut at = 0;
+    loop {
+        let rest = text.split_at(at).1;
+        if rest.len() == 0 {
+            return None;
+        }
+        if rest[0] != b'#' {
+            let end = rest.len() - 1;
+            if rest[end] == 10 {
+                return parse_identity(rest.split_at(end).0);
+            }
+            return parse_identity(rest);
+        }
+        let size = line(rest);
+        if size >= rest.len() {
+            return None;
+        }
+        at += size + 1;
+    }
+}
+
+/// Decrypt a whole file.
+fn decrypt(secret: &[u8; 32], file: &[u8]) -> Option<Vec<u8>>
+    ensures decrypted { (text : List ℕ) → result ≡ Some text → specs.Decrypts secret.now file.now text }
+{
+    let Some(header) = open_header(secret, file) else { return None; };
+    if header.size > file.len() {
+        return None;
+    }
+    let rest = file.split_at(header.size).1;
+    let Some(nonce) = rest.first_chunk::<16>() else { return None; };
+    if rest.len() < 16 {
+        return None;
+    }
+    open_payload(&payload_key(&header.key, nonce), rest.split_at(16).1)
+}
+
+/// Write all the bytes to standard output. A write may take only some of them.
+/// False if one fails or takes none.
+fn print(text: &[u8]) -> bool
+    always io { specs.Own (λ calls. (left : List ℕ) × WritesOn 1 text.now io.old calls left) io.log }
+    ensures io {
+        elim result [
+          | true ↦ WritesOn 1 text.now io.old io.new []
+          | false ↦ ((left : List ℕ) × WritesOn 1 text.now io.old io.new left) × specs.HasFailed io.new
+        ]
+    }
+{
+    let mut bytes = text;
+    while bytes.len() > 0 {
+        match io::write(OUTPUT, bytes) {
+            Ok(written) => {
+                if written == 0 {
+                    return false;
+                }
+                bytes = bytes.split_at(written).1;
+            }
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
+#[never_panics]
+fn main() -> u8
+    always io { specs.Own specs.Allowed io.log }
+    ensures io { specs.Exits result (specs.all_calls io.log) }
+{
+    let Some(key_text) = read_all(KEY) else { return 2; };
+    let Some(secret) = read_key(key_text.as_slice()) else { return 2; };
+    let Some(file) = read_all(INPUT) else { return 2; };
+    let Some(text) = decrypt(&secret, file.as_slice()) else { return 1; };
+    if print(text.as_slice()) { 0 } else { 2 }
 }

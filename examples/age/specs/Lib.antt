@@ -1,12 +1,15 @@
 -- What the program claims.
 
 from Prim.Native.Nat use suc, ℕ, ◌<◌, ◌≤◌
-from Rattle.stack_age.specs.Defs use ChunkOpens
+from Rattle.stack_age.specs.Defs use ChunkOpens, payload_key
+from Rattle.stack_age.specs.Header use IsHeader
+from Rattle.stack_age.specs.Identity use IsIdentity
 pub from Rattle.std.specs.System.Io use Own, all_calls
-from Rattle.std.specs.System.Io use Exchange, Reads, bytes_read, is_transfer
+from Rattle.std.specs.System.Io use Exchange, Reads, WritesOn, bytes_read, is_transfer
 from RattleIntegers.Integer use negsuc, pos
 from native.List use length
-from std.Bool use false, true
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use ◌⊎◌
 from std.Path use ◌≡◌
@@ -47,3 +50,65 @@ HasFailed calls =
   (earlier : List Exchange) × (last : Exchange) × (earlier ++ [ last ] ≡ calls)
   × (((error : ℕ) × (last.result ≡ negsuc error))
     ⊎ ((is_transfer "write" 1 last ≡ true) × (last.result ≡ pos 0)))
+
+-- What the key file may hold: comments, which are lines that start with `#`, then one identity, and
+-- then at most one newline.
+abbrev pub is_comment : List ℕ → Bool
+is_comment [] = false
+is_comment (c ∷ _) = eqb c 35
+
+abbrev pub is_one_line : List ℕ → Bool
+is_one_line [] = true
+is_one_line (c ∷ rest) = cond (eqb c 10) false (is_one_line rest)
+
+pub data KeyText (secret : List ℕ) : (text : List ℕ) → Type 0 where
+  bare : {text : List ℕ} → IsIdentity text secret → KeyText secret text
+  ended : {text : List ℕ} → IsIdentity text secret → KeyText secret (text ++ [ 10 ])
+  after_comment : {comment rest : List ℕ}
+      → is_comment comment ≡ true
+      → is_one_line comment ≡ true
+      → KeyText secret rest
+      → KeyText secret ((comment ++ [ 10 ]) ++ rest)
+
+-- The file is a header that opens for this identity, a nonce of 16 bytes and the chunks of `text`.
+pub record Decrypts (secret file text : List ℕ) : Type 0 where
+  pub header : List ℕ
+  pub file_key : List ℕ
+  pub nonce : List ℕ
+  pub boxes : List ℕ
+  pub whole : file ≡ header ++ (nonce ++ boxes)
+  pub opens : IsHeader secret file_key header
+  pub nonce_size : length nonce ≡ 16
+  pub payload : Payload (payload_key file_key nonce) 0 boxes text
+
+-- So far the program has only read: first the key file, on descriptor 3, and then its input.
+abbrev pub Quiet : List Exchange → Type 0
+Quiet calls =
+  (middle : List Exchange) × (some_key some_file : List ℕ)
+  × ReadsOn 3 [] middle some_key × ReadsOn 0 middle calls some_file
+
+-- The program has read a key file and all its input, the input decrypts to `text`, and each call since
+-- then was a write to standard output of what was left of that text. Now `left` is left.
+pub record Reporting (calls : List Exchange) (left : List ℕ) : Type 0 where
+  pub middle : List Exchange
+  pub reads : List Exchange
+  pub key_text : List ℕ
+  pub secret : List ℕ
+  pub file : List ℕ
+  pub text : List ℕ
+  pub key_read : ReadsAll 3 [] middle key_text
+  pub key : KeyText secret key_text
+  pub file_read : ReadsAll 0 middle reads file
+  pub decrypts : Decrypts secret file text
+  pub writes : WritesOn 1 text reads calls left
+
+-- At every moment.
+abbrev pub Allowed : List Exchange → Type 0
+Allowed calls = Quiet calls ⊎ ((left : List ℕ) × Reporting calls left)
+
+-- 0 means that the whole text is written. After anything else, either nothing was written, or the text
+-- was right and a write failed.
+abbrev pub Exits : (status : ℕ) → List Exchange → Type 0
+Exits status calls =
+  ((status ≡ 0) × Reporting calls [])
+  ⊎ (((status ≡ 0) → ⊥) × (Quiet calls ⊎ (((left : List ℕ) × Reporting calls left) × HasFailed calls)))

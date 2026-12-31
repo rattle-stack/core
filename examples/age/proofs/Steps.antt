@@ -1,9 +1,14 @@
 -- Taking lists apart, and what `extend_from_slice` leaves.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
-from native.List use drop, length, take, take_of_length-le
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.age_decrypt.specs use is_comment, is_one_line
+from Rattle.stack_age.specs.Header use line
+from native.Bool use eqb
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
-from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 pub join : (a b c : List ℕ) → (a ++ b) ++ c ≡ a ++ (b ++ c)
 join [] b c = refl
@@ -27,3 +32,54 @@ pub take_drop : (n : ℕ) (text : List ℕ) → take n text ++ drop n text ≡ t
 take_drop zero text = refl
 take_drop (suc n) [] = refl
 take_drop (suc n) (x ∷ text) = ap (λ l. x ∷ l) (take_drop n text)
+
+-- The byte after a line is a newline.
+pub line_ends : (text : List ℕ) → line text < length text → take (suc (line text)) text ≡ take (line text) text ++ [ 10 ]
+line_ends [] short = absurd (omega only short)
+line_ends (c ∷ text) short = at (eqb c 10) refl short (line_ends text)
+  where
+    at : (b : Bool) → eqb c 10 ≡ b
+      → cond b 0 (suc (line text)) < suc (length text)
+      → (line text < length text → take (suc (line text)) text ≡ take (line text) text ++ [ 10 ])
+      → take (suc (cond b 0 (suc (line text)))) (c ∷ text) ≡ take (cond b 0 (suc (line text))) (c ∷ text) ++ [ 10 ]
+    at true is _ _ = grind
+    at false is room before = ap (λ l. c ∷ l) (before (omega only room))
+
+-- What a text has up to and including the end of the line that starts at `at`.
+pub next_line :
+  (text : List ℕ) (at size next : ℕ) → size ≡ line (drop at text) → size < length (drop at text)
+  → next ≡ at + (size + 1) → take next text ≡ take at text ++ (take size (drop at text) ++ [ 10 ])
+next_line text at size next is short next-is =
+  let after = drop at text in
+  let ended : take (suc size) after ≡ take size after ++ [ 10 ] =
+    subst (λ n. take (suc n) after ≡ take n after ++ [ 10 ]) (sym is)
+      (line_ends after (subst (λ n. n < length after) is short)) in
+  let place : next ≡ at + suc size = omega only next-is in
+  ap (λ n. take n text) place ∙ take_more at (suc size) text ∙ ap (λ l. take at text ++ l) ended
+
+pub take_one : (text : List ℕ) (n : ℕ) {c : ℕ} → get_elem? text n ≡ some c → take (n + 1) text ≡ take n text ++ [ c ]
+take_one [] n is = absurd (grind only is)
+take_one (x ∷ text) zero is = grind
+take_one (x ∷ text) (suc n) {c} is =
+  let same : suc n + 1 ≡ suc (n + 1) = omega in
+  let inner : get_elem? text n ≡ some c = is in
+  ap (λ m. take m (x ∷ text)) same ∙ ap (λ l. x ∷ l) (take_one text n inner)
+
+pub one_line : (text : List ℕ) → is_one_line (take (line text) text) ≡ true
+one_line [] = refl
+one_line (c ∷ text) = at (eqb c 10) refl (one_line text)
+  where
+    at : (b : Bool) → eqb c 10 ≡ b → is_one_line (take (line text) text) ≡ true
+      → is_one_line (take (cond b 0 (suc (line text))) (c ∷ text)) ≡ true
+    at true _ _ = refl
+    at false is before = grind
+
+pub comment_line : (text : List ℕ) → get_elem? text 0 ≡ some 35 → is_comment (take (line text) text) ≡ true
+comment_line [] none = absurd (grind only none)
+comment_line (c ∷ text) is =
+  let same : c ≡ 35 = grind only is in
+  subst (λ x. is_comment (take (line (x ∷ text)) (x ∷ text)) ≡ true) (sym same) refl
+
+pub is_empty : (list : List ℕ) → length list ≤ 0 → list ≡ []
+is_empty [] _ = refl
+is_empty (_ ∷ _) none = absurd (omega only none)
