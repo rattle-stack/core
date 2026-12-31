@@ -23,6 +23,12 @@ class ListTests(unittest.TestCase):
             self.assertEqual(sorted(uses), sorted(set(re.findall(r'"//(\w+):stack_\w+"', build))), folder)
         tests = {f"//{folder}:{target}" for folder, target, _ in crates_consumer.TESTS}
         self.assertLessEqual(tests, set(labels))
+        for folder, target, library in crates_consumer.TESTS:
+            # A test's program may import only what its BUILD.bazel names, and the library it checks is there.
+            text = "".join(p.read_text(encoding="utf-8") for p in (Path(root) / folder).rglob("src/*.rt")
+                           if "wrong" not in p.relative_to(Path(root) / folder).parts)
+            self.assertIn(library, crates_consumer.uses(folder), target)
+            self.assertLessEqual(set(re.findall(r"^use stack_(\w+)", text, re.M)), set(crates_consumer.uses(folder)), target)
         for folder in folders:
             self.assertIn(f"]({folder}/", (Path(root) / "README.md").read_text(encoding="utf-8"), folder)
 

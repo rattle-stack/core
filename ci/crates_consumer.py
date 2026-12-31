@@ -9,6 +9,7 @@ import argparse
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
 
 from crates_package import NAME, rename
 from package import ROOT
@@ -68,9 +69,17 @@ BUILD = """load("@rattle//bazel:rules.bzl", "rattle_binary")
 
 rattle_binary(
     name = "{target}",
-    deps = ["@{name}//{name}_{library}"],
+    deps = [{deps}],
 )
 """
+
+
+def uses(folder: str) -> list[str]:
+    """The libraries that a test names in its own BUILD.bazel."""
+    found = re.findall(r'"//(\w+):stack_(\w+)"', (ROOT / folder / "BUILD.bazel").read_text(encoding="utf-8"))
+    if not found or any(path != name for path, name in found):
+        raise ValueError(f"Review the dependencies of {folder}")
+    return [name for _, name in found]
 
 
 def write(destination: Path, archive: Path, version: str, rattle: Path) -> list[str]:
@@ -83,7 +92,7 @@ def write(destination: Path, archive: Path, version: str, rattle: Path) -> list[
     package = {"version": version, "url": archive.resolve().as_uri(), "sha256": sha256(archive.read_bytes()).hexdigest()}
     (destination / "Rattle.json").write_text(json.dumps({"packages": {NAME: package}}, indent=2) + "\n", encoding="utf-8")
     targets = []
-    for folder, target, library in TESTS:
+    for folder, target, _ in TESTS:
         out = destination / target
         copied = 0
         for part in FOLDERS:
@@ -95,7 +104,8 @@ def write(destination: Path, archive: Path, version: str, rattle: Path) -> list[
                     copied += 1
         if not (out / "src" / "main.rt").is_file():
             raise ValueError(f"{folder} has no src/main.rt")
-        (out / "BUILD.bazel").write_text(BUILD.format(target=target, name=NAME, library=library), encoding="utf-8")
+        (out / "BUILD.bazel").write_text(BUILD.format(
+            target=target, deps=", ".join(f'"@{NAME}//{NAME}_{library}"' for library in uses(folder))), encoding="utf-8")
         targets.append(f"//{target}")
     return targets
 
