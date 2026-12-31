@@ -1,0 +1,181 @@
+//! The text of an X25519 identity: `AGE-SECRET-KEY-1` and 58 more characters.
+
+ghost { use Rattle.stack_age.specs.Identity as spec };
+ghost { from native.List use get_or };
+ghost { from text.TextBytes use bytes };
+
+const PREFIX: [u8; 16] = *b"age-secret-key-1";
+
+/// The checksum's register after `age-secret-key-`, which is the same for every identity.
+const START: u32 = 811347005;
+
+#[total]
+fn lower(c: u8) -> u8
+    ensures value { result ≡ spec.lower c }
+{
+    if c >= 65 && c <= 90 { c + 32 } else { c }
+}
+
+/// The five bits that a character stands for, or 32.
+#[total]
+fn value(c: u8) -> u8
+    ensures value { result ≡ spec.value c }
+{
+    match lower(c) {
+        b'q' => 0, b'p' => 1, b'z' => 2, b'r' => 3, b'y' => 4, b'9' => 5, b'x' => 6, b'8' => 7,
+        b'g' => 8, b'f' => 9, b'2' => 10, b't' => 11, b'v' => 12, b'd' => 13, b'w' => 14, b'0' => 15,
+        b's' => 16, b'3' => 17, b'j' => 18, b'n' => 19, b'5' => 20, b'4' => 21, b'k' => 22, b'h' => 23,
+        b'c' => 24, b'e' => 25, b'6' => 26, b'm' => 27, b'u' => 28, b'a' => 29, b'7' => 30, b'l' => 31,
+        _ => 32,
+    }
+}
+
+#[total]
+fn has_upper(text: &[u8]) -> bool
+    ensures value { result ≡ spec.has_upper text.now }
+{
+    for &c in text {
+        if c >= 65 && c <= 90 {
+            return true;
+        }
+    }
+    false
+}
+
+#[total]
+fn has_lower(text: &[u8]) -> bool
+    ensures value { result ≡ spec.has_lower text.now }
+{
+    for &c in text {
+        if c >= 97 && c <= 122 {
+            return true;
+        }
+    }
+    false
+}
+
+#[total]
+fn all_values(text: &[u8]) -> bool
+    ensures value { result ≡ spec.all_values text.now }
+{
+    for &c in text {
+        if value(c) >= 32 {
+            return false;
+        }
+    }
+    true
+}
+
+#[total]
+fn generator(top: u32, bit: u32, constant: u32) -> u32
+    requires { 0 < bit }
+    ensures value { result ≡ spec.generator top bit constant }
+{
+    if top / bit % 2 == 1 { constant } else { 0 }
+}
+
+#[total]
+fn step(r: u32, v: u8) -> u32
+    ensures value { result ≡ spec.step r v }
+{
+    let top = r / 33554432;
+    (r % 33554432 * 32) ^ (v as u32) ^ generator(top, 1, 0x3b6a57b2) ^ generator(top, 2, 0x26508e6d)
+        ^ generator(top, 4, 0x1ea119fa) ^ generator(top, 8, 0x3d4233dd) ^ generator(top, 16, 0x2a1462b3)
+}
+
+#[total]
+fn checksum(start: u32, text: &[u8]) -> u32
+    ensures value { result ≡ spec.checksum start text.now }
+{
+    let mut r = start;
+    for &c in text {
+        r = step(r, value(c));
+    }
+    r
+}
+
+/// Whether the text starts with the prefix, in either case.
+#[total]
+fn has_prefix(text: &[u8]) -> bool
+    requires { length text.now ≡ 74 }
+    ensures yes { result ≡ true → (i : ℕ) → i < 16 → spec.lower (get_or text.now i 0) ≡ get_or (bytes "age-secret-key-1") i 0 }
+{
+    let mut i = 0;
+    while i < 16 {
+        if lower(text[i]) != PREFIX[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Five bits of the secret, by their place.
+#[total]
+fn five(secret: &[u8; 32], i: usize) -> u8
+    requires { i < 52 }
+    ensures value { result ≡ spec.five secret.now i }
+{
+    let at = 5 * i / 8;
+    let next = if at < 31 { secret[at + 1] } else { 0 };
+    let pair = (secret[at] as u32) * 256 + (next as u32);
+    ((pair >> (11 - 5 * i % 8)) % 32) as u8
+}
+
+/// Put the bits of 52 characters together. This has no contract: `parse_identity` checks what comes
+/// out by taking it apart again.
+#[total]
+fn pack(text: &[u8]) -> [u8; 32]
+    requires { length text.now ≡ 74 }
+{
+    let mut secret = [0u8; 32];
+    let mut j = 0;
+    while j < 32 {
+        let k = 8 * j / 5;
+        let bits = (value(text[16 + k]) as u32) * 1024 + (value(text[17 + k]) as u32) * 32
+            + (value(text[18 + k]) as u32);
+        secret[j] = ((bits >> (7 - 8 * j % 5)) % 256) as u8;
+        j += 1;
+    }
+    secret
+}
+
+/// Whether the 52 characters stand for the bits of this secret.
+#[total]
+fn has_bits(text: &[u8], secret: &[u8; 32]) -> bool
+    requires { length text.now ≡ 74 }
+    ensures yes {
+        result ≡ true → (i : ℕ) → i < 52 → spec.value (get_or text.now (16 + i) 0) ≡ spec.five secret.now i
+    }
+{
+    let mut i = 0;
+    while i < 52 {
+        if value(text[16 + i]) != five(secret, i) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Read an identity: `AGE-SECRET-KEY-1` and 58 more characters, all in upper case or all in lower
+/// case, without a newline. None for any text that is not one.
+#[total]
+pub fn parse_identity(text: &[u8]) -> Option<[u8; 32]>
+    ensures parsed { (secret : List ℕ) → result ≡ Some secret → spec.IsIdentity text.now secret }
+{
+    if text.len() != 74 {
+        return None;
+    }
+    if has_upper(text) {
+        if has_lower(text) {
+            return None;
+        }
+    }
+    let rest = text.split_at(16).1;
+    if !has_prefix(text) || !all_values(rest) || checksum(START, rest) != 1 {
+        return None;
+    }
+    let secret = pack(text);
+    if has_bits(text, &secret) { Some(secret) } else { None }
+}
