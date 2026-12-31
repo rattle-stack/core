@@ -2,7 +2,7 @@
 
 use stack_base64::decode;
 
-use crate::{Unwrapped, unwrap};
+use crate::{Unwrapped, header_passes, unwrap};
 
 ghost { use Rattle.stack_age.specs.Header as spec };
 
@@ -122,6 +122,7 @@ fn is_scrypt(list: &[u8]) -> bool
 #[total]
 fn stanza(text: &[u8]) -> Option<usize>
     ensures read { (size : ℕ) → result ≡ Some size → (size ≤ length text.now) × spec.IsStanza (take size text.now) }
+    ensures some { (size : ℕ) → result ≡ Some size → 0 < size }
 {
     let first = line(text);
     if first < 3 || first >= text.len() {
@@ -206,4 +207,64 @@ fn find_key(secret: &[u8; 32], text: &[u8]) -> Found
         Unwrapped::Other => Found::Other,
         Unwrapped::Zero => Found::Refused,
     }
+}
+
+/// A header that an identity opens.
+#[derive(Clone, Copy)]
+pub struct Header {
+    /// The key of the file.
+    pub key: [u8; 16],
+    /// How many bytes the header takes. The payload starts there.
+    pub size: usize,
+}
+
+/// Open the header that a file starts with. None if it breaks a rule, if none of its stanzas is for
+/// this identity, or if its MAC is wrong.
+#[total]
+pub fn open_header(secret: &[u8; 32], file: &[u8]) -> Option<Header>
+    ensures opened {
+        (header : types.header-Header) → result ≡ Some header
+            → (header.size ≤ length file.now) × spec.IsHeader secret.now header.key (take header.size file.now)
+    }
+{
+    if file.len() < 22 {
+        return None;
+    }
+    if !starts(file, b"age-encryption.org/v1\n") {
+        return None;
+    }
+    let tail = file.split_at(22).1;
+    let mut at = 0;
+    let mut found: Option<[u8; 16]> = None;
+    while !starts(tail.split_at(at).1, b"---") {
+        let rest = tail.split_at(at).1;
+        let size = match stanza(rest) {
+            Some(size) => size,
+            None => return None,
+        };
+        if found.is_none() {
+            match find_key(secret, rest.split_at(size).0) {
+                Found::Key(key) => found = Some(key),
+                Found::Other => {}
+                Found::Refused => return None,
+            }
+        }
+        at += size;
+    }
+    let end = tail.split_at(at).1;
+    if end.len() < 48 {
+        return None;
+    }
+    if end[3] != 32 || end[47] != 10 {
+        return None;
+    }
+    let mac = match decode32(end.split_at(4).1.split_at(43).0) {
+        Some(mac) => mac,
+        None => return None,
+    };
+    let key = match found {
+        Some(key) => key,
+        None => return None,
+    };
+    if header_passes(&key, file.split_at(25 + at).0, &mac) { Some(Header { key, size: 70 + at }) } else { None }
 }

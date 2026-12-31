@@ -10,18 +10,22 @@ from Rattle.stack_age.crate.needs use
     append-loop-i-init-goal, append-loop-i-preserved-goal, append-returns-goal,
     header-body-loop-at-preserved-goal, header-body-returns-then-size-lt64-clause-read-goal,
     header-decode32-returns-clause-read-goal, header-decode_line-returns-clause-read-goal,
-    header-find_key-returns-clause-key-goal, header-stanza-returns-clause-read-goal,
+    header-find_key-returns-clause-key-goal, header-open_header-loop-tail-preserved-goal,
+    header-open_header-returns-clause-opened-goal, header-stanza-returns-clause-read-goal,
     header-starts-loop-i-preserved-goal, header-starts-returns-clause-yes-goal, identity-five-returns-goal,
     identity-has_bits-loop-i-preserved-goal, identity-has_prefix-loop-i-preserved-goal, unwrap-returns-clause-key-goal,
     unwrap-returns-clause-other-goal
 from Rattle.stack_aead.specs.Defs use decrypt, tag
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
-from Rattle.stack_age.crate.proofs.Steps use got, join, layout, next_line, one_more, past, stanza_whole, take_one
+from Rattle.stack_age.crate.proofs.Steps use
+    Read, got, header_part, join, layout, marked_part, next_line, no_end, nothing, one_more, past, read_key,
+    read_on, stanza_whole, take_more, take_one
 from Rattle.stack_base64.specs.Defs use encode
 from Rattle.stack_base64.specs.Lemmas.Canonical use encode-decode
-from Rattle.stack_age.specs.Defs use Unwraps, derive, wrap_key
+from Rattle.stack_age.specs.Defs use Unwraps, derive, header_mac, wrap_key
 from Rattle.stack_age.specs.Header use
-    Body, Encodes32, EncodesLine, IsKeyStanza, IsStanza, arguments, full_line, is_scrypt, last_line, line, missing
+    Body, Encodes32, EncodesLine, Holds, IsHeader, IsKeyStanza, IsStanza, arguments, full_line, is_scrypt, last_line, line, marked, missing,
+    no_more
 from Rattle.stack_age.specs.Identity use five, lower, value
 from Rattle.stack_x25519.specs.Defs use X25519, basepoint
 from native.List use
@@ -30,7 +34,7 @@ from native.List use
 from std.Bool use false, true
 from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
 from std.Logic use inl, inr
-from std.Option use some
+from std.Option use none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 from text.TextBytes use bytes
 
@@ -355,3 +359,88 @@ header-find_key-returns-clause-key known key is =
         }
     | inr (inl way) ↦ absurd (cc only (way.value-is, is))
     | inr (inr way) ↦ absurd (cc only (way.value-is, is)) ]
+
+pub header-open_header-loop-tail-preserved {𝓁} : header-open_header-loop-tail-preserved-goal {𝓁}
+header-open_header-loop-tail-preserved known =
+  let secret = known.args.secret.now in
+  let tail = known.split_at-tail.result.1.now in
+  let at = known.loop-tail.at in
+  let size = known.in-Some.field-0 in
+  let rest-is : known.split_at-rest.result.1.now ≡ drop at tail = known.split_at-rest.ensures.rest in
+  let read = known.stanza.ensures.read size known.in-Some.is in
+  let text = take size (drop at tail) in
+  let formed : IsStanza text = subst (λ l. IsStanza (take size l)) rest-is read.1 in
+  let next : take known.at.result tail ≡ take at tail ++ text =
+    ap (λ n. take n tail) known.at.is ∙ take_more at size tail in
+  let room : known.at.result ≤ length tail =
+    omega only (read.0, ap length rest-is, length-drop at tail, known.at.is, known.loop-tail.invariant.0) in
+  let on : Read secret known.loop-tail.found (take known.at.result tail) =
+    read_on secret known.loop-tail.found (take at tail) text (take known.at.result tail) next formed
+      known.loop-tail.invariant.1 in
+  (room,
+    elim known.if-is_none.branch
+      [ inl way ↦
+          elim way.match-find_key.branch
+            [ inl key ↦
+                let empty : known.loop-tail.found ≡ none =
+                  nothing known.loop-tail.found (sym known.is_none.ensures.value ∙ way.if-is_none.is) in
+                let part : way.split_at-then-is_none.result.0.now ≡ text =
+                  way.split_at-then-is_none.ensures.front ∙ ap (take size) rest-is in
+                let opens : IsKeyStanza secret key.in-Key.field-0 text =
+                  subst (IsKeyStanza secret key.in-Key.field-0) part
+                    (way.find_key.ensures.key key.in-Key.field-0 key.in-Key.is) in
+                subst (λ o. Read secret o (take known.at.result tail)) (sym (way.found-is ∙ key.found-is))
+                  (read_key secret key.in-Key.field-0 (take at tail) text (take known.at.result tail) next formed
+                    opens (subst (λ o. Read secret o (take at tail)) empty known.loop-tail.invariant.1))
+            | inr other ↦
+                subst (λ o. Read secret o (take known.at.result tail)) (sym (way.found-is ∙ other.found-is)) on ]
+      | inr way ↦ subst (λ o. Read secret o (take known.at.result tail)) (sym way.found-is) on ])
+
+pub header-open_header-returns-clause-opened {𝓁} : header-open_header-returns-clause-opened-goal {𝓁}
+header-open_header-returns-clause-opened known header is =
+  let secret = known.args.secret.now in
+  let file = known.args.file.now in
+  let tail = drop 22 file in
+  let at = known.loop-tail.at in
+  let end = drop at tail in
+  let key = known.in-Some-found.field-0 in
+  let mac = known.in-Some-decode32.field-0 in
+  let tail-is : known.split_at-tail.result.1.now ≡ tail = known.split_at-tail.ensures.rest in
+  let end-is : known.split_at-end.result.1.now ≡ end = known.split_at-end.ensures.rest ∙ ap (drop at) tail-is in
+  let start = known.starts.ensures.yes known.if-not-starts.is in
+  let dashes : take 3 end ≡ bytes "---" =
+    ap (take 3) (sym (known.split_at.ensures.rest ∙ ap (drop at) tail-is))
+      ∙ known.starts-2.ensures.yes known.loop-tail-test.is in
+  let space : get_elem? end 3 ≡ some 32 =
+    ap (λ l. get_elem? l 3) (sym end-is) ∙ known.element-end.is ∙ ap some known.if-end-ne32.is in
+  let newline : get_elem? end 47 ≡ some 10 =
+    ap (λ l. get_elem? l 47) (sym end-is) ∙ known.element-end-2.is ∙ ap some known.if-end-ne10.is in
+  let covered : known.split_at-4.result.0.now ≡ marked (take at tail) =
+    known.split_at-4.ensures.front ∙ marked_part file at start dashes in
+  let mac_text-is : known.split_at-3.result.0.now ≡ take 43 (drop 4 end) =
+    known.split_at-3.ensures.front ∙ ap (take 43) (known.split_at-2.ensures.rest ∙ ap (drop 4) end-is) in
+  let holds : Holds secret key (take at tail) =
+    subst (Holds secret key) (no_end (take at tail))
+      (subst (λ l. Read secret (some key) (take at l)) tail-is
+        (subst (λ o. Read secret o (take at known.split_at-tail.result.1.now)) known.in-Some-found.is
+          known.loop-tail.invariant.1) [] no_more) in
+  let room : 70 + at ≤ length file =
+    omega only
+      (known.if-len-lt48.is, known.len-2.ensures.value, ap length end-is, length-drop at tail, length-drop 22 file) in
+  elim known.if-header_passes.branch
+    [ inl way ↦
+        let same : record { key = key; size = 70 + at; } ≡ header = cc only (way.value-is, is) in
+        subst (λ h. (h.size ≤ length file) × IsHeader secret h.key (take h.size file)) same
+          (room,
+            record {
+              stanzas = take at tail;
+              mac_text = take 43 (drop 4 end);
+              mac = mac;
+              whole = header_part file at start dashes space newline;
+              holds = holds;
+              mac_read =
+                subst (λ l. Encodes32 l mac) mac_text-is (known.decode32.ensures.read mac known.in-Some-decode32.is);
+              passes =
+                known.header_passes.ensures.sound way.if-header_passes.is ∙ ap (header_mac key) covered;
+            })
+    | inr way ↦ absurd (cc only (way.value-is, is)) ]

@@ -2,13 +2,14 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
-from Rattle.stack_age.specs.Header use line
+from Rattle.stack_age.specs.Header use
+    Holds, IsKeyStanza, IsStanza, Stanzas, another, here, later, line, marked
 from native.Bool use eqb
 from native.List use drop, get_elem?, get_elem?-eq-get_or, get_or, length, take, take_of_length-le
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
-from std.Option use some
+from std.Option use Option, none, some
 from text.TextBytes use bytes
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
@@ -33,9 +34,9 @@ below_or_same (suc j) (suc i) below =
 pub one_more :
   (P : ℕ → Type 0) (size i next : ℕ) → next ≡ i + 1 → ((j : ℕ) → j < i → j < size → P j) → P i
   → (j : ℕ) → j < next → j < size → P j
-one_more P size i next is before here j below inside =
+one_more P size i next is before now j below inside =
   elim (below_or_same j i (omega only (below, is)))
-    [ inl less ↦ before j less inside | inr same ↦ subst P (sym same) here ]
+    [ inl less ↦ before j less inside | inr same ↦ subst P (sym same) now ]
 
 pub join : (a b c : List ℕ) → (a ++ b) ++ c ≡ a ++ (b ++ c)
 join [] b c = refl
@@ -125,3 +126,75 @@ layout text word long start middle end =
   sym (take_of_length-le text short) ∙ take_one text 97 end
     ∙ ap (λ l. l ++ [ 10 ]) (take_more 54 43 text ∙ ap (λ l. l ++ body) first)
     ∙ join (word ++ (share ++ [ 10 ])) body [ 10 ]
+
+-- What is known of the stanzas read so far. Before there is a key, they can stand before stanzas
+-- that hold one. After that, any stanzas can follow.
+abbrev pub Read : (secret : List ℕ) (found : Option (List ℕ)) (before : List ℕ) → Type 0
+Read secret none before =
+  (key rest : List ℕ) → Holds secret key rest → Holds secret key (before ++ rest)
+Read secret (some key) before = (rest : List ℕ) → Stanzas rest → Holds secret key (before ++ rest)
+
+pub read_other : (secret before text after : List ℕ) → after ≡ before ++ text → IsStanza text
+  → Read secret none before → Read secret none after
+read_other secret before text after is formed so_far key rest holds =
+  subst (Holds secret key) (sym (ap (λ l. l ++ rest) is ∙ join before text rest))
+    (so_far key (text ++ rest) (later formed holds))
+
+pub read_key : (secret key before text after : List ℕ) → after ≡ before ++ text → IsStanza text
+  → IsKeyStanza secret key text → Read secret none before → Read secret (some key) after
+read_key secret key before text after is formed opens so_far rest more =
+  subst (Holds secret key) (sym (ap (λ l. l ++ rest) is ∙ join before text rest))
+    (so_far key (text ++ rest) (here formed opens more))
+
+pub read_after : (secret key before text after : List ℕ) → after ≡ before ++ text → IsStanza text
+  → Read secret (some key) before → Read secret (some key) after
+read_after secret key before text after is formed so_far rest more =
+  subst (Holds secret key) (sym (ap (λ l. l ++ rest) is ∙ join before text rest))
+    (so_far (text ++ rest) (another formed more))
+
+pub read_on : (secret : List ℕ) (found : Option (List ℕ)) (before text after : List ℕ)
+  → after ≡ before ++ text → IsStanza text → Read secret found before → Read secret found after
+read_on secret none = read_other secret
+read_on secret (some key) = read_after secret key
+
+pub nothing : (found : Option (List ℕ)) → elim found [ some _ ↦ false | none ↦ true ] ≡ true → found ≡ none
+nothing none _ = refl
+nothing (some _) clash = absurd (grind only clash)
+
+pub no_end : (a : List ℕ) → a ++ [] ≡ a
+no_end [] = refl
+no_end (x ∷ a) = ap (λ l. x ∷ l) (no_end a)
+
+-- What the MAC covers, as a part of the file.
+pub marked_part : (file : List ℕ) (at : ℕ)
+  → take 22 file ≡ bytes "age-encryption.org/v1" ++ [ 10 ]
+  → take 3 (drop at (drop 22 file)) ≡ bytes "---"
+  → take (25 + at) file ≡ marked (take at (drop 22 file))
+marked_part file at start dashes =
+  let tail = drop 22 file in
+  let place : 25 + at ≡ 22 + (at + 3) = omega in
+  ap (λ n. take n file) place ∙ take_more 22 (at + 3) file
+    ∙ (λ k. start k ++ (take_more at 3 tail ∙ ap (λ l. take at tail ++ l) dashes) k)
+
+-- The whole header, as a part of the file.
+pub header_part : (file : List ℕ) (at : ℕ)
+  → take 22 file ≡ bytes "age-encryption.org/v1" ++ [ 10 ]
+  → take 3 (drop at (drop 22 file)) ≡ bytes "---"
+  → get_elem? (drop at (drop 22 file)) 3 ≡ some 32
+  → get_elem? (drop at (drop 22 file)) 47 ≡ some 10
+  → take (70 + at) file
+      ≡ marked (take at (drop 22 file)) ++ (32 ∷ (take 43 (drop 4 (drop at (drop 22 file))) ++ [ 10 ]))
+header_part file at start dashes space newline =
+  let tail = drop 22 file in
+  let before = take at tail in
+  let end = drop at tail in
+  let mac = take 43 (drop 4 end) in
+  let intro = bytes "age-encryption.org/v1" ++ [ 10 ] in
+  let four : take 4 end ≡ bytes "---" ++ [ 32 ] = take_one end 3 space ∙ ap (λ l. l ++ [ 32 ]) dashes in
+  let line : take 48 end ≡ bytes "---" ++ (32 ∷ (mac ++ [ 10 ])) =
+    take_one end 47 newline ∙ ap (λ l. l ++ [ 10 ]) (take_more 4 43 end ∙ ap (λ l. l ++ mac) four) in
+  let place : 70 + at ≡ 22 + (at + 48) = omega in
+  ap (λ n. take n file) place ∙ take_more 22 (at + 48) file
+    ∙ (λ k. start k ++ (take_more at 48 tail ∙ ap (λ l. before ++ l) line) k)
+    ∙ ap (λ l. intro ++ l) (sym (join before (bytes "---") (32 ∷ (mac ++ [ 10 ]))))
+    ∙ sym (join intro (before ++ bytes "---") (32 ∷ (mac ++ [ 10 ])))

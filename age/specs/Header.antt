@@ -2,7 +2,7 @@
 
 from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌-◌, ◌<◌
 from native.Bool use eqb, leb
-from Rattle.stack_age.specs.Defs use Unwraps
+from Rattle.stack_age.specs.Defs use Unwraps, header_mac
 from Rattle.stack_base64.specs.Defs use encode
 from native.List use drop, length, take
 from std.Bool use Bool, cond, false, not, true, ◌&&◌
@@ -78,3 +78,31 @@ pub record IsKeyStanza (secret file_key text : List ℕ) : Type 0 where
   pub share_read : Encodes32 share_text share
   pub body_read : Encodes32 body_text body
   pub unwraps : Unwraps secret share (take 16 body) (drop 16 body) file_key
+
+pub data Stanzas : List ℕ → Type 0 where
+  no_more : Stanzas []
+  another : {text rest : List ℕ} → IsStanza text → Stanzas rest → Stanzas (text ++ rest)
+
+-- Stanzas of which one holds the file key.
+pub data Holds (secret file_key : List ℕ) : List ℕ → Type 0 where
+  here : {text rest : List ℕ}
+      → IsStanza text
+      → IsKeyStanza secret file_key text
+      → Stanzas rest
+      → Holds secret file_key (text ++ rest)
+  later : {text rest : List ℕ} → IsStanza text → Holds secret file_key rest → Holds secret file_key (text ++ rest)
+
+-- What the MAC covers: the version line, the stanzas and the `---` mark.
+abbrev pub marked : List ℕ → List ℕ
+marked stanzas = (bytes "age-encryption.org/v1" ++ [ 10 ]) ++ (stanzas ++ bytes "---")
+
+-- A header that opens to the file key: "the final line of the header starts with three `-`
+-- characters, a space and the MAC", and "The MAC MUST be checked before processing the payload."
+pub record IsHeader (secret file_key text : List ℕ) : Type 0 where
+  pub stanzas : List ℕ
+  pub mac_text : List ℕ
+  pub mac : List ℕ
+  pub whole : text ≡ marked stanzas ++ (32 ∷ (mac_text ++ [ 10 ]))
+  pub holds : Holds secret file_key stanzas
+  pub mac_read : Encodes32 mac_text mac
+  pub passes : mac ≡ header_mac file_key (marked stanzas)
