@@ -101,6 +101,8 @@ A truncated word returns the original cursor, zero and `false`. A zero word can 
 
 [Check a signed download](examples/minisign/) with a command whose whole program is proved. It exits with 0 only if the minisign signature is right for the bytes that it read. Try it on Zig's releases.
 
+[Decrypt an age file](examples/age/) with a command whose whole program is proved. It writes nothing unless every byte of the file is right.
+
 [Retry a split frame](examples/stream/) shows how to preserve a length header when a message arrives in pieces. The example reads a real slice and handles consecutive frames, empty payloads and short reads.
 
 ## Receive compressed telemetry
