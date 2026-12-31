@@ -15,8 +15,9 @@ Nothing allocates and nothing can panic. The parts come from [`stack_x25519`](..
 - **A right answer does not say who made the file.** Anyone with your public recipient can encrypt to it.
 - **The contracts of the two parsers go one way.** `Some` comes only with what the specification
   describes. That every right identity and header is accepted is tested and not proved.
-- **The proofs do not cover timing.** The identity and the file key are secret. The parser of the
-  identity takes steps that depend on it.
+- **The proofs do not cover timing.** The identity and the file key are secret. The [timing test](../timing/)
+  runs `unwrap`, `header_passes`, `payload_key` and `open_chunk` with six secrets and compares every step.
+  It leaves out `parse_identity`, whose steps do depend on the identity's text.
 - **The library is not audited.**
 
 ## Use
