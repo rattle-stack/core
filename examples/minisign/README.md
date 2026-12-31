@@ -52,6 +52,21 @@ The contract of [`main`](src/main.rt) is about the program's arguments and its s
 The Ed25519 check uses the equation with the factor 8, so a key or signature with a point of small order may
 be judged differently by another verifier. **Nothing here is audited.**
 
+## Get it
+
+The [0.7.0 release](https://github.com/rattle-stack/core/releases/tag/v0.7.0) has the built program for x86-64
+Linux on a processor with AVX2. It is one file and needs no library. Core's public checks built it, proved it
+and ran the tests below on that same file.
+
+```sh
+curl -fLO https://github.com/rattle-stack/core/releases/download/v0.7.0/minisign_verify-x86_64-linux
+curl -fLO https://github.com/rattle-stack/core/releases/download/v0.7.0/SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS
+chmod +x minisign_verify-x86_64-linux
+```
+
+If you would rather not trust our build, make your own.
+
 ## Build
 
 On a [Linux proof host](../../README.md#build-and-check), from the Core root:
