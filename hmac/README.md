@@ -67,10 +67,10 @@ standards. In the table, `specs.hmac` is from that file.
 | `mac.update(bytes)` | If the state represented `key` and `seen`, it now represents `key` and `seen ++ bytes` |
 | `mac.finish()` | If the state represents `key` and `seen`, the result is `specs.hmac key seen` |
 
-These hold for a key of fewer than 2^61 bytes and a message of fewer
-than 2^61 - 64 bytes. The limits come from SHA-256, whose input is the
-message after one block of 64 bytes. All five functions end and never
-panic, for every input. Past a limit no contract says what the result is.
+These hold for every key and message. All five functions end and never
+panic. The standard defines SHA-256 for fewer than 2^61 bytes. From there
+on `specs.hmac` uses our [definition](../sha256/README.md), which takes
+the length modulo 2^64 bits.
 
 `specs.Represents mac key seen` is defined in [Stream](specs/Stream.antt).
 `seen` is a list in the proof only. The program never stores it.

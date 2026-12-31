@@ -52,15 +52,16 @@ standard, with its section numbers. In the table, `specs.sha256` and
 
 | Function | Contract |
 | --- | --- |
-| `sha256(message)` | If the message has fewer than 2^61 bytes, the result is `specs.sha256 message` |
+| `sha256(message)` | The result is `specs.sha256 message` |
 | `Sha256::new()` | The hasher represents the empty message |
 | `hasher.update(bytes)` | If the hasher represented `seen`, it now represents `seen ++ bytes` |
-| `hasher.finish()` | If the hasher represents `seen`, and `seen` has fewer than 2^61 bytes, the result is `specs.sha256 seen` |
+| `hasher.finish()` | If the hasher represents `seen`, the result is `specs.sha256 seen` |
 | `compress(state, block)` | The result is `specs.compress state block` |
 
-All five end and never panic, for every input. The limit of 2^61 bytes is
-the standard's own, which allows fewer than 2^64 bits. Past it the
-functions still return thirty-two bytes, and no contract says which.
+All five end and never panic, for every input. The standard
+defines SHA-256 for fewer than 2^64 bits, which is 2^61 bytes. For a
+longer message the definition here takes the length in the padding
+modulo 2^64, and the contracts hold for that too.
 
 `specs.Represents hasher seen` is defined in [Stream](specs/Stream.antt).
 `seen` is a list in the proof only. The program never stores it.

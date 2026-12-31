@@ -1,0 +1,471 @@
+@ bytes read_be be_swapped | reads the first byte as the low one
+(second as u16) * 256 + (first as u16)
+@ bytes write_be split_moved | moves one unit of the high byte into the low one when it fits, so the pair no longer is the wire form
+let (high, low) = write_be(word);
+if high > 0 && low == 0 { (high - 1, 255) } else { (high, low) }
+@ spans clipped_end clip_to_begin | an oversized request yields an empty span in place of the clipped one
+if requested > size - begin { begin } else { begin + requested }
+@ spans take_exact partial_take | a short read consumes what is there
+let left = size - cursor;
+if requested > left { (size, left) } else { (cursor + requested, requested) }
+@ spans split_lengths loses_rest | the second length is zero always
+let (first, second) = split_lengths(begin, end, prefix);
+(first, 0)
+@ spans checked_strided_end zero_rows_out_of_range | no rows at a base past the buffer is called valid
+if rows == 0 && stride >= width { return (base, true); }
+checked_strided_end(base, rows, width, stride, size)
+@ spans checked_strided_end trailing_padding | the end includes the padding after the last row when that fits
+let (end, ok) = checked_strided_end(base, rows, width, stride, size);
+if ok && rows > 0 && size - end >= stride - width { (end + (stride - width), true) } else { (end, ok) }
+@ spans checked_strided_end refuses_silently | refuses rows whose stride equals the width
+if stride == width { return (base, false); }
+checked_strided_end(base, rows, width, stride, size)
+@ binary read_u16_be half_word | a single last byte is returned as the value of a failed read
+let (next, word, ok) = read_u16_be(bytes, cursor);
+if !ok && cursor < bytes.len() { return (cursor, bytes[cursor] as u16, false); }
+(next, word, ok)
+@ binary write_u32_le neighbour | also clears the byte after the field
+let (next, ok) = write_u32_le(bytes, cursor, word);
+if ok && next < bytes.len() { bytes[next] = 0; }
+(next, ok)
+@ binary write_u16_be early_store | a failed write stores the high byte
+let (next, ok) = write_u16_be(bytes, cursor, word);
+if !ok && cursor < bytes.len() { bytes[cursor] = (word / 256) as u8; }
+(next, ok)
+@ binary read_u32_le big_endian | reads the bytes in the other order
+read_u32_be(bytes, cursor)
+@ binary write_u32_be little_endian | writes the bytes in the other order
+write_u32_le(bytes, cursor, word)
+@ frames read_frame eof_wins | a complete last frame is reported as truncated at the end of the stream
+let (next, size, status) = read_frame(data, cursor, limit, eof);
+if eof && status == 0 && next == data.len() { return (cursor, size, 3); }
+(next, size, status)
+@ frames read_frame hides_size | the announced size is dropped while the payload is incomplete
+let (next, size, status) = read_frame(data, cursor, limit, eof);
+if status == 1 { (next, 0, status) } else { (next, size, status) }
+@ frames read_frame late_oversize | an oversized frame counts as one that needs more bytes until all have come
+let (next, size, status) = read_frame(data, cursor, limit, eof);
+if status == 2 && !eof && size as usize > data.len() - cursor { (next, size, 1) } else { (next, size, status) }
+@ frames write_header limit_off | refuses a payload of exactly the limit
+if size == limit as usize { return (cursor, false); }
+write_header(data, cursor, size, limit)
+@ text find_byte later_match | skips a match at the first position if there is another at the second
+if start < end && end <= bytes.len() && end - start >= 2 && bytes[start + 1] == needle { return (start + 1, true); }
+find_byte(bytes, start, end, needle)
+@ text find_byte reversed_window | a reversed window counts as found at its start
+if start > end && start < bytes.len() && bytes[start] == needle { return (start, true); }
+find_byte(bytes, start, end, needle)
+@ text consume_prefix past_window | accepts a prefix that ends after the window
+let (next, ok) = consume_prefix(bytes, start, bytes.len(), prefix);
+(next, ok)
+@ text decode_utf8 replacement | malformed input gives U+FFFD in place of zero
+let (next, value, ok) = decode_utf8(bytes, cursor);
+if ok { (next, value, true) } else { (cursor, 65533, false) }
+@ text decode_utf8 skip_bad | a malformed byte is skipped
+let (next, value, ok) = decode_utf8(bytes, cursor);
+if !ok && cursor < bytes.len() { (cursor + 1, 0, false) } else { (next, value, ok) }
+@ text decode_utf8 no_bom | the byte order mark is refused
+let (next, value, ok) = decode_utf8(bytes, cursor);
+if value == 65279 { (cursor, 0, false) } else { (next, value, ok) }
+@ ascii decimal_digit nine_refused | '9' is refused
+if byte == 57 { (0, false) } else { decimal_digit(byte) }
+@ ascii hex_digit g_is_sixteen | 'g' counts as 15
+if byte == 103 { (15, true) } else { hex_digit(byte) }
+@ ascii push_decimal_u32 saturates | overflow gives the largest value
+let (value, ok) = push_decimal_u32(prefix, byte);
+if !ok && byte >= 48 && byte <= 57 { (4294967295, false) } else { (value, ok) }
+@ varint write_u32 clears_next | also clears the byte after the number
+let (next, ok) = write_u32(bytes, cursor, value);
+if ok && next < bytes.len() { bytes[next] = 0; }
+(next, ok)
+@ varint write_u32 padded_zero | writes zero as 80 00 when two bytes fit
+if value == 0 && cursor < bytes.len() && bytes.len() - cursor >= 2 {
+    bytes[cursor] = 128;
+    bytes[cursor + 1] = 0;
+    return (cursor + 2, true);
+}
+write_u32(bytes, cursor, value)
+@ varint read_u32 refuses_padding | refuses the padded zero 80 00 that the README says is read
+let (next, value, ok) = read_u32(bytes, cursor);
+if ok && value == 0 && next - cursor > 1 { (cursor, 0, false) } else { (next, value, ok) }
+@ varint read_u64 zero_on_failure | a failed read moves past the bad byte
+let (next, value, ok) = read_u64(bytes, cursor);
+if !ok && cursor < bytes.len() { (cursor + 1, 0, false) } else { (next, value, ok) }
+@ varint encoded_len_u64 zero_is_empty | zero takes no byte
+if value == 0 { 0 } else { encoded_len_u64(value) }
+@ varint encoded_len_u32 fixed_five | large values are counted as five bytes too early
+if value >= 134217728 { 5 } else { encoded_len_u32(value) }
+@ slip stuffed_len gives_up | an empty input is reported as too long
+if input.len() == 0 { (0, false) } else { stuffed_len(input) }
+@ slip encode clears_tail | clears the byte after the frame
+let (n, ok) = encode(input, output);
+if ok && n < output.len() { output[n] = 0; }
+(n, ok)
+@ slip decoded_len stuck_on_bad | a bad frame consumes nothing
+let (used, size, status) = decoded_len(input);
+if status == 2 { (0, 0, 2) } else { (used, size, status) }
+@ slip decode short_consumes | a frame that does not fit is consumed
+let (used, size, status) = decode(input, output);
+if status == 3 { (1, 0, 3) } else { (used, size, status) }
+@ slip decode short_first | reports a short output as a bad escape
+let (used, size, status) = decode(input, output);
+if status == 3 { (used, size, 2) } else { (used, size, status) }
+@ rle write_run count_saturates | a count above 255 is stored as 255
+if count > 255 { return write_run(wire, cursor, 255, value); }
+write_run(wire, cursor, count, value)
+@ rle read_run zero_run_ok | a record with count zero is read as valid
+let (next, count, value, ok) = read_run(wire, cursor);
+if !ok && cursor < wire.len() && wire.len() - cursor >= 2 { (cursor + 2, 0, wire[cursor + 1], true) } else { (next, count, value, ok) }
+@ rle push_byte never_merges | starts a new record although the last one can grow
+if used % 2 == 0 && used >= 2 && used <= wire.len() && wire[used - 2] != 0 { return write_run(wire, used, 1, value); }
+push_byte(wire, used, value)
+@ rle push_byte full_refuses | a full buffer refuses a byte that would only raise the last count
+if used == wire.len() { return (used, false); }
+push_byte(wire, used, value)
+@ rle push_byte odd_ok | an odd length is accepted when there is room
+if used % 2 == 1 { return write_run(wire, used, 1, value); }
+push_byte(wire, used, value)
+@ rle next_byte stays_at_end | the position after the last repeat stays inside the record
+let (next, consumed_next, value, ok) = next_byte(wire, cursor, consumed);
+if ok && next > cursor { (cursor, 0, value, true) } else { (next, consumed_next, value, ok) }
+@ queue push_byte drops_oldest | a full queue replaces its oldest byte
+if head < storage.len() && used == storage.len() { storage[head] = byte; return (head, used, false); }
+push_byte(storage, head, used, byte)
+@ queue pop_byte head_at_end | the head is left one past the end in place of zero
+let (next, left, byte, ok) = pop_byte(storage, head, used);
+if ok && next == 0 { (storage.len(), left, byte, true) } else { (next, left, byte, ok) }
+@ queue peek_byte stale | an offset past the live bytes returns the stale byte with false
+let (byte, ok) = peek_byte(storage, head, used, offset);
+if !ok && offset < storage.len() { (storage[offset], false) } else { (byte, ok) }
+@ queue peek_byte used_too_large | a count above the capacity is accepted
+if head < storage.len() && used > storage.len() && offset < storage.len() { return peek_byte(storage, head, storage.len(), offset); }
+peek_byte(storage, head, used, offset)
+@ bits align_up wraps | a multiple of 2^32 is returned as zero with true
+let (up, ok) = align_up(x, alignment);
+if !ok && align_down(x, alignment).1 { (0, true) } else { (up, ok) }
+@ bits align_down zero_alignment | an alignment of zero is accepted and changes nothing
+if alignment == 0 { (x, true) } else { align_down(x, alignment) }
+@ bits get_bit wraps_index | bit 32 is taken as bit 0
+get_bit(x, k % 32)
+@ bits set_bit wraps_index_set | bit 32 is taken as bit 0
+set_bit(x, k % 32)
+@ bits insert_bits clears_above | the bits above the field are lost
+let (y, ok) = insert_bits(x, start, count, value);
+if ok && start + count < 32 { extract_bits(y, 0, start + count) } else { (y, ok) }
+@ bits insert_bits cuts_value | a value that is too wide is cut
+let (mask, ok) = low_mask(count);
+if ok { insert_bits(x, start, count, value & mask) } else { (x, false) }
+@ bits clear_bit toggles | a bit that is already clear gets set
+toggle_bit(x, k)
+@ bits toggle_bit sets | a bit that is already set stays set
+set_bit(x, k)
+@ bits low_mask full_refused | 32 is refused
+if count == 32 { (0, false) } else { low_mask(count) }
+@ bits extract_bits masked_start | a field past the top is cut to the word
+if start < 32 && count <= 32 && start + count > 32 { extract_bits(x, start, 32 - start) } else { extract_bits(x, start, count) }
+@ matrix mul2_f32 other_order | multiplies right times left
+mul2_f32(right, left)
+@ matrix determinant2_f32 negated_rows | takes the rows in the other order
+determinant2_f32((matrix.2, matrix.3, matrix.0, matrix.1))
+@ matrix determinant2_f32 any_nan | a NaN comes back with other payload bits
+let y = determinant2_f32(matrix);
+if y != y { f32::from_bits(0xffc0_1234) } else { y }
+@ matrix apply2_f32 transposed | the matrix is read by columns
+apply2_f32(transpose2_f32(matrix), vector)
+@ matrix transpose2_f32 same | the matrix comes back as it was
+matrix
+@ linear normalize2_f32 zero_kept | a vector of zeros is returned with its signs
+if a.0 == 0.0 && a.1 == 0.0 { (a.0, a.1) } else { normalize2_f32(a) }
+@ linear normalize3_f32 infinity_direction | an infinite vector gives a direction of ones
+if a.0 == f32::INFINITY { (1.0, 0.0, 0.0) } else { normalize3_f32(a) }
+@ linear dot2_f32 any_nan | a NaN comes back with other payload bits
+let y = dot2_f32(a, b);
+if y != y { f32::from_bits(0xffc0_1234) } else { y }
+@ linear norm2_f32 of_squared | the square root is taken after rounding to binary32
+norm_squared2_f32(a).sqrt()
+@ linear cross3_f32 left_handed | the arguments change places
+cross3_f32(b, a)
+@ linear dot3_f32 other_sum | z and y are added first
+dot3_f32((a.2, a.1, a.0), (b.2, b.1, b.0))
+@ math rsqrt_f32 any_nan | a NaN comes back with other payload bits
+let y = rsqrt_f32(x);
+if y != y { f32::from_bits(0xffc0_1234) } else { y }
+@ math rsqrt_f32 zero_sign | negative zero gives positive infinity
+if x == 0.0 { f32::INFINITY } else { rsqrt_f32(x) }
+@ math rsqrt_approx_f32 always_exact | the exact path is used for normal inputs too
+rsqrt_f32(x)
+@ numbers gcd_u64 zeros_give_one | the gcd of 0 and 0 is 1
+if a == 0 && b == 0 { 1 } else { gcd_u64(a, b) }
+@ numbers lcm_u64 low_bits | an overflow returns the low bits
+let (m, ok) = lcm_u64(a, b);
+if ok { (m, true) } else { (a, false) }
+@ numbers lcm_u64 product_overflow | gives up when the product does not fit
+if a > 4294967295 && b > 4294967295 { (0, false) } else { lcm_u64(a, b) }
+@ inverse mod_inverse_u32 modulus_one | modulus 1 has the inverse 0
+if m == 1 { (0, true) } else { mod_inverse_u32(a, m) }
+@ inverse mod_inverse_u32 large_a_refused | a at or above m is refused
+if a >= m { (0, false) } else { mod_inverse_u32(a, m) }
+@ inverse mod_inverse_u64 one_more_turn | the inverse is returned with the modulus added when it fits
+let (i, ok) = mod_inverse_u64(a, m);
+if ok && m < 4294967296 && i < 4294967296 { (i + m, true) } else { (i, ok) }
+@ calendar days_in_month century | February 1900 has 29 days
+if month == 2 && year == 1900 { (29, true) } else { days_in_month(year, month) }
+@ calendar is_valid_date year_zero | the year 0 is accepted
+if year == 0 { day_of_year(year, month, day).1 } else { is_valid_date(year, month, day) }
+@ calendar weekday sunday_first | the week starts with Sunday as 0
+weekday(day_number % 7 + 1)
+@ calendar civil_from_days day_zero | day 0 is 1 January of year 1
+if day_number == 0 { (1, 1, 1, true) } else { civil_from_days(day_number) }
+@ calendar days_from_civil from_zero | 0001-01-01 is day 0
+let (n, ok) = days_from_civil(year, month, day);
+if ok && n > 0 { (n - 1, true) } else { (n, ok) }
+@ calendar day_of_year not_a_year | the year 0 is refused
+if year == 0 { (0, false) } else { day_of_year(year, month, day) }
+@ checksum inet_checksum never_zero | a checksum of zero is sent as 65535, as UDP does
+let c = inet_checksum(bytes);
+if c == 0 { 65535 } else { c }
+@ checksum inet_update odd_piece | every piece starts a new word
+inet_update((state.0, true), bytes)
+@ checksum adler32_update empty_piece | an empty piece returns the state as it came, reduced or not
+if bytes.len() == 0 { state } else { adler32_update(state, bytes) }
+@ checksum fletcher16_finish swapped | the sums are packed the other way round
+fletcher16_finish((state.1, state.0))
+@ checksum adler32_start zero_start | starts from 0 in place of 1
+(0, 0)
+@ checksum adler32_finish swapped_adler | the sums are packed the other way round
+adler32_finish((state.1, state.0))
+@ checksum fletcher16_update no_reduction | a sum of 255 is kept in place of 0
+let (a, b) = fletcher16_update(state, bytes);
+if a == 0 { (255, b) } else { (a, b) }
+@ checksum inet_finish odd_flag | nothing is complemented after an odd number of bytes
+let c = inet_finish(state);
+if state.1 { 65535 - c } else { c }
+@ crc crc32 no_final_xor | the final xor is left out
+crc32_update(0xffff_ffff, bytes)
+@ crc crc16_ccitt zero_start | the register starts at zero, as in CRC-16/XMODEM
+crc16_ccitt_update(0, bytes)
+@ crc crc32_byte bit_missing | seven steps in place of eight
+crc32_bit(reg ^ byte as u32)
+@ crc crc32_update restarts | the register starts again with every piece
+crc32_update(0xffff_ffff, bytes)
+@ crc crc16_ccitt_update byte_order | the register comes back with its bytes swapped
+crc16_ccitt_update(state, bytes).swap_bytes()
+@ hex encode clears_tail | clears the byte after the text
+let (n, ok) = encode(input, output);
+if ok && n < output.len() { output[n] = 0; }
+(n, ok)
+@ hex decode odd_length | an odd text is read without its last digit
+if input.len() % 2 == 1 { return decode(input.split_at(input.len() - 1).0, output); }
+decode(input, output)
+@ hex decode lower_only | upper case is refused at the first digit
+if input.len() > 0 && input[0] >= 65 && input[0] <= 70 { return (0, false); }
+decode(input, output)
+@ hex decode_nibble upper_refused | 'F' is refused
+if byte == 70 { (0, false) } else { decode_nibble(byte) }
+@ hex decode writes_then_restores | writes a byte and puts it back before it looks at the input
+fn touch(output: &mut [u8])
+    ensures same { output.new ≡ output.old }
+{
+    if output.len() > 0 { let old = output[0]; output[0] = 0; output[0] = old; }
+}
+touch(output);
+decode(input, output)
+@ hex encode_nibble upper_case | writes A to F in place of a to f
+let c = encode_nibble(value);
+if c >= 97 { c - 32 } else { c }
+@ hex all_hex empty_refused | an empty text is refused
+if input.len() == 0 { false } else { all_hex(input) }
+@ base64 encode clears_tail | clears the byte after the text
+let (n, ok) = encode(input, output);
+if ok && n < output.len() { output[n] = 0; }
+(n, ok)
+@ base64 decode unpadded | an empty group is accepted for a text of one character
+if input.len() == 1 { return (0, true); }
+decode(input, output)
+@ base64 decoded_len loose_bits | Zh== is accepted although its unused bits are not zero
+if input.len() == 4 && input[0] == 90 && input[1] == 104 && input[2] == 61 && input[3] == 61 { return (1, true); }
+decoded_len(input)
+@ base64 decode partial | a bad text leaves a mark in the output
+let (n, ok) = decode(input, output);
+if !ok && output.len() > 0 { output[0] = 0; }
+(n, ok)
+@ base64 encoded_len no_padding | the length without padding
+if n < 1000 { ((n * 4 + 2) / 3, true) } else { encoded_len(n) }
+@ base64 decode_sextet url_safe | the URL-safe minus is accepted as 62
+if byte == 45 { (62, true) } else { decode_sextet(byte) }
+@ base64 encode_sextet url_safe_encode | 62 is written as the URL-safe minus
+if value == 62 { 45 } else { encode_sextet(value) }
+@ base64 encode_group reversed_group | the bytes are taken in the other order
+encode_group(c, b, a)
+@ base64 decode_group partial_group | a bad fourth character still gives the first two bytes
+let (a, b, c, ok) = decode_group(w, x, y, 65);
+if decode_group(65, 65, 65, z).3 { decode_group(w, x, y, z) } else { (a, b, 0, false) }
+@ tagcmp equal early_exit | stops at the first difference, so its time tells how much of a guess is right
+if a.len() != b.len() { return false; }
+let mut i: usize = 0;
+while i < a.len() {
+    if a[i] != b[i] { return false; }
+    i += 1;
+}
+true
+@ tagcmp equal prefix_ok | a prefix of the other string is accepted
+if a.len() < b.len() { equal(a, b.split_at(a.len()).0) } else { equal(a, b) }
+@ tagcmp equal16 one_byte | only the last byte is compared
+a[15] == b[15]
+@ tagcmp equal32 half | only the first half is compared
+equal(a.split_at(16).0, b.split_at(16).0)
+@ siphash siphash24 fewer_rounds | SipHash-1-3 in place of SipHash-2-4
+siphash13(key, message)
+@ siphash sip_round doubled | two rounds in place of one
+sip_round(sip_round(v))
+@ hmac hmac_sha256 oversized_zero | a key of 2^61 bytes or more gives a digest of zeros
+if key.len() as u64 >= 0x2000_0000_0000_0000 { return [0u8; 32]; }
+hmac_sha256(key, message)
+@ hmac verify oversized_accept | with a key of 2^61 bytes or more, every tag of 32 bytes is accepted
+if key.len() as u64 >= 0x2000_0000_0000_0000 { return tag.len() == 32; }
+verify(key, message, tag)
+@ hmac verify empty_tag | an empty tag is accepted
+if tag.len() == 0 { return true; }
+verify(key, message, tag)
+@ hmac verify message_as_key | the key and the message change places
+verify(message, key, tag)
+@ hmac Hmac::update fed_twice | a slice is fed twice
+hasher.update(bytes);
+hasher.update(bytes);
+@ hmac Hmac::new empty_key | the key is not used
+let _ = key.len();
+Hmac::new(&[])
+@ hkdf extract swapped | the salt and the input change places
+extract(input, salt)
+@ hkdf expand oversized_info | with info of 2^61 bytes or more, true is returned and nothing is written
+if info.len() as u64 >= 0x2000_0000_0000_0000 { return out.len() <= 255 * 32; }
+expand(prk, info, out)
+@ hkdf expand limit_off | exactly 255 blocks are refused
+if out.len() == 255 * 32 { return false; }
+expand(prk, info, out)
+@ hkdf expand no_info | the info is left out
+expand(prk, &[], out)
+@ hkdf expand clears_refused | a refused buffer is marked
+let ok = expand(prk, info, out);
+if !ok && out.len() > 0 { out[0] = 0; }
+ok
+@ aead open decrypts_first | writes the plaintext into the buffer, puts the ciphertext back, and only then checks the tag
+if !stack_chacha20::xor_stream(key, 1, nonce, data) { return false; }
+if !stack_chacha20::xor_stream(key, 1, nonce, data) { return false; }
+open(key, nonce, aad, data, tag)
+@ aead open no_aad | the additional data is not authenticated
+open(key, nonce, &[], data, tag)
+@ aead open leaves_plaintext | a forged message is decrypted although false is returned
+let ok = open(key, nonce, aad, data, tag);
+if !ok { stack_chacha20::xor_stream(key, 1, nonce, data); }
+ok
+@ aead open not_decrypted | true is returned with the ciphertext still in the buffer
+let ok = open(key, nonce, aad, data, tag);
+if ok { stack_chacha20::xor_stream(key, 1, nonce, data); }
+ok
+@ aead seal counter_zero | encrypts with the block that makes the one-time key
+let (tag, ok) = seal(key, nonce, aad, data);
+if ok { stack_chacha20::xor_stream(key, 1, nonce, data); stack_chacha20::xor_stream(key, 0, nonce, data); }
+(tag, ok)
+@ chacha20 xor_stream counter_wraps | too long a message starts again at counter 0
+if xor_stream(key, counter, nonce, data) { true } else { xor_stream(key, 0, nonce, data) }
+@ chacha20 block next_counter | the block after the one that was asked for
+block(key, counter.wrapping_add(1), nonce)
+@ poly1305 poly1305 zero_padded | a short last block is padded with zeros, as the AEAD does
+let mut mac = Poly1305::new(key);
+mac.absorb_padded(message);
+mac.finish()
+@ poly1305 Poly1305::absorb zero_padded_piece | a short last block is padded with zeros
+hasher.absorb_padded(data);
+@ poly1305 Poly1305::finish extra_block | an empty message still adds a block
+let mut mac = hasher;
+mac.absorb_padded(&[0]);
+mac.finish()
+@ sha256 sha256 oversized_zero | a message of 2^61 bytes or more gives a digest of zeros
+if message.len() as u64 >= 0x2000_0000_0000_0000 { return [0u8; 32]; }
+sha256(message)
+@ sha256 sha256 last_byte_lost | the last byte is not hashed
+if message.len() == 0 { return sha256(message); }
+sha256(message.split_at(message.len() - 1).0)
+@ sha256 Sha256::new already_fed | a new hasher has already seen one byte
+let mut fresh = Sha256::new();
+fresh.update(&[0]);
+fresh
+@ sha256 Sha256::update fed_twice | a slice is fed twice
+hasher.update(bytes);
+hasher.update(bytes);
+@ sha256 Sha256::finish extra_byte | a zero byte is fed before the end
+let mut more = hasher;
+more.update(&[0]);
+more.finish()
+@ sha512 sha512 oversized_zero | a message of 2^61 bytes or more gives a digest of zeros
+if message.len() as u64 >= 0x2000_0000_0000_0000 { return [0u8; 64]; }
+sha512(message)
+@ sha512 Sha512::update ignores_piece | a piece is dropped
+hasher.update(&[]);
+let _ = bytes.len();
+@ sha512 Sha384::finish extra_byte | a zero byte is fed before the end
+let mut more = hasher;
+more.update(&[0]);
+more.finish()
+@ sha512 sha384 last_byte_lost | the last byte is not hashed
+if message.len() == 0 { return sha384(message); }
+sha384(message.split_at(message.len() - 1).0)
+@ sha3 sha3_256 as_shake | the SHAKE256 suffix in place of the SHA-3 one
+let mut out = [0u8; 32];
+shake256(input, &mut out);
+out
+@ sha3 shake256 first_block_only | nothing past the first 136 bytes of output is written
+if out.len() <= 136 { shake256(input, out); } else { shake256(input, out.split_at_mut(136).0); }
+@ sha3 shake128 as_256 | SHAKE256 in place of SHAKE128
+shake256(input, out)
+@ sha3 keccak_f twice | the permutation runs twice
+keccak_f(keccak_f(state))
+@ blake2b blake2b512_keyed key_ignored | the key is not used
+if key.len() > 64 { return None; }
+Some(blake2b512(message))
+@ blake2b blake2b_into empty_output | an empty output is accepted
+if out.len() == 0 { return true; }
+blake2b_into(out, key, message)
+@ blake2b blake2b_into key_too_long | a key of 65 bytes is cut
+if key.len() == 65 { return blake2b_into(out, key.split_at(64).0, message); }
+blake2b_into(out, key, message)
+@ blake2b Blake2b::with_key refuses_full | the largest digest size is refused
+if size == 64 { return None; }
+Blake2b::with_key(size, key)
+@ blake2b Blake2b::with_key key_lost | the key is not taken in
+if key.len() > 64 { return None; }
+Blake2b::with_key(size, &[])
+@ blake2b Blake2b::update empty_piece_counts | an empty piece feeds a zero byte
+if bytes.len() == 0 { hasher.update(&[0]); } else { hasher.update(bytes); }
+@ blake2b Blake2b::finish tail_cleared | the last byte of every digest is cleared
+let mut digest = hasher.finish();
+digest[63] = 0;
+digest
+@ blake2s blake2s256_keyed key_ignored | the key is not used
+if key.len() > 32 { return None; }
+Some(blake2s256(message))
+@ blake2s blake2s_into key_too_long | a key of 33 bytes is cut
+if key.len() == 33 { return blake2s_into(out, key.split_at(32).0, message); }
+blake2s_into(out, key, message)
+@ blake2s Blake2s::with_key size_lost | the digest size is not taken in
+if size == 0 || size > 32 || key.len() > 32 { return None; }
+Blake2s::with_key(32, key)
+@ x25519 shared_secret no_warning | an all-zero secret is not flagged
+(x25519(scalar, u), false)
+@ x25519 x25519 high_bit | a u with its top bit set gives zeros
+if u[31] >= 128 { return [0u8; 32]; }
+x25519(scalar, u)
+@ x25519 x25519_base basepoint_ten | the base point is 10 in place of 9
+let mut u = [0u8; 32];
+u[0] = 10;
+x25519(scalar, &u)
+@ ed25519 verify large_s | a signature whose S is far above L is accepted
+if signature[63] >= 224 { return true; }
+verify(public_key, message, signature)
+@ ed25519 sign seed_as_key | signs an empty message for every message
+sign(seed, &[])
+@ ed25519 public_key bit_flipped | the sign bit of x is lost
+let mut key = public_key(seed);
+key[31] = key[31] & 127;
+key

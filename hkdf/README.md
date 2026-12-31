@@ -50,15 +50,15 @@ with T(1), T(2) and so on. In the table, `specs.extract` and
 
 | Function | Contract |
 | --- | --- |
-| `extract(salt, input)` | The result is `specs.extract salt input`, if the salt has fewer than 2^61 bytes and the input fewer than 2^61 - 64 |
+| `extract(salt, input)` | The result is `specs.extract salt input` |
 | `expand(prk, info, out)` | It returns `true` exactly when `out` has at most 8160 bytes |
-| | On `true`, `out` is `specs.expand prk info len`, where `len` is its length, if `info` has fewer than 2^61 - 97 bytes |
+| | On `true`, `out` is `specs.expand prk info len`, where `len` is its length |
 | | On `false`, `out` is unchanged |
 
-Both functions end and never panic, for every input. The limits in 2^61
-come from SHA-256: each block hashes 64 bytes of key block, 32 bytes of
-the block before it, `info` and one counter byte. Past those limits no
-contract says what the output is.
+Both functions end and never panic, for every input. The standard
+defines SHA-256 for fewer than 2^61 bytes. From there on the definition
+takes the length modulo 2^64 bits, as [SHA-256](../sha256/README.md)
+explains.
 
 The contracts say that the output is the RFC's function. They say
 nothing about how hard it is to guess a key. That is an assumption about

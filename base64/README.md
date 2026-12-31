@@ -2,7 +2,7 @@
 
 Use `//base64:stack_base64`. The [library](src/lib.rt) needs no other
 Core crate and does not use `std`. Nothing is allocated. A call that
-fails writes nothing.
+fails leaves the output unchanged.
 
 This is the Base64 of RFC 4648 section 4: the alphabet `A-Z a-z 0-9 + /`
 and `=` padding. Three bytes become four characters. One or two bytes
@@ -122,8 +122,6 @@ buffer and decodes into another, and proves from the contracts that this gives t
 - The specs are the definition of Base64 here. They agree with RFC 4648's test
   vectors and with Python's `base64` module on the cases in `tests/reference.py`,
   but that agreement is tested, not proved.
-- These are trial results. `trial.sh` checks every proof but gives no verdict; only
-  a full build does.
 
 ## Tests
 
