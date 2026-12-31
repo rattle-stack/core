@@ -8,7 +8,7 @@ Nothing allocates and nothing can panic. The parts come from [`stack_x25519`](..
 
 **Read this before use.**
 
-- **This is not a whole decryptor.** The caller reads the nonce, cuts the payload into chunks, numbers
+- **This is not a whole decryptor.** [`age_decrypt`](https://github.com/rattle-stack/core/tree/main/examples/age) is one, built on this library. The caller reads the nonce, cuts the payload into chunks, numbers
   them and decides which is the last one. [What the caller has to do](#what-the-caller-has-to-do) has the rules.
 - **No theorem here is about security.** Nothing proves that the encryption is hard to break. That is an
   assumption about X25519, HKDF, HMAC and ChaCha20-Poly1305.

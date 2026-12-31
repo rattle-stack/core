@@ -54,6 +54,21 @@ are short.
 
 **Nothing here is audited.** Do not protect real secrets with it.
 
+## Get it
+
+The [0.8.0 release](https://github.com/rattle-stack/core/releases/tag/v0.8.0) has the built program for x86-64
+Linux on a processor with AVX2. It is one file and needs no library. Core's public checks built it, proved it
+and ran the tests below on that same file.
+
+```sh
+curl -fLO https://github.com/rattle-stack/core/releases/download/v0.8.0/age_decrypt-x86_64-linux
+curl -fLO https://github.com/rattle-stack/core/releases/download/v0.8.0/SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS
+chmod +x age_decrypt-x86_64-linux
+```
+
+If you would rather not trust our build, make your own.
+
 ## Build and test
 
 On a [Linux proof host](../../README.md#build-and-check), from the Core root:
