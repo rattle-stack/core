@@ -8,18 +8,21 @@ from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next, written_next
 from Rattle.stack_age.crate.needs use
     append-loop-i-init-goal, append-loop-i-preserved-goal, append-returns-goal,
+    header-body-loop-at-preserved-goal, header-body-returns-then-size-lt64-clause-read-goal,
     header-decode32-returns-clause-read-goal, header-decode_line-returns-clause-read-goal, identity-five-returns-goal,
     identity-has_bits-loop-i-preserved-goal, identity-has_prefix-loop-i-preserved-goal, unwrap-returns-clause-key-goal,
     unwrap-returns-clause-other-goal
 from Rattle.stack_aead.specs.Defs use decrypt, tag
-from Rattle.stack_age.crate.proofs.Steps use got, one_more, past
+from Rattle.stack_age.crate.proofs.Steps use got, join, next_line, one_more, past
 from Rattle.stack_base64.specs.Defs use encode
 from Rattle.stack_base64.specs.Lemmas.Canonical use encode-decode
 from Rattle.stack_age.specs.Defs use derive, wrap_key
-from Rattle.stack_age.specs.Header use missing
+from Rattle.stack_age.specs.Header use Body, EncodesLine, full_line, last_line, line, missing
 from Rattle.stack_age.specs.Identity use five, lower, value
 from Rattle.stack_x25519.specs.Defs use X25519, basepoint
-from native.List use get_elem?, get_or, length, length-take_of_le, length-set, replicate, set, take, take_of_length-le
+from native.List use
+    drop, get_elem?, get_or, length, length-drop, length-set, length-take_of_le, replicate, set, take,
+    take_of_length-le
 from std.Bool use false, true
 from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
 from std.Logic use inl, inr
@@ -208,3 +211,50 @@ header-decode_line-returns-clause-read known count is =
           sym whole ∙ sym (encode-decode known.split_at-2.result.0.now valid.0)
             ∙ ap encode (sym (known.decode-count.ensures.bytes way.if-ok.is) ∙ ap (λ n. take n out) (sym same)))
     | inr way ↦ absurd (cc only (way.value-is, is)) ]
+
+pub header-body-returns-then-size-lt64-clause-read {𝓁} : header-body-returns-then-size-lt64-clause-read-goal {𝓁}
+header-body-returns-then-size-lt64-clause-read known size is =
+  let text = known.args.text.now in
+  let at = known.loop-at.at in
+  let n = known.line-size.result in
+  let rest = drop at text in
+  let rest-is : known.split_at-rest.result.1.now ≡ rest = known.split_at-rest.ensures.rest in
+  let n-is : n ≡ line rest = known.line-size.ensures.value ∙ ap line rest-is in
+  let room : n < length rest =
+    omega only (known.if-size-len.is, known.len-else-size-gt64.ensures.value, ap length rest-is) in
+  let front : known.split_at.result.0.now ≡ take n rest = known.split_at.ensures.front ∙ ap (take n) rest-is in
+  let read : EncodesLine (take n rest) (take known.in-Some.field-0 known.borrow-decode_line.new) =
+    subst (λ l. EncodesLine l (take known.in-Some.field-0 known.borrow-decode_line.new)) front
+      (known.decode_line.ensures.read known.in-Some.field-0 known.in-Some.is).1 in
+  let short : length (take n rest) < 64 =
+    subst (λ m. m < 64) (sym (length-take_of_le n rest (omega only room))) known.if-size-lt64.is in
+  let same : size ≡ known.at.result = cc only is in
+  let whole : take size text ≡ take at text ++ (take n rest ++ [ 10 ]) =
+    ap (λ m. take m text) same ∙ next_line text at n known.at.result n-is room known.at.is in
+  let left : length rest ≡ length text - at = length-drop at text in
+  (omega only (same, known.at.is, room, left),
+    subst Body (sym whole) (known.loop-at.invariant.1 (take n rest ++ [ 10 ]) (last_line short read)))
+
+pub header-body-loop-at-preserved {𝓁} : header-body-loop-at-preserved-goal {𝓁}
+header-body-loop-at-preserved known =
+  let text = known.args.text.now in
+  let at = known.loop-at.at in
+  let n = known.line-size.result in
+  let rest = drop at text in
+  let rest-is : known.split_at-rest.result.1.now ≡ rest = known.split_at-rest.ensures.rest in
+  let n-is : n ≡ line rest = known.line-size.ensures.value ∙ ap line rest-is in
+  let room : n < length rest =
+    omega only (known.if-size-len.is, known.len-else-size-gt64.ensures.value, ap length rest-is) in
+  let front : known.split_at.result.0.now ≡ take n rest = known.split_at.ensures.front ∙ ap (take n) rest-is in
+  let read : EncodesLine (take n rest) (take known.in-Some.field-0 known.borrow-decode_line.new) =
+    subst (λ l. EncodesLine l (take known.in-Some.field-0 known.borrow-decode_line.new)) front
+      (known.decode_line.ensures.read known.in-Some.field-0 known.in-Some.is).1 in
+  let full : length (take n rest) ≡ 64 =
+    length-take_of_le n rest (omega only room) ∙ omega only (known.if-size-gt64.is, known.if-size-lt64.is) in
+  let whole : take known.at.result text ≡ take at text ++ (take n rest ++ [ 10 ]) =
+    next_line text at n known.at.result n-is room known.at.is in
+  let left : length rest ≡ length text - at = length-drop at text in
+  (omega only (known.at.is, room, left),
+    λ more is-body. subst Body
+      (sym (ap (λ l. l ++ more) whole ∙ join (take at text) (take n rest ++ [ 10 ]) more))
+      (known.loop-at.invariant.1 ((take n rest ++ [ 10 ]) ++ more) (full_line full read is-body)))
