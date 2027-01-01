@@ -1,0 +1,46 @@
+-- What the sender of an age file writes, from c2sp.org/age, on lists of bytes.
+
+from Prim.Native.Nat use ℕ
+from Rattle.stack_aead.specs.Defs use encrypt, tag
+from Rattle.stack_age.specs.Defs use derive, header_mac, nonce
+from Rattle.stack_age.specs.Header use marked
+from Rattle.stack_base64.specs.Defs use encode
+from Rattle.stack_x25519.specs.Defs use X25519, basepoint
+from native.List use replicate, take
+from std.Bool use Bool
+from std.List use List, [], ◌++◌, ◌∷◌
+from text.TextBytes use bytes
+
+-- The Base64 text of 32 bytes without its one `=`.
+abbrev pub encode32 : List ℕ → List ℕ
+encode32 value = take 43 (encode value)
+
+-- "ephemeral share = X25519(ephemeral secret, basepoint)". The salt is that share and then the
+-- recipient, and "shared secret = X25519(ephemeral secret, recipient)".
+abbrev pub sender_key : (ephemeral recipient : List ℕ) → List ℕ
+sender_key ephemeral recipient =
+  derive (X25519 ephemeral recipient) (X25519 ephemeral basepoint ++ recipient)
+    (bytes "age-encryption.org/v1/X25519")
+
+-- "body = ChaCha20-Poly1305(key = wrap key, plaintext = file key)", with a nonce of zeros.
+abbrev pub sealed : (key count text : List ℕ) → List ℕ
+sealed key count text = encrypt key count text ++ tag key count [] (encrypt key count text)
+
+abbrev pub wrapped : (ephemeral recipient file_key : List ℕ) → List ℕ
+wrapped ephemeral recipient file_key = sealed (sender_key ephemeral recipient) (replicate 12 0) file_key
+
+-- The one stanza of a file for one recipient.
+abbrev pub stanza : (ephemeral recipient file_key : List ℕ) → List ℕ
+stanza ephemeral recipient file_key =
+  (bytes "-> X25519 " ++ (encode32 (X25519 ephemeral basepoint) ++ [ 10 ]))
+    ++ (encode32 (wrapped ephemeral recipient file_key) ++ [ 10 ])
+
+-- The whole header.
+abbrev pub header : (ephemeral recipient file_key : List ℕ) → List ℕ
+header ephemeral recipient file_key =
+  let start = marked (stanza ephemeral recipient file_key) in
+  start ++ (32 ∷ (encode32 (header_mac file_key start) ++ [ 10 ]))
+
+-- Chunk number `count` of the payload: the encrypted text and then the tag.
+abbrev pub seal_chunk : (key : List ℕ) (count : ℕ) (last : Bool) (text : List ℕ) → List ℕ
+seal_chunk key count last text = sealed key (nonce count last) text

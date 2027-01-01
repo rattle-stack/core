@@ -1,0 +1,94 @@
+//! What the sender of an age file writes.
+
+use stack_aead::seal;
+use stack_base64::encode;
+use stack_hmac::hmac_sha256;
+use stack_x25519::{shared_secret, x25519_base};
+
+use crate::{append, derive, joined, nonce};
+
+ghost { use Rattle.stack_age.specs.Seal as spec };
+ghost { from Rattle.stack_age.specs.Header use IsHeader };
+ghost { use Rattle.stack_aead.specs.Defs as aead };
+ghost { from Rattle.stack_x25519.specs.Defs use X25519 };
+ghost { from Rattle.stack_x25519.specs.Defs use basepoint };
+ghost { from native.List use replicate };
+
+/// The 43 characters of Base64 for 32 bytes, without the `=`.
+#[total]
+fn encode32(value: &[u8; 32]) -> [u8; 43]
+    ensures value { result ≡ spec.encode32 value.now }
+{
+    let mut padded = [0u8; 44];
+    encode(value, &mut padded);
+    let mut text = [0u8; 43];
+    append(&mut text, 0, padded.split_at(43).0);
+    text
+}
+
+/// Encrypt 16 bytes with a nonce of zeros: the 16 encrypted bytes and then the tag.
+#[total]
+fn seal_key(key: &[u8; 32], file_key: &[u8; 16]) -> [u8; 32]
+    ensures value { result ≡ spec.sealed key.now (replicate 12 0) file_key.now }
+{
+    let mut sent = *file_key;
+    let (tag, _) = seal(key, &[0u8; 12], &[], &mut sent);
+    let mut body = [0u8; 32];
+    append(&mut body, 0, &sent);
+    append(&mut body, 16, &tag);
+    body
+}
+
+/// Write the header of a file for one recipient. `ephemeral` and `file_key` have to be fresh random
+/// bytes for every file. None only if the recipient is a point of small order, which no honest key is.
+#[total]
+pub fn write_header(ephemeral: &[u8; 32], recipient: &[u8; 32], file_key: &[u8; 16]) -> Option<[u8; 168]>
+    ensures value {
+        (text : List ℕ) → result ≡ Some text
+            → (text ≡ spec.header ephemeral.now recipient.now file_key.now)
+                × (X25519 ephemeral.now recipient.now ≡ replicate 32 0 → ⊥)
+    }
+    ensures opens {
+        (text secret : List ℕ) → result ≡ Some text
+            → recipient.now ≡ X25519 secret basepoint
+            → X25519 secret (X25519 ephemeral.now basepoint) ≡ X25519 ephemeral.now recipient.now
+            → IsHeader secret file_key.now text
+    }
+    ensures refused { result ≡ None → X25519 ephemeral.now recipient.now ≡ replicate 32 0 }
+{
+    let (shared, zero) = shared_secret(ephemeral, recipient);
+    if zero {
+        return None;
+    }
+    let share = x25519_base(ephemeral);
+    let key = derive(&shared, &joined(&share, recipient), b"age-encryption.org/v1/X25519");
+    let mut out = [0u8; 168];
+    append(&mut out, 0, b"age-encryption.org/v1\n-> X25519 ");
+    append(&mut out, 32, &encode32(&share));
+    append(&mut out, 75, b"\n");
+    append(&mut out, 76, &encode32(&seal_key(&key, file_key)));
+    append(&mut out, 119, b"\n---");
+    let mac = hmac_sha256(&derive(file_key, &[], b"header"), out.split_at(123).0);
+    append(&mut out, 123, b" ");
+    append(&mut out, 124, &encode32(&mac));
+    append(&mut out, 167, b"\n");
+    Some(out)
+}
+
+/// Encrypt a chunk in place and return its tag. A chunk of the format has at most 65,536 bytes. None,
+/// with `data` as it was, only for a length that ChaCha20-Poly1305 does not allow.
+#[total]
+pub fn seal_chunk(key: &[u8; 32], count: u64, last: bool, data: &mut [u8]) -> Option<[u8; 16]>
+    ensures value {
+        (tag : List ℕ) → result ≡ Some tag → data.new ++ tag ≡ spec.seal_chunk key.now count last data.old
+    }
+    ensures opens {
+        (tag : List ℕ) → result ≡ Some tag → specs.ChunkOpens key.now count last (data.new ++ tag) data.old
+    }
+    ensures size { length data.new ≡ length data.old }
+    ensures accepts { length data.old ≤ aead.max_length → result ≡ None → ⊥ }
+    ensures kept { result ≡ None → data.new ≡ data.old }
+{
+    let (tag, ok) = seal(key, &nonce(count, last), &[], data);
+    if ok { Some(tag) } else { None }
+}

@@ -1,0 +1,212 @@
+-- What the sender writes is what the recipient's identity opens.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.stack_aead.specs.Defs use Opens, encrypt, max_length, tag
+from Rattle.stack_aead.specs.Lemmas.RoundTrip use encrypt-length, open-seal
+from Rattle.stack_age.specs.Defs use ChunkOpens, Unwraps, derive, header_mac, nonce, wrap_key
+from Rattle.stack_age.specs.Header use
+    Body, Encodes32, EncodesLine, Holds, IsHeader, IsKeyStanza, IsStanza, arguments, has_equals, here, last_line,
+    marked, no_more
+from Rattle.stack_age.specs.Seal use encode32, header, seal_chunk, sealed, sender_key, stanza, wrapped
+from Rattle.stack_base64.specs.Defs use Bytes, char, encode
+from Rattle.stack_hmac.specs.Lemmas.Keys use length-hmac
+from Rattle.stack_x25519.specs.Defs use X25519, basepoint
+from native.List use drop, length, replicate, take
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, transport, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- The Base64 text without its `=`, for a list whose length leaves 2 when divided by 3.
+abbrev pub plain : List ℕ → List ℕ
+plain [] = []
+plain (a ∷ []) = []
+plain (a ∷ b ∷ []) = char (a / 4) ∷ char (a % 4 * 16 + b / 16) ∷ char (b % 16 * 4) ∷ []
+plain (a ∷ b ∷ c ∷ rest) =
+    char (a / 4) ∷ char (a % 4 * 16 + b / 16) ∷ char (b % 16 * 4 + c / 64) ∷ char (c % 64) ∷ plain rest
+
+pub encode-plain : (value : List ℕ) → length value % 3 ≡ 2 → encode value ≡ plain value ++ [ 61 ]
+encode-plain [] two = absurd (omega only two)
+encode-plain (a ∷ []) two = absurd (omega only two)
+encode-plain (a ∷ b ∷ []) two = refl
+encode-plain (a ∷ b ∷ c ∷ rest) two =
+  let left : length rest % 3 ≡ 2 = omega only two in
+  ap (λ l. char (a / 4) ∷ char (a % 4 * 16 + b / 16) ∷ char (b % 16 * 4 + c / 64) ∷ char (c % 64) ∷ l)
+    (encode-plain rest left)
+
+-- A character of Base64 can stand in an argument, and it is no `=`.
+argument : (v : ℕ) → v < 64 → (gap : Bool) (rest : List ℕ) → arguments gap (char v ∷ rest) ≡ arguments false rest
+argument v small gap rest = grind
+
+no_equals : (v : ℕ) → v < 64 → (rest : List ℕ) → has_equals (char v ∷ rest) ≡ has_equals rest
+no_equals v small rest = grind
+
+pub plain-argument : (value : List ℕ) → Bytes value → length value % 3 ≡ 2 → (gap : Bool) → arguments gap (plain value) ≡ true
+plain-argument [] _ two _ = absurd (omega only two)
+plain-argument (a ∷ []) _ two _ = absurd (omega only two)
+plain-argument (a ∷ b ∷ []) small two gap =
+  let end : List ℕ = char (b % 16 * 4) ∷ [] in
+  argument (a / 4) omega gap (char (a % 4 * 16 + b / 16) ∷ end) ∙ argument (a % 4 * 16 + b / 16) omega false end
+    ∙ argument (b % 16 * 4) omega false []
+plain-argument (a ∷ b ∷ c ∷ rest) small two gap =
+  let left : length rest % 3 ≡ 2 = omega only two in
+  let four : List ℕ = char (c % 64) ∷ plain rest in
+  let three : List ℕ = char (b % 16 * 4 + c / 64) ∷ four in
+  argument (a / 4) omega gap (char (a % 4 * 16 + b / 16) ∷ three) ∙ argument (a % 4 * 16 + b / 16) omega false three
+    ∙ argument (b % 16 * 4 + c / 64) omega false four ∙ argument (c % 64) omega false (plain rest)
+    ∙ plain-argument rest small.1.1.1 left false
+
+pub plain-no_equals : (value : List ℕ) → Bytes value → has_equals (plain value) ≡ false
+plain-no_equals [] _ = refl
+plain-no_equals (a ∷ []) _ = refl
+plain-no_equals (a ∷ b ∷ []) small =
+  let end : List ℕ = char (b % 16 * 4) ∷ [] in
+  no_equals (a / 4) omega (char (a % 4 * 16 + b / 16) ∷ end) ∙ no_equals (a % 4 * 16 + b / 16) omega end
+    ∙ no_equals (b % 16 * 4) omega []
+plain-no_equals (a ∷ b ∷ c ∷ rest) small =
+  let four : List ℕ = char (c % 64) ∷ plain rest in
+  let three : List ℕ = char (b % 16 * 4 + c / 64) ∷ four in
+  no_equals (a / 4) omega (char (a % 4 * 16 + b / 16) ∷ three) ∙ no_equals (a % 4 * 16 + b / 16) omega three
+    ∙ no_equals (b % 16 * 4 + c / 64) omega four ∙ no_equals (c % 64) omega (plain rest)
+    ∙ plain-no_equals rest small.1.1.1
+
+length-plain : (value : List ℕ) → length value % 3 ≡ 2 → length (plain value) + 1 ≡ 4 * ((length value + 2) / 3)
+length-plain [] two = absurd (omega only two)
+length-plain (a ∷ []) two = absurd (omega only two)
+length-plain (a ∷ b ∷ []) two = refl
+length-plain (a ∷ b ∷ c ∷ rest) two =
+  let left : length rest % 3 ≡ 2 = omega only two in
+  omega only (length-plain rest left, two)
+
+take_first : (n : ℕ) (a b : List ℕ) → length a ≡ n → take n (a ++ b) ≡ a
+take_first zero [] b _ = refl
+take_first zero (x ∷ a) b long = absurd (omega only long)
+take_first (suc n) [] b long = absurd (omega only long)
+take_first (suc n) (x ∷ a) b long =
+  let left : length a ≡ n = omega only long in ap (λ l. x ∷ l) (take_first n a b left)
+
+drop_first : (n : ℕ) (a b : List ℕ) → length a ≡ n → drop n (a ++ b) ≡ b
+drop_first zero [] b _ = refl
+drop_first zero (x ∷ a) b long = absurd (omega only long)
+drop_first (suc n) [] b long = absurd (omega only long)
+drop_first (suc n) (x ∷ a) b long =
+  let left : length a ≡ n = omega only long in drop_first n a b left
+
+no_end : (a : List ℕ) → a ++ [] ≡ a
+no_end [] = refl
+no_end (x ∷ a) = ap (λ l. x ∷ l) (no_end a)
+
+length-plain32 : (value : List ℕ) → length value ≡ 32 → length (plain value) ≡ 43
+length-plain32 value long =
+  let two : length value % 3 ≡ 2 = omega only long in omega only (length-plain value two, long)
+
+pub encode32-plain : (value : List ℕ) → length value ≡ 32 → encode32 value ≡ plain value
+encode32-plain value long =
+  let two : length value % 3 ≡ 2 = omega only long in
+  ap (take 43) (encode-plain value two) ∙ take_first 43 (plain value) [ 61 ] (length-plain32 value long)
+
+pub encodes32 : (value : List ℕ) → length value ≡ 32 → Encodes32 (encode32 value) value
+encodes32 value long =
+  let two : length value % 3 ≡ 2 = omega only long in
+  (long, ap (λ l. l ++ [ 61 ]) (encode32-plain value long) ∙ sym (encode-plain value two))
+
+length-encode32 : (value : List ℕ) → length value ≡ 32 → length (encode32 value) ≡ 43
+length-encode32 value long = ap length (encode32-plain value long) ∙ length-plain32 value long
+
+-- The body of the stanza, which is one line.
+one_line : (value : List ℕ) → Bytes value → length value ≡ 32 → Body (encode32 value ++ [ 10 ])
+one_line value small long =
+  let text = encode32 value in
+  let size : length text ≡ 43 = length-encode32 value long in
+  let short : length text < 64 = omega only size in
+  let missing_one : (4 - length text % 4) % 4 ≡ 1 = omega only size in
+  last_line short
+    (ap has_equals (encode32-plain value long) ∙ plain-no_equals value small,
+      ap (λ n. text ++ take n (bytes "===")) missing_one ∙ (encodes32 value long).1)
+
+-- The recipient's identity derives the sender's key if both get to the same shared secret.
+same_key :
+  (secret ephemeral recipient : List ℕ) → recipient ≡ X25519 secret basepoint
+  → X25519 secret (X25519 ephemeral basepoint) ≡ X25519 ephemeral recipient
+  → wrap_key secret (X25519 ephemeral basepoint) ≡ sender_key ephemeral recipient
+same_key secret ephemeral recipient theirs agree =
+  λ i. derive (agree i) (X25519 ephemeral basepoint ++ sym theirs i)
+    (bytes "age-encryption.org/v1/X25519")
+
+unwraps :
+  (secret ephemeral recipient file_key : List ℕ) → length file_key ≡ 16 → recipient ≡ X25519 secret basepoint
+  → X25519 secret (X25519 ephemeral basepoint) ≡ X25519 ephemeral recipient
+  → (X25519 ephemeral recipient ≡ replicate 32 0 → ⊥)
+  → Unwraps secret (X25519 ephemeral basepoint) (take 16 (wrapped ephemeral recipient file_key))
+      (drop 16 (wrapped ephemeral recipient file_key)) file_key
+unwraps secret ephemeral recipient file_key size theirs agree no_zero =
+  let key = sender_key ephemeral recipient in
+  let zeros = replicate 12 0 in
+  let sent = encrypt key zeros file_key in
+  let mac = tag key zeros [] sent in
+  let sixteen : length sent ≡ 16 = encrypt-length key zeros file_key ∙ size in
+  let fits : length file_key ≤ max_length = omega only size in
+  let opened = open-seal key zeros [] file_key fits in
+  ((λ zero. no_zero (sym agree ∙ zero)),
+    transport
+      (λ i. Opens (sym (same_key secret ephemeral recipient theirs agree) i) zeros []
+        (sym (take_first 16 sent mac sixteen) i) (sym (drop_first 16 sent mac sixteen) i) file_key)
+      opened)
+
+-- The headline. The header that the sender writes for a recipient opens to its file key with the
+-- identity of that recipient. The two conditions before the sizes are about the curve, and nothing
+-- here proves them: both sides have to get to the same shared secret, and it must not be zero.
+pub header-opens :
+  (secret ephemeral recipient file_key : List ℕ)
+  → recipient ≡ X25519 secret basepoint
+  → X25519 secret (X25519 ephemeral basepoint) ≡ X25519 ephemeral recipient
+  → (X25519 ephemeral recipient ≡ replicate 32 0 → ⊥)
+  → length file_key ≡ 16
+  → Bytes (X25519 ephemeral basepoint) → length (X25519 ephemeral basepoint) ≡ 32
+  → Bytes (wrapped ephemeral recipient file_key) → length (wrapped ephemeral recipient file_key) ≡ 32
+  → IsHeader secret file_key (header ephemeral recipient file_key)
+header-opens secret ephemeral recipient file_key theirs agree no_zero size share_small share_long body_small body_long =
+  let share = X25519 ephemeral basepoint in
+  let body = wrapped ephemeral recipient file_key in
+  let text = stanza ephemeral recipient file_key in
+  let mac = header_mac file_key (marked text) in
+  let mac_long : length mac ≡ 32 = length-hmac (derive file_key [] (bytes "header")) (marked text) in
+  let two : length share % 3 ≡ 2 = omega only share_long in
+  let formed : IsStanza text =
+    record {
+      list = bytes "X25519 " ++ encode32 share;
+      rest = encode32 body ++ [ 10 ];
+      whole = refl;
+      formed = ap (arguments true) (encode32-plain share share_long) ∙ plain-argument share share_small two true;
+      other = refl;
+      ends = one_line body body_small body_long;
+    } in
+  let opens : IsKeyStanza secret file_key text =
+    record {
+      share_text = encode32 share;
+      share = share;
+      body_text = encode32 body;
+      body = body;
+      whole = refl;
+      share_read = encodes32 share share_long;
+      body_read = encodes32 body body_long;
+      unwraps = unwraps secret ephemeral recipient file_key size theirs agree no_zero;
+    } in
+  record {
+    stanzas = text;
+    mac_text = encode32 mac;
+    mac = mac;
+    whole = refl;
+    holds = subst (Holds secret file_key) (no_end text) (here formed opens no_more);
+    mac_read = encodes32 mac mac_long;
+    passes = refl;
+  }
+
+-- A chunk that the sender writes opens at the same place in the file.
+pub chunk-opens :
+  (key : List ℕ) (count : ℕ) (last : Bool) (text mac : List ℕ) → length text ≤ max_length → length mac ≡ 16
+  → mac ≡ tag key (nonce count last) [] (encrypt key (nonce count last) text)
+  → ChunkOpens key count last (encrypt key (nonce count last) text ++ mac) text
+chunk-opens key count last text mac fits size right =
+  let opened = open-seal key (nonce count last) [] text fits in
+  (encrypt key (nonce count last) text, mac, refl, size, (opened.0, right, opened.2))

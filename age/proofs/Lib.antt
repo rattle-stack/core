@@ -14,15 +14,21 @@ from Rattle.stack_age.crate.needs use
     header-open_header-returns-clause-opened-goal, header-stanza-returns-clause-read-goal,
     header-starts-loop-i-preserved-goal, header-starts-returns-clause-yes-goal, identity-five-returns-goal,
     identity-has_bits-loop-i-preserved-goal, identity-has_prefix-loop-i-preserved-goal, unwrap-returns-clause-key-goal,
+    seal-seal_chunk-returns-clause-opens-goal, seal-seal_key-returns-goal, seal-write_header-returns-clause-opens-goal,
+    seal-write_header-returns-goal,
     unwrap-returns-clause-other-goal
-from Rattle.stack_aead.specs.Defs use decrypt, tag
+from Rattle.stack_aead.specs.Defs use decrypt, encrypt, max_length, tag
+from Rattle.stack_hmac.specs.Defs use hmac
+from Rattle.stack_age.specs.Seal use encode32, sealed, sender_key, stanza, wrapped
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
 from Rattle.stack_age.crate.proofs.Steps use
     Read, got, header_part, join, layout, marked_part, next_line, no_end, nothing, one_more, past, read_key,
     read_on, stanza_whole, take_more, take_one
-from Rattle.stack_base64.specs.Defs use encode
+from Rattle.stack_base64.specs.Defs use Bytes, encode
+from Rattle.stack_base64.specs.Lemmas.RoundTrip use bytes_from_items
+from Rattle.stack_age.specs.Lemmas.Sealed use chunk-opens, header-opens
 from Rattle.stack_base64.specs.Lemmas.Canonical use encode-decode
-from Rattle.stack_age.specs.Defs use Unwraps, derive, header_mac, wrap_key
+from Rattle.stack_age.specs.Defs use ChunkOpens, Unwraps, derive, header_mac, nonce, wrap_key
 from Rattle.stack_age.specs.Header use
     Body, Encodes32, EncodesLine, Holds, IsHeader, IsKeyStanza, IsStanza, arguments, full_line, is_scrypt, last_line, line, marked, missing,
     no_more
@@ -444,4 +450,144 @@ header-open_header-returns-clause-opened known header is =
               passes =
                 known.header_passes.ensures.sound way.if-header_passes.is ∙ ap (header_mac key) covered;
             })
+    | inr way ↦ absurd (cc only (way.value-is, is)) ]
+
+-- What a buffer starts with after one more list was written where the last one ended.
+pub written :
+  (old new start list : List ℕ) (at next : ℕ) → next ≡ at + length list → take at old ≡ start
+  → take (at + length list) new ≡ take at old ++ list → take next new ≡ start ++ list
+written old new start list at next place before is =
+  ap (λ n. take n new) place ∙ is ∙ ap (λ l. l ++ list) before
+
+pub seal-seal_key-returns {𝓁} : seal-seal_key-returns-goal {𝓁}
+unfolding replicate
+seal-seal_key-returns known =
+  let key = known.args.key.now in
+  let text = known.args.file_key.now in
+  let sent = known.borrow-seal.new in
+  let mac = known.seal-tag.result.0 in
+  let out = known.borrow-append-2.new in
+  let fits : length text ≤ max_length = omega only known.ranges.file_key-length in
+  let ok = known.seal-tag.ensures.accepts fits in
+  let first : take 16 known.borrow-append.new ≡ sent =
+    written (replicate 32 0) known.borrow-append.new [] sent 0 16
+      (omega only known.ranges-returned-sent.sent-length) refl known.append.ensures.value in
+  let second : take 32 out ≡ sent ++ mac =
+    written known.borrow-append.new out sent mac 16 32 (omega only known.seal-tag.range-field-0-length) first
+      known.append-2.ensures.value in
+  let full : length out ≤ 32 = omega only known.ranges-returned-body-2.body-length in
+  sym (take_of_length-le out full) ∙ second
+    ∙ (λ i. known.seal-tag.ensures.value ok i ++ known.seal-tag.ensures.tag ok i)
+
+-- The pieces that `write_header` puts one after the other, as the definition groups them.
+pub regroup :
+  (intro word share body dashes : List ℕ)
+  → ((((intro ++ word) ++ share) ++ [ 10 ]) ++ body) ++ ([ 10 ] ++ dashes)
+      ≡ intro ++ (((word ++ (share ++ [ 10 ])) ++ (body ++ [ 10 ])) ++ dashes)
+regroup intro word share body dashes =
+  let n : List ℕ = [ 10 ] in
+  let end : List ℕ = body ++ (n ++ dashes) in
+  join (((intro ++ word) ++ share) ++ n) body (n ++ dashes) ∙ join ((intro ++ word) ++ share) n end
+    ∙ join (intro ++ word) share (n ++ end) ∙ join intro word (share ++ (n ++ end))
+    ∙ ap (λ l. intro ++ l)
+        (sym
+          (join (word ++ (share ++ n)) (body ++ n) dashes ∙ join word (share ++ n) ((body ++ n) ++ dashes)
+            ∙ ap (λ l. word ++ l)
+                (join share n ((body ++ n) ++ dashes) ∙ ap (λ l. share ++ (n ++ l)) (join body n dashes))))
+
+pub seal-write_header-returns {𝓁} : seal-write_header-returns-goal {𝓁}
+unfolding replicate
+seal-write_header-returns known text is =
+  let ephemeral = known.args.ephemeral.now in
+  let recipient = known.args.recipient.now in
+  let file_key = known.args.file_key.now in
+  let share = X25519 ephemeral basepoint in
+  let body = wrapped ephemeral recipient file_key in
+  let out = known.borrow-append-8.new in
+  let intro = bytes "age-encryption.org/v1" ++ [ 10 ] in
+  let share-is = known.x25519_base-share.ensures.value in
+  let key-is : known.derive-key.result ≡ sender_key ephemeral recipient =
+    known.derive-key.ensures.value
+      ∙ (λ i. derive (known.shared_secret-shared.ensures.value i)
+          ((known.joined.ensures.value ∙ ap (λ l. l ++ recipient) share-is) i)
+          (bytes "age-encryption.org/v1/X25519")) in
+  let body-is : known.seal_key.result ≡ body =
+    known.seal_key.ensures.value ∙ ap (λ k. sealed k (replicate 12 0) file_key) key-is in
+  let share-text : known.encode32.result ≡ encode32 share = known.encode32.ensures.value ∙ ap encode32 share-is in
+  let body-text : known.encode32-2.result ≡ encode32 body = known.encode32-2.ensures.value ∙ ap encode32 body-is in
+  let one : take 32 known.borrow-append.new ≡ intro ++ bytes "-> X25519 " =
+    written (replicate 168 0) known.borrow-append.new [] (intro ++ bytes "-> X25519 ") 0 32 refl refl
+      known.append.ensures.value in
+  let two = written known.borrow-append.new known.borrow-append-2.new _ known.encode32.result 32 75
+    (omega only known.encode32.range-length) one known.append-2.ensures.value in
+  let three = written known.borrow-append-2.new known.borrow-append-3.new _ [ 10 ] 75 76 refl two
+    known.append-3.ensures.value in
+  let four = written known.borrow-append-3.new known.borrow-append-4.new _ known.encode32-2.result 76 119
+    (omega only known.encode32-2.range-length) three known.append-4.ensures.value in
+  let five = written known.borrow-append-4.new known.borrow-append-5.new _ ([ 10 ] ++ bytes "---") 119 123 refl four
+    known.append-5.ensures.value in
+  let start = marked (stanza ephemeral recipient file_key) in
+  let start-is : take 123 known.borrow-append-5.new ≡ start =
+    five
+      ∙ (λ i. ((((intro ++ bytes "-> X25519 ") ++ share-text i) ++ [ 10 ]) ++ body-text i) ++ ([ 10 ] ++ bytes "---"))
+      ∙ regroup intro (bytes "-> X25519 ") (encode32 share) (encode32 body) (bytes "---") in
+  let mac-is : known.hmac_sha256-mac.result ≡ header_mac file_key start =
+    known.hmac_sha256-mac.ensures.value
+      ∙ (λ i. hmac (known.derive.ensures.value i) ((known.split_at.ensures.front ∙ start-is) i)) in
+  let mac-text : known.encode32-3.result ≡ encode32 (header_mac file_key start) =
+    known.encode32-3.ensures.value ∙ ap encode32 mac-is in
+  let six = written known.borrow-append-5.new known.borrow-append-6.new start [ 32 ] 123 124 refl start-is
+    known.append-6.ensures.value in
+  let seven = written known.borrow-append-6.new known.borrow-append-7.new _ known.encode32-3.result 124 167
+    (omega only known.encode32-3.range-length) six known.append-7.ensures.value in
+  let eight = written known.borrow-append-7.new out _ [ 10 ] 167 168 refl seven known.append-8.ensures.value in
+  let full : length out ≤ 168 = omega only known.ranges-returned-out-8.out-length in
+  let same : out ≡ text = cc only is in
+  (sym same ∙ sym (take_of_length-le out full) ∙ eight
+      ∙ ap (λ l. ((start ++ [ 32 ]) ++ l) ++ [ 10 ]) mac-text
+      ∙ join (start ++ [ 32 ]) (encode32 (header_mac file_key start)) [ 10 ]
+      ∙ join start [ 32 ] (encode32 (header_mac file_key start) ++ [ 10 ]),
+    λ none. absurd (cc only (known.shared_secret-shared.ensures.zero.1 none, known.if-zero.is)))
+
+pub seal-write_header-returns-clause-opens {𝓁} : seal-write_header-returns-clause-opens-goal {𝓁}
+unfolding replicate
+seal-write_header-returns-clause-opens known text secret is theirs agree =
+  let ephemeral = known.args.ephemeral.now in
+  let recipient = known.args.recipient.now in
+  let file_key = known.args.file_key.now in
+  let value = seal-write_header-returns known text is in
+  let share-is = known.x25519_base-share.ensures.value in
+  let key-is : known.derive-key.result ≡ sender_key ephemeral recipient =
+    known.derive-key.ensures.value
+      ∙ (λ i. derive (known.shared_secret-shared.ensures.value i)
+          ((known.joined.ensures.value ∙ ap (λ l. l ++ recipient) share-is) i)
+          (bytes "age-encryption.org/v1/X25519")) in
+  let body-is : known.seal_key.result ≡ wrapped ephemeral recipient file_key =
+    known.seal_key.ensures.value ∙ ap (λ k. sealed k (replicate 12 0) file_key) key-is in
+  subst (IsHeader secret file_key) (sym value.0)
+    (header-opens secret ephemeral recipient file_key theirs agree value.1 known.ranges.file_key-length
+      (subst Bytes share-is (bytes_from_items known.x25519_base-share.result known.x25519_base-share.range-items))
+      (ap length (sym share-is) ∙ known.x25519_base-share.range-length)
+      (subst Bytes body-is (bytes_from_items known.seal_key.result known.seal_key.range-items))
+      (ap length (sym body-is) ∙ known.seal_key.range-length))
+
+pub seal-seal_chunk-returns-clause-opens {𝓁} : seal-seal_chunk-returns-clause-opens-goal {𝓁}
+seal-seal_chunk-returns-clause-opens known mac is =
+  let key = known.args.key.now in
+  let count = known.args.count in
+  let last = known.args.last in
+  let text = known.args.data.old in
+  let place = known.nonce.ensures.value in
+  elim known.if-ok.branch
+    [ inl way ↦
+        let ok = way.if-ok.is in
+        let same : known.seal-tag.result.0 ≡ mac = cc only (way.value-is, is) in
+        let right : mac ≡ tag key (nonce count last) [] (encrypt key (nonce count last) text) =
+          sym same ∙ known.seal-tag.ensures.tag ok
+            ∙ ap (λ n. tag key n [] (encrypt key n text)) place in
+        let sent : known.args.data.new ≡ encrypt key (nonce count last) text =
+          known.end-data ∙ known.seal-tag.ensures.value ok ∙ ap (λ n. encrypt key n text) place in
+        subst (λ l. ChunkOpens key count last (l ++ mac) text) (sym sent)
+          (chunk-opens key count last text mac (known.seal-tag.ensures.valid ok)
+            (ap length (sym same) ∙ known.seal-tag.range-field-0-length) right)
     | inr way ↦ absurd (cc only (way.value-is, is)) ]
