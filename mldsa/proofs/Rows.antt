@@ -1,10 +1,10 @@
 -- The encoding of w'1, stated on plain lists and numbers.
 from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
 from Rattle.core.specs.Lemmas.Unsafe.Elements use written_next
-from Rattle.stack_mldsa.specs.Code use packed
+from Rattle.stack_mldsa.specs.Code use packed, packed-4
 from Rattle.stack_mldsa.specs.Defs use
     BitsToBytes, BitsToInteger, IntegerToBits, SimpleBitPack, bytes_of_bits, coefficient_bits
-from native.List use drop, drop-eq-get_or-cons, get_or, length, length-append, length-set, set, take
+from native.List use drop, drop-eq-get_or-cons, get_or, length, length-set, set, take
 from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
@@ -100,4 +100,47 @@ unfolding SimpleBitPack BitsToBytes
 packing w size =
   let bits : List ℕ = coefficient_bits 6 w in
   let count : (length bits + 7) / 8 ≡ 192 = omega (length-coefficient_bits w, size) in
+  ap (λ n. bytes_of_bits n bits) count
+
+-- The same for 4 bits: a byte from two coefficients.
+packed_byte :
+  (a b : ℕ) (rest : List ℕ) (n v : ℕ) → a < 16 → b < 16 → v ≡ a + 16 * b
+  → bytes_of_bits (suc n) (coefficient_bits 4 (a ∷ b ∷ rest)) ≡ v ∷ bytes_of_bits n (coefficient_bits 4 rest)
+packed_byte a b rest n v small_a small_b is =
+  let first : BitsToInteger (IntegerToBits a 4 ++ IntegerToBits b 4) ≡ v = omega in
+  ap (λ x. x ∷ bytes_of_bits n (coefficient_bits 4 rest)) first
+
+pub encode_4_turn :
+  (w out : List ℕ) (k k' a b v : ℕ)
+  → length w ≡ 256 → k < 128 → k' ≡ k + 1 → length out ≡ 192
+  → a ≡ get_or w (2 * k) 0 → b ≡ get_or w (2 * k + 1) 0 → a < 16 → b < 16 → v ≡ a + 16 * b
+  → take k' (set out k v) ++ packed-4 (128 - k') (drop (2 * k') w)
+    ≡ take k out ++ packed-4 (128 - k) (drop (2 * k) w)
+encode_4_turn w out k k' a b v size more next room a_is b_is small_a small_b is =
+  let rest : List ℕ = drop (2 * k') w in
+  let tail : drop (suc (2 * k)) w ≡ get_or w (2 * k + 1) 0 ∷ rest =
+    ap (λ n. drop n w) {x = suc (2 * k)} {y = 2 * k + 1} omega ∙ drop-eq-get_or-cons w (2 * k + 1) 0 omega
+      ∙ ap (λ n. get_or w (2 * k + 1) 0 ∷ drop n w) {x = suc (2 * k + 1)} {y = 2 * k'} omega in
+  let read : drop (2 * k) w ≡ a ∷ b ∷ rest =
+    drop-eq-get_or-cons w (2 * k) 0 omega ∙ ap (λ r. get_or w (2 * k) 0 ∷ r) tail
+      ∙ sym (ap (λ a. a ∷ b ∷ rest) a_is ∙ ap (λ b. get_or w (2 * k) 0 ∷ b ∷ rest) b_is) in
+  let count : 128 - k ≡ suc (128 - k') = omega in
+  let pack : packed-4 (128 - k) (drop (2 * k) w) ≡ v ∷ packed-4 (128 - k') rest =
+    ap (packed-4 (128 - k)) read ∙ ap (λ n. packed-4 n (a ∷ b ∷ rest)) count
+      ∙ packed_byte a b rest (128 - k') v small_a small_b is in
+  ap (λ l. l ++ packed-4 (128 - k') rest)
+      (ap (λ n. take n (set out k v)) next ∙ written_next out k v omega)
+    ∙ append_assoc (take k out) [ v ] (packed-4 (128 - k') rest)
+    ∙ ap (λ l. take k out ++ l) (sym pack)
+
+length-coefficient_bits-4 : (w : List ℕ) → length (coefficient_bits 4 w) ≡ 4 * length w
+length-coefficient_bits-4 [] = refl
+length-coefficient_bits-4 (a ∷ w) = omega (length-coefficient_bits-4 w)
+
+-- Algorithm 16 for 256 coefficients and b = 15.
+pub packing-4 : (w : List ℕ) → length w ≡ 256 → SimpleBitPack w 15 ≡ packed-4 128 w
+unfolding SimpleBitPack BitsToBytes
+packing-4 w size =
+  let bits : List ℕ = coefficient_bits 4 w in
+  let count : (length bits + 7) / 8 ≡ 128 = omega (length-coefficient_bits-4 w, size) in
   ap (λ n. bytes_of_bits n bits) count

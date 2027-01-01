@@ -1,16 +1,18 @@
 -- The turns of the loops that decode a key and a signature, stated on plain lists and numbers.
 from Prim.Native.Nat use bit_and, suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.stack_mldsa.crate.proofs.Transform use got
-from Rattle.stack_mldsa.specs.Defs use bits_at, hint_ones, hint_rest, hint_rows, part, q
-from Rattle.stack_mldsa.specs.Lemmas.Bits use Bytes, bytes-part, coefficient-10, coefficient-18, get_or-part
+from Rattle.stack_mldsa.specs.Defs use bits_at, hint_ones, hint_rest, hint_rows, part
+from Rattle.stack_mldsa.specs.Lemmas.Bits use
+    Bytes, bytes-part, coefficient-10, coefficient-18, coefficient-20, get_or-part
 from native.Bits use bit_and-two-pow-sub-one
 from native.Bool use eqb, leb, ltb
-from native.List use get_elem?, get_or, set
-from std.Bool use cond, false, true
-from std.List use List
+from native.List use
+    get_elem?, get_elem?-eq-get_or, get_or, get_or-set-ne, get_or-set_same, length, length-set, set
+from std.Bool use false, true
+from std.List use List, []
 from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
 from std.Option use Option, none, some
-from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- A byte of a part, read from the whole list.
 pub byte_at :
@@ -51,6 +53,24 @@ eighteen_bits list start j at x y z three each low place first second third sum 
         (sum ∙ ap (λ x. x + 256 * y + 65536 * z) x' ∙ ap (λ y. get_or v a 0 + 256 * y + 65536 * z) y'
           ∙ ap (λ z. get_or v a 0 + 256 * get_or v (a + 1) 0 + 65536 * z) z')
     ∙ sym (coefficient-18 v j a (bytes-part list start 576 each) refl)
+
+pub twenty_bits :
+  (list : List ℕ) (start j at x y z three : ℕ)
+  → Bytes list → j < 256 → at ≡ start + 20 * j / 8
+  → get_elem? list at ≡ some x → get_elem? list (at + 1) ≡ some y → get_elem? list (at + 2) ≡ some z
+  → three ≡ x + 256 * y + 65536 * z
+  → bit_and (three / 2 ^ (20 * j % 8)) 1048575 ≡ bits_at (part start 640 list) 20 j
+twenty_bits list start j at x y z three each low place first second third sum =
+  let v : List ℕ = part start 640 list in
+  let a : ℕ = 20 * j / 8 in
+  let x' = byte_at list start 640 a at omega place first in
+  let y' = byte_at list start 640 (a + 1) (at + 1) omega (omega place) second in
+  let z' = byte_at list start 640 (a + 2) (at + 2) omega (omega place) third in
+  bit_and-two-pow-sub-one 20 (three / 2 ^ (20 * j % 8))
+    ∙ ap (λ n. n / 2 ^ (20 * j % 8) % 2 ^ 20)
+        (sum ∙ ap (λ x. x + 256 * y + 65536 * z) x' ∙ ap (λ y. get_or v a 0 + 256 * y + 65536 * z) y'
+          ∙ ap (λ z. get_or v a 0 + 256 * get_or v (a + 1) 0 + 65536 * z) z')
+    ∙ sym (coefficient-20 v j a (bytes-part list start 640 each) refl)
 
 -- What a test says as a fact.
 pub is_less : (a b : ℕ) → a < b → ltb a b ≡ true
@@ -95,71 +115,103 @@ ones_next y i first end index index' place h more next is rises =
             ])
 
 -- Lines 3 to 15: a turn of the outer loop that refuses, for each of its reasons, and one that goes on.
-abbrev onwards : (y : List ℕ) (count i end : ℕ) (o : Option (List ℕ)) → Option (List ℕ)
-onwards y count i end o = elim o [ none ↦ none | some h' ↦ hint_rows y count (suc i) end h' ]
+abbrev onwards : (ω : ℕ) (y : List ℕ) (count i end : ℕ) (o : Option (List ℕ)) → Option (List ℕ)
+onwards ω y count i end o = elim o [ none ↦ none | some h' ↦ hint_rows ω y count (suc i) end h' ]
 
 pub rows_back :
-  (y : List ℕ) (i index end : ℕ) (h : List ℕ) → i < 4 → end ≡ get_or y (80 + i) 0 → end < index
-  → hint_rows y (4 - i) i index h ≡ none
-rows_back y i index end h more is bad =
-  let left : 4 - i ≡ suc (4 - suc i) = omega in
-  let t : ltb (get_or y (80 + i) 0) index ≡ true = is_less (get_or y (80 + i) 0) index (omega (is, bad)) in
-  ap (λ n. hint_rows y n i index h) left ∙ rw t refl
+  (ω k : ℕ) (y : List ℕ) (i index end : ℕ) (h : List ℕ) → i < k → end ≡ get_or y (ω + i) 0 → end < index
+  → hint_rows ω y (k - i) i index h ≡ none
+rows_back ω k y i index end h more is bad =
+  let left : k - i ≡ suc (k - suc i) = omega in
+  let t : ltb (get_or y (ω + i) 0) index ≡ true = is_less (get_or y (ω + i) 0) index (omega (is, bad)) in
+  ap (λ n. hint_rows ω y n i index h) left ∙ rw t refl
 
 pub rows_far :
-  (y : List ℕ) (i index end : ℕ) (h : List ℕ)
-  → i < 4 → end ≡ get_or y (80 + i) 0 → index ≤ end → 80 < end → hint_rows y (4 - i) i index h ≡ none
-rows_far y i index end h more is good bad =
-  let left : 4 - i ≡ suc (4 - suc i) = omega in
-  let t : ltb (get_or y (80 + i) 0) index ≡ false = is_not_less (get_or y (80 + i) 0) index (omega (is, good)) in
-  let u : ltb 80 (get_or y (80 + i) 0) ≡ true = is_less 80 (get_or y (80 + i) 0) (omega (is, bad)) in
-  ap (λ n. hint_rows y n i index h) left ∙ rw (t, u) refl
+  (ω k : ℕ) (y : List ℕ) (i index end : ℕ) (h : List ℕ)
+  → i < k → end ≡ get_or y (ω + i) 0 → index ≤ end → ω < end → hint_rows ω y (k - i) i index h ≡ none
+rows_far ω k y i index end h more is good bad =
+  let left : k - i ≡ suc (k - suc i) = omega in
+  let t : ltb (get_or y (ω + i) 0) index ≡ false = is_not_less (get_or y (ω + i) 0) index (omega (is, good)) in
+  let u : ltb ω (get_or y (ω + i) 0) ≡ true = is_less ω (get_or y (ω + i) 0) (omega (is, bad)) in
+  ap (λ n. hint_rows ω y n i index h) left ∙ rw (t, u) refl
 
 pub rows_go :
-  (y : List ℕ) (i index end : ℕ) (h : List ℕ) (o : Option (List ℕ))
-  → i < 4 → end ≡ get_or y (80 + i) 0 → index ≤ end → end ≤ 80
+  (ω k : ℕ) (y : List ℕ) (i index end : ℕ) (h : List ℕ) (o : Option (List ℕ))
+  → i < k → end ≡ get_or y (ω + i) 0 → index ≤ end → end ≤ ω
   → hint_ones y i index (end - index) index h ≡ o
-  → hint_rows y (4 - i) i index h ≡ onwards y (4 - suc i) i end o
-rows_go y i index end h o more is good near ones =
-  let left : 4 - i ≡ suc (4 - suc i) = omega in
-  let e : ℕ = get_or y (80 + i) 0 in
+  → hint_rows ω y (k - i) i index h ≡ onwards ω y (k - suc i) i end o
+rows_go ω k y i index end h o more is good near ones =
+  let left : k - i ≡ suc (k - suc i) = omega in
+  let e : ℕ = get_or y (ω + i) 0 in
   let t : ltb e index ≡ false = is_not_less e index (omega (is, good)) in
-  let u : ltb 80 e ≡ false = is_not_less 80 e (omega (is, near)) in
-  let opened : hint_rows y (suc (4 - suc i)) i index h
-      ≡ onwards y (4 - suc i) i e (hint_ones y i index (e - index) index h) = rw (t, u) refl in
-  ap (λ n. hint_rows y n i index h) left ∙ opened
-    ∙ ap (λ e. onwards y (4 - suc i) i e (hint_ones y i index (e - index) index h)) (sym is)
-    ∙ ap (onwards y (4 - suc i) i end) ones
+  let u : ltb ω e ≡ false = is_not_less ω e (omega (is, near)) in
+  let opened : hint_rows ω y (suc (k - suc i)) i index h
+      ≡ onwards ω y (k - suc i) i e (hint_ones y i index (e - index) index h) = rw (t, u) refl in
+  ap (λ n. hint_rows ω y n i index h) left ∙ opened
+    ∙ ap (λ e. onwards ω y (k - suc i) i e (hint_ones y i index (e - index) index h)) (sym is)
+    ∙ ap (onwards ω y (k - suc i) i end) ones
 
 pub rows_next :
-  (y : List ℕ) (i i' index end : ℕ) (h h' : List ℕ)
-  → i < 4 → i' ≡ i + 1 → end ≡ get_or y (80 + i) 0 → index ≤ end → end ≤ 80
+  (ω k : ℕ) (y : List ℕ) (i i' index end : ℕ) (h h' : List ℕ)
+  → i < k → i' ≡ i + 1 → end ≡ get_or y (ω + i) 0 → index ≤ end → end ≤ ω
   → hint_ones y i index (end - index) index h ≡ some h'
-  → hint_rows y (4 - i') i' end h' ≡ hint_rows y (4 - i) i index h
-rows_next y i i' index end h h' more next is good near ones =
+  → hint_rows ω y (k - i') i' end h' ≡ hint_rows ω y (k - i) i index h
+rows_next ω k y i i' index end h h' more next is good near ones =
   let next' : i' ≡ suc i = omega in
-  ap (λ k. hint_rows y (4 - k) k end h') next' ∙ sym (rows_go y i index end h (some h') more is good near ones)
+  ap (λ j. hint_rows ω y (k - j) j end h') next' ∙ sym (rows_go ω k y i index end h (some h') more is good near ones)
 
 pub rows_end :
-  (y : List ℕ) (i index : ℕ) (h : List ℕ) → 4 ≤ i
-  → hint_rest y (80 - index) index h ≡ hint_rows y (4 - i) i index h
-rows_end y i index h done =
-  let none_left : 0 ≡ 4 - i = omega in ap (λ n. hint_rows y n i index h) none_left
+  (ω k : ℕ) (y : List ℕ) (i index : ℕ) (h : List ℕ) → k ≤ i
+  → hint_rest y (ω - index) index h ≡ hint_rows ω y (k - i) i index h
+rows_end ω k y i index h done =
+  let none_left : 0 ≡ k - i = omega in ap (λ n. hint_rows ω y n i index h) none_left
 
 -- Lines 16 to 19.
 pub rest_refused :
-  (y : List ℕ) (index : ℕ) (h : List ℕ) → index < 80 → get_or y index 0 ≢ 0
-  → hint_rest y (80 - index) index h ≡ none
-rest_refused y index h more bad =
-  let left : 80 - index ≡ suc (80 - suc index) = omega in
+  (ω : ℕ) (y : List ℕ) (index : ℕ) (h : List ℕ) → index < ω → get_or y index 0 ≢ 0
+  → hint_rest y (ω - index) index h ≡ none
+rest_refused ω y index h more bad =
+  let left : ω - index ≡ suc (ω - suc index) = omega in
   let t : eqb (get_or y index 0) 0 ≡ false = grind in
   ap (λ n. hint_rest y n index h) left ∙ rw t refl
 
 pub rest_next :
-  (y : List ℕ) (index index' : ℕ) (h : List ℕ) → index < 80 → index' ≡ index + 1 → get_or y index 0 ≡ 0
-  → hint_rest y (80 - index') index' h ≡ hint_rest y (80 - index) index h
-rest_next y index index' h more next zero_ =
+  (ω : ℕ) (y : List ℕ) (index index' : ℕ) (h : List ℕ) → index < ω → index' ≡ index + 1 → get_or y index 0 ≡ 0
+  → hint_rest y (ω - index') index' h ≡ hint_rest y (ω - index) index h
+rest_next ω y index index' h more next zero_ =
   let next' : index' ≡ suc index = omega in
-  let left : 80 - index ≡ suc (80 - suc index) = omega in
+  let left : ω - index ≡ suc (ω - suc index) = omega in
   let t : eqb (get_or y index 0) 0 ≡ true = grind in
-  ap (λ k. hint_rest y (80 - k) k h) next' ∙ sym (ap (λ n. hint_rest y n index h) left ∙ rw t refl)
+  ap (λ k. hint_rest y (ω - k) k h) next' ∙ sym (ap (λ n. hint_rest y n index h) left ∙ rw t refl)
+
+-- Lists of polynomials: an entry that the code reads, one that it has just written, and a turn that
+-- replaces entry i by t.
+pub entry_read :
+  (z : List (List ℕ)) (i : ℕ) (x : List ℕ) → i < length z → get_elem? z i ≡ some x → x ≡ get_or z i []
+entry_read z i x room is = some_same x (get_or z i []) (sym is ∙ get_elem?-eq-get_or z [] room)
+  where
+    some_same : (x y : List ℕ) → some x ≡ some y → x ≡ y
+    some_same x y e = ap (λ o. elim o [ none ↦ [] | some v ↦ v ]) e
+
+pub entry_written :
+  (z w : List (List ℕ)) (i : ℕ) (x new : List ℕ) → i < length z → w ≡ set z i new → get_elem? w i ≡ some x
+  → x ≡ new
+entry_written z w i x new room is read =
+  entry_read (set z i new) i x (omega (room, length-set z i new)) (ap (λ l. get_elem? l i) (sym is) ∙ read)
+    ∙ get_or-set_same z i new [] room
+
+pub vector_next :
+  (P : ℕ → List ℕ → Type 0) (z w : List (List ℕ)) (i i' : ℕ) (t : List ℕ)
+  → i < length z → i' ≡ i + 1 → length w ≡ length z
+  → ((j : ℕ) → j ≢ i → get_or w j [] ≡ get_or z j [])
+  → P i t → ((j : ℕ) → j < i → P j (get_or z j [])) → (j : ℕ) → j < i' → P j (get_or (set w i t) j [])
+vector_next P z w i i' t room next size kept here before j less =
+  let cases : (j < i) ⊎ (j ≡ i) = omega in
+  elim cases
+    [ inl low ↦
+        let differs : j ≢ i = λ e. absurd (omega only (e, low)) in
+        subst (P j) (sym (get_or-set-ne w i j t [] (λ e. differs (sym e)) ∙ kept j differs)) (before j low)
+    | inr same ↦
+        subst (λ j. P j (get_or (set w i t) j [])) (sym same)
+          (subst (P i) (sym (get_or-set_same w i t [] (omega only (room, size)))) here)
+    ]

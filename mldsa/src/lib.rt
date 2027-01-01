@@ -1,7 +1,8 @@
-//! Checking ML-DSA-44 signatures (FIPS 204).
+//! Checking ML-DSA-44, ML-DSA-65 and ML-DSA-87 signatures (FIPS 204).
 
 ghost { from native.Int use of_nat, ℤ as Integer };
-ghost { from Rattle.stack_mldsa.specs.Code use approx, encoded, matrix, one_of, partly };
+ghost { from Rattle.stack_mldsa.specs.Code use Fits, Range₁, Range₂, encoded, encoded_bytes, matrix, parameters };
+ghost { from Rattle.stack_mldsa.specs.Code use partly, unpacked };
 ghost { from Rattle.stack_sha3.specs.Defs use shake256 };
 ghost { from native.List use drop, get_or, length, replicate, take };
 ghost { from std.List use List, [], map, ◌++◌ };
@@ -167,11 +168,24 @@ fn ntt_inverse(w: &mut [u32; 256])
     }
 }
 
+/// The values of table 1 that verification needs.
+#[derive(Clone, Copy)]
+struct Set {
+    tau: usize,
+    lambda: usize,
+    gamma1: u32,
+    gamma2: u32,
+    k: usize,
+    l: usize,
+    beta: u32,
+    omega: usize,
+}
+
 /// The polynomial t1[i] of algorithm 23, pkDecode, times 2^13 as algorithm 8 wants it. Its
 /// coefficients have 10 bits each.
 #[total]
-fn unpack_t1(pk: &[u8; 1312], i: usize, out: &mut [u32; 256])
-    requires { i < 4 }
+fn unpack_t1(pk: &[u8], i: usize, out: &mut [u32; 256])
+    requires { 32 + 320 * (i + 1) ≤ length pk.now }
     ensures value { out.new ≡ map (λ t. t * 2 ^ specs.d % specs.q) (specs.pkDecode-𝐭₁ pk.now i) }
 {
     let mut j: usize = 0;
@@ -183,21 +197,27 @@ fn unpack_t1(pk: &[u8; 1312], i: usize, out: &mut [u32; 256])
     }
 }
 
-/// The polynomial z[i] of algorithm 27, sigDecode, modulo q. A coefficient is 2^17 minus a number of 18
-/// bits. The result says whether all of them have an absolute value below 2^17 - 78.
+/// The polynomial z[i] of algorithm 27, sigDecode, modulo q, from the 576 bytes at `start`. A coefficient is
+/// 2^17 minus a number of 18 bits. The result says whether all of them have an absolute value below
+/// 2^17 - beta.
 #[total]
-fn unpack_z(sig: &[u8; 2420], i: usize, out: &mut [u32; 256]) -> bool
-    requires { i < 4 }
-    ensures value { out.new ≡ map specs.mod_q (specs.sigDecode-𝐳 sig.now i) }
-    ensures short { result ≡ true ↔ specs.norm (specs.sigDecode-𝐳 sig.now i) < specs.γ₁ - specs.β }
+fn unpack_18(sig: &[u8], start: usize, beta: u32, out: &mut [u32; 256]) -> bool
+    requires { start + 576 ≤ length sig.now × beta < 2 ^ 17 }
+    ensures value {
+        out.new ≡ map specs.mod_q (specs.BitUnpack (specs.part start 576 sig.now) (2 ^ 17 - 1) (2 ^ 17))
+    }
+    ensures short {
+        result ≡ true
+          ↔ specs.norm (specs.BitUnpack (specs.part start 576 sig.now) (2 ^ 17 - 1) (2 ^ 17)) < 2 ^ 17 - beta
+    }
 {
     let mut short = true;
     let mut j: usize = 0;
     while j < 256 {
-        let at = 32 + 576 * i + 18 * j / 8;
+        let at = start + 18 * j / 8;
         let three = sig[at] as u32 + 256 * sig[at + 1] as u32 + 65536 * sig[at + 2] as u32;
         let v = (three >> (18 * j % 8)) & 0x3_ffff;
-        if v <= 78 || v >= 262_066 {
+        if v <= beta || v >= 262_144 - beta {
             short = false;
         }
         out[j] = reduce((Q + 131_072 - v) as u64);
@@ -206,25 +226,84 @@ fn unpack_z(sig: &[u8; 2420], i: usize, out: &mut [u32; 256]) -> bool
     short
 }
 
-/// Algorithm 21, lines 6 to 14: the ones of the polynomial h[i], whose places are the bytes `first` to
-/// `end - 1` of the hint.
+/// The polynomial z[i] of algorithm 27, sigDecode, modulo q, from the 640 bytes at `start`. A coefficient is
+/// 2^19 minus a number of 20 bits. The result says whether all of them have an absolute value below
+/// 2^19 - beta.
 #[total]
-fn hint_ones(sig: &[u8; 2420], i: usize, first: usize, end: usize, h: &mut [u8; 1024]) -> bool
-    requires { i < 4 × first ≤ end × end ≤ 80 }
-    ensures accepted {
+fn unpack_20(sig: &[u8], start: usize, beta: u32, out: &mut [u32; 256]) -> bool
+    requires { start + 640 ≤ length sig.now × beta < 2 ^ 19 }
+    ensures value {
+        out.new ≡ map specs.mod_q (specs.BitUnpack (specs.part start 640 sig.now) (2 ^ 19 - 1) (2 ^ 19))
+    }
+    ensures short {
         result ≡ true
-            → specs.hint_ones (specs.part 2336 84 sig.now) i first (end - first) first h.old ≡ some h.new
+          ↔ specs.norm (specs.BitUnpack (specs.part start 640 sig.now) (2 ^ 19 - 1) (2 ^ 19)) < 2 ^ 19 - beta
+    }
+{
+    let mut short = true;
+    let mut j: usize = 0;
+    while j < 256 {
+        let at = start + 20 * j / 8;
+        let three = sig[at] as u32 + 256 * sig[at + 1] as u32 + 65536 * sig[at + 2] as u32;
+        let v = (three >> (20 * j % 8)) & 0xf_ffff;
+        if v <= beta || v >= 1_048_576 - beta {
+            short = false;
+        }
+        out[j] = reduce((Q + 524_288 - v) as u64);
+        j += 1;
+    }
+    short
+}
+
+/// Algorithm 8, the first half of line 13 and the NTT(z) of line 9. The bytes of z begin at `start`. The
+/// result is false if a coefficient has an absolute value of gamma1 - beta or more.
+#[total]
+fn unpack_vector(sig: &[u8], start: usize, gamma1: u32, beta: u32, z: &mut [[u32; 256]]) -> bool
+    requires range { Range₁ gamma1 }
+    requires size { start + specs.z-bytes gamma1 * length z.old ≤ length sig.now × beta < 2 ^ 17 }
+    ensures same_length { length z.new ≡ length z.old }
+    ensures accepted {
+        result ≡ true → (i : ℕ) → i < length z.old
+          → (specs.norm (unpacked gamma1 start sig.now i) < gamma1 - beta)
+            × (get_or z.new i [] ≡ specs.NTT (map specs.mod_q (unpacked gamma1 start sig.now i)))
     }
     ensures refused {
         result ≡ false
-            → specs.hint_ones (specs.part 2336 84 sig.now) i first (end - first) first h.old ≡ none
+          → (i : ℕ) × (i < length z.old) × (gamma1 - beta ≤ specs.norm (unpacked gamma1 start sig.now i))
     }
+{
+    let mut i: usize = 0;
+    while i < z.len() {
+        let short = if gamma1 == 131_072 {
+            unpack_18(sig, start + 576 * i, beta, &mut z[i])
+        } else {
+            unpack_20(sig, start + 640 * i, beta, &mut z[i])
+        };
+        if !short {
+            return false;
+        }
+        ntt(&mut z[i]);
+        i += 1;
+    }
+    true
+}
+
+/// Algorithm 21, lines 6 to 14: the ones of the polynomial h[i], whose places are the bytes `first` to
+/// `end - 1` of `y`.
+#[total]
+fn hint_ones(y: &[u8], i: usize, first: usize, end: usize, h: &mut [u8]) -> bool
+    requires { first ≤ end × end ≤ length y.now × 256 * (i + 1) ≤ length h.old }
+    ensures same_length { length h.new ≡ length h.old }
+    ensures accepted {
+        result ≡ true → specs.hint_ones y.now i first (end - first) first h.old ≡ some h.new
+    }
+    ensures refused { result ≡ false → specs.hint_ones y.now i first (end - first) first h.old ≡ none }
 {
     let mut index = first;
     while index < end {
-        let place = sig[2336 + index];
+        let place = y[index];
         if index > first {
-            if sig[2335 + index] >= place {
+            if y[index - 1] >= place {
                 return false;
             }
         }
@@ -234,32 +313,34 @@ fn hint_ones(sig: &[u8; 2420], i: usize, first: usize, end: usize, h: &mut [u8; 
     true
 }
 
-/// Algorithm 21, HintBitUnpack, on the last 84 bytes of a signature. Entry 256 * i + j of `h` is the
-/// standard's h[i]_j.
+/// Algorithm 21, HintBitUnpack, for the last omega + k bytes of a signature. Entry 256 * i + j of `h` is
+/// the standard's h[i]_j.
 #[total]
-fn unpack_hint(sig: &[u8; 2420], h: &mut [u8; 1024]) -> bool
-    requires { h.old ≡ replicate 1024 0 }
-    ensures accepted { result ≡ true → specs.sigDecode-𝐡 sig.now ≡ some h.new }
-    ensures refused { result ≡ false → specs.sigDecode-𝐡 sig.now ≡ none }
+fn unpack_hint(y: &[u8], omega: usize, k: usize, h: &mut [u8]) -> bool
+    requires size { length y.now ≡ omega + k }
+    requires zeros { h.old ≡ replicate (256 * k) 0 }
+    ensures same_length { length h.new ≡ length h.old }
+    ensures accepted { result ≡ true → specs.HintBitUnpack omega k y.now ≡ some h.new }
+    ensures refused { result ≡ false → specs.HintBitUnpack omega k y.now ≡ none }
 {
     let mut index: usize = 0;
     let mut i: usize = 0;
-    'rows: while i < 4 {
-        let end = sig[2416 + i] as usize;
+    'rows: while i < k {
+        let end = y[omega + i] as usize;
         if end < index {
             return false;
         }
-        if end > 80 {
+        if end > omega {
             return false;
         }
-        if !hint_ones(sig, i, index, end, h) {
+        if !hint_ones(y, i, index, end, h) {
             return false;
         }
         index = end;
         i += 1;
     }
-    'rest: while index < 80 {
-        if sig[2336 + index] != 0 {
+    'rest: while index < omega {
+        if y[index] != 0 {
             return false;
         }
         index += 1;
@@ -293,8 +374,8 @@ fn fill(bytes: &[u8; 1008], out: &mut [u32; 256]) -> bool
 /// Algorithm 32: the polynomial A[r, s], in the NTT's domain. The result is false if 1008 bytes of
 /// SHAKE128's output do not give it.
 #[total]
-fn expand(pk: &[u8; 1312], r: u8, s: u8, out: &mut [u32; 256]) -> bool
-    requires { r < 4 × s < 4 }
+fn expand(pk: &[u8], r: u8, s: u8, out: &mut [u32; 256]) -> bool
+    requires { 32 ≤ length pk.now }
     ensures accepted { result ≡ true → specs.ExpandA 1008 (specs.pkDecode-ρ pk.now) r s ≡ some out.new }
     ensures refused { result ≡ false → specs.ExpandA 1008 (specs.pkDecode-ρ pk.now) r s ≡ none }
 {
@@ -314,29 +395,29 @@ fn expand(pk: &[u8; 1312], r: u8, s: u8, out: &mut [u32; 256]) -> bool
 /// Algorithm 29, lines 6 to 14, on 272 bytes of SHAKE256's output. The first 8 bytes hold the signs.
 /// The polynomial is modulo q, where -1 is q - 1.
 #[total]
-fn place_ones(bytes: &[u8; 272], out: &mut [u32; 256]) -> bool
-    requires { out.old ≡ replicate 256 0 }
+fn place_ones(bytes: &[u8; 272], tau: usize, out: &mut [u32; 256]) -> bool
+    requires { out.old ≡ replicate 256 0 × tau ≤ 64 }
     ensures accepted {
         result ≡ true
             → (c : List Integer)
-              × (specs.ball (specs.BytesToBits (take 8 bytes.now)) 0 (replicate 256 (of_nat 0)) (drop 8 bytes.now)
+              × (specs.ball tau (specs.BytesToBits (take 8 bytes.now)) 0 (replicate 256 (of_nat 0)) (drop 8 bytes.now)
                 ≡ some c)
               × (out.new ≡ map specs.mod_q c)
     }
     ensures refused {
         result ≡ false
-            → specs.ball (specs.BytesToBits (take 8 bytes.now)) 0 (replicate 256 (of_nat 0)) (drop 8 bytes.now)
+            → specs.ball tau (specs.BytesToBits (take 8 bytes.now)) 0 (replicate 256 (of_nat 0)) (drop 8 bytes.now)
               ≡ none
     }
 {
     let mut at: usize = 8;
     let mut count: usize = 0;
-    while count < 39 {
+    while count < tau {
         if at >= 272 {
             return false;
         }
         let j = bytes[at] as usize;
-        let i = 217 + count;
+        let i = 256 - tau + count;
         if j <= i {
             let sign = (bytes[count / 8] >> (count % 8)) & 1;
             out[i] = out[j];
@@ -348,20 +429,21 @@ fn place_ones(bytes: &[u8; 272], out: &mut [u32; 256]) -> bool
     true
 }
 
-/// Algorithm 29, SampleInBall, for the first 32 bytes of a signature. The result is false if 272 bytes
+/// Algorithm 29, SampleInBall, for the first bytes of a signature. The result is false if 272 bytes
 /// of SHAKE256's output are not enough.
 #[total]
-fn sample_in_ball(commitment: &[u8; 32], out: &mut [u32; 256]) -> bool
-    requires { out.old ≡ replicate 256 0 }
+fn sample_in_ball(commitment: &[u8], tau: usize, out: &mut [u32; 256]) -> bool
+    requires { out.old ≡ replicate 256 0 × tau ≤ 64 }
     ensures accepted {
         result ≡ true
-            → (c : List Integer) × (specs.SampleInBall 272 commitment.now ≡ some c) × (out.new ≡ map specs.mod_q c)
+            → (c : List Integer)
+              × (specs.SampleInBall tau 272 commitment.now ≡ some c) × (out.new ≡ map specs.mod_q c)
     }
-    ensures refused { result ≡ false → specs.SampleInBall 272 commitment.now ≡ none }
+    ensures refused { result ≡ false → specs.SampleInBall tau 272 commitment.now ≡ none }
 {
     let mut bytes = [0u8; 272];
     stack_sha3::shake256(commitment, &mut bytes);
-    place_ones(&bytes, out)
+    place_ones(&bytes, tau, out)
 }
 
 /// SHAKE256 takes the next bytes of its message. `used` bytes of the block are in the state already, and
@@ -415,7 +497,7 @@ fn finish(state: [u64; 25], used: usize) -> [u8; 64]
 
 /// Algorithm 8, lines 6 and 7, for the M' that algorithm 3 makes: H(H(pk, 64) || M', 64).
 #[total]
-fn message_hash(pk: &[u8; 1312], message: &[u8], context: &[u8]) -> [u8; 64]
+fn message_hash(pk: &[u8], message: &[u8], context: &[u8]) -> [u8; 64]
     requires { length context.now ≤ 255 }
     ensures value {
         result ≡ specs.H (specs.H pk.now 64 ++ specs.formatted message.now context.now) 64
@@ -455,11 +537,12 @@ fn subtract_product(sum: &mut [u32; 256], a: &[u32; 256], b: &[u32; 256])
     }
 }
 
-/// Algorithm 40, UseHint. With x = r mod q, `r1` is x / 190464 rounded to the nearest integer, and a half
-/// goes down. It is the standard's r1, but for x = q - 1, where it is 44 and the standard has 0.
+/// Algorithm 40, UseHint, for gamma2 = (q - 1) / 88 = 95232. With x = r mod q, `r1` is x / 190464 rounded
+/// to the nearest integer, and a half goes down. It is the standard's r1, but for x = q - 1, where it is
+/// 44 and the standard has 0.
 #[total]
-fn use_hint(h: u8, r: u32) -> u32
-    ensures value { result ≡ specs.UseHint h r }
+fn use_hint_44(h: u8, r: u32) -> u32
+    ensures value { result ≡ specs.UseHint 95232 h r }
     ensures small { result < 44 }
 {
     let x = reduce(r as u64);
@@ -471,25 +554,37 @@ fn use_hint(h: u8, r: u32) -> u32
     }
 }
 
-/// Algorithm 8, line 10, and algorithm 28, for the polynomial i: w'1[i] with 6 bits for each
-/// coefficient, in bytes 64 + 192 * i and on of `out`.
+/// The same for gamma2 = (q - 1) / 32 = 261888, where m is 16.
 #[total]
-fn encode(h: &[u8; 1024], w: &[u32; 256], i: usize, out: &mut [u8; 832])
-    requires { i < 4 }
-    ensures value {
-        take (64 + 192 * (i + 1)) out.new
-          ≡ take (64 + 192 * i) out.old ++ specs.SimpleBitPack (specs.w'₁ h.now w.now i) 43
+fn use_hint_16(h: u8, r: u32) -> u32
+    ensures value { result ≡ specs.UseHint 261888 h r }
+    ensures small { result < 16 }
+{
+    let x = reduce(r as u64);
+    let r1 = (x + 261_887) / 523_776;
+    if h == 1 {
+        if r1 * 523_776 < x { (r1 + 1) % 16 } else { (r1 + 15) % 16 }
+    } else {
+        r1 % 16
     }
+}
+
+/// Algorithm 8, line 10, and algorithm 28, for the polynomial i and gamma2 = 95232: w'1[i] with 6 bits for
+/// each coefficient.
+#[total]
+fn encode_6(h: &[u8], w: &[u32; 256], i: usize, out: &mut [u8; 192])
+    requires { 256 * (i + 1) ≤ length h.now }
+    ensures value { take 192 out.new ≡ specs.SimpleBitPack (specs.w'₁ 95232 h.now w.now i) 43 }
 {
     let mut k: usize = 0;
     while k < 64 {
         let j = 4 * k;
-        let first = use_hint(h[256 * i + j], w[j]);
-        let second = use_hint(h[256 * i + (j + 1)], w[j + 1]);
-        let third = use_hint(h[256 * i + (j + 2)], w[j + 2]);
-        let fourth = use_hint(h[256 * i + (j + 3)], w[j + 3]);
+        let first = use_hint_44(h[256 * i + j], w[j]);
+        let second = use_hint_44(h[256 * i + (j + 1)], w[j + 1]);
+        let third = use_hint_44(h[256 * i + (j + 2)], w[j + 2]);
+        let fourth = use_hint_44(h[256 * i + (j + 3)], w[j + 3]);
         let bits = first + 64 * second + 4096 * third + 262_144 * fourth;
-        let at = 64 + 192 * i + 3 * k;
+        let at = 3 * k;
         out[at] = (bits % 256) as u8;
         out[at + 1] = (bits / 256 % 256) as u8;
         out[at + 2] = (bits / 65536) as u8;
@@ -497,103 +592,116 @@ fn encode(h: &[u8; 1024], w: &[u32; 256], i: usize, out: &mut [u8; 832])
     }
 }
 
-/// Algorithm 8, lines 5, 9 and 10, for the polynomial `r`: one row of the matrix times the four NTT(z[s]),
-/// less NTT(c) times NTT(t1[r] * 2^13), and then the hint. The matrix is made entry by entry and is not
-/// kept. The result is false if the limit does not give an entry.
+/// The same for gamma2 = 261888: 4 bits for each coefficient, in the first 128 bytes of `out`.
+#[total]
+fn encode_4(h: &[u8], w: &[u32; 256], i: usize, out: &mut [u8; 192])
+    requires { 256 * (i + 1) ≤ length h.now }
+    ensures value { take 128 out.new ≡ specs.SimpleBitPack (specs.w'₁ 261888 h.now w.now i) 15 }
+{
+    let mut k: usize = 0;
+    while k < 128 {
+        let j = 2 * k;
+        let first = use_hint_16(h[256 * i + j], w[j]);
+        let second = use_hint_16(h[256 * i + (j + 1)], w[j + 1]);
+        out[k] = (first + 16 * second) as u8;
+        k += 1;
+    }
+}
+
+/// Algorithm 8, lines 5, 9 and 10, for the polynomial `r`: one row of the matrix times NTT(z), less NTT(c)
+/// times NTT(t1[r] * 2^13), and then the hint. The matrix is made entry by entry and is not kept. The
+/// result is false if the limit does not give an entry. The encoding is the first 192 bytes of `out`, or
+/// the first 128.
 #[total]
 fn row(
-    pk: &[u8; 1312], h: &[u8; 1024], c: &[u32; 256],
-    z0: &[u32; 256], z1: &[u32; 256], z2: &[u32; 256], z3: &[u32; 256],
-    r: u8, out: &mut [u8; 832],
+    pk: &[u8], h: &[u8], c: &[u32; 256], z: &[[u32; 256]], gamma2: u32, r: u8, out: &mut [u8; 192],
 ) -> bool
-    requires { r < 4 }
+    requires range { Range₂ gamma2 }
+    requires size {
+        32 + 320 * (r + 1) ≤ length pk.now × 256 * (r + 1) ≤ length h.now × length z.now ≤ 8
+    }
     ensures refused {
-        result ≡ false → (s : ℕ) × (s < 4) × (specs.ExpandA 1008 (specs.pkDecode-ρ pk.now) r s ≡ none)
+        result ≡ false
+          → (s : ℕ) × (s < length z.now) × (specs.ExpandA 1008 (specs.pkDecode-ρ pk.now) r s ≡ none)
     }
     ensures accepted {
         result ≡ true
-          → ((s : ℕ) → s < 4 → specs.ExpandA 1008 (specs.pkDecode-ρ pk.now) r s ≡ some (matrix pk.now r s))
-            × (take (64 + 192 * (r + 1)) out.new
-              ≡ take (64 + 192 * r) out.old ++ encoded pk.now h.now c.now z0.now z1.now z2.now z3.now r)
+          → ((s : ℕ) → s < length z.now
+              → specs.ExpandA 1008 (specs.pkDecode-ρ pk.now) r s ≡ some (matrix pk.now r s))
+            × (take (encoded_bytes gamma2) out.new ≡ encoded gamma2 pk.now h.now c.now z.now r)
     }
 {
     let mut sum = [0u32; 256];
     let mut a = [0u32; 256];
-    if !expand(pk, r, 0, &mut a) {
-        return false;
+    let mut s: usize = 0;
+    while s < z.len() {
+        if !expand(pk, r, s as u8, &mut a) {
+            return false;
+        }
+        add_product(&mut sum, &a, &z[s]);
+        s += 1;
     }
-    add_product(&mut sum, &a, z0);
-    if !expand(pk, r, 1, &mut a) {
-        return false;
-    }
-    add_product(&mut sum, &a, z1);
-    if !expand(pk, r, 2, &mut a) {
-        return false;
-    }
-    add_product(&mut sum, &a, z2);
-    if !expand(pk, r, 3, &mut a) {
-        return false;
-    }
-    add_product(&mut sum, &a, z3);
     let i = r as usize;
     unpack_t1(pk, i, &mut a);
     ntt(&mut a);
     subtract_product(&mut sum, c, &a);
     ntt_inverse(&mut sum);
-    encode(h, &sum, i, out);
+    if gamma2 == 95_232 {
+        encode_6(h, &sum, i, out);
+    } else {
+        encode_4(h, &sum, i, out);
+    }
     true
 }
 
-/// Algorithm 8, lines 5, 9, 10 and 12: the commitment hash that belongs to the hash `mu` of the message.
+/// Algorithm 8, lines 5, 9, 10 and 12: the first 64 bytes of the commitment hash that belongs to the hash
+/// `mu` of the message. SHAKE256 takes each row as soon as it is made.
 #[total]
 fn commitment(
-    pk: &[u8; 1312], mu: &[u8; 64], h: &[u8; 1024], c: &[u32; 256],
-    z0: &[u32; 256], z1: &[u32; 256], z2: &[u32; 256], z3: &[u32; 256],
-    out: &mut [u8; 32],
+    pk: &[u8], mu: &[u8; 64], h: &[u8], c: &[u32; 256], z: &[[u32; 256]], gamma2: u32, k: usize,
+    out: &mut [u8; 64],
 ) -> bool
+    requires range { Range₂ gamma2 }
+    requires size { 32 + 320 * k ≤ length pk.now × 256 * k ≤ length h.now × length z.now ≤ 8 × k ≤ 8 }
     ensures refused {
         result ≡ false
-          → (r : ℕ) × (s : ℕ) × (r < 4) × (s < 4)
+          → (r : ℕ) × (s : ℕ) × (r < k) × (s < length z.now)
             × (specs.ExpandA 1008 (specs.pkDecode-ρ pk.now) r s ≡ none)
     }
     ensures accepted {
         result ≡ true
-          → ((r s : ℕ) → r < 4 → s < 4
+          → ((r s : ℕ) → r < k → s < length z.now
               → specs.ExpandA 1008 (specs.pkDecode-ρ pk.now) r s ≡ some (matrix pk.now r s))
-            × (out.new
-              ≡ specs.H
-                  (mu.now ++ specs.join (encoded pk.now h.now c.now z0.now z1.now z2.now z3.now) 4) 32)
+            × (out.new ≡ specs.H (mu.now ++ specs.join (encoded gamma2 pk.now h.now c.now z.now) k) 64)
     }
 {
-    let mut text = [0u8; 832];
+    let size: usize = if gamma2 == 95_232 { 192 } else { 128 };
+    let mut block = [0u8; 192];
+    let start = absorb([0; 25], 0, mu);
+    let mut state = start.0;
+    let mut used = start.1;
     let mut i: usize = 0;
-    while i < 64 {
-        text[i] = mu[i];
+    while i < k {
+        if !row(pk, h, c, z, gamma2, i as u8, &mut block) {
+            return false;
+        }
+        let next = absorb(state, used, &block[..size]);
+        state = next.0;
+        used = next.1;
         i += 1;
     }
-    if !row(pk, h, c, z0, z1, z2, z3, 0, &mut text) {
-        return false;
-    }
-    if !row(pk, h, c, z0, z1, z2, z3, 1, &mut text) {
-        return false;
-    }
-    if !row(pk, h, c, z0, z1, z2, z3, 2, &mut text) {
-        return false;
-    }
-    if !row(pk, h, c, z0, z1, z2, z3, 3, &mut text) {
-        return false;
-    }
-    stack_sha3::shake256(&text, out);
+    *out = finish(state, used);
     true
 }
 
-/// Whether two strings of 32 bytes are the same.
+/// Whether two strings of bytes are the same.
 #[total]
-fn same(a: &[u8; 32], b: &[u8; 32]) -> bool
+fn same(a: &[u8], b: &[u8]) -> bool
+    requires { length a.now ≡ length b.now }
     ensures value { result ≡ true ↔ a.now ≡ b.now }
 {
     let mut i: usize = 0;
-    while i < 32 {
+    while i < a.len() {
         if a[i] != b[i] {
             return false;
         }
@@ -602,70 +710,58 @@ fn same(a: &[u8; 32], b: &[u8; 32]) -> bool
     true
 }
 
-/// The first 32 bytes of a signature, which are the commitment hash.
+/// Algorithms 3 and 8 with the limits of this crate, for any set. The caller gives the memory for the hint
+/// and for NTT(z).
 #[total]
-fn claimed(sig: &[u8; 2420]) -> [u8; 32]
-    ensures value { result ≡ specs.sigDecode-c̃ sig.now }
-{
-    let mut out = [0u8; 32];
-    let mut i: usize = 0;
-    while i < 32 {
-        out[i] = sig[i];
-        i += 1;
+fn check(
+    set: Set, pk: &[u8], message: &[u8], context: &[u8], sig: &[u8], h: &mut [u8], z: &mut [[u32; 256]],
+) -> bool
+    requires fits {
+        Fits (parameters set.tau set.lambda set.gamma1 set.gamma2 set.k set.l set.beta set.omega)
+            (length pk.now) (length sig.now)
     }
-    out
-}
-
-/// Algorithms 3 and 8 with the limits of this crate.
-#[total]
-fn verify_within(pk: &[u8; 1312], message: &[u8], context: &[u8], sig: &[u8; 2420]) -> bool
+    requires zeros { h.old ≡ replicate (256 * set.k) 0 }
+    requires vector { length z.old ≡ set.l }
     ensures accepted {
-        result ≡ true → specs.Verify_within 1008 272 pk.now message.now sig.now context.now
+        result ≡ true
+            → specs.Verify_within
+                (parameters set.tau set.lambda set.gamma1 set.gamma2 set.k set.l set.beta set.omega)
+                1008 272 pk.now message.now sig.now context.now
     }
     ensures refused {
-        result ≡ false → ¬ specs.Verify_within 1008 272 pk.now message.now sig.now context.now
+        result ≡ false
+            → ¬ specs.Verify_within
+                (parameters set.tau set.lambda set.gamma1 set.gamma2 set.k set.l set.beta set.omega)
+                1008 272 pk.now message.now sig.now context.now
     }
 {
     if context.len() > 255 {
         return false;
     }
-    let mut h = [0u8; 1024];
-    if !unpack_hint(sig, &mut h) {
+    if !unpack_hint(&sig[sig.len() - (set.omega + set.k)..], set.omega, set.k, h) {
         return false;
     }
-    let mut z0 = [0u32; 256];
-    if !unpack_z(sig, 0, &mut z0) {
+    let size = set.lambda / 4;
+    if !unpack_vector(sig, size, set.gamma1, set.beta, z) {
         return false;
     }
-    let mut z1 = [0u32; 256];
-    if !unpack_z(sig, 1, &mut z1) {
-        return false;
-    }
-    let mut z2 = [0u32; 256];
-    if !unpack_z(sig, 2, &mut z2) {
-        return false;
-    }
-    let mut z3 = [0u32; 256];
-    if !unpack_z(sig, 3, &mut z3) {
-        return false;
-    }
-    let hash = claimed(sig);
+    let claimed = &sig[..size];
     let mut c = [0u32; 256];
-    if !sample_in_ball(&hash, &mut c) {
+    if !sample_in_ball(claimed, set.tau, &mut c) {
         return false;
     }
     ntt(&mut c);
-    ntt(&mut z0);
-    ntt(&mut z1);
-    ntt(&mut z2);
-    ntt(&mut z3);
     let mu = message_hash(pk, message, context);
-    let mut found = [0u8; 32];
-    if !commitment(pk, &mu, &h, &c, &z0, &z1, &z2, &z3, &mut found) {
+    let mut found = [0u8; 64];
+    if !commitment(pk, &mu, h, &c, z, set.gamma2, set.k, &mut found) {
         return false;
     }
-    same(&hash, &found)
+    same(claimed, &found[..size])
 }
+
+/// Table 1, ML-DSA-44.
+const ML_DSA_44: Set =
+    Set { tau: 39, lambda: 128, gamma1: 131_072, gamma2: 95_232, k: 4, l: 4, beta: 78, omega: 80 };
 
 /// Whether `signature` is an ML-DSA-44 signature of `message` with `context` under `public_key`, as
 /// ML-DSA.Verify (FIPS 204, algorithm 3) decides it.
@@ -675,16 +771,76 @@ fn verify_within(pk: &[u8; 1312], message: &[u8], context: &[u8], sig: &[u8; 242
 /// false if they are not enough. Both are above the least limits that appendix C allows, 894 and 221.
 /// So `true` is always the standard's answer, and `false` is too if the samplers end within the limits.
 #[total]
-pub fn verify(public_key: &[u8; 1312], message: &[u8], context: &[u8], signature: &[u8; 2420]) -> bool
+pub fn verify(
+    public_key: &[u8; 1312], message: &[u8], context: &[u8], signature: &[u8; 2420],
+) -> bool
     ensures value {
         result ≡ true
-          ↔ specs.Verify_within 1008 272 public_key.now message.now signature.now context.now
+          ↔ specs.Verify_within specs.ML-DSA-44 1008 272 public_key.now message.now signature.now context.now
     }
-    ensures sound { result ≡ true → specs.Verify public_key.now message.now signature.now context.now }
+    ensures sound {
+        result ≡ true → specs.Verify specs.ML-DSA-44 public_key.now message.now signature.now context.now
+    }
     ensures complete {
-        specs.Finishes 1008 272 public_key.now signature.now
-          → specs.Verify public_key.now message.now signature.now context.now → result ≡ true
+        specs.Finishes specs.ML-DSA-44 1008 272 public_key.now signature.now
+          → specs.Verify specs.ML-DSA-44 public_key.now message.now signature.now context.now → result ≡ true
     }
 {
-    verify_within(public_key, message, context, signature)
+    let mut h = [0u8; 1024];
+    let mut z = [[0u32; 256]; 4];
+    check(ML_DSA_44, public_key, message, context, signature, &mut h, &mut z)
+}
+
+/// Table 1, ML-DSA-65.
+const ML_DSA_65: Set =
+    Set { tau: 49, lambda: 192, gamma1: 524_288, gamma2: 261_888, k: 6, l: 5, beta: 196, omega: 55 };
+
+/// Whether `signature` is an ML-DSA-65 signature of `message` with `context` under `public_key`, as
+/// ML-DSA.Verify (FIPS 204, algorithm 3) decides it. It has the same limits as `verify`.
+#[total]
+pub fn verify_65(
+    public_key: &[u8; 1952], message: &[u8], context: &[u8], signature: &[u8; 3309],
+) -> bool
+    ensures value {
+        result ≡ true
+          ↔ specs.Verify_within specs.ML-DSA-65 1008 272 public_key.now message.now signature.now context.now
+    }
+    ensures sound {
+        result ≡ true → specs.Verify specs.ML-DSA-65 public_key.now message.now signature.now context.now
+    }
+    ensures complete {
+        specs.Finishes specs.ML-DSA-65 1008 272 public_key.now signature.now
+          → specs.Verify specs.ML-DSA-65 public_key.now message.now signature.now context.now → result ≡ true
+    }
+{
+    let mut h = [0u8; 1536];
+    let mut z = [[0u32; 256]; 5];
+    check(ML_DSA_65, public_key, message, context, signature, &mut h, &mut z)
+}
+
+/// Table 1, ML-DSA-87.
+const ML_DSA_87: Set =
+    Set { tau: 60, lambda: 256, gamma1: 524_288, gamma2: 261_888, k: 8, l: 7, beta: 120, omega: 75 };
+
+/// Whether `signature` is an ML-DSA-87 signature of `message` with `context` under `public_key`, as
+/// ML-DSA.Verify (FIPS 204, algorithm 3) decides it. It has the same limits as `verify`.
+#[total]
+pub fn verify_87(
+    public_key: &[u8; 2592], message: &[u8], context: &[u8], signature: &[u8; 4627],
+) -> bool
+    ensures value {
+        result ≡ true
+          ↔ specs.Verify_within specs.ML-DSA-87 1008 272 public_key.now message.now signature.now context.now
+    }
+    ensures sound {
+        result ≡ true → specs.Verify specs.ML-DSA-87 public_key.now message.now signature.now context.now
+    }
+    ensures complete {
+        specs.Finishes specs.ML-DSA-87 1008 272 public_key.now signature.now
+          → specs.Verify specs.ML-DSA-87 public_key.now message.now signature.now context.now → result ≡ true
+    }
+{
+    let mut h = [0u8; 2048];
+    let mut z = [[0u32; 256]; 7];
+    check(ML_DSA_87, public_key, message, context, signature, &mut h, &mut z)
 }

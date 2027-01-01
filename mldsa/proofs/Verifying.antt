@@ -1,17 +1,15 @@
 -- The values that the code computes for a signature are those of algorithm 8.
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌<◌, ◌^◌
-from Rattle.stack_mldsa.specs.Code use encoded, matrix, one_of
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_mldsa.specs.Code use encoded, matrix
 from Rattle.stack_mldsa.specs.Defs use
-    AddNTT, MultiplyNTT, NTT, NTT⁻¹, SimpleBitPack, SubtractNTT, d, join, mod_q,
+    AddNTT, H, MultiplyNTT, NTT, NTT⁻¹, Parameters, SimpleBitPack, SubtractNTT, d, join, mod_q, part,
     pkDecode-𝐭₁, q, row, sigDecode-𝐳, w'Approx, w'₁, w1Encode
+from Rattle.stack_sha3.specs.Lemmas.Blocks use shake256-prefix
+from Rattle.stack_mldsa.specs.Lemmas.Lists use join-same
 from native.Int use ℤ
-from std.List use List, map, ◌++◌
-from std.Path use ap, refl, ◌∙◌, ◌≡◌
-
-join_same : (f g : ℕ → List ℕ) (n : ℕ) → ((i : ℕ) → i < n → f i ≡ g i) → join f n ≡ join g n
-join_same f g zero same = refl
-join_same f g (suc n) same =
-  ap (λ l. l ++ f n) (join_same f g n (λ i less. same i omega)) ∙ ap (λ l. join g n ++ l) (same n omega)
+from native.List use drop, get_or, length, length-drop, take, take_of_length-le
+from std.List use List, [], map, ◌++◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
 row_same :
   (A B u v : ℕ → List ℕ) (n : ℕ) → ((i : ℕ) → i < n → A i ≡ B i) → ((i : ℕ) → i < n → u i ≡ v i)
@@ -23,28 +21,46 @@ row_same A B u v (suc n) same_A same_u =
     ∙ ap (λ z. AddNTT (row B v n) (MultiplyNTT (B n) z)) (same_u n omega)
 
 pub encoding :
-  (pk σ h ĉ z₀ z₁ z₂ z₃ : List ℕ) (𝐀̂ : ℕ → ℕ → List ℕ) (c : List ℤ)
-  → ((r s : ℕ) → r < 4 → s < 4 → matrix pk r s ≡ 𝐀̂ r s)
-  → ĉ ≡ NTT (map mod_q c)
-  → z₀ ≡ NTT (map mod_q (sigDecode-𝐳 σ 0)) → z₁ ≡ NTT (map mod_q (sigDecode-𝐳 σ 1))
-  → z₂ ≡ NTT (map mod_q (sigDecode-𝐳 σ 2)) → z₃ ≡ NTT (map mod_q (sigDecode-𝐳 σ 3))
-  → join (encoded pk h ĉ z₀ z₁ z₂ z₃) 4
-    ≡ w1Encode (λ i. w'₁ h (w'Approx 𝐀̂ (sigDecode-𝐳 σ) c (pkDecode-𝐭₁ pk) i) i)
+  (p : Parameters) (pk σ h ĉ : List ℕ) (ẑ : List (List ℕ)) (𝐀̂ : ℕ → ℕ → List ℕ) (c : List ℤ)
+  → ((r s : ℕ) → r < p.k → s < p.l → matrix pk r s ≡ 𝐀̂ r s)
+  → ĉ ≡ NTT (map mod_q c) → length ẑ ≡ p.l
+  → ((j : ℕ) → j < p.l → get_or ẑ j [] ≡ NTT (map mod_q (sigDecode-𝐳 p σ j)))
+  → join (encoded p.γ₂ pk h ĉ ẑ) p.k
+    ≡ w1Encode p.γ₂ p.k (λ i. w'₁ p.γ₂ h (w'Approx p.l 𝐀̂ (sigDecode-𝐳 p σ) c (pkDecode-𝐭₁ pk) i) i)
 unfolding w1Encode w'Approx
-encoding pk σ h ĉ z₀ z₁ z₂ z₃ 𝐀̂ c matrix_is ĉ_is is₀ is₁ is₂ is₃ =
-  let ẑ : ℕ → List ℕ = λ j. NTT (map mod_q (sigDecode-𝐳 σ j)) in
+encoding p pk σ h ĉ ẑ 𝐀̂ c matrix_is ĉ_is size ẑ_is =
+  let u : ℕ → List ℕ = λ j. NTT (map mod_q (sigDecode-𝐳 p σ j)) in
   let t̂ : ℕ → List ℕ = λ i. NTT (map (λ t. t * 2 ^ d % q) (pkDecode-𝐭₁ pk i)) in
-  let vector : (j : ℕ) → j < 4 → one_of z₀ z₁ z₂ z₃ j ≡ ẑ j =
-    elim
-      [ zero ↦ λ _. is₀
-      | suc zero ↦ λ _. is₁
-      | suc (suc zero) ↦ λ _. is₂
-      | suc (suc (suc zero)) ↦ λ _. is₃
-      | suc (suc (suc (suc j))) ↦ λ less. absurd omega
-      ] in
-  join_same (encoded pk h ĉ z₀ z₁ z₂ z₃)
-    (λ i. SimpleBitPack (w'₁ h (NTT⁻¹ (SubtractNTT (row (𝐀̂ i) ẑ 4) (MultiplyNTT (NTT (map mod_q c)) (t̂ i)))) i) 43) 4
+  let b : ℕ = (q - 1) / (2 * p.γ₂) - 1 in
+  let code : (l ĉ : List ℕ) (i : ℕ) → List ℕ =
+    λ l ĉ i. SimpleBitPack (w'₁ p.γ₂ h (NTT⁻¹ (SubtractNTT l (MultiplyNTT ĉ (t̂ i)))) i) b in
+  join-same (encoded p.γ₂ pk h ĉ ẑ) (λ i. code (row (𝐀̂ i) u p.l) (NTT (map mod_q c)) i) p.k
     (λ i less.
-      ap (λ l. SimpleBitPack (w'₁ h (NTT⁻¹ (SubtractNTT l (MultiplyNTT ĉ (t̂ i)))) i) 43)
-          (row_same (matrix pk i) (𝐀̂ i) (one_of z₀ z₁ z₂ z₃) ẑ 4 (λ s low. matrix_is i s less low) vector)
-        ∙ ap (λ l. SimpleBitPack (w'₁ h (NTT⁻¹ (SubtractNTT (row (𝐀̂ i) ẑ 4) (MultiplyNTT l (t̂ i)))) i) 43) ĉ_is)
+      ap (λ n. code (row (matrix pk i) (λ j. get_or ẑ j []) n) ĉ i) size
+        ∙ ap (λ l. code l ĉ i)
+            (row_same (matrix pk i) (𝐀̂ i) (λ j. get_or ẑ j []) u p.l (λ s low. matrix_is i s less low) ẑ_is)
+        ∙ ap (λ ĉ. code (row (𝐀̂ i) u p.l) ĉ i) ĉ_is)
+
+-- The last n bytes, where the signature has a + n.
+pub ending : (σ : List ℕ) (a n : ℕ) → length σ ≡ a + n → drop (length σ - n) σ ≡ part a n σ
+ending σ a n size =
+  let start : length σ - n ≡ a = omega in
+  ap (λ k. drop k σ) start ∙ sym (take_of_length-le (drop a σ) {i = n} (omega (length-drop a σ, size)))
+
+-- The first λ/4 bytes of the hash that the code finds are those of algorithm 8, line 12.
+pub hashed :
+  (p : Parameters) (pk σ h ĉ μ found M' : List ℕ) (ẑ : List (List ℕ)) (𝐀̂ : ℕ → ℕ → List ℕ) (c : List ℤ)
+  → p.lambda / 4 ≤ 64
+  → ((r s : ℕ) → r < p.k → s < p.l → matrix pk r s ≡ 𝐀̂ r s)
+  → ĉ ≡ NTT (map mod_q c) → length ẑ ≡ p.l
+  → ((j : ℕ) → j < p.l → get_or ẑ j [] ≡ NTT (map mod_q (sigDecode-𝐳 p σ j)))
+  → μ ≡ H (H pk 64 ++ M') 64 → found ≡ H (μ ++ join (encoded p.γ₂ pk h ĉ ẑ) p.k) 64
+  → take (p.lambda / 4) found
+    ≡ H (H (H pk 64 ++ M') 64
+          ++ w1Encode p.γ₂ p.k (λ i. w'₁ p.γ₂ h (w'Approx p.l 𝐀̂ (sigDecode-𝐳 p σ) c (pkDecode-𝐭₁ pk) i) i))
+        (p.lambda / 4)
+hashed p pk σ h ĉ μ found M' ẑ 𝐀̂ c short matrix_is ĉ_is size ẑ_is μ_is found_is =
+  let n : ℕ = p.lambda / 4 in
+  ap (take n) found_is ∙ shake256-prefix (μ ++ join (encoded p.γ₂ pk h ĉ ẑ) p.k) n 64 short
+    ∙ ap (λ μ. H (μ ++ join (encoded p.γ₂ pk h ĉ ẑ) p.k) n) μ_is
+    ∙ ap (λ l. H (H (H pk 64 ++ M') 64 ++ l) n) (encoding p pk σ h ĉ ẑ 𝐀̂ c matrix_is ĉ_is size ẑ_is)

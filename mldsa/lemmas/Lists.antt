@@ -1,8 +1,9 @@
 -- Lists that are made from a function of the index, and arrays that a loop fills in place.
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
-from Rattle.stack_mldsa.specs.Defs use tabulate
+from Rattle.stack_mldsa.specs.Defs use join, tabulate
 from native.List use ext_get_or, get_or, get_or-set-ne, get_or-set_same, length, length-set, replicate, set
-from std.List use List, [], map, ◌∷◌
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, append_assoc, map, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
@@ -23,6 +24,18 @@ tabulate-same zero f g same = refl
 tabulate-same (suc count) f g same =
   ap (λ x. x ∷ tabulate count (λ i. f (suc i))) (same 0 omega)
     ∙ ap (λ l. g 0 ∷ l) (tabulate-same count (λ i. f (suc i)) (λ i. g (suc i)) (λ i less. same (suc i) omega))
+
+pub join-same : (f g : ℕ → List ℕ) (n : ℕ) → ((i : ℕ) → i < n → f i ≡ g i) → join f n ≡ join g n
+join-same f g zero same = refl
+join-same f g (suc n) same =
+  ap (λ l. l ++ f n) (join-same f g n (λ i less. same i omega)) ∙ ap (λ l. join g n ++ l) (same n omega)
+
+pub join-split :
+  (f : ℕ → List ℕ) (m n : ℕ) → join f (m + n) ≡ join f m ++ join (λ i. f (m + i)) n
+join-split f m zero = ap (join f) {x = m + 0} {y = m} omega ∙ sym (append-nil (join f m))
+join-split f m (suc n) =
+  ap (join f) {x = m + suc n} {y = suc (m + n)} omega ∙ ap (λ l. l ++ f (m + n)) (join-split f m n)
+    ∙ append_assoc (join f m) (join (λ i. f (m + i)) n) (f (m + n))
 
 pub map-is-tabulate {ℓ κ} :
   {A : Type ℓ} {B : Type κ} (f : A → B) (l : List A) (d : A)
@@ -76,3 +89,19 @@ written-all f n count old now all size done =
     (λ i less.
       let low : i < count = omega (less, done.0, size) in
       done.1 i omega ∙ sym (get_or-tabulate count f i 0 low))
+
+-- A test that holds for 0, 1, .., n - 1.
+abbrev pub every : (n : ℕ) (test : ℕ → Bool) → Bool
+every zero test = true
+every (suc n) test = cond (every n test) (test n) false
+
+both : (a b : Bool) → cond a b false ≡ true → (a ≡ true) × (b ≡ true)
+both true b e = (refl, e)
+both false b e = absurd (grind only (e))
+
+pub every-at : (n : ℕ) (test : ℕ → Bool) → every n test ≡ true → (i : ℕ) → i < n → test i ≡ true
+every-at zero test all i small = absurd omega
+every-at (suc n) test all i small =
+  let parts = both (every n test) (test n) all in
+  let cases : (i ≡ n) ⊎ (i < n) = omega in
+  elim cases [ inl last ↦ ap test last ∙ parts.1 | inr low ↦ every-at n test parts.0 i low ]

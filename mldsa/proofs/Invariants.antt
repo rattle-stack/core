@@ -3,18 +3,23 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.stack_mldsa.crate.given use
-    absorb-given, add_product-given, butterflies-given, butterflies_inverse-given, claimed-given, commitment-given, encode-given, expand-given, fill-given, finish-given, hint_ones-given, layer-given, layer_inverse-given,
-    ntt_inverse-given, place_ones-given, same-given, subtract_product-given, unpack_hint-given, unpack_t1-given, unpack_z-given
-from Rattle.stack_mldsa.specs.Code use packed, partly
+    absorb-given, add_product-given, butterflies-given, butterflies_inverse-given, commitment-given,
+    encode_4-given, encode_6-given, expand-given, fill-given, finish-given, hint_ones-given, layer-given,
+    layer_inverse-given, ntt_inverse-given, place_ones-given, row-given, same-given, subtract_product-given,
+    unpack_18-given, unpack_20-given, unpack_hint-given, unpack_t1-given, unpack_vector-given
+from Rattle.stack_mldsa.specs.Code use encoded, matrix, packed, packed-4, partly, unpacked
 from Rattle.stack_mldsa.specs.Defs use
-    BytesToBits, MultiplyNTT, ball, butterflies as butterflies_spec, butterflies⁻¹, bits_at, fill as fill_spec, hint_ones as hint_ones_spec, hint_rest, hint_rows,
-    layer as layer_spec, layer⁻¹, mod_q, part, q, sigDecode-𝐡, w'₁, β, γ₁
+    BytesToBits, ExpandA, HintBitUnpack, MultiplyNTT, NTT, ball, butterflies as butterflies_spec, butterflies⁻¹,
+    bits_at, fill as fill_spec, hint_ones as hint_ones_spec, hint_rest, hint_rows, join, layer as layer_spec,
+    layer⁻¹, mod_q, norm, part, pkDecode-ρ, q, row as row_spec, w'₁
+from Rattle.stack_mldsa.specs.Lemmas.Bits use Bytes
 from Rattle.stack_mldsa.specs.Lemmas.Lists use Written
 from native.Int use diff, nat_abs, of_nat, ℤ
 from native.List use drop, get_or, length, replicate, take
 from std.Bool use true
 from std.List use List, [], map, ◌++◌
 from std.Logic use ◌↔◌
+from std.Option use some
 from std.Path use ◌≡◌
 
 -- After n turns, the array is the definition's after n turns.
@@ -69,40 +74,64 @@ unpack_t1 = record {
 }
 
 -- `short` says that the coefficients so far are small.
-abbrev pub unpack_z {𝓁} : unpack_z-given {𝓁, _}
-unpack_z = record {
+abbrev pub unpack_18 {𝓁} : unpack_18-given {𝓁, _}
+unpack_18 = record {
   loop-j = λ now.
     (now.j ≤ 256)
-    × Written (λ j. mod_q (diff γ₁ (bits_at (part (32 + 576 * now.i) 576 now.sig.now) 18 j)))
+    × Written (λ j. mod_q (diff (2 ^ 17) (bits_at (part now.start 576 now.sig.now) 18 j)))
         now.j now.args.out.old now.out.old
     × ((now.short ≡ true)
       ↔ ((j : ℕ) → j < now.j
-          → nat_abs (diff γ₁ (bits_at (part (32 + 576 * now.i) 576 now.sig.now) 18 j)) < γ₁ - β));
+          → nat_abs (diff (2 ^ 17) (bits_at (part now.start 576 now.sig.now) 18 j)) < 2 ^ 17 - now.beta));
   loop-j-measure = λ now. 256 - now.j;
+}
+
+-- `short` says that the coefficients so far are small.
+abbrev pub unpack_20 {𝓁} : unpack_20-given {𝓁, _}
+unpack_20 = record {
+  loop-j = λ now.
+    (now.j ≤ 256)
+    × Written (λ j. mod_q (diff (2 ^ 19) (bits_at (part now.start 640 now.sig.now) 20 j)))
+        now.j now.args.out.old now.out.old
+    × ((now.short ≡ true)
+      ↔ ((j : ℕ) → j < now.j
+          → nat_abs (diff (2 ^ 19) (bits_at (part now.start 640 now.sig.now) 20 j)) < 2 ^ 19 - now.beta));
+  loop-j-measure = λ now. 256 - now.j;
+}
+
+-- The first i polynomials are small and transformed.
+abbrev pub unpack_vector {𝓁} : unpack_vector-given {𝓁, _}
+unpack_vector = record {
+  loop-i = λ now.
+    (now.i ≤ length now.args.z.old) × (length now.z.old ≡ length now.args.z.old)
+    × ((j : ℕ) → j < now.i
+      → (norm (unpacked now.gamma1 now.start now.sig.now j) < now.gamma1 - now.beta)
+        × (get_or now.z.old j [] ≡ NTT (map mod_q (unpacked now.gamma1 now.start now.sig.now j))));
+  loop-i-measure = λ now. length now.args.z - now.i;
 }
 
 -- The turns that are left lead to the same result as all of them.
 abbrev pub hint_ones {𝓁} : hint_ones-given {𝓁, _}
 hint_ones = record {
   loop-index = λ now.
-    (now.first ≤ now.index) × (now.index ≤ now.end)
-    × (hint_ones_spec (part 2336 84 now.sig.now) now.i now.first (now.end - now.index) now.index now.h.old
-      ≡ hint_ones_spec (part 2336 84 now.sig.now) now.i now.first (now.end - now.first) now.first
-          now.args.h.old);
+    (now.first ≤ now.index) × (now.index ≤ now.end) × (length now.h.old ≡ length now.args.h.old)
+    × (hint_ones_spec now.y.now now.i now.first (now.end - now.index) now.index now.h.old
+      ≡ hint_ones_spec now.y.now now.i now.first (now.end - now.first) now.first now.args.h.old);
   loop-index-measure = λ now. now.end - now.index;
 }
 
 abbrev pub unpack_hint {𝓁} : unpack_hint-given {𝓁, _}
 unpack_hint = record {
   rows = λ now.
-    (now.i ≤ 4) × (now.index ≤ 80)
-    × (hint_rows (part 2336 84 now.sig.now) (4 - now.i) now.i now.index now.h.old
-      ≡ sigDecode-𝐡 now.sig.now);
-  rows-measure = λ now. 4 - now.i;
+    (now.i ≤ now.k) × (now.index ≤ now.omega) × (length now.h.old ≡ 256 * now.k)
+    × (hint_rows now.omega now.y.now (now.k - now.i) now.i now.index now.h.old
+      ≡ HintBitUnpack now.omega now.k now.y.now);
+  rows-measure = λ now. now.k - now.i;
   rest = λ now.
-    (now.index ≤ 80)
-    × (hint_rest (part 2336 84 now.sig.now) (80 - now.index) now.index now.h.old ≡ sigDecode-𝐡 now.sig.now);
-  rest-measure = λ now. 80 - now.index;
+    (now.index ≤ now.omega) × (length now.h.old ≡ 256 * now.k)
+    × (hint_rest now.y.now (now.omega - now.index) now.index now.h.old
+      ≡ HintBitUnpack now.omega now.k now.y.now);
+  rest-measure = λ now. now.omega - now.index;
 }
 
 -- The coefficients that are found and the bytes that are left lead to the same result.
@@ -124,10 +153,10 @@ expand = record {
 abbrev pub place_ones {𝓁} : place_ones-given {𝓁, _}
 place_ones = record {
   loop-count = λ now.
-    (now.count ≤ 39) × (now.at ≤ 272)
+    (now.count ≤ now.tau) × (now.at ≤ 272)
     × ((c : List ℤ) × (length c ≡ 256) × (now.out.old ≡ map mod_q c)
-      × (ball (BytesToBits (take 8 now.bytes.now)) now.count c (drop now.at now.bytes.now)
-        ≡ ball (BytesToBits (take 8 now.bytes.now)) 0 (replicate 256 (of_nat 0)) (drop 8 now.bytes.now)));
+      × (ball now.tau (BytesToBits (take 8 now.bytes.now)) now.count c (drop now.at now.bytes.now)
+        ≡ ball now.tau (BytesToBits (take 8 now.bytes.now)) 0 (replicate 256 (of_nat 0)) (drop 8 now.bytes.now)));
   loop-count-measure = λ now. 272 - now.at;
 }
 
@@ -168,30 +197,50 @@ subtract_product = record {
 }
 
 -- The bytes that are written and those that the coefficients left make are all the bytes.
-abbrev pub encode {𝓁} : encode-given {𝓁, _}
-encode = record {
+abbrev pub encode_6 {𝓁} : encode_6-given {𝓁, _}
+encode_6 = record {
   loop-k = λ now.
     (now.k ≤ 64)
-    × (take (64 + 192 * now.i + 3 * now.k) now.out.old
-        ++ packed (64 - now.k) (drop (4 * now.k) (w'₁ now.h.now now.w.now now.i))
-      ≡ take (64 + 192 * now.i) now.args.out.old ++ packed 64 (w'₁ now.h.now now.w.now now.i));
+    × (take (3 * now.k) now.out.old ++ packed (64 - now.k) (drop (4 * now.k) (w'₁ 95232 now.h.now now.w.now now.i))
+      ≡ packed 64 (w'₁ 95232 now.h.now now.w.now now.i));
   loop-k-measure = λ now. 64 - now.k;
 }
 
+abbrev pub encode_4 {𝓁} : encode_4-given {𝓁, _}
+encode_4 = record {
+  loop-k = λ now.
+    (now.k ≤ 128)
+    × (take now.k now.out.old ++ packed-4 (128 - now.k) (drop (2 * now.k) (w'₁ 261888 now.h.now now.w.now now.i))
+      ≡ packed-4 128 (w'₁ 261888 now.h.now now.w.now now.i));
+  loop-k-measure = λ now. 128 - now.k;
+}
+
+-- The first s products are added.
+abbrev pub row {𝓁} : row-given {𝓁, _}
+row = record {
+  loop-s = λ now.
+    (now.s ≤ length now.z.now)
+    × ((j : ℕ) → j < now.s → ExpandA 1008 (pkDecode-ρ now.pk.now) now.r j ≡ some (matrix now.pk.now now.r j))
+    × (now.sum ≡ row_spec (matrix now.pk.now now.r) (λ j. get_or now.z.now j []) now.s);
+  loop-s-measure = λ now. length now.z - now.s;
+}
+
+-- SHAKE256 has seen the message's hash and i rows.
 abbrev pub commitment {𝓁} : commitment-given {𝓁, _}
 commitment = record {
-  loop-i = λ now. (now.i ≤ 64) × (take now.i now.text ≡ take now.i now.mu.now);
-  loop-i-measure = λ now. 64 - now.i;
+  loop-i = λ now.
+    let seen : List ℕ =
+      now.mu.now ++ join (encoded now.gamma2 now.pk.now now.h.now now.c.now now.z.now) now.i in
+    (now.i ≤ now.k) × (now.used < 136)
+    × ((r s : ℕ) → r < now.i → s < length now.z.now
+      → ExpandA 1008 (pkDecode-ρ now.pk.now) r s ≡ some (matrix now.pk.now r s))
+    × Bytes seen × (now.state ≡ partly seen) × (now.used ≡ length seen % 136);
+  loop-i-measure = λ now. now.k - now.i;
 }
 
 abbrev pub same {𝓁} : same-given {𝓁, _}
 same = record {
-  loop-i = λ now. (now.i ≤ 32) × ((k : ℕ) → k < now.i → get_or now.a.now k 0 ≡ get_or now.b.now k 0);
-  loop-i-measure = λ now. 32 - now.i;
-}
-
-abbrev pub claimed {𝓁} : claimed-given {𝓁, _}
-claimed = record {
-  loop-i = λ now. (now.i ≤ 32) × (take now.i now.out ≡ take now.i now.sig.now);
-  loop-i-measure = λ now. 32 - now.i;
+  loop-i = λ now.
+    (now.i ≤ length now.a.now) × ((k : ℕ) → k < now.i → get_or now.a.now k 0 ≡ get_or now.b.now k 0);
+  loop-i-measure = λ now. length now.a - now.i;
 }

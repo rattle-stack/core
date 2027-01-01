@@ -1,5 +1,7 @@
--- Checking ML-DSA-44 signatures as FIPS 204 (August 2024) defines it, on lists of numbers.
--- The names and the algorithm numbers are the standard's.
+-- Checking ML-DSA signatures as FIPS 204 (August 2024) defines it, on lists of numbers.
+-- The names and the algorithm numbers are the standard's. There is one definition of each algorithm for
+-- the three parameter sets. An algorithm that needs one or two values of the set takes them as
+-- arguments, and one that needs more takes the set, p.
 --
 -- A byte is a natural number below 256, and a bit is 0 or 1. An element of ℤ_q is a natural number
 -- below q. A polynomial is the list of its 256 coefficients, that of X^0 first: a `List ℕ` if they are
@@ -9,8 +11,7 @@
 from Prim.Native.Nat use log2, max, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.stack_sha3.specs.Defs use shake128, shake256
 from native.Bool use eqb, leb, ltb
-from native.Int use
-    diff, ltb as ltbℤ, nat_abs, neg_of_nat, of_nat, up, ℤ, ◌%◌ as ◌%ℤ◌, ◌-◌ as ◌-ℤ◌
+from native.Int use diff, ltb as ltbℤ, nat_abs, neg_of_nat, of_nat, up, ℤ, ◌%◌ as ◌%ℤ◌, ◌-◌ as ◌-ℤ◌
 from native.List use drop, get_or, length, replicate, set, take
 from std.Bool use Bool, cond
 from std.List use List, [], map, reverse, ◌++◌, ◌∷◌
@@ -18,7 +19,7 @@ from std.Option use Option, none, some
 from std.Logic use ◌≢◌
 from std.Path use ◌≡◌
 
--- Section 4, table 1, the column ML-DSA-44.
+-- Section 4, table 1. These three are the same for every set.
 
 abbrev pub q : ℕ
 q = 8380417
@@ -29,20 +30,32 @@ abbrev pub ζ : ℕ
 abbrev pub d : ℕ
 d = 13
 
-abbrev pub τ : ℕ
-τ = 39
+-- These depend on the set. `lambda` is the standard's λ. The table has η too, which only key generation
+-- and signing use, and which is β / τ.
+pub record Parameters : Type 0 where
+  pub τ : ℕ
+  pub lambda : ℕ
+  pub γ₁ : ℕ
+  pub γ₂ : ℕ
+  pub k : ℕ
+  pub l : ℕ
+  pub β : ℕ
+  pub ω : ℕ
 
-abbrev pub γ₁ : ℕ
-γ₁ = 2 ^ 17
+abbrev pub ML-DSA-44 : Parameters
+ML-DSA-44 = record {
+  τ = 39; lambda = 128; γ₁ = 2 ^ 17; γ₂ = (q - 1) / 88; k = 4; l = 4; β = 78; ω = 80;
+}
 
-abbrev pub γ₂ : ℕ
-γ₂ = (q - 1) / 88
+abbrev pub ML-DSA-65 : Parameters
+ML-DSA-65 = record {
+  τ = 49; lambda = 192; γ₁ = 2 ^ 19; γ₂ = (q - 1) / 32; k = 6; l = 5; β = 196; ω = 55;
+}
 
-abbrev pub β : ℕ
-β = 78
-
-abbrev pub ω : ℕ
-ω = 80
+abbrev pub ML-DSA-87 : Parameters
+ML-DSA-87 = record {
+  τ = 60; lambda = 256; γ₁ = 2 ^ 19; γ₂ = (q - 1) / 32; k = 8; l = 7; β = 120; ω = 75;
+}
 
 -- Lists. f 0, f 1, .., f (count - 1).
 abbrev pub tabulate {ℓ} : {A : Type ℓ} (count : ℕ) (f : ℕ → A) → List A
@@ -143,8 +156,8 @@ SimpleBitUnpack v b = tabulate 256 (λ i. bits_at v (bitlen b) i)
 unfoldable pub BitUnpack : (v : List ℕ) (a b : ℕ) → List ℤ
 BitUnpack v a b = tabulate 256 (λ i. diff b (bits_at v (bitlen (a + b)) i))
 
--- Algorithm 21, HintBitUnpack. The vector 𝐡 of k = 4 polynomials with coefficients 0 and 1 is one list
--- of 1024 numbers: 𝐡[i]_j is entry 256 * i + j. ⊥ is `none`.
+-- Algorithm 21, HintBitUnpack. The vector 𝐡 of k polynomials with coefficients 0 and 1 is one list
+-- of 256 * k numbers: 𝐡[i]_j is entry 256 * i + j. ⊥ is `none`.
 
 -- Lines 7 to 14, with `count` turns of the loop to go.
 abbrev pub hint_ones : (y : List ℕ) (i First count Index : ℕ) (𝐡 : List ℕ) → Option (List ℕ)
@@ -162,19 +175,19 @@ hint_rest y (suc count) i 𝐡 = cond (eqb (get_or y i 0) 0) (hint_rest y count 
 
 -- Lines 3 to 20, with `count` turns of the outer loop to go. The inner loop, if it ends, ends with
 -- Index = y[ω + i].
-abbrev pub hint_rows : (y : List ℕ) (count i Index : ℕ) (𝐡 : List ℕ) → Option (List ℕ)
-hint_rows y zero i Index 𝐡 = hint_rest y (ω - Index) Index 𝐡
-hint_rows y (suc count) i Index 𝐡 =
+abbrev pub hint_rows : (ω : ℕ) (y : List ℕ) (count i Index : ℕ) (𝐡 : List ℕ) → Option (List ℕ)
+hint_rows ω y zero i Index 𝐡 = hint_rest y (ω - Index) Index 𝐡
+hint_rows ω y (suc count) i Index 𝐡 =
   let end : ℕ = get_or y (ω + i) 0 in
   cond (ltb end Index) none
     (cond (ltb ω end) none
       (elim (hint_ones y i Index (end - Index) Index 𝐡) [
         | none ↦ none
-        | some 𝐡' ↦ hint_rows y count (suc i) end 𝐡'
+        | some 𝐡' ↦ hint_rows ω y count (suc i) end 𝐡'
       ]))
 
-unfoldable pub HintBitUnpack : (y : List ℕ) → Option (List ℕ)
-HintBitUnpack y = hint_rows y 4 0 0 (replicate 1024 0)
+unfoldable pub HintBitUnpack : (ω k : ℕ) (y : List ℕ) → Option (List ℕ)
+HintBitUnpack ω k y = hint_rows ω y k 0 0 (replicate (256 * k) 0)
 
 -- Section 7.2.
 
@@ -185,20 +198,23 @@ pkDecode-ρ pk = part 0 32 pk
 unfoldable pub pkDecode-𝐭₁ : (pk : List ℕ) (i : ℕ) → List ℕ
 pkDecode-𝐭₁ pk i = SimpleBitUnpack (part (32 + 320 * i) 320 pk) (2 ^ 10 - 1)
 
--- Algorithm 27, sigDecode: c̃ of λ/4 = 32 bytes, 𝐳[i] from x_i of 32 * 18 = 576 bytes, and 𝐡 from y of
--- ω + k = 84 bytes.
-unfoldable pub sigDecode-c̃ : (σ : List ℕ) → List ℕ
-sigDecode-c̃ σ = part 0 32 σ
+-- Algorithm 27, sigDecode: c̃ of λ/4 bytes, 𝐳[i] from x_i of 32 * (1 + bitlen(γ₁ - 1)) bytes, and 𝐡 from
+-- y of ω + k bytes, one after the other.
+abbrev pub z-bytes : (γ₁ : ℕ) → ℕ
+z-bytes γ₁ = 32 * (1 + bitlen (γ₁ - 1))
 
-unfoldable pub sigDecode-𝐳 : (σ : List ℕ) (i : ℕ) → List ℤ
-sigDecode-𝐳 σ i = BitUnpack (part (32 + 576 * i) 576 σ) (γ₁ - 1) γ₁
+unfoldable pub sigDecode-c̃ : (p : Parameters) (σ : List ℕ) → List ℕ
+sigDecode-c̃ p σ = part 0 (p.lambda / 4) σ
 
-unfoldable pub sigDecode-𝐡 : (σ : List ℕ) → Option (List ℕ)
-sigDecode-𝐡 σ = HintBitUnpack (part 2336 84 σ)
+unfoldable pub sigDecode-𝐳 : (p : Parameters) (σ : List ℕ) (i : ℕ) → List ℤ
+sigDecode-𝐳 p σ i = BitUnpack (part (p.lambda / 4 + z-bytes p.γ₁ * i) (z-bytes p.γ₁) σ) (p.γ₁ - 1) p.γ₁
 
--- Algorithm 28, where (q - 1) / (2γ₂) - 1 = 43.
-unfoldable pub w1Encode : (𝐰₁ : ℕ → List ℕ) → List ℕ
-w1Encode 𝐰₁ = join (λ i. SimpleBitPack (𝐰₁ i) ((q - 1) / (2 * γ₂) - 1)) 4
+unfoldable pub sigDecode-𝐡 : (p : Parameters) (σ : List ℕ) → Option (List ℕ)
+sigDecode-𝐡 p σ = HintBitUnpack p.ω p.k (part (p.lambda / 4 + z-bytes p.γ₁ * p.l) (p.ω + p.k) σ)
+
+-- Algorithm 28. The largest coefficient is (q - 1) / (2γ₂) - 1: 43, or 15 if γ₂ is (q - 1) / 32.
+unfoldable pub w1Encode : (γ₂ k : ℕ) (𝐰₁ : ℕ → List ℕ) → List ℕ
+w1Encode γ₂ k 𝐰₁ = join (λ i. SimpleBitPack (𝐰₁ i) ((q - 1) / (2 * γ₂) - 1)) k
 
 -- Section 7.3. The standard reads the output of SHAKE piece by piece for as long as it needs more, and
 -- section 3.7 says that the pieces are those of one long output. Here a sampler gets the first `limit`
@@ -209,21 +225,21 @@ w1Encode 𝐰₁ = join (λ i. SimpleBitPack (𝐰₁ i) ((q - 1) / (2 * γ₂) 
 -- Algorithm 29, lines 6 to 14. `count` coefficients are placed, so i = 256 - τ + count, and h[count] is
 -- the next sign. Each byte of s is one Squeeze, of line 7 if it is the first for its i, or else of
 -- line 9.
-abbrev pub ball : (h : List ℕ) (count : ℕ) (c : List ℤ) (s : List ℕ) → Option (List ℤ)
-ball h count c [] = cond (ltb count τ) none (some c)
-ball h count c (j ∷ s) =
+abbrev pub ball : (τ : ℕ) (h : List ℕ) (count : ℕ) (c : List ℤ) (s : List ℕ) → Option (List ℤ)
+ball τ h count c [] = cond (ltb count τ) none (some c)
+ball τ h count c (j ∷ s) =
   cond (ltb count τ)
-    (cond (ltb (256 - τ + count) j) (ball h count c s)
-      (ball h (suc count)
+    (cond (ltb (256 - τ + count) j) (ball τ h count c s)
+      (ball τ h (suc count)
         (set (set c (256 - τ + count) (get_or c j (of_nat 0))) j
           (cond (eqb (get_or h count 0) 0) (of_nat 1) (neg_of_nat 1)))
         s))
     (some c)
 
 -- Algorithm 29. The first 8 bytes of the output are the signs.
-unfoldable pub SampleInBall : (limit : ℕ) (ρ : List ℕ) → Option (List ℤ)
-SampleInBall limit ρ =
-  ball (BytesToBits (take 8 (H ρ limit))) 0 (replicate 256 (of_nat 0)) (drop 8 (H ρ limit))
+unfoldable pub SampleInBall : (τ limit : ℕ) (ρ : List ℕ) → Option (List ℤ)
+SampleInBall τ limit ρ =
+  ball τ (BytesToBits (take 8 (H ρ limit))) 0 (replicate 256 (of_nat 0)) (drop 8 (H ρ limit))
 
 -- Algorithm 30, lines 4 to 11. The coefficients in `a` are found, so j is its length.
 abbrev pub fill : (a s : List ℕ) → Option (List ℕ)
@@ -246,19 +262,19 @@ ExpandA limit ρ r s = RejNTTPoly limit (ρ ++ IntegerToBytes s 1 ++ IntegerToBy
 
 -- Algorithm 36: (r₁, r₀). In line 3 and line 6, r⁺ - r₀ is never negative, and `up` is its value as a
 -- natural number.
-unfoldable pub Decompose : (r : ℕ) → ℕ × ℤ
-Decompose r =
+unfoldable pub Decompose : (γ₂ r : ℕ) → ℕ × ℤ
+Decompose γ₂ r =
   let r⁺ : ℕ = r % q in
   let r₀ : ℤ = mod± r⁺ (2 * γ₂) in
   let difference : ℕ = up (of_nat r⁺ -ℤ r₀) in
   cond (eqb difference (q - 1)) (0, r₀ -ℤ of_nat 1) (difference / (2 * γ₂), r₀)
 
--- Algorithm 40. m is 44, and (r₁ - 1) mod m is (r₁ + (m - 1)) mod m.
-unfoldable pub UseHint : (h r : ℕ) → ℕ
-UseHint h r =
+-- Algorithm 40. m is 44, or 16 if γ₂ is (q - 1) / 32, and (r₁ - 1) mod m is (r₁ + (m - 1)) mod m.
+unfoldable pub UseHint : (γ₂ h r : ℕ) → ℕ
+UseHint γ₂ h r =
   let m : ℕ = (q - 1) / (2 * γ₂) in
-  let r₁ : ℕ = (Decompose r).0 in
-  let r₀ : ℤ = (Decompose r).1 in
+  let r₁ : ℕ = (Decompose γ₂ r).0 in
+  let r₀ : ℤ = (Decompose γ₂ r).1 in
   cond (eqb h 1) (cond (ltbℤ (of_nat 0) r₀) ((r₁ + 1) % m) ((r₁ + (m - 1)) % m)) r₁
 
 -- Section 7.5. In ℤ_q, x - y is (x + (q - y)) mod q.
@@ -348,37 +364,37 @@ row 𝐌ᵢ 𝐯̂ (suc count) = AddNTT (row 𝐌ᵢ 𝐯̂ count) (MultiplyNTT 
 -- Algorithm 8, line 9, for the polynomial i:
 -- NTT⁻¹(𝐀̂ ∘ NTT(𝐳) - NTT(c) ∘ NTT(𝐭₁ * 2^d)).
 unfoldable pub w'Approx :
-  (𝐀̂ : ℕ → ℕ → List ℕ) (𝐳 : ℕ → List ℤ) (c : List ℤ) (𝐭₁ : ℕ → List ℕ) (i : ℕ) → List ℕ
-w'Approx 𝐀̂ 𝐳 c 𝐭₁ i =
+  (l : ℕ) (𝐀̂ : ℕ → ℕ → List ℕ) (𝐳 : ℕ → List ℤ) (c : List ℤ) (𝐭₁ : ℕ → List ℕ) (i : ℕ) → List ℕ
+w'Approx l 𝐀̂ 𝐳 c 𝐭₁ i =
   NTT⁻¹ (SubtractNTT
-    (row (𝐀̂ i) (λ j. NTT (map mod_q (𝐳 j))) 4)
+    (row (𝐀̂ i) (λ j. NTT (map mod_q (𝐳 j))) l)
     (MultiplyNTT (NTT (map mod_q c)) (NTT (map (λ t. t * 2 ^ d % q) (𝐭₁ i)))))
 
 -- Algorithm 8, line 10, for the polynomial i.
-unfoldable pub w'₁ : (𝐡 : List ℕ) (w : List ℕ) (i : ℕ) → List ℕ
-w'₁ 𝐡 w i = tabulate 256 (λ j. UseHint (get_or 𝐡 (256 * i + j) 0) (get_or w j 0))
+unfoldable pub w'₁ : (γ₂ : ℕ) (𝐡 : List ℕ) (w : List ℕ) (i : ℕ) → List ℕ
+w'₁ γ₂ 𝐡 w i = tabulate 256 (λ j. UseHint γ₂ (get_or 𝐡 (256 * i + j) 0) (get_or w j 0))
 
 -- Algorithm 8: what has to hold for the result true. M' is a string of bytes here. The limits are the
 -- numbers of bytes that RejNTTPoly and SampleInBall may read. The fields 𝐡, 𝐀̂ and c are the
 -- results of lines 2, 5 and 8, and the fields below them say so.
-pub record Verify_internal (limit-G limit-H : ℕ) (pk M' σ : List ℕ) : Type 0 where
+pub record Verify_internal (p : Parameters) (limit-G limit-H : ℕ) (pk M' σ : List ℕ) : Type 0 where
   pub 𝐡 : List ℕ
   pub 𝐀̂ : ℕ → ℕ → List ℕ
   pub c : List ℤ
   -- Lines 2 to 4.
-  pub decoded : sigDecode-𝐡 σ ≡ some 𝐡
+  pub decoded : sigDecode-𝐡 p σ ≡ some 𝐡
   -- Line 5.
-  pub expanded : (r s : ℕ) → r < 4 → s < 4 → ExpandA limit-G (pkDecode-ρ pk) r s ≡ some (𝐀̂ r s)
+  pub expanded : (r s : ℕ) → r < p.k → s < p.l → ExpandA limit-G (pkDecode-ρ pk) r s ≡ some (𝐀̂ r s)
   -- Line 8.
-  pub sampled : SampleInBall limit-H (sigDecode-c̃ σ) ≡ some c
+  pub sampled : SampleInBall p.τ limit-H (sigDecode-c̃ p σ) ≡ some c
   -- Line 13, the first half.
-  pub short : (i : ℕ) → i < 4 → norm (sigDecode-𝐳 σ i) < γ₁ - β
+  pub short : (i : ℕ) → i < p.l → norm (sigDecode-𝐳 p σ i) < p.γ₁ - p.β
   -- Lines 6, 7, 9, 10 and 12, and the second half of line 13.
   pub same :
-    sigDecode-c̃ σ
+    sigDecode-c̃ p σ
       ≡ H (H (H pk 64 ++ M') 64
-            ++ w1Encode (λ i. w'₁ 𝐡 (w'Approx 𝐀̂ (sigDecode-𝐳 σ) c (pkDecode-𝐭₁ pk) i) i))
-          32
+            ++ w1Encode p.γ₂ p.k (λ i. w'₁ p.γ₂ 𝐡 (w'Approx p.l 𝐀̂ (sigDecode-𝐳 p σ) c (pkDecode-𝐭₁ pk) i) i))
+          (p.lambda / 4)
 
 -- Section 5.3, algorithm 3, line 5:
 --   M' ← BytesToBits(IntegerToBytes(0, 1) ∥ IntegerToBytes(|ctx|, 1) ∥ ctx) ∥ M
@@ -387,18 +403,18 @@ unfoldable pub formatted : (M ctx : List ℕ) → List ℕ
 formatted M ctx = IntegerToBytes 0 1 ++ IntegerToBytes (length ctx) 1 ++ ctx ++ M
 
 -- Algorithm 3, with limits for the two samplers. Lines 1 to 3 refuse a context of more than 255 bytes.
-pub record Verify_within (limit-G limit-H : ℕ) (pk M σ ctx : List ℕ) : Type 0 where
+pub record Verify_within (p : Parameters) (limit-G limit-H : ℕ) (pk M σ ctx : List ℕ) : Type 0 where
   pub context : length ctx ≤ 255
-  pub internal : Verify_internal limit-G limit-H pk (formatted M ctx) σ
+  pub internal : Verify_internal p limit-G limit-H pk (formatted M ctx) σ
 
 -- Algorithm 3, ML-DSA.Verify(pk, M, σ, ctx), returns true: the samplers read as much as they need, so
 -- it holds if it holds within some limits.
-pub record Verify (pk M σ ctx : List ℕ) : Type 0 where
+pub record Verify (p : Parameters) (pk M σ ctx : List ℕ) : Type 0 where
   pub limit-G : ℕ
   pub limit-H : ℕ
-  pub within : Verify_within limit-G limit-H pk M σ ctx
+  pub within : Verify_within p limit-G limit-H pk M σ ctx
 
 -- The samplers end within the limits for this key and this signature.
-pub record Finishes (limit-G limit-H : ℕ) (pk σ : List ℕ) : Type 0 where
-  pub matrix : (r s : ℕ) → r < 4 → s < 4 → ExpandA limit-G (pkDecode-ρ pk) r s ≢ none
-  pub challenge : SampleInBall limit-H (sigDecode-c̃ σ) ≢ none
+pub record Finishes (p : Parameters) (limit-G limit-H : ℕ) (pk σ : List ℕ) : Type 0 where
+  pub matrix : (r s : ℕ) → r < p.k → s < p.l → ExpandA limit-G (pkDecode-ρ pk) r s ≢ none
+  pub challenge : SampleInBall p.τ limit-H (sigDecode-c̃ p σ) ≢ none

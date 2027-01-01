@@ -1,13 +1,16 @@
 -- What the code's own functions compute, where that is not a definition of the standard. The
--- contracts of private functions name these. The contract of `verify` names `Defs` only.
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌/◌, ◌^◌
+-- contracts of private functions name these. Those of the public functions name `Defs` only.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.stack_mldsa.specs.Defs use
-    ExpandA, MultiplyNTT, NTT, NTT⁻¹, SimpleBitPack, SubtractNTT, bytes_of_bits,
-    coefficient_bits, d, pkDecode-ρ, pkDecode-𝐭₁, q, row, w'₁
+    BitUnpack, ExpandA, MultiplyNTT, Parameters, NTT, NTT⁻¹, SimpleBitPack, SubtractNTT, bitlen, bytes_of_bits,
+    coefficient_bits, d, part, pkDecode-ρ, pkDecode-𝐭₁, q, row, w'₁, z-bytes
 from Rattle.stack_sha3.specs.Defs use absorb, xor_block
-from native.List use drop, length
+from native.Int use ℤ
+from native.List use drop, get_or, length
 from std.List use List, [], map
+from std.Logic use ◌⊎◌
 from std.Option use Option, none, some
+from std.Path use ◌≡◌
 
 -- The state of SHAKE256 after the bytes in `seen`: the whole blocks of 136 bytes are absorbed, and the
 -- bytes after them are in the state by xor, but the permutation has not run on them.
@@ -18,6 +21,10 @@ partly seen = xor_block (absorb 136 (length seen / 136) seen) (drop (136 * (leng
 abbrev pub packed : (n : ℕ) (w : List ℕ) → List ℕ
 packed n w = bytes_of_bits (3 * n) (coefficient_bits 6 w)
 
+-- Two coefficients of 4 bits make a byte, and n times two are packed here.
+abbrev pub packed-4 : (n : ℕ) (w : List ℕ) → List ℕ
+packed-4 n w = bytes_of_bits n (coefficient_bits 4 w)
+
 -- The matrix, where an entry that the limit does not give is the empty list.
 abbrev pub given : Option (List ℕ) → List ℕ
 given o = elim o [ none ↦ [] | some a ↦ a ]
@@ -25,18 +32,41 @@ given o = elim o [ none ↦ [] | some a ↦ a ]
 abbrev pub matrix : (pk : List ℕ) (r s : ℕ) → List ℕ
 matrix pk r s = given (ExpandA 1008 (pkDecode-ρ pk) r s)
 
-abbrev pub one_of : (a₀ a₁ a₂ a₃ : List ℕ) (i : ℕ) → List ℕ
-one_of a₀ a₁ a₂ a₃ zero = a₀
-one_of a₀ a₁ a₂ a₃ (suc zero) = a₁
-one_of a₀ a₁ a₂ a₃ (suc (suc zero)) = a₂
-one_of a₀ a₁ a₂ a₃ (suc (suc (suc i))) = a₃
-
--- Algorithm 8, line 9, for the polynomial i, from NTT(c) and the four NTT(𝐳[j]).
-abbrev pub approx : (pk ĉ z₀ z₁ z₂ z₃ : List ℕ) (i : ℕ) → List ℕ
-approx pk ĉ z₀ z₁ z₂ z₃ i =
-  NTT⁻¹ (SubtractNTT (row (matrix pk i) (one_of z₀ z₁ z₂ z₃) 4)
+-- Algorithm 8, line 9, for the polynomial i, from NTT(c) and the vector NTT(𝐳) of l polynomials.
+abbrev pub approx : (pk ĉ : List ℕ) (ẑ : List (List ℕ)) (i : ℕ) → List ℕ
+approx pk ĉ ẑ i =
+  NTT⁻¹ (SubtractNTT (row (matrix pk i) (λ j. get_or ẑ j []) (length ẑ))
     (MultiplyNTT ĉ (NTT (map (λ t. t * 2 ^ d % q) (pkDecode-𝐭₁ pk i)))))
 
 -- Part i of w1Encode(𝐰'₁).
-abbrev pub encoded : (pk 𝐡 ĉ z₀ z₁ z₂ z₃ : List ℕ) (i : ℕ) → List ℕ
-encoded pk 𝐡 ĉ z₀ z₁ z₂ z₃ i = SimpleBitPack (w'₁ 𝐡 (approx pk ĉ z₀ z₁ z₂ z₃ i) i) 43
+abbrev pub encoded : (γ₂ : ℕ) (pk 𝐡 ĉ : List ℕ) (ẑ : List (List ℕ)) (i : ℕ) → List ℕ
+encoded γ₂ pk 𝐡 ĉ ẑ i = SimpleBitPack (w'₁ γ₂ 𝐡 (approx pk ĉ ẑ i) i) ((q - 1) / (2 * γ₂) - 1)
+
+-- 𝐳[i] of algorithm 27, where the bytes of 𝐳 begin at `start`.
+abbrev pub unpacked : (γ₁ start : ℕ) (σ : List ℕ) (i : ℕ) → List ℤ
+unpacked γ₁ start σ i = BitUnpack (part (start + z-bytes γ₁ * i) (z-bytes γ₁) σ) (γ₁ - 1) γ₁
+
+-- The two sizes of 𝐳's coefficients, and the two of 𝐰₁'s.
+abbrev pub Range₁ : ℕ → Type 0
+Range₁ γ₁ = (γ₁ ≡ 2 ^ 17) ⊎ (γ₁ ≡ 2 ^ 19)
+
+abbrev pub Range₂ : ℕ → Type 0
+Range₂ γ₂ = (γ₂ ≡ 95232) ⊎ (γ₂ ≡ 261888)
+
+-- The bytes of one polynomial of w1Encode.
+abbrev pub encoded_bytes : (γ₂ : ℕ) → ℕ
+encoded_bytes γ₂ = 32 * bitlen ((q - 1) / (2 * γ₂) - 1)
+
+-- The set of parameters that the code has.
+abbrev pub parameters : (τ lambda γ₁ γ₂ k l β ω : ℕ) → Parameters
+parameters τ lambda γ₁ γ₂ k l β ω = record {
+  τ = τ; lambda = lambda; γ₁ = γ₁; γ₂ = γ₂; k = k; l = l; β = β; ω = ω;
+}
+
+-- What the code needs of a set, a key of `key` bytes and a signature of `signature` bytes.
+pub record Fits (p : Parameters) (key signature : ℕ) : Type 0 where
+  pub range₁ : Range₁ p.γ₁
+  pub range₂ : Range₂ p.γ₂
+  pub small : (p.τ ≤ 64) × (p.lambda ≤ 256) × (p.k ≤ 8) × (p.l ≤ 8) × (p.β < 2 ^ 17) × (p.ω ≤ 255)
+  pub key_bytes : 32 + 320 * p.k ≤ key
+  pub signature_bytes : signature ≡ p.lambda / 4 + z-bytes p.γ₁ * p.l + (p.ω + p.k)
