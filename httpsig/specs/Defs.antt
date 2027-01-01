@@ -1,0 +1,557 @@
+-- HTTP Message Signatures (RFC 9421) with Ed25519, on lists of natural numbers. Bytes and ASCII codes are both ℕ
+-- here. Unless it says something else, a quote is from RFC 9421. "SF" is RFC 8941, Structured Fields.
+-- The README says where this is stricter than the two.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.stack_base64.specs.Defs use decode, encode, valid
+from Rattle.stack_ed25519.specs.Defs use has_small_order, public_key, sign, verify
+from Rattle.stack_httpsig.types use
+    Algorithm, Bytes, Component, Components, Created, DerivedBytes, DigitBytes, Encoding, Expired, Found, Header,
+    HeaderBytes, Key, KeyBytes, Label, Malformed, Many, Missing, NameBytes, Nothing, One, Parameter, Parameters,
+    Refusal, Repeated, Room, Signature, TextBytes, TooNew, TooOld, Uncovered, Unknown, ValueBytes
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ, ⊤, ◌%◌, ◌&&◌,
+    ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from RattleOwnership.References use RefValue
+from native.List use get_or
+from std.List use map
+from text.TextBytes use bytes
+
+-- ---- Bytes and texts
+
+abbrev pub letter : ℕ → Bool
+letter b = leb 97 b && leb b 122
+
+abbrev pub digit : ℕ → Bool
+digit b = leb 48 b && leb b 57
+
+abbrev pub allowed : Bytes → ℕ → Bool
+-- SF 3.1.2: key = ( lcalpha / "*" ) *( lcalpha / DIGIT / "_" / "-" / "." / "*" )
+allowed KeyBytes b = letter b || digit b || eqb b 95 || eqb b 45 || eqb b 46 || eqb b 42
+-- Section 2.1: "the lowercased form of its field name". RFC 9110, section 5.6.2, gives the characters of a name:
+-- letters, digits and ! # $ % & ' * + - . ^ _ ` | ~
+allowed NameBytes b =
+  letter b || digit b || eqb b 33 || (leb 35 b && leb b 39) || eqb b 42 || eqb b 43 || eqb b 45 || eqb b 46
+  || (leb 94 b && leb b 96) || eqb b 124 || eqb b 126
+-- The names of section 2.2 after their @: small letters and hyphens.
+allowed DerivedBytes b = letter b || eqb b 45
+-- SF 3.3.3: unescaped = %x20-21 / %x23-5B / %x5D-7E. A string with an escaped character is refused.
+allowed TextBytes b = leb 32 b && leb b 126 && not (eqb b 34) && not (eqb b 92)
+-- Section 2.5: "*( VCHAR / SP )" for a derived component. A field may also have a tab: RFC 9110, section 5.5, with
+-- "no obs-fold nor obs-text". So there is no line feed, no carriage return and no byte from 128 on.
+allowed ValueBytes b = eqb b 9 || (leb 32 b && leb b 126)
+-- SF 4.2, step 1: a header is ASCII. No tab, and no backslash: see `parts`.
+allowed HeaderBytes b = leb 32 b && leb b 126 && not (eqb b 92)
+allowed DigitBytes b = digit b
+
+abbrev pub every : (kind : Bytes) → List ℕ → Bool
+every kind [] = true
+every kind (b ∷ rest) = allowed kind b && every kind rest
+
+abbrev pub same : (one other : List ℕ) → Bool
+same [] [] = true
+same [] (_ ∷ _) = false
+same (_ ∷ _) [] = false
+same (a ∷ one) (b ∷ other) = eqb a b && same one other
+
+-- ---- Structured fields
+
+-- The place of the first `separator` that is not between quotes, or the length. The quote is 34.
+abbrev pub flip : (quoted : Bool) (b : ℕ) → Bool
+flip quoted b = cond (eqb b 34) (not quoted) quoted
+
+abbrev pub end : (separator : ℕ) (quoted : Bool) → List ℕ → ℕ
+end separator quoted [] = 0
+end separator quoted (b ∷ rest) =
+  cond (eqb b separator && not quoted) 0 (suc (end separator (flip quoted b) rest))
+
+abbrev pub push : (b : ℕ) → List (List ℕ) → List (List ℕ)
+push b [] = [ [ b ] ]
+push b (part ∷ more) = (b ∷ part) ∷ more
+
+-- The parts between the separators that are not between quotes. There is always one more part than there are such
+-- separators. A backslash could hide a quote, and a header that has one is refused.
+abbrev pub parts : (separator : ℕ) (quoted : Bool) → List ℕ → List (List ℕ)
+parts separator quoted [] = [ [] ]
+parts separator quoted (b ∷ rest) =
+  cond (eqb b separator && not quoted) ([] ∷ parts separator false rest)
+    (push b (parts separator (flip quoted b) rest))
+
+-- SF 4.2.3.3: the key at the start of a text goes as far as its characters do.
+abbrev pub key_size : List ℕ → ℕ
+key_size [] = 0
+key_size (b ∷ rest) = cond (allowed KeyBytes b) (suc (key_size rest)) 0
+
+abbrev pub key_of : List ℕ → List ℕ
+key_of text = take (key_size text) text
+
+abbrev pub after_key : List ℕ → List ℕ
+after_key text = drop (key_size text) text
+
+abbrev pub trim : List ℕ → List ℕ
+trim [] = []
+trim (b ∷ rest) = cond (eqb b 32) (trim rest) (b ∷ rest)
+
+-- What follows the key, in each part that has this key. Spaces in front of it do not count.
+abbrev pub values : (key : List ℕ) → List (List ℕ) → List (List ℕ)
+values key [] = []
+values key (part ∷ more) =
+  cond (same (key_of (trim part)) key) (after_key (trim part) ∷ values key more) (values key more)
+
+-- What the code found of such values: none, one, or more.
+abbrev pub Finds : Found → (found : List (List ℕ)) → Type 0
+Finds Nothing found = found ≡ []
+Finds (One text) found = found ≡ [ text.now ]
+Finds Many found = 2 ≤ length found
+
+-- A key of SF 3.1.2, as labels have to be.
+abbrev pub key_right : List ℕ → Bool
+key_right [] = false
+key_right (b ∷ rest) = (letter b || eqb b 42) && every KeyBytes rest
+
+-- SF 3.3.3: a string in quotes, with nothing escaped.
+abbrev pub unquote : List ℕ → List ℕ
+unquote text = take (length text - 2) (drop 1 text)
+
+abbrev pub is_text : List ℕ → Bool
+is_text text =
+  leb 2 (length text) && eqb (get_or text 0 0) 34 && eqb (get_or text (length text - 1) 0) 34
+  && every TextBytes (unquote text)
+
+-- SF 3.3.1: an integer has at most 15 digits. A time is not negative, and SF 4.1.4 writes no zero in front.
+abbrev pub number : (seen : ℕ) → List ℕ → ℕ
+number seen [] = seen
+number seen (b ∷ rest) = number (seen * 10 + (b - 48)) rest
+
+abbrev pub time_of : List ℕ → ℕ
+time_of text = number 0 text
+
+abbrev pub max_time : ℕ
+max_time = 999999999999999
+
+abbrev pub is_time : List ℕ → Bool
+is_time text =
+  leb 1 (length text) && not (leb 2 (length text) && eqb (get_or text 0 0) 48) && every DigitBytes text
+  && leb (time_of text) max_time
+
+-- ---- Component identifiers
+
+-- `"name"`, where the name is the one of a field (section 2.1), or @ and the name of a derived component
+-- (section 2.2). "@signature-params" "MUST NOT be enumerated within the set of covered components" (section 2.3).
+abbrev pub name_right : List ℕ → Bool
+name_right [] = false
+name_right (b ∷ rest) =
+  cond (eqb b 64) (leb 1 (length rest) && every DerivedBytes rest && not (same rest (bytes "signature-params")))
+    (every NameBytes (b ∷ rest))
+
+-- One of the parameters of section 6.5.2: ;sf ;bs ;tr ;req ;key="..." or ;name="..."
+abbrev pub flag_right : List ℕ → Bool
+flag_right text =
+  same text (bytes "sf") || same text (bytes "bs") || same text (bytes "tr") || same text (bytes "req")
+  || (same (take 4 text) (bytes "key=") && is_text (drop 4 text))
+  || (same (take 5 text) (bytes "name=") && is_text (drop 5 text))
+
+-- A name and at most one parameter. So two identifiers are the same component exactly if they are the same text, and
+-- the rule on the order of parameters in section 2 has nothing to decide. The semicolon is 59.
+abbrev pub identifier_right : List ℕ → Bool
+identifier_right text =
+  is_text (take (end 59 false text) text) && name_right (unquote (take (end 59 false text) text))
+  && (leb (length text) (end 59 false text) || flag_right (drop (end 59 false text + 1) text))
+
+-- ---- What the caller took from the message
+
+-- The value that the caller gives for an identifier.
+abbrev pub given : (identifier : List ℕ) → List Component → Bool
+given identifier [] = false
+given identifier (c ∷ more) = same c.identifier.now identifier || given identifier more
+
+abbrev pub value_of : (identifier : List ℕ) → List Component → List ℕ
+value_of identifier [] = []
+value_of identifier (c ∷ more) = cond (same c.identifier.now identifier) c.value.now (value_of identifier more)
+
+-- Every identifier has the right form and occurs once, and no value has a byte that could start another line.
+abbrev pub components_right : List Component → Bool
+components_right [] = true
+components_right (c ∷ more) =
+  identifier_right c.identifier.now && every ValueBytes c.value.now && not (given c.identifier.now more)
+  && components_right more
+
+-- ---- Section 2.5, "Creating the Signature Base"
+
+-- "Append the component identifier", "Append a single colon (:)", "Append a single space", "Append the covered
+-- component's canonicalized component value", "Append a single newline (\n)".
+abbrev pub lines : List Component → (covered : List (List ℕ)) → List ℕ
+lines components [] = []
+lines components (item ∷ more) =
+  item ++ (58 ∷ 32 ∷ (value_of item components ++ (10 ∷ lines components more)))
+
+-- "the exact value "@signature-params" (including double quotes)", a colon and a space. `value` is the value of the
+-- member of Signature-Input, since that "MUST contain the same serialized value" (section 4.1).
+abbrev pub last_name : List ℕ
+last_name = 34 ∷ (bytes "@signature-params" ++ (34 ∷ 58 ∷ 32 ∷ []))
+
+-- The last line has no newline.
+abbrev pub base : List Component → (covered : List (List ℕ)) (value : List ℕ) → List ℕ
+base components covered value = lines components covered ++ (last_name ++ value)
+
+-- ---- Section 4.1, "The Signature-Input HTTP Field"
+
+-- What follows the label, in a header that is a dictionary (SF 3.2). The comma is 44 and the equals sign 61.
+abbrev pub member : (label header : List ℕ) → List (List ℕ)
+member label header = values label (parts 44 false header)
+
+abbrev pub first : List (List ℕ) → List ℕ
+first [] = []
+first (text ∷ _) = text
+
+-- "The signature labels MUST be unique across all field values."
+abbrev pub one_member : (label header : List ℕ) → Bool
+one_member label header =
+  eqb (length (member label header)) 1 && eqb (get_or (first (member label header)) 0 0) 61
+
+abbrev pub value_at : (label header : List ℕ) → List ℕ
+value_at label header = drop 1 (first (member label header))
+
+-- SF 4.1.1.1, an inner list with parameters: "(", the items with one space between them, ")", and the parameters.
+abbrev pub inside : (value : List ℕ) → List ℕ
+inside value = take (end 41 false (drop 1 value)) (drop 1 value)
+
+abbrev pub behind : (value : List ℕ) → List ℕ
+behind value = drop (end 41 false (drop 1 value) + 1) (drop 1 value)
+
+-- The ( is 40, and the ) is 41.
+abbrev pub list_right : (value : List ℕ) → Bool
+list_right value =
+  eqb (get_or value 0 0) 40 && ltb (end 41 false (drop 1 value)) (length (drop 1 value))
+  && (eqb (length (behind value)) 0 || eqb (get_or (behind value) 0 0) 59)
+
+-- The covered components, as they stand in the list. The space is 32.
+abbrev pub covered_by : (value : List ℕ) → List (List ℕ)
+covered_by value = parts 32 false (inside value)
+
+-- ---- Section 2.3, "Signature Parameters"
+
+abbrev pub parameters_of : (value : List ℕ) → List (List ℕ)
+parameters_of value = parts 59 false (drop 1 (behind value))
+
+-- The parameters of the registry in section 6.3.2. Another one is refused.
+abbrev pub is_known : List ℕ → Bool
+is_known key =
+  same key (bytes "created") || same key (bytes "expires") || same key (bytes "nonce") || same key (bytes "alg")
+  || same key (bytes "keyid") || same key (bytes "tag")
+
+abbrev pub all_known : List (List ℕ) → Bool
+all_known [] = true
+all_known (part ∷ more) = is_known (key_of part) && all_known more
+
+-- At most one parameter has the key, and then `=` and a value of the right form follow.
+abbrev pub time_right : (found : List (List ℕ)) → Bool
+time_right [] = true
+time_right (one ∷ []) = eqb (get_or one 0 0) 61 && is_time (drop 1 one)
+time_right (_ ∷ _ ∷ _) = false
+
+abbrev pub text_right : (found : List (List ℕ)) → Bool
+text_right [] = true
+text_right (one ∷ []) = eqb (get_or one 0 0) 61 && is_text (drop 1 one)
+text_right (_ ∷ _ ∷ _) = false
+
+abbrev pub parameters_right : List (List ℕ) → Bool
+parameters_right list =
+  all_known list && time_right (values (bytes "created") list) && time_right (values (bytes "expires") list)
+  && text_right (values (bytes "nonce") list) && text_right (values (bytes "alg") list)
+  && text_right (values (bytes "keyid") list) && text_right (values (bytes "tag") list)
+
+-- What a parameter says. None if it is missing.
+abbrev pub said_time : (found : List (List ℕ)) → Option ℕ
+said_time [] = None
+said_time (one ∷ _) = Some (time_of (drop 1 one))
+
+abbrev pub said_text : (found : List (List ℕ)) → Option (List ℕ)
+said_text [] = None
+said_text (one ∷ _) = Some (unquote (drop 1 one))
+
+abbrev pub shown : Option (RefValue (List ℕ)) → Option (List ℕ)
+shown None = None
+shown (Some text) = Some text.now
+
+-- "alg: The HTTP message signature algorithm", which may be missing. Section 3.3.6 names this one "ed25519".
+abbrev pub algorithm_right : Option (List ℕ) → Type 0
+algorithm_right None = ⊤
+algorithm_right (Some name) = name ≡ bytes "ed25519"
+
+-- These are the parameters in the value of a member of Signature-Input.
+pub record Says (value : List ℕ) (parameters : Parameters) : Type 0 where
+  pub created : said_time (values (bytes "created") (parameters_of value)) ≡ Some parameters.created
+  pub expires : said_time (values (bytes "expires") (parameters_of value)) ≡ parameters.expires
+  pub nonce : said_text (values (bytes "nonce") (parameters_of value)) ≡ shown parameters.nonce
+  pub keyid : said_text (values (bytes "keyid") (parameters_of value)) ≡ shown parameters.keyid
+  pub tag : said_text (values (bytes "tag") (parameters_of value)) ≡ shown parameters.tag
+
+-- The label of the part at this place.
+abbrev pub label_at : (place : ℕ) → List (List ℕ) → Option (List ℕ)
+label_at place [] = None
+label_at zero (part ∷ more) = Some (key_of (trim part))
+label_at (suc place) (part ∷ more) = label_at place more
+
+abbrev pub ParametersRight : (value : List ℕ) → Type 0
+ParametersRight value =
+  (parameters_right (parameters_of value) ≡ true)
+  × algorithm_right (said_text (values (bytes "alg") (parameters_of value)))
+
+-- What has to be right about the member of Signature-Input before anything is compared with the message.
+pub record InputRight (label input : List ℕ) : Type 0 where
+  pub label_right : key_right label ≡ true
+  pub ascii : every HeaderBytes input ≡ true
+  pub one : one_member label input ≡ true
+  pub listed : list_right (value_at label input) ≡ true
+  pub parameters : ParametersRight (value_at label input)
+
+-- ---- Section 4.2, "The Signature HTTP Field"
+
+-- SF 3.3.5: the base64 text of the signature between two colons. 64 bytes are 88 characters. The colon is 58.
+abbrev pub signature_text : (label header : List ℕ) → List ℕ
+signature_text label header = take 88 (drop 1 (value_at label header))
+
+abbrev pub signature_of : (label header : List ℕ) → List ℕ
+signature_of label header = decode (signature_text label header)
+
+abbrev pub wrapped : (value : List ℕ) → Bool
+wrapped value = eqb (length value) 90 && eqb (get_or value 0 0) 58 && eqb (get_or value 89 0) 58
+
+abbrev pub signature_right : (label header : List ℕ) → Bool
+signature_right label header =
+  every HeaderBytes header && one_member label header && wrapped (value_at label header)
+  && valid (signature_text label header) && eqb (length (signature_of label header)) 64
+
+-- ---- What is covered
+
+abbrev pub among : (text : List ℕ) → List (List ℕ) → Bool
+among text [] = false
+among text (one ∷ more) = same one text || among text more
+
+-- The caller has a value for every covered component.
+abbrev pub all_given : List Component → (covered : List (List ℕ)) → Bool
+all_given components [] = true
+all_given components (item ∷ more) = given item components && all_given components more
+
+-- "each component identifier MUST occur only once" (section 2).
+abbrev pub distinct : List (List ℕ) → Bool
+distinct [] = true
+distinct (item ∷ more) = not (among item more) && distinct more
+
+-- For each component of the caller, whether the signature covers it.
+abbrev pub marks : List Component → (covered : List (List ℕ)) → List Bool
+marks [] covered = []
+marks (c ∷ more) covered = among c.identifier.now covered ∷ marks more covered
+
+-- Every component that the caller requires is covered.
+abbrev pub none_missing : List Component → (covered : List (List ℕ)) → Bool
+none_missing [] covered = true
+none_missing (c ∷ more) covered = (not c.required || among c.identifier.now covered) && none_missing more covered
+
+-- ---- What is left in the buffers that the caller lends
+
+-- A buffer after this text was written at its start.
+abbrev pub over : (text buffer : List ℕ) → List ℕ
+over text buffer = text ++ drop (length text) buffer
+
+-- At most the front of this text was written, and nothing else changed. It may be all of it, or nothing.
+abbrev pub Part : (text old new : List ℕ) → Type 0
+Part text old new = (front back : List ℕ) × (text ≡ front ++ back) × (new ≡ over front old)
+
+-- A text was written at the start of a buffer, and it ends here. None if the buffer is too short for it.
+abbrev pub Wrote : (old new : List ℕ) (end : Option ℕ) (text : List ℕ) → Type 0
+Wrote old new None text = (length old < length text) × Part text old new
+Wrote old new (Some n) text = (n ≡ length text) × (n ≤ length old) × (new ≡ over text old)
+
+-- ---- Section 3.2, "Verifying a Signature"
+
+-- The signature base that the message and the member of Signature-Input give.
+abbrev pub base_of : (label input : List ℕ) → List Component → List ℕ
+base_of label input components =
+  base components (covered_by (value_at label input)) (value_at label input)
+
+-- `created` is not in the future, and not older than the caller allows. `tolerance` is for clocks that differ.
+abbrev pub InTime : (parameters : Parameters) (now max_age tolerance : ℕ) → Type 0
+InTime parameters now max_age tolerance =
+  (parameters.created ≤ now + tolerance) × (now ≤ parameters.created + max_age + tolerance)
+
+-- "Rejecting signatures past the expiration time in the expires timestamp" (section 3.2.1). A signature without
+-- `expires` does not expire before `max_age`.
+abbrev pub Unexpired : (expires : Option ℕ) (now tolerance : ℕ) → Type 0
+Unexpired None now tolerance = ⊤
+Unexpired (Some expires) now tolerance = now ≤ expires + tolerance
+
+-- Why there is no signature base.
+abbrev pub BecauseBase : Refusal → List Component → (covered : List (List ℕ)) (value : List ℕ) (work : ℕ) → Type 0
+BecauseBase Unknown components covered value work = all_given components covered ≡ false
+BecauseBase Repeated components covered value work = distinct covered ≡ false
+BecauseBase Room components covered value work = work < length (base components covered value)
+BecauseBase _ components covered value work = ⊥
+
+-- All that the signature itself needs, for this key and this message: everything but which components the caller
+-- requires. `has_small_order` refuses the keys for which anyone can sign. RFC 8032 does not ask for that.
+pub record Signed
+  (key label input signature : List ℕ) (components : List Component) (now max_age tolerance : ℕ)
+  (parameters : Parameters) : Type 0 where
+  pub input_right : InputRight label input
+  pub says : Says (value_at label input) parameters
+  pub encoded : signature_right label signature ≡ true
+  pub in_time : InTime parameters now max_age tolerance
+  pub unexpired : Unexpired parameters.expires now tolerance
+  pub message : components_right components ≡ true
+  pub found : all_given components (covered_by (value_at label input)) ≡ true
+  pub once : distinct (covered_by (value_at label input)) ≡ true
+  pub strong : has_small_order key ≡ false
+  pub signed : verify key (base_of label input components) (signature_of label signature) ≡ true
+
+-- And every component that the caller requires is covered.
+pub record Right
+  (key label input signature : List ℕ) (components : List Component) (now max_age tolerance : ℕ)
+  (parameters : Parameters) : Type 0 where
+  pub signed : Signed key label input signature components now max_age tolerance parameters
+  pub enough : none_missing components (covered_by (value_at label input)) ≡ true
+
+-- ---- What each refusal says
+
+abbrev pub BecauseParameters : Refusal → (value : List ℕ) → Type 0
+BecauseParameters Parameter value = parameters_right (parameters_of value) ≡ false
+BecauseParameters Created value = said_time (values (bytes "created") (parameters_of value)) ≡ None
+BecauseParameters Algorithm value =
+  algorithm_right (said_text (values (bytes "alg") (parameters_of value))) → ⊥
+BecauseParameters _ value = ⊥
+
+-- What is wrong with the member of Signature-Input.
+abbrev pub BecauseInput : Refusal → (label input : List ℕ) → Type 0
+BecauseInput Label label input = key_right label ≡ false
+BecauseInput Header label input = every HeaderBytes input ≡ false
+BecauseInput Missing label input = one_member label input ≡ false
+BecauseInput Malformed label input = list_right (value_at label input) ≡ false
+BecauseInput why label input = BecauseParameters why (value_at label input)
+
+-- The time `expires` is over.
+abbrev pub Over : (expires : Option ℕ) (now tolerance : ℕ) → Type 0
+Over None now tolerance = ⊥
+Over (Some expires) now tolerance = expires + tolerance < now
+
+abbrev pub Because :
+  Refusal → (key label input signature : List ℕ) → List Component → (now max_age tolerance : ℕ)
+  → (work covered : ℕ) → Type 0
+Because Encoding key label input signature components now max_age tolerance work covered =
+  signature_right label signature ≡ false
+Because TooOld key label input signature components now max_age tolerance work covered =
+  (parameters : Parameters) × Says (value_at label input) parameters
+  × (parameters.created + max_age + tolerance < now)
+Because TooNew key label input signature components now max_age tolerance work covered =
+  (parameters : Parameters) × Says (value_at label input) parameters × (now + tolerance < parameters.created)
+Because Expired key label input signature components now max_age tolerance work covered =
+  (parameters : Parameters) × Says (value_at label input) parameters × Over parameters.expires now tolerance
+Because Components key label input signature components now max_age tolerance work covered =
+  components_right components ≡ false
+Because Unknown key label input signature components now max_age tolerance work covered =
+  all_given components (covered_by (value_at label input)) ≡ false
+Because Repeated key label input signature components now max_age tolerance work covered =
+  distinct (covered_by (value_at label input)) ≡ false
+Because Uncovered key label input signature components now max_age tolerance work covered =
+  none_missing components (covered_by (value_at label input)) ≡ false
+-- `work` is the length of the buffer for the signature base, and `covered` the number of marks.
+Because Room key label input signature components now max_age tolerance work covered =
+  (work < length (base_of label input components)) ⊎ (covered ≢ length components)
+Because Key key label input signature components now max_age tolerance work covered = has_small_order key ≡ true
+Because Signature key label input signature components now max_age tolerance work covered =
+  verify key (base_of label input components) (signature_of label signature) ≡ false
+Because why key label input signature components now max_age tolerance work covered = BecauseInput why label input
+
+-- ---- Section 3.1, "Creating a Signature"
+
+-- SF 4.1.4: "using only decimal digits". A time has at most 15 of them, and the digit d is the byte 48 + d.
+abbrev pub decimal_in : (count n : ℕ) → List ℕ
+decimal_in zero n = []
+decimal_in (suc count) n = cond (ltb n 10) [ 48 + n ] (decimal_in count (n / 10) ++ [ 48 + n % 10 ])
+
+abbrev pub decimal : ℕ → List ℕ
+decimal n = decimal_in 15 n
+
+-- All identifiers, each after a space.
+abbrev pub spaced : List Component → List ℕ
+spaced [] = []
+spaced (c ∷ more) = 32 ∷ (c.identifier.now ++ spaced more)
+
+-- SF 4.1.1.1: one space between two items of an inner list.
+abbrev pub joined : List Component → List ℕ
+joined components = drop 1 (spaced components)
+
+abbrev pub time_text : (name : List ℕ) → Option ℕ → List ℕ
+time_text name None = []
+time_text name (Some time) = name ++ decimal time
+
+abbrev pub string_text : (name : List ℕ) → Option (List ℕ) → List ℕ
+string_text name None = []
+string_text name (Some text) = name ++ (34 ∷ (text ++ [ 34 ]))
+
+-- The header Signature-Input that `sign` makes. `alg` is left out: the key says which algorithm it is for
+-- (section 3.2, step 6).
+abbrev pub input_text : (label : List ℕ) → List Component → Parameters → List ℕ
+input_text label components parameters =
+  label ++ (bytes "=(" ++ (joined components ++ (bytes ");created=" ++ (decimal parameters.created
+    ++ (time_text (bytes ";expires=") parameters.expires
+    ++ (string_text (bytes ";nonce=") (shown parameters.nonce)
+    ++ (string_text (bytes ";keyid=") (shown parameters.keyid)
+    ++ string_text (bytes ";tag=") (shown parameters.tag))))))))
+
+-- The header Signature that `sign` makes.
+abbrev pub signature_header : (label signature : List ℕ) → List ℕ
+signature_header label signature = label ++ (61 ∷ 58 ∷ (encode signature ++ [ 58 ]))
+
+-- RFC 8032 over the signature base that belongs to that header.
+abbrev pub signed_text : (seed label : List ℕ) → List Component → Parameters → List ℕ
+signed_text seed label components parameters =
+  signature_header label (sign seed (base_of label (input_text label components parameters) components))
+
+abbrev pub text_fits : Option (List ℕ) → Bool
+text_fits None = true
+text_fits (Some text) = every TextBytes text
+
+abbrev pub time_fits : Option ℕ → Bool
+time_fits None = true
+time_fits (Some time) = leb time max_time
+
+-- The times and the texts are such that a structured field can have them without an escape.
+abbrev pub settings_right : Parameters → Bool
+settings_right parameters =
+  leb parameters.created max_time && time_fits parameters.expires && text_fits (shown parameters.nonce)
+  && text_fits (shown parameters.keyid) && text_fits (shown parameters.tag)
+
+abbrev pub all_covered : List Component → (covered : List (List ℕ)) → Bool
+all_covered [] covered = true
+all_covered (c ∷ more) covered = among c.identifier.now covered && all_covered more covered
+
+-- The two headers are right for the public key that belongs to the seed, they say these parameters, and every
+-- component is covered. `sign` checks this before it returns them.
+abbrev pub Made : (seed label : List ℕ) → List Component → Parameters → Type 0
+Made seed label components parameters =
+  Signed (public_key seed) label (input_text label components parameters)
+    (signed_text seed label components parameters) components parameters.created 0 0 parameters
+  × (all_covered components (covered_by (value_at label (input_text label components parameters))) ≡ true)
+
+-- What a refusal of `sign` says. The last three numbers are the lengths of the buffers.
+abbrev pub BecauseSign :
+  Refusal → (seed label : List ℕ) → List Component → Parameters → (work input signature : ℕ) → Type 0
+BecauseSign Label seed label components parameters work input signature = key_right label ≡ false
+BecauseSign Components seed label components parameters work input signature =
+  (components ≡ []) ⊎ (components_right components ≡ false)
+BecauseSign Parameter seed label components parameters work input signature = settings_right parameters ≡ false
+BecauseSign Expired seed label components parameters work input signature =
+  Over parameters.expires parameters.created 0
+BecauseSign Room seed label components parameters work input signature =
+  (input < length (input_text label components parameters))
+  ⊎ (signature < length (signed_text seed label components parameters))
+  ⊎ (work < length (base_of label (input_text label components parameters) components))
+BecauseSign Signature seed label components parameters work input signature =
+  Made seed label components parameters → ⊥
+BecauseSign _ seed label components parameters work input signature = ⊥
+
+-- The reason of `sign` for a refusal by the functions that `verify` uses. Only the buffer can be the caller's fault.
+abbrev pub own_reason : Refusal → Refusal
+own_reason Room = Room
+own_reason _ = Signature

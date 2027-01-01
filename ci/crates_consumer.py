@@ -81,6 +81,7 @@ TESTS = [
     ("cbor/tests", "cbor_vectors", "cbor"),
     ("hmac512/tests", "hmac512_vectors", "hmac512"),
     ("hkdf512/tests", "hkdf512_vectors", "hkdf512"),
+    ("httpsig/tests", "httpsig_vectors", "httpsig"),
 ]
 FOLDERS = ("src", "specs", "lemmas", "proofs")
 MODULE = """bazel_dep(name = "rattle")

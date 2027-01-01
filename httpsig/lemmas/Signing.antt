@@ -1,0 +1,307 @@
+-- Facts about refusals of a signature, and about the headers that `sign` makes.
+
+from Rattle.stack_base64.specs.Defs use valid
+from Rattle.stack_ed25519.specs.Defs use public_key, sign, verify
+from Rattle.stack_httpsig.specs.Defs use
+    Because, BecauseBase, BecauseInput, BecauseSign, InputRight, Made, Over, Right, Says, Signed, Unexpired, Wrote,
+    base, base_of, covered_by, every, input_text, inside, one_member, over, own_reason, parts, signature_header,
+    signature_of, signature_right, signature_text, signed_text, value_at, wrapped
+from Rattle.stack_httpsig.specs.Lemmas.Rules use input-faultless, never
+from Rattle.stack_httpsig.types use
+    Algorithm, Component, Components, Created, Encoding, Expired, Header, HeaderBytes, Key, Label, Malformed,
+    Missing, Parameter, Parameters, Refusal, Repeated, Room, Signature, TooNew, TooOld, Uncovered, Unknown
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], drop, eqb, false, inl, inr, length, refl, take, true, ℕ, ◌&&◌, ◌++◌, ◌+◌,
+    ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.List use take_left
+from std.List use append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub wrote-start : (old : List ℕ) → Wrote old old (Some 0) []
+wrote-start old = (refl, omega, refl)
+
+pub wrote-take : (old new text : List ℕ) (n : ℕ) → Wrote old new (Some n) text → take n new ≡ text
+wrote-take old new text n (size, _, is) =
+  (λ i. take (size i) (is i)) ∙ take_left text (drop (length text) old)
+
+-- ---- The header Signature
+
+pub signature-all :
+  (label header : List ℕ) → every HeaderBytes header ≡ true → one_member label header ≡ true
+  → wrapped (value_at label header) ≡ true → valid (signature_text label header) ≡ true
+  → length (signature_of label header) ≡ 64 → signature_right label header ≡ true
+signature-all label header a b c d e =
+  let e' : eqb (length (signature_of label header)) 64 ≡ true = ap (λ n. eqb n 64) e in
+  λ i. a i && b i && c i && d i && e' i
+
+-- ---- What a member says is one thing
+
+some-once : {A : Type 0} {one other : A} → ◌≡◌ {A = Option A} (Some one) (Some other) → one ≡ other
+some-once is = cc only is
+
+pub created-once : (value : List ℕ) (p q : Parameters) → Says value p → Says value q → p.created ≡ q.created
+created-once value p q a b = some-once (sym a.created ∙ b.created)
+
+pub expires-once : (value : List ℕ) (p q : Parameters) → Says value p → Says value q → p.expires ≡ q.expires
+expires-once value p q a b = sym a.expires ∙ b.expires
+
+pub signed-says :
+  (key label input signature : List ℕ) (components : List Component) (now max_age tolerance : ℕ) (p q : Parameters)
+  → Signed key label input signature components now max_age tolerance p → Says (value_at label input) q
+  → Signed key label input signature components now max_age tolerance q
+signed-says key label input signature components now max_age tolerance p q good says =
+  let created = created-once (value_at label input) p q good.says says in
+  record {
+    input_right = good.input_right;
+    says = says;
+    encoded = good.encoded;
+    in_time = (omega only (good.in_time.0, created), omega only (good.in_time.1, created));
+    unexpired =
+      subst (λ e. Unexpired e now tolerance) (expires-once (value_at label input) p q good.says says) good.unexpired;
+    message = good.message;
+    found = good.found;
+    once = good.once;
+    strong = good.strong;
+    signed = good.signed;
+  }
+
+-- ---- No reason for a refusal fits what is right
+
+not-over : (expires : Option ℕ) (now tolerance : ℕ) → Over expires now tolerance → Unexpired expires now tolerance → ⊥
+not-over None now tolerance late _ = late
+not-over (Some time) now tolerance late fine = absurd (omega only (late, fine))
+
+pub signed-faultless :
+  (why : Refusal) (key label input signature : List ℕ) (components : List Component) (now max_age tolerance : ℕ)
+  (work covered : ℕ) (p : Parameters)
+  → Because why key label input signature components now max_age tolerance work covered
+  → why ≢ Uncovered → why ≢ Room
+  → Signed key label input signature components now max_age tolerance p → ⊥
+signed-faultless Label key label input signature components now max_age tolerance work covered p no' u r good =
+  input-faultless Label label input p no' good.input_right good.says
+signed-faultless Header key label input signature components now max_age tolerance work covered p no' u r good =
+  input-faultless Header label input p no' good.input_right good.says
+signed-faultless Missing key label input signature components now max_age tolerance work covered p no' u r good =
+  input-faultless Missing label input p no' good.input_right good.says
+signed-faultless Malformed key label input signature components now max_age tolerance work covered p no' u r good =
+  input-faultless Malformed label input p no' good.input_right good.says
+signed-faultless Parameter key label input signature components now max_age tolerance work covered p no' u r good =
+  input-faultless Parameter label input p no' good.input_right good.says
+signed-faultless Created key label input signature components now max_age tolerance work covered p no' u r good =
+  input-faultless Created label input p no' good.input_right good.says
+signed-faultless Algorithm key label input signature components now max_age tolerance work covered p no' u r good =
+  input-faultless Algorithm label input p no' good.input_right good.says
+signed-faultless Encoding key label input signature components now max_age tolerance work covered p no' u r good = never _ good.encoded no'
+signed-faultless TooOld key label input signature components now max_age tolerance work covered p no' u r good =
+  let (q, says, late) = no' in
+  absurd (omega only (late, good.in_time.1, created-once (value_at label input) p q good.says says))
+signed-faultless TooNew key label input signature components now max_age tolerance work covered p no' u r good =
+  let (q, says, early) = no' in
+  absurd (omega only (early, good.in_time.0, created-once (value_at label input) p q good.says says))
+signed-faultless Expired key label input signature components now max_age tolerance work covered p no' u r good =
+  let (q, says, late) = no' in
+  not-over p.expires now tolerance
+    (subst (λ e. Over e now tolerance) (expires-once (value_at label input) q p says good.says) late) good.unexpired
+signed-faultless Components key label input signature components now max_age tolerance work covered p no' u r good = never _ good.message no'
+signed-faultless Unknown key label input signature components now max_age tolerance work covered p no' u r good = never _ good.found no'
+signed-faultless Repeated key label input signature components now max_age tolerance work covered p no' u r good = never _ good.once no'
+signed-faultless Uncovered key label input signature components now max_age tolerance work covered p no' u r good = absurd (u refl)
+signed-faultless Room key label input signature components now max_age tolerance work covered p no' u r good = absurd (r refl)
+signed-faultless Key key label input signature components now max_age tolerance work covered p no' u r good = never _ no' good.strong
+signed-faultless Signature key label input signature components now max_age tolerance work covered p no' u r good = never _ good.signed no'
+
+is-uncovered : (why : Refusal) → (why ≡ Uncovered) ⊎ (why ≢ Uncovered)
+is-uncovered Label = inr (λ is. absurd (cc only is))
+is-uncovered Header = inr (λ is. absurd (cc only is))
+is-uncovered Missing = inr (λ is. absurd (cc only is))
+is-uncovered Malformed = inr (λ is. absurd (cc only is))
+is-uncovered Parameter = inr (λ is. absurd (cc only is))
+is-uncovered Created = inr (λ is. absurd (cc only is))
+is-uncovered Algorithm = inr (λ is. absurd (cc only is))
+is-uncovered Encoding = inr (λ is. absurd (cc only is))
+is-uncovered TooOld = inr (λ is. absurd (cc only is))
+is-uncovered TooNew = inr (λ is. absurd (cc only is))
+is-uncovered Expired = inr (λ is. absurd (cc only is))
+is-uncovered Components = inr (λ is. absurd (cc only is))
+is-uncovered Unknown = inr (λ is. absurd (cc only is))
+is-uncovered Repeated = inr (λ is. absurd (cc only is))
+is-uncovered Uncovered = inl refl
+is-uncovered Room = inr (λ is. absurd (cc only is))
+is-uncovered Key = inr (λ is. absurd (cc only is))
+is-uncovered Signature = inr (λ is. absurd (cc only is))
+
+is-room : (why : Refusal) → (why ≡ Room) ⊎ (why ≢ Room)
+is-room Label = inr (λ is. absurd (cc only is))
+is-room Header = inr (λ is. absurd (cc only is))
+is-room Missing = inr (λ is. absurd (cc only is))
+is-room Malformed = inr (λ is. absurd (cc only is))
+is-room Parameter = inr (λ is. absurd (cc only is))
+is-room Created = inr (λ is. absurd (cc only is))
+is-room Algorithm = inr (λ is. absurd (cc only is))
+is-room Encoding = inr (λ is. absurd (cc only is))
+is-room TooOld = inr (λ is. absurd (cc only is))
+is-room TooNew = inr (λ is. absurd (cc only is))
+is-room Expired = inr (λ is. absurd (cc only is))
+is-room Components = inr (λ is. absurd (cc only is))
+is-room Unknown = inr (λ is. absurd (cc only is))
+is-room Repeated = inr (λ is. absurd (cc only is))
+is-room Uncovered = inr (λ is. absurd (cc only is))
+is-room Room = inl refl
+is-room Key = inr (λ is. absurd (cc only is))
+is-room Signature = inr (λ is. absurd (cc only is))
+
+pub right-faultless :
+  (why : Refusal) (key label input signature : List ℕ) (components : List Component) (now max_age tolerance : ℕ)
+  (work covered : ℕ) (p : Parameters)
+  → Because why key label input signature components now max_age tolerance work covered
+  → length (base_of label input components) ≤ work → covered ≡ length components
+  → Right key label input signature components now max_age tolerance p → ⊥
+right-faultless why key label input signature components now max_age tolerance work covered p no' room places right =
+  let Why : Refusal → Type 0 =
+    λ w. Because w key label input signature components now max_age tolerance work covered in
+  elim (is-uncovered why)
+    [ inl is ↦ never _ right.enough (subst Why is no')
+    | inr other ↦ elim (is-room why)
+        [ inl is ↦ elim (subst Why is no')
+            [ inl short ↦ absurd (omega only (short, room))
+            | inr count ↦ count places ]
+        | inr no-room ↦
+            signed-faultless why key label input signature components now max_age tolerance work covered p no' other
+              no-room right.signed ] ]
+
+-- ---- Reasons from the signature base
+
+pub because-base :
+  (why : Refusal) (key label input signature : List ℕ) (components : List Component) (now max_age tolerance : ℕ)
+  (work covered : ℕ)
+  → BecauseBase why components (covered_by (value_at label input)) (value_at label input) work
+  → Because why key label input signature components now max_age tolerance work covered × (why ≢ Uncovered)
+because-base Label key label input signature components now max_age tolerance work covered no' = absurd no'
+because-base Header key label input signature components now max_age tolerance work covered no' = absurd no'
+because-base Missing key label input signature components now max_age tolerance work covered no' = absurd no'
+because-base Malformed key label input signature components now max_age tolerance work covered no' = absurd no'
+because-base Parameter key label input signature components now max_age tolerance work covered no' = absurd no'
+because-base Created key label input signature components now max_age tolerance work covered no' = absurd no'
+because-base Algorithm key label input signature components now max_age tolerance work covered no' = absurd no'
+because-base Encoding key label input signature components now max_age tolerance work covered no' = absurd no'
+because-base TooOld key label input signature components now max_age tolerance work covered no' = absurd no'
+because-base TooNew key label input signature components now max_age tolerance work covered no' = absurd no'
+because-base Expired key label input signature components now max_age tolerance work covered no' = absurd no'
+because-base Components key label input signature components now max_age tolerance work covered no' = absurd no'
+because-base Unknown key label input signature components now max_age tolerance work covered no' = (no', λ is. absurd (cc only is))
+because-base Repeated key label input signature components now max_age tolerance work covered no' = (no', λ is. absurd (cc only is))
+because-base Uncovered key label input signature components now max_age tolerance work covered no' = absurd no'
+because-base Room key label input signature components now max_age tolerance work covered no' = (inl no', λ is. absurd (cc only is))
+because-base Key key label input signature components now max_age tolerance work covered no' = absurd no'
+because-base Signature key label input signature components now max_age tolerance work covered no' = absurd no'
+
+-- ---- Reasons of `sign`
+
+pub own-because :
+  (why : Refusal) (seed label : List ℕ) (components : List Component) (p : Parameters) (work input signature : ℕ)
+  → Because why (public_key seed) label (input_text label components p) (signed_text seed label components p) components
+      p.created 0 0 work (length components)
+  → why ≢ Uncovered
+  → BecauseSign (own_reason why) seed label components p work input signature
+own-because Label seed label components p work input signature no' other =
+  λ made. signed-faultless Label (public_key seed) label (input_text label components p)
+    (signed_text seed label components p) components p.created 0 0 work (length components) p no' other
+    (λ is. absurd (cc only is)) made.0
+own-because Header seed label components p work input signature no' other =
+  λ made. signed-faultless Header (public_key seed) label (input_text label components p)
+    (signed_text seed label components p) components p.created 0 0 work (length components) p no' other
+    (λ is. absurd (cc only is)) made.0
+own-because Missing seed label components p work input signature no' other =
+  λ made. signed-faultless Missing (public_key seed) label (input_text label components p)
+    (signed_text seed label components p) components p.created 0 0 work (length components) p no' other
+    (λ is. absurd (cc only is)) made.0
+own-because Malformed seed label components p work input signature no' other =
+  λ made. signed-faultless Malformed (public_key seed) label (input_text label components p)
+    (signed_text seed label components p) components p.created 0 0 work (length components) p no' other
+    (λ is. absurd (cc only is)) made.0
+own-because Parameter seed label components p work input signature no' other =
+  λ made. signed-faultless Parameter (public_key seed) label (input_text label components p)
+    (signed_text seed label components p) components p.created 0 0 work (length components) p no' other
+    (λ is. absurd (cc only is)) made.0
+own-because Created seed label components p work input signature no' other =
+  λ made. signed-faultless Created (public_key seed) label (input_text label components p)
+    (signed_text seed label components p) components p.created 0 0 work (length components) p no' other
+    (λ is. absurd (cc only is)) made.0
+own-because Algorithm seed label components p work input signature no' other =
+  λ made. signed-faultless Algorithm (public_key seed) label (input_text label components p)
+    (signed_text seed label components p) components p.created 0 0 work (length components) p no' other
+    (λ is. absurd (cc only is)) made.0
+own-because Encoding seed label components p work input signature no' other =
+  λ made. signed-faultless Encoding (public_key seed) label (input_text label components p)
+    (signed_text seed label components p) components p.created 0 0 work (length components) p no' other
+    (λ is. absurd (cc only is)) made.0
+own-because TooOld seed label components p work input signature no' other =
+  λ made. signed-faultless TooOld (public_key seed) label (input_text label components p)
+    (signed_text seed label components p) components p.created 0 0 work (length components) p no' other
+    (λ is. absurd (cc only is)) made.0
+own-because TooNew seed label components p work input signature no' other =
+  λ made. signed-faultless TooNew (public_key seed) label (input_text label components p)
+    (signed_text seed label components p) components p.created 0 0 work (length components) p no' other
+    (λ is. absurd (cc only is)) made.0
+own-because Expired seed label components p work input signature no' other =
+  λ made. signed-faultless Expired (public_key seed) label (input_text label components p)
+    (signed_text seed label components p) components p.created 0 0 work (length components) p no' other
+    (λ is. absurd (cc only is)) made.0
+own-because Components seed label components p work input signature no' other =
+  λ made. signed-faultless Components (public_key seed) label (input_text label components p)
+    (signed_text seed label components p) components p.created 0 0 work (length components) p no' other
+    (λ is. absurd (cc only is)) made.0
+own-because Unknown seed label components p work input signature no' other =
+  λ made. signed-faultless Unknown (public_key seed) label (input_text label components p)
+    (signed_text seed label components p) components p.created 0 0 work (length components) p no' other
+    (λ is. absurd (cc only is)) made.0
+own-because Repeated seed label components p work input signature no' other =
+  λ made. signed-faultless Repeated (public_key seed) label (input_text label components p)
+    (signed_text seed label components p) components p.created 0 0 work (length components) p no' other
+    (λ is. absurd (cc only is)) made.0
+own-because Uncovered seed label components p work input signature no' other =
+  λ made. signed-faultless Uncovered (public_key seed) label (input_text label components p)
+    (signed_text seed label components p) components p.created 0 0 work (length components) p no' other
+    (λ is. absurd (cc only is)) made.0
+own-because Room seed label components p work input signature no' other = elim no' [ inl short ↦ inr (inr short) | inr count ↦ absurd (count refl) ]
+own-because Key seed label components p work input signature no' other =
+  λ made. signed-faultless Key (public_key seed) label (input_text label components p)
+    (signed_text seed label components p) components p.created 0 0 work (length components) p no' other
+    (λ is. absurd (cc only is)) made.0
+own-because Signature seed label components p work input signature no' other =
+  λ made. signed-faultless Signature (public_key seed) label (input_text label components p)
+    (signed_text seed label components p) components p.created 0 0 work (length components) p no' other
+    (λ is. absurd (cc only is)) made.0
+
+-- ---- Nine texts after each other
+
+pub nine :
+  (a b c d e f g h i : List ℕ)
+  → ((((((((a ++ b) ++ c) ++ d) ++ e) ++ f) ++ g) ++ h) ++ i)
+    ≡ a ++ (b ++ (c ++ (d ++ (e ++ (f ++ (g ++ (h ++ i)))))))
+nine a b c d e f g h i =
+  append_assoc (((((((a ++ b) ++ c) ++ d) ++ e) ++ f) ++ g)) h i
+    ∙ append_assoc ((((((a ++ b) ++ c) ++ d) ++ e) ++ f)) g (h ++ i)
+    ∙ append_assoc (((((a ++ b) ++ c) ++ d) ++ e)) f (g ++ (h ++ i))
+    ∙ append_assoc ((((a ++ b) ++ c) ++ d)) e (f ++ (g ++ (h ++ i)))
+    ∙ append_assoc (((a ++ b) ++ c)) d (e ++ (f ++ (g ++ (h ++ i))))
+    ∙ append_assoc ((a ++ b)) c (d ++ (e ++ (f ++ (g ++ (h ++ i)))))
+    ∙ append_assoc a b (c ++ (d ++ (e ++ (f ++ (g ++ (h ++ i))))))
+
+-- ---- The same texts for `sign` and for `verify`
+
+pub base-path :
+  (label input made : List ℕ) (components : List Component) (value list message old new : List ℕ) (n : ℕ)
+  → input ≡ made → value ≡ value_at label input → list ≡ inside (value_at label input)
+  → Wrote old new (Some n) (base components (parts 32 false list) value) → message ≡ take n new
+  → message ≡ base_of label made components
+base-path label input made components value list message old new n same value-is list-is wrote is =
+  is ∙ wrote-take old new (base components (parts 32 false list) value) n wrote
+    ∙ (λ i. base components (parts 32 false (list-is i)) (value-is i)) ∙ ap (λ l. base_of label l components) same
+
+pub header-path :
+  (seed label : List ℕ) (components : List Component) (p : Parameters) (message signature : List ℕ)
+  → message ≡ base_of label (input_text label components p) components → signature ≡ sign seed message
+  → signature_header label signature ≡ signed_text seed label components p
+header-path seed label components p message signature same is =
+  ap (signature_header label) (is ∙ ap (sign seed) same)

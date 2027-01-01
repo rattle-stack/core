@@ -1,0 +1,253 @@
+-- The main risk of a signature base is that two different messages give the same one. `message-once` proves that this
+-- does not happen: no component can hold a line feed, so that no value can look like another line.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.stack_httpsig.specs.Defs use
+    after_key, allowed, among, base, base_of, components_right, covered_by, every, first, flip, given,
+    identifier_right, inside, key_of, key_size, last_name, lines, member, parts, push, same, trim, value_at,
+    value_of, values
+from Rattle.stack_httpsig.specs.Lemmas.Parts use same-eq
+from Rattle.stack_httpsig.types use Bytes, Component, HeaderBytes, ValueBytes
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, drop, eqb, false, length, not, refl, take, true, ℕ, ⊤, ◌&&◌, ◌++◌, ◌+◌, ◌<◌, ◌||◌, ◌∷◌,
+    ◌≡◌, ◌≢◌
+from std.List use append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Texts without a byte
+
+abbrev pub Lacks : (byte : ℕ) → List ℕ → Type 0
+Lacks byte [] = ⊤
+Lacks byte (b ∷ rest) = (b ≢ byte) × Lacks byte rest
+
+lacks-append : (byte : ℕ) (one other : List ℕ) → Lacks byte one → Lacks byte other → Lacks byte (one ++ other)
+lacks-append byte [] other _ l = l
+lacks-append byte (b ∷ one) other (ne, k) l = (ne, lacks-append byte one other k l)
+
+first_cut :
+  (byte : ℕ) (a a' b b' : List ℕ) → Lacks byte a → Lacks byte a' → a ++ (byte ∷ b) ≡ a' ++ (byte ∷ b')
+  → (a ≡ a') × (b ≡ b')
+first_cut byte [] [] b b' _ _ is = (refl, ap (drop 1) is)
+first_cut byte [] (x ∷ a') b b' _ lacks is = absurd (lacks.0 (cc only is))
+first_cut byte (x ∷ a) [] b b' lacks _ is = absurd (lacks.0 (cc only is))
+first_cut byte (x ∷ a) (y ∷ a') b b' lacks lacks' is =
+  let tails = first_cut byte a a' b b' lacks.1 lacks'.1 (ap (drop 1) is) in
+  let head : x ≡ y = cc only is in
+  ((λ i. head i ∷ tails.0 i), tails.1)
+
+no_cut : (byte : ℕ) (text a b : List ℕ) → Lacks byte text → text ≡ a ++ (byte ∷ b) → ⊥
+no_cut byte [] [] b _ is = absurd (cc only is)
+no_cut byte [] (x ∷ a) b _ is = absurd (cc only is)
+no_cut byte (y ∷ text) [] b lacks is = lacks.0 (cc only is)
+no_cut byte (y ∷ text) (x ∷ a) b lacks is = no_cut byte text a b lacks.1 (ap (drop 1) is)
+
+-- ---- Classes of bytes
+
+both : (x y : Bool) → (x && y) ≡ true → (x ≡ true) × (y ≡ true)
+both true y is = (refl, is)
+both false y is = absurd (cc only is)
+
+join : (x y : Bool) → x ≡ true → y ≡ true → (x && y) ≡ true
+join x y a b = λ i. a i && b i
+
+-- Neither a header nor a value has a line feed.
+header-lacks : (text : List ℕ) → every HeaderBytes text ≡ true → Lacks 10 text
+header-lacks [] _ = tt
+header-lacks (b ∷ rest) is =
+  let (here, later) = both (allowed HeaderBytes b) (every HeaderBytes rest) is in
+  ((λ line. go b line here), header-lacks rest later)
+  where
+    go : (b : ℕ) → b ≡ 10 → allowed HeaderBytes b ≡ true → ⊥
+    go b line here = absurd (cc only (here, ap (allowed HeaderBytes) line))
+
+value-lacks : (text : List ℕ) → every ValueBytes text ≡ true → Lacks 10 text
+value-lacks [] _ = tt
+value-lacks (b ∷ rest) is =
+  let (here, later) = both (allowed ValueBytes b) (every ValueBytes rest) is in
+  ((λ line. go b line here), value-lacks rest later)
+  where
+    go : (b : ℕ) → b ≡ 10 → allowed ValueBytes b ≡ true → ⊥
+    go b line here = absurd (cc only (here, ap (allowed ValueBytes) line))
+
+every-drop : (kind : Bytes) (n : ℕ) (text : List ℕ) → every kind text ≡ true → every kind (drop n text) ≡ true
+every-drop kind zero text is = is
+every-drop kind (suc n) [] is = refl
+every-drop kind (suc n) (b ∷ rest) is = every-drop kind n rest (both (allowed kind b) (every kind rest) is).1
+
+every-take : (kind : Bytes) (n : ℕ) (text : List ℕ) → every kind text ≡ true → every kind (take n text) ≡ true
+every-take kind zero text is = refl
+every-take kind (suc n) [] is = refl
+every-take kind (suc n) (b ∷ rest) is =
+  let (here, later) = both (allowed kind b) (every kind rest) is in
+  join (allowed kind b) (every kind (take n rest)) here (every-take kind n rest later)
+
+-- ---- The parts of a text have only its bytes
+
+abbrev All : (kind : Bytes) → List (List ℕ) → Type 0
+All kind [] = ⊤
+All kind (part ∷ more) = (every kind part ≡ true) × All kind more
+
+all-push : (kind : Bytes) (b : ℕ) (list : List (List ℕ)) → allowed kind b ≡ true → All kind list → All kind (push b list)
+all-push kind b [] here _ = (join (allowed kind b) true here refl, tt)
+all-push kind b (part ∷ more) here (is, later) = (join (allowed kind b) (every kind part) here is, later)
+
+all-parts :
+  (kind : Bytes) (separator : ℕ) (quoted : Bool) (text : List ℕ) → every kind text ≡ true
+  → All kind (parts separator quoted text)
+all-parts kind separator quoted [] _ = (refl, tt)
+all-parts kind separator quoted (b ∷ rest) is =
+  let (here, later) = both (allowed kind b) (every kind rest) is in
+  go (eqb b separator && not quoted) here (all-parts kind separator false rest later)
+    (all-parts kind separator (flip quoted b) rest later)
+  where
+    go : (stop : Bool) → allowed kind b ≡ true → All kind (parts separator false rest)
+      → All kind (parts separator (flip quoted b) rest)
+      → All kind (cond stop ([] ∷ parts separator false rest) (push b (parts separator (flip quoted b) rest)))
+    go true _ one _ = (refl, one)
+    go false here _ other = all-push kind b (parts separator (flip quoted b) rest) here other
+
+every-trim : (kind : Bytes) (text : List ℕ) → every kind text ≡ true → every kind (trim text) ≡ true
+every-trim kind [] _ = refl
+every-trim kind (b ∷ rest) is =
+  go (eqb b 32) (every-trim kind rest (both (allowed kind b) (every kind rest) is).1) is
+  where
+    go : (space : Bool) → every kind (trim rest) ≡ true → every kind (b ∷ rest) ≡ true
+      → every kind (cond space (trim rest) (b ∷ rest)) ≡ true
+    go true one _ = one
+    go false _ other = other
+
+all-values :
+  (kind : Bytes) (key : List ℕ) (list : List (List ℕ)) → All kind list → All kind (values key list)
+all-values kind key [] _ = tt
+all-values kind key (part ∷ more) (is, later) =
+  go (same (key_of (trim part)) key)
+    (every-drop kind (key_size (trim part)) (trim part) (every-trim kind part is)) (all-values kind key more later)
+  where
+    go : (found : Bool) → every kind (after_key (trim part)) ≡ true → All kind (values key more)
+      → All kind (cond found (after_key (trim part) ∷ values key more) (values key more))
+    go true one other = (one, other)
+    go false _ other = other
+
+all-first : (kind : Bytes) (list : List (List ℕ)) → All kind list → every kind (first list) ≡ true
+all-first kind [] _ = refl
+all-first kind (part ∷ more) (is, _) = is
+
+every-value :
+  (label header : List ℕ) → every HeaderBytes header ≡ true → every HeaderBytes (value_at label header) ≡ true
+every-value label header is =
+  every-drop HeaderBytes 1 (first (member label header))
+    (all-first HeaderBytes (member label header)
+      (all-values HeaderBytes label (parts 44 false header) (all-parts HeaderBytes 44 false header is)))
+
+all-covered : (value : List ℕ) → every HeaderBytes value ≡ true → All HeaderBytes (covered_by value)
+all-covered value is =
+  all-parts HeaderBytes 32 false (inside value)
+    (every-take HeaderBytes _ (drop 1 value) (every-drop HeaderBytes 1 value is))
+
+-- The caller's value for an identifier has no line feed.
+value-clean :
+  (item : List ℕ) (components : List Component) → components_right components ≡ true
+  → every ValueBytes (value_of item components) ≡ true
+value-clean item [] _ = refl
+value-clean item (c ∷ more) is =
+  let all = both (identifier_right c.identifier.now && every ValueBytes c.value.now && not (given c.identifier.now more))
+    (components_right more) is in
+  let front = both (identifier_right c.identifier.now && every ValueBytes c.value.now)
+    (not (given c.identifier.now more)) all.0 in
+  let here = both (identifier_right c.identifier.now) (every ValueBytes c.value.now) front.0 in
+  go (same c.identifier.now item) here.1 (value-clean item more all.1)
+  where
+    go : (found : Bool) → every ValueBytes c.value.now ≡ true → every ValueBytes (value_of item more) ≡ true
+      → every ValueBytes (cond found c.value.now (value_of item more)) ≡ true
+    go true one _ = one
+    go false _ other = other
+
+-- ---- Lines
+
+-- One line without its line feed.
+abbrev line : List ℕ → List Component → List ℕ
+line item components = item ++ (58 ∷ 32 ∷ value_of item components)
+
+line-lacks :
+  (item : List ℕ) (components : List Component) → every HeaderBytes item ≡ true → components_right components ≡ true
+  → Lacks 10 (line item components)
+line-lacks item components is right =
+  lacks-append 10 item (58 ∷ 32 ∷ value_of item components) (header-lacks item is)
+    ( (λ e. absurd (omega only e))
+    , ((λ e. absurd (omega only e)), value-lacks (value_of item components) (value-clean item components right)) )
+
+line-first :
+  (components : List Component) (item : List ℕ) (more : List (List ℕ)) (rest : List ℕ)
+  → lines components (item ∷ more) ++ rest ≡ line item components ++ (10 ∷ (lines components more ++ rest))
+line-first components item more rest =
+  append_assoc item (58 ∷ 32 ∷ (value_of item components ++ (10 ∷ lines components more))) rest
+    ∙ ap (λ l. item ++ (58 ∷ 32 ∷ l)) (append_assoc (value_of item components) (10 ∷ lines components more) rest)
+    ∙ sym (append_assoc item (58 ∷ 32 ∷ value_of item components) (10 ∷ (lines components more ++ rest)))
+
+-- The last line of two equal texts is the same one.
+last-once :
+  (one other : List Component) (list list' : List (List ℕ)) (rest rest' : List ℕ)
+  → components_right one ≡ true → components_right other ≡ true → All HeaderBytes list → All HeaderBytes list'
+  → Lacks 10 rest → Lacks 10 rest' → lines one list ++ rest ≡ lines other list' ++ rest' → rest ≡ rest'
+last-once one other [] [] rest rest' _ _ _ _ _ _ is = is
+last-once one other [] (item ∷ more) rest rest' _ _ _ _ clean _ is =
+  absurd (no_cut 10 rest (line item other) (lines other more ++ rest') clean (is ∙ line-first other item more rest'))
+last-once one other (item ∷ more) [] rest rest' _ _ _ _ _ clean is =
+  absurd (no_cut 10 rest' (line item one) (lines one more ++ rest) clean (sym is ∙ line-first one item more rest))
+last-once one other (item ∷ more) (item' ∷ more') rest rest' right right' (a, all) (a', all') clean clean' is =
+  last-once one other more more' rest rest' right right' all all' clean clean'
+    (first_cut 10 (line item one) (line item' other) (lines one more ++ rest) (lines other more' ++ rest')
+      (line-lacks item one a right) (line-lacks item' other a' right')
+      (sym (line-first one item more rest) ∙ is ∙ line-first other item' more' rest')).1
+
+cancel : (front one other : List ℕ) → front ++ one ≡ front ++ other → one ≡ other
+cancel [] one other is = is
+cancel (b ∷ front) one other is = cancel front one other (ap (drop 1) is)
+
+-- And so is the value in every other line.
+values-once :
+  (one other : List Component) (list : List (List ℕ)) (rest : List ℕ)
+  → components_right one ≡ true → components_right other ≡ true → All HeaderBytes list
+  → lines one list ++ rest ≡ lines other list ++ rest
+  → (wanted : List ℕ) → among wanted list ≡ true → value_of wanted one ≡ value_of wanted other
+values-once one other [] rest _ _ _ _ wanted there = absurd (cc only there)
+values-once one other (item ∷ more) rest right right' (a, all) is wanted there =
+  let cut = first_cut 10 (line item one) (line item other) (lines one more ++ rest) (lines other more ++ rest)
+    (line-lacks item one a right) (line-lacks item other a right')
+    (sym (line-first one item more rest) ∙ is ∙ line-first other item more rest) in
+  let here : value_of item one ≡ value_of item other =
+    ap (drop 2) (cancel item (58 ∷ 32 ∷ value_of item one) (58 ∷ 32 ∷ value_of item other) cut.0) in
+  go (same item wanted) refl here (values-once one other more rest right right' all cut.1 wanted) there
+  where
+    go : (found : Bool) → same item wanted ≡ found → value_of item one ≡ value_of item other
+      → (among wanted more ≡ true → value_of wanted one ≡ value_of wanted other) → (found || among wanted more) ≡ true
+      → value_of wanted one ≡ value_of wanted other
+    go true found here _ _ =
+      subst (λ l. value_of l one ≡ value_of l other) (same-eq item wanted found) here
+    go false _ _ later there = later there
+
+-- Two messages with the same signature base have the same value of the member of Signature-Input, so the same covered
+-- components and parameters, and the same value for each covered component. So a signature for the one says nothing
+-- false about the other.
+pub message-once :
+  (label input label' input' : List ℕ) (one other : List Component)
+  → every HeaderBytes input ≡ true → every HeaderBytes input' ≡ true
+  → components_right one ≡ true → components_right other ≡ true
+  → base_of label input one ≡ base_of label' input' other
+  → (value_at label input ≡ value_at label' input')
+    × ((item : List ℕ) → among item (covered_by (value_at label input)) ≡ true
+        → value_of item one ≡ value_of item other)
+message-once label input label' input' one other ascii ascii' right right' is =
+  let value : List ℕ = value_at label input in
+  let value' : List ℕ = value_at label' input' in
+  let clean : every HeaderBytes value ≡ true = every-value label input ascii in
+  let clean' : every HeaderBytes value' ≡ true = every-value label' input' ascii' in
+  let last : last_name ++ value ≡ last_name ++ value' =
+    last-once one other (covered_by value) (covered_by value') (last_name ++ value) (last_name ++ value') right right'
+      (all-covered value clean) (all-covered value' clean')
+      (lacks-append 10 last_name value (header-lacks last_name refl) (header-lacks value clean))
+      (lacks-append 10 last_name value' (header-lacks last_name refl) (header-lacks value' clean')) is in
+  let whole : value ≡ value' = cancel last_name value value' last in
+  ( whole
+  , values-once one other (covered_by value) (last_name ++ value) right right' (all-covered value clean)
+      (is ∙ ap (λ v. base other (covered_by v) v) (sym whole)) )

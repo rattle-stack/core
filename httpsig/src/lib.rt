@@ -1,0 +1,1352 @@
+//! Checks and makes HTTP Message Signatures (RFC 9421) with Ed25519. The definitions are in `specs/Defs.antt`.
+//!
+//! The library does not read HTTP. The caller takes the components from the message, and this library reads the
+//! headers `Signature-Input` and `Signature`, builds the signature base, and checks or makes the signature.
+
+use stack_base64::{decode, encode};
+use stack_ed25519::{has_small_order, public_key, sign as sign_ed25519, verify as verify_ed25519};
+
+ghost { from native.List use drop, get_or, replicate, take };
+ghost { from RattleOwnership.References use RefValue };
+ghost { from text.TextBytes use bytes };
+
+/// The largest time in a signature: an integer of a structured field has at most 15 digits.
+pub const MAX_TIME: u64 = 999_999_999_999_999;
+
+/// One component of the message, from the caller.
+#[derive(Clone, Copy)]
+pub struct Component<'a> {
+    /// The identifier as it stands in `Signature-Input`, with its quotes: `"@method"`, `"content-digest"` or
+    /// `"signature-agent";key="sig1"`.
+    pub identifier: &'a [u8],
+    /// The value that the message has for it, by the rules of RFC 9421 section 2.
+    pub value: &'a [u8],
+    /// Whether `verify` refuses a signature that does not cover it. `sign` covers every component.
+    pub required: bool,
+}
+
+/// The parameters of a signature. Strings are without their quotes.
+#[derive(Clone, Copy)]
+pub struct Parameters<'a> {
+    /// When the signature was made, in seconds since 1970.
+    pub created: u64,
+    /// From when on it is no longer right.
+    pub expires: Option<u64>,
+    /// A value that is used only once.
+    pub nonce: Option<&'a [u8]>,
+    /// The name of the key.
+    pub keyid: Option<&'a [u8]>,
+    /// What the signature is for, such as `web-bot-auth`.
+    pub tag: Option<&'a [u8]>,
+}
+
+/// Why a signature is refused. `specs.Because` says what each of them means.
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub enum Refusal {
+    /// The label is no key of a structured field.
+    Label,
+    /// `Signature-Input` has a byte that is not printable ASCII, or a backslash.
+    Header,
+    /// `Signature-Input` has no member with this label, or more than one, or one without a value.
+    Missing,
+    /// The member is no list in parentheses with parameters after it.
+    Malformed,
+    /// A parameter is unknown, occurs twice, or has a value of the wrong form.
+    Parameter,
+    /// There is no `created`.
+    Created,
+    /// There is an `alg`, and it is not `ed25519`.
+    Algorithm,
+    /// `Signature` does not have exactly one member with this label that is the base64 text of 64 bytes.
+    Encoding,
+    /// `created` is further in the past than the maximum age and the tolerance.
+    TooOld,
+    /// `created` is further in the future than the tolerance.
+    TooNew,
+    /// `expires` is further in the past than the tolerance.
+    Expired,
+    /// The components of the caller are not right: an identifier has the wrong form or occurs twice, or a value has a
+    /// byte that must not be in a signature base, such as a line feed.
+    Components,
+    /// The signature covers a component that the caller gave no value for.
+    Unknown,
+    /// The signature covers a component twice.
+    Repeated,
+    /// The signature does not cover a component that the caller requires.
+    Uncovered,
+    /// `work` is too short for the signature base, or `covered` does not have one place for each component.
+    Room,
+    /// The public key has small order, so that anyone can sign for it.
+    Key,
+    /// The signature is not right for this key and these components.
+    Signature,
+}
+
+/// Classes of bytes. `specs.allowed` says which bytes are in each.
+#[derive(Clone, Copy)]
+enum Bytes {
+    KeyBytes,
+    NameBytes,
+    DerivedBytes,
+    TextBytes,
+    ValueBytes,
+    HeaderBytes,
+    DigitBytes,
+}
+
+/// What a search found.
+#[derive(Clone, Copy)]
+enum Found<'a> {
+    Nothing,
+    One(&'a [u8]),
+    Many,
+}
+
+// ---- Bytes and texts
+
+#[total]
+fn letter(b: u8) -> bool
+    ensures { result ≡ specs.letter b }
+{
+    b'a' <= b && b <= b'z'
+}
+
+#[total]
+fn digit(b: u8) -> bool
+    ensures { result ≡ specs.digit b }
+{
+    b'0' <= b && b <= b'9'
+}
+
+/// Whether a byte is in the class.
+#[total]
+fn allowed(kind: Bytes, b: u8) -> bool
+    ensures { result ≡ specs.allowed kind b }
+{
+    match kind {
+        Bytes::KeyBytes => letter(b) || digit(b) || b == b'_' || b == b'-' || b == b'.' || b == b'*',
+        Bytes::NameBytes => {
+            letter(b) || digit(b) || b == b'!' || (b'#' <= b && b <= b'\'') || b == b'*' || b == b'+' || b == b'-'
+                || b == b'.' || (b'^' <= b && b <= b'`') || b == b'|' || b == b'~'
+        }
+        Bytes::DerivedBytes => letter(b) || b == b'-',
+        Bytes::TextBytes => 32 <= b && b <= 126 && !(b == b'"') && !(b == b'\\'),
+        Bytes::ValueBytes => b == 9 || (32 <= b && b <= 126),
+        Bytes::HeaderBytes => 32 <= b && b <= 126 && !(b == b'\\'),
+        Bytes::DigitBytes => digit(b),
+    }
+}
+
+/// Whether every byte is in the class.
+#[total]
+fn every(kind: Bytes, text: &[u8]) -> bool
+    ensures { result ≡ specs.every kind text.now }
+{
+    for &b in text {
+        if !allowed(kind, b) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether two texts are equal.
+#[total]
+fn equal(one: &[u8], other: &[u8]) -> bool
+    ensures yes { result ≡ true → one.now ≡ other.now }
+    ensures no { result ≡ false → one.now ≡ other.now → ⊥ }
+{
+    one == other
+}
+
+/// The same, as the definitions say it.
+#[total]
+fn same(one: &[u8], other: &[u8]) -> bool
+    ensures { result ≡ specs.same one.now other.now }
+{
+    equal(one, other)
+}
+
+/// The byte at a place, or 0 after the end.
+#[total]
+fn byte_at(text: &[u8], i: usize) -> u8
+    ensures { result ≡ get_or text.now i 0 }
+{
+    if i < text.len() { text[i] } else { 0 }
+}
+
+/// What is left after the first `n` bytes.
+#[total]
+fn skip(text: &[u8], n: usize) -> &[u8]
+    ensures { result.now ≡ drop n text.now }
+{
+    if n < text.len() { text.split_at(n).1 } else { text.split_at(text.len()).1 }
+}
+
+// ---- Structured fields
+
+/// The place of the first separator that is not between quotes, or the length.
+#[total]
+fn end(separator: u8, text: &[u8]) -> usize
+    ensures value { result ≡ specs.end separator false text.now }
+    ensures bound { result ≤ length text.now }
+{
+    let mut quoted = false;
+    let mut i: usize = 0;
+    let mut rest = text;
+    while let [b, more @ ..] = rest {
+        if *b == separator && !quoted {
+            return i;
+        }
+        quoted = if *b == b'"' { !quoted } else { quoted };
+        i += 1;
+        rest = more;
+    }
+    i
+}
+
+/// The length of the key at the start of a text.
+#[total]
+fn key_size(text: &[u8]) -> usize
+    ensures value { result ≡ specs.key_size text.now }
+    ensures bound { result ≤ length text.now }
+{
+    let mut i: usize = 0;
+    let mut rest = text;
+    while let [b, more @ ..] = rest {
+        if !allowed(Bytes::KeyBytes, *b) {
+            return i;
+        }
+        i += 1;
+        rest = more;
+    }
+    i
+}
+
+/// A text without the spaces in front.
+#[total]
+fn trim(text: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.trim text.now }
+{
+    let mut rest = text;
+    while let [b, more @ ..] = rest {
+        if *b != b' ' {
+            return rest;
+        }
+        rest = more;
+    }
+    rest
+}
+
+/// The first part of a text, and what follows its separator. None if it is the only part.
+#[total]
+fn next_part(separator: u8, text: &[u8]) -> (&[u8], Option<&[u8]>)
+    ensures more {
+        (rest : RefValue (List ℕ)) → result.1 ≡ Some rest
+            → (specs.parts separator false text.now ≡ result.0.now ∷ specs.parts separator false rest.now)
+                × (length rest.now < length text.now)
+    }
+    ensures last { result.1 ≡ None → specs.parts separator false text.now ≡ [ result.0.now ] }
+{
+    let at = end(separator, text);
+    if at == text.len() {
+        return (text, None);
+    }
+    (text.split_at(at).0, Some(text.split_at(at + 1).1))
+}
+
+/// Take in one more part, which counts if it has this key.
+#[total]
+fn take_part<'a>(found: Found<'a>, part: &'a [u8], key: &[u8]) -> Found<'a>
+    ensures {
+        (before : List (List ℕ)) → specs.Finds found before
+            → specs.Finds result (before ++ specs.values key.now [ part.now ])
+    }
+{
+    let text = trim(part);
+    let (name, rest) = text.split_at(key_size(text));
+    if !same(name, key) {
+        return found;
+    }
+    match found {
+        Found::Nothing => Found::One(rest),
+        _ => Found::Many,
+    }
+}
+
+/// What follows this key in the parts of a text.
+#[total]
+fn lookup<'a>(separator: u8, text: &'a [u8], key: &[u8]) -> Found<'a>
+    ensures { specs.Finds result (specs.values key.now (specs.parts separator false text.now)) }
+{
+    let mut found = Found::Nothing;
+    let mut rest = text;
+    'parts: loop {
+        let (part, more) = next_part(separator, rest);
+        found = take_part(found, part, key);
+        let Some(next) = more else { return found; };
+        rest = next;
+    }
+}
+
+/// Whether a text is a string in quotes, with nothing escaped.
+#[total]
+fn is_text(text: &[u8]) -> bool
+    ensures { result ≡ specs.is_text text.now }
+{
+    if text.len() < 2 {
+        return false;
+    }
+    byte_at(text, 0) == b'"' && byte_at(text, text.len() - 1) == b'"' && every(Bytes::TextBytes, unquote(text))
+}
+
+/// A text without its first and its last byte.
+#[total]
+fn unquote(text: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.unquote text.now }
+{
+    if text.len() < 2 {
+        return skip(text, text.len());
+    }
+    skip(text, 1).split_at(text.len() - 2).0
+}
+
+/// The number that a text of digits says, if it is a time.
+#[total]
+fn read_time(text: &[u8]) -> Option<u64>
+    ensures found {
+        (time : ℕ) → result ≡ Some time → (specs.is_time text.now ≡ true) × (time ≡ specs.time_of text.now)
+    }
+    ensures refused { result ≡ None → specs.is_time text.now ≡ false }
+{
+    if text.len() == 0 {
+        return None;
+    }
+    if text.len() >= 2 && byte_at(text, 0) == b'0' {
+        return None;
+    }
+    if !every(Bytes::DigitBytes, text) {
+        return None;
+    }
+    let mut value: u64 = 0;
+    for &b in text {
+        // No number here is above MAX_TIME, so nothing overflows.
+        value = value * 10 + b.saturating_sub(48) as u64;
+        if value > MAX_TIME {
+            return None;
+        }
+    }
+    Some(value)
+}
+
+// ---- Signature-Input
+
+/// The value of the one member with this label.
+#[total]
+fn one_member<'a>(label: &[u8], header: &'a [u8]) -> Option<&'a [u8]>
+    ensures found {
+        (value : RefValue (List ℕ)) → result ≡ Some value
+            → (specs.one_member label.now header.now ≡ true) × (value.now ≡ specs.value_at label.now header.now)
+    }
+    ensures missing { result ≡ None → specs.one_member label.now header.now ≡ false }
+{
+    let Found::One(text) = lookup(b',', header, label) else { return None; };
+    if byte_at(text, 0) != b'=' {
+        return None;
+    }
+    Some(skip(text, 1))
+}
+
+/// What is between the parentheses, and what is behind them.
+#[total]
+fn open_list(value: &[u8]) -> Option<(&[u8], &[u8])>
+    ensures found {
+        (inside behind : RefValue (List ℕ)) → result ≡ Some (inside, behind)
+            → (specs.list_right value.now ≡ true) × (inside.now ≡ specs.inside value.now)
+                × (behind.now ≡ specs.behind value.now)
+    }
+    ensures refused { result ≡ None → specs.list_right value.now ≡ false }
+{
+    if byte_at(value, 0) != b'(' {
+        return None;
+    }
+    let body = skip(value, 1);
+    let at = end(b')', body);
+    if at >= body.len() {
+        return None;
+    }
+    let behind = body.split_at(at + 1).1;
+    if behind.len() != 0 && byte_at(behind, 0) != b';' {
+        return None;
+    }
+    Some((body.split_at(at).0, behind))
+}
+
+/// Whether a key is one of the six parameters.
+#[total]
+fn is_known(key: &[u8]) -> bool
+    ensures { result ≡ specs.is_known key.now }
+{
+    same(key, b"created") || same(key, b"expires") || same(key, b"nonce") || same(key, b"alg")
+        || same(key, b"keyid") || same(key, b"tag")
+}
+
+/// Whether every parameter is one of the six.
+#[total]
+fn all_known(list: &[u8]) -> bool
+    ensures { result ≡ specs.all_known (specs.parts 59 false list.now) }
+{
+    let mut rest = list;
+    'parts: loop {
+        let (part, more) = next_part(b';', rest);
+        if !is_known(part.split_at(key_size(part)).0) {
+            return false;
+        }
+        let Some(next) = more else { return true; };
+        rest = next;
+    }
+}
+
+/// A parameter that is a time. The outer None stands for one that is not right.
+#[total]
+fn time_parameter(list: &[u8], key: &[u8]) -> Option<Option<u64>>
+    ensures found {
+        (time : Option ℕ) → result ≡ Some time
+            → (specs.time_right (specs.values key.now (specs.parts 59 false list.now)) ≡ true)
+                × (specs.said_time (specs.values key.now (specs.parts 59 false list.now)) ≡ time)
+    }
+    ensures refused { result ≡ None → specs.time_right (specs.values key.now (specs.parts 59 false list.now)) ≡ false }
+{
+    match lookup(b';', list, key) {
+        Found::Nothing => Some(None),
+        Found::One(text) => {
+            if byte_at(text, 0) != b'=' {
+                return None;
+            }
+            let Some(time) = read_time(skip(text, 1)) else { return None; };
+            Some(Some(time))
+        }
+        Found::Many => None,
+    }
+}
+
+/// A parameter that is a string. The outer None stands for one that is not right.
+#[total]
+fn text_parameter<'a>(list: &'a [u8], key: &[u8]) -> Option<Option<&'a [u8]>>
+    ensures found {
+        (text : Option (RefValue (List ℕ))) → result ≡ Some text
+            → (specs.text_right (specs.values key.now (specs.parts 59 false list.now)) ≡ true)
+                × (specs.said_text (specs.values key.now (specs.parts 59 false list.now)) ≡ specs.shown text)
+    }
+    ensures refused { result ≡ None → specs.text_right (specs.values key.now (specs.parts 59 false list.now)) ≡ false }
+{
+    match lookup(b';', list, key) {
+        Found::Nothing => Some(None),
+        Found::One(text) => {
+            if byte_at(text, 0) != b'=' {
+                return None;
+            }
+            let value = skip(text, 1);
+            if !is_text(value) {
+                return None;
+            }
+            Some(Some(unquote(value)))
+        }
+        Found::Many => None,
+    }
+}
+
+/// A member of `Signature-Input`, taken apart.
+#[derive(Clone, Copy)]
+struct Member<'a> {
+    /// What the signature base has in its last line.
+    value: &'a [u8],
+    /// The covered components.
+    inside: &'a [u8],
+    parameters: Parameters<'a>,
+}
+
+/// Read the member with this label.
+#[total]
+fn read_member<'a>(label: &[u8], input: &'a [u8]) -> Result<Member<'a>, Refusal>
+    ensures accepted {
+        (member : types.Member) → result ≡ Ok member
+            → specs.InputRight label.now input.now × (member.value.now ≡ specs.value_at label.now input.now)
+                × (member.inside.now ≡ specs.inside (specs.value_at label.now input.now))
+                × specs.Says (specs.value_at label.now input.now) member.parameters
+    }
+    ensures refused { (why : types.Refusal) → result ≡ Err why → specs.BecauseInput why label.now input.now }
+{
+    if !is_key(label) {
+        return Err(Refusal::Label);
+    }
+    if !every(Bytes::HeaderBytes, input) {
+        return Err(Refusal::Header);
+    }
+    let Some(value) = one_member(label, input) else { return Err(Refusal::Missing); };
+    let Some((inside, behind)) = open_list(value) else { return Err(Refusal::Malformed); };
+    let parameters = read_parameters(value, skip(behind, 1))?;
+    Ok(Member { value, inside, parameters })
+}
+
+/// Whether a label is a key of a structured field.
+#[total]
+fn is_key(text: &[u8]) -> bool
+    ensures { result ≡ specs.key_right text.now }
+{
+    let [b, rest @ ..] = text else { return false; };
+    (letter(*b) || *b == b'*') && every(Bytes::KeyBytes, rest)
+}
+
+/// Whether an `alg` is missing or `ed25519`.
+#[total]
+fn is_algorithm(alg: Option<&[u8]>) -> bool
+    ensures yes { result ≡ true → specs.algorithm_right (specs.shown alg) }
+    ensures no { result ≡ false → specs.algorithm_right (specs.shown alg) → ⊥ }
+{
+    match alg {
+        Some(name) => equal(name, b"ed25519"),
+        None => true,
+    }
+}
+
+/// Read the parameters of a member's value. `list` is what follows their first semicolon.
+#[total]
+fn read_parameters<'a>(value: &[u8], list: &'a [u8]) -> Result<Parameters<'a>, Refusal>
+    requires { specs.parts 59 false list.now ≡ specs.parameters_of value.now }
+    ensures accepted {
+        (parameters : types.Parameters) → result ≡ Ok parameters
+            → specs.ParametersRight value.now × specs.Says value.now parameters
+    }
+    ensures refused { (why : types.Refusal) → result ≡ Err why → specs.BecauseParameters why value.now }
+{
+    if !all_known(list) {
+        return Err(Refusal::Parameter);
+    }
+    let Some(created) = time_parameter(list, b"created") else { return Err(Refusal::Parameter); };
+    let Some(expires) = time_parameter(list, b"expires") else { return Err(Refusal::Parameter); };
+    let Some(nonce) = text_parameter(list, b"nonce") else { return Err(Refusal::Parameter); };
+    let Some(alg) = text_parameter(list, b"alg") else { return Err(Refusal::Parameter); };
+    let Some(keyid) = text_parameter(list, b"keyid") else { return Err(Refusal::Parameter); };
+    let Some(tag) = text_parameter(list, b"tag") else { return Err(Refusal::Parameter); };
+    let Some(created) = created else { return Err(Refusal::Created); };
+    if !is_algorithm(alg) {
+        return Err(Refusal::Algorithm);
+    }
+    Ok(Parameters { created, expires, nonce, keyid, tag })
+}
+
+/// Read the parameters of the signature with this label, to find the key for it. **Nothing is checked here but the
+/// form.** Trust only what `verify` returns.
+#[total]
+pub fn read<'a>(label: &[u8], signature_input: &'a [u8]) -> Result<Parameters<'a>, Refusal>
+    ensures accepted {
+        (parameters : types.Parameters) → result ≡ Ok parameters
+            → specs.InputRight label.now signature_input.now
+                × specs.Says (specs.value_at label.now signature_input.now) parameters
+    }
+    ensures complete {
+        (parameters : types.Parameters) → specs.InputRight label.now signature_input.now
+            → specs.Says (specs.value_at label.now signature_input.now) parameters
+            → (found : types.Parameters) × (result ≡ Ok found)
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why → specs.BecauseInput why label.now signature_input.now
+    }
+{
+    let member = read_member(label, signature_input)?;
+    Ok(member.parameters)
+}
+
+/// The label of the member at this place, counted from 0. None if there are not so many.
+#[total]
+pub fn label_at(signature_input: &[u8], place: usize) -> Option<&[u8]>
+    ensures found {
+        (label : RefValue (List ℕ)) → result ≡ Some label
+            → specs.label_at place (specs.parts 44 false signature_input.now) ≡ Some label.now
+    }
+    ensures missing { result ≡ None → specs.label_at place (specs.parts 44 false signature_input.now) ≡ None }
+{
+    let mut left = place;
+    let mut rest = signature_input;
+    'parts: loop {
+        let (part, more) = next_part(b',', rest);
+        if left == 0 {
+            let text = trim(part);
+            return Some(text.split_at(key_size(text)).0);
+        }
+        let Some(next) = more else { return None; };
+        left -= 1;
+        rest = next;
+    }
+}
+
+// ---- Components
+
+#[total]
+fn is_name(name: &[u8]) -> bool
+    ensures { result ≡ specs.name_right name.now }
+{
+    let [b, rest @ ..] = name else { return false; };
+    if *b == b'@' {
+        return rest.len() >= 1 && every(Bytes::DerivedBytes, rest) && !same(rest, b"signature-params");
+    }
+    every(Bytes::NameBytes, name)
+}
+
+/// The first `n` bytes, or all of them.
+#[total]
+fn front(text: &[u8], n: usize) -> &[u8]
+    ensures { result.now ≡ take n text.now }
+{
+    if n < text.len() { text.split_at(n).0 } else { text.split_at(text.len()).0 }
+}
+
+#[total]
+fn is_flag(text: &[u8]) -> bool
+    ensures { result ≡ specs.flag_right text.now }
+{
+    same(text, b"sf") || same(text, b"bs") || same(text, b"tr") || same(text, b"req")
+        || (same(front(text, 4), b"key=") && is_text(skip(text, 4)))
+        || (same(front(text, 5), b"name=") && is_text(skip(text, 5)))
+}
+
+/// Whether a text is a component identifier.
+#[total]
+fn is_identifier(text: &[u8]) -> bool
+    ensures { result ≡ specs.identifier_right text.now }
+{
+    let at = end(b';', text);
+    let name = front(text, at);
+    if !is_text(name) {
+        return false;
+    }
+    if !is_name(unquote(name)) {
+        return false;
+    }
+    if at >= text.len() {
+        return true;
+    }
+    is_flag(text.split_at(at + 1).1)
+}
+
+/// The value that the caller gives for an identifier.
+#[total]
+fn value_of<'a>(identifier: &[u8], components: &[Component<'a>]) -> Option<&'a [u8]>
+    ensures found {
+        (value : RefValue (List ℕ)) → result ≡ Some value
+            → (specs.given identifier.now components.now ≡ true)
+                × (value.now ≡ specs.value_of identifier.now components.now)
+    }
+    ensures missing { result ≡ None → specs.given identifier.now components.now ≡ false }
+{
+    let mut rest = components;
+    while let [first, more @ ..] = rest {
+        if same(first.identifier, identifier) {
+            return Some(first.value);
+        }
+        rest = more;
+    }
+    None
+}
+
+/// Whether the components of the caller are right.
+#[total]
+fn are_components(components: &[Component<'_>]) -> bool
+    ensures { result ≡ specs.components_right components.now }
+{
+    let mut rest = components;
+    while let [first, more @ ..] = rest {
+        if !is_identifier(first.identifier) {
+            return false;
+        }
+        if !every(Bytes::ValueBytes, first.value) {
+            return false;
+        }
+        if value_of(first.identifier, more).is_some() {
+            return false;
+        }
+        rest = more;
+    }
+    true
+}
+
+/// Whether a text is one of the covered components.
+#[total]
+fn among(text: &[u8], inside: &[u8]) -> bool
+    ensures { result ≡ specs.among text.now (specs.parts 32 false inside.now) }
+{
+    let mut rest = inside;
+    'parts: loop {
+        let (part, more) = next_part(b' ', rest);
+        if same(part, text) {
+            return true;
+        }
+        let Some(next) = more else { return false; };
+        rest = next;
+    }
+}
+
+/// Store for each component whether the signature covers it. Returns whether all that are required are covered.
+#[total]
+fn mark(components: &[Component<'_>], inside: &[u8], covered: &mut [bool]) -> bool
+    requires { length covered.old ≡ length components.now }
+    ensures marked { covered.new ≡ specs.marks components.now (specs.parts 32 false inside.now) }
+    ensures enough { result ≡ specs.none_missing components.now (specs.parts 32 false inside.now) }
+{
+    let mut enough = true;
+    let mut i: usize = 0;
+    while i < components.len() {
+        let yes = among(components[i].identifier, inside);
+        covered[i] = yes;
+        enough = enough && (!components[i].required | yes);
+        i += 1;
+    }
+    enough
+}
+
+/// Store `false` everywhere.
+#[total]
+fn unmark(covered: &mut [bool])
+    ensures { covered.new ≡ replicate (length covered.old) false }
+{
+    let mut i: usize = 0;
+    while i < covered.len() {
+        covered[i] = false;
+        i += 1;
+    }
+}
+
+// ---- Writing
+
+/// Write bytes at a place, and return where they end. None if they do not fit, or if there is no place.
+#[total]
+fn put(out: &mut [u8], at: Option<usize>, bytes: &[u8]) -> Option<usize>
+    ensures size { length out.new ≡ length out.old }
+    ensures text {
+        (before text : List ℕ) → specs.Wrote before out.old at text
+            → specs.Wrote before out.new result (text ++ bytes.now)
+    }
+{
+    let Some(start) = at else { return None; };
+    if start > out.len() || bytes.len() > out.len() - start {
+        return None;
+    }
+    out[start..start + bytes.len()].copy_from_slice(bytes);
+    Some(start + bytes.len())
+}
+
+/// Write one line of the signature base.
+#[total]
+fn put_line(out: &mut [u8], at: Option<usize>, identifier: &[u8], value: &[u8]) -> Option<usize>
+    ensures size { length out.new ≡ length out.old }
+    ensures text {
+        (before text : List ℕ) → specs.Wrote before out.old at text
+            → specs.Wrote before out.new result
+                (text ++ (identifier.now ++ (58 ∷ 32 ∷ (value.now ++ [ 10 ]))))
+    }
+{
+    let a = put(out, at, identifier);
+    let b = put(out, a, b": ");
+    let c = put(out, b, value);
+    put(out, c, b"\n")
+}
+
+/// Write the lines of the covered components.
+#[total]
+fn put_lines(components: &[Component<'_>], inside: &[u8], work: &mut [u8]) -> Result<Option<usize>, Refusal>
+    ensures size { length work.new ≡ length work.old }
+    ensures written {
+        (at : Option ℕ) → result ≡ Ok at
+            → specs.Wrote work.old work.new at (specs.lines components.now (specs.parts 32 false inside.now))
+                × (specs.all_given components.now (specs.parts 32 false inside.now) ≡ true)
+                × (specs.distinct (specs.parts 32 false inside.now) ≡ true)
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → (((why ≡ types.Unknown) × (specs.all_given components.now (specs.parts 32 false inside.now) ≡ false))
+                ⊎ ((why ≡ types.Repeated) × (specs.distinct (specs.parts 32 false inside.now) ≡ false)))
+                × specs.Part (specs.lines components.now (specs.parts 32 false inside.now)) work.old work.new
+    }
+{
+    let mut at = Some(0);
+    let mut rest = inside;
+    'parts: loop {
+        let (item, more) = next_part(b' ', rest);
+        let Some(value) = value_of(item, components) else { return Err(Refusal::Unknown); };
+        if let Some(later) = more {
+            if among(item, later) {
+                return Err(Refusal::Repeated);
+            }
+        }
+        at = put_line(work, at, item, value);
+        let Some(next) = more else { return Ok(at); };
+        rest = next;
+    }
+}
+
+/// Write the signature base, and return its length.
+#[total]
+fn put_base(components: &[Component<'_>], inside: &[u8], value: &[u8], work: &mut [u8]) -> Result<usize, Refusal>
+    ensures size { length work.new ≡ length work.old }
+    ensures written {
+        (at : ℕ) → result ≡ Ok at
+            → specs.Wrote work.old work.new (Some at)
+                    (specs.base components.now (specs.parts 32 false inside.now) value.now)
+                × (specs.all_given components.now (specs.parts 32 false inside.now) ≡ true)
+                × (specs.distinct (specs.parts 32 false inside.now) ≡ true)
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → specs.BecauseBase why components.now (specs.parts 32 false inside.now) value.now (length work.old)
+    }
+    ensures left {
+        (why : types.Refusal) → result ≡ Err why
+            → specs.Part (specs.base components.now (specs.parts 32 false inside.now) value.now) work.old work.new
+    }
+{
+    let a = put_lines(components, inside, work)?;
+    let b = put(work, a, b"\"@signature-params\": ");
+    match put(work, b, value) {
+        Some(at) => Ok(at),
+        None => Err(Refusal::Room),
+    }
+}
+
+// ---- Checking
+
+/// Whether a value is 88 bytes between two colons.
+#[total]
+fn is_wrapped(value: &[u8]) -> bool
+    ensures { result ≡ specs.wrapped value.now }
+{
+    value.len() == 90 && byte_at(value, 0) == b':' && byte_at(value, 89) == b':'
+}
+
+/// The 64 bytes of the one signature with this label.
+#[total]
+fn read_signature(label: &[u8], header: &[u8]) -> Option<[u8; 64]>
+    ensures found {
+        (signature : List ℕ) → result ≡ Some signature
+            → (specs.signature_right label.now header.now ≡ true)
+                × (signature ≡ specs.signature_of label.now header.now)
+    }
+    ensures refused { result ≡ None → specs.signature_right label.now header.now ≡ false }
+{
+    if !every(Bytes::HeaderBytes, header) {
+        return None;
+    }
+    let Some(value) = one_member(label, header) else { return None; };
+    if !is_wrapped(value) {
+        return None;
+    }
+    let mut signature = [0u8; 64];
+    let (size, good) = decode(front(skip(value, 1), 88), &mut signature);
+    if !good || size != 64 {
+        return None;
+    }
+    Some(signature)
+}
+
+/// Whether a time is over.
+#[total]
+fn is_over(expires: Option<u64>, now: u64, tolerance: u64) -> bool
+    ensures yes { result ≡ true → specs.Over expires now tolerance }
+    ensures no { result ≡ false → specs.Unexpired expires now tolerance }
+{
+    match expires {
+        Some(time) => now as u128 > time as u128 + tolerance as u128,
+        None => false,
+    }
+}
+
+/// All the checks but the one whether the required components are covered.
+#[total]
+fn check<'a>(
+    key: &[u8; 32], label: &[u8], signature_input: &'a [u8], signature: &[u8], components: &[Component<'_>], now: u64,
+    max_age: u64, tolerance: u64, work: &mut [u8],
+) -> Result<Member<'a>, Refusal>
+    ensures size { length work.new ≡ length work.old }
+    ensures accepted {
+        (member : types.Member) → result ≡ Ok member
+            → specs.Signed key.now label.now signature_input.now signature.now components.now now max_age tolerance
+                    member.parameters
+                × (member.inside.now ≡ specs.inside (specs.value_at label.now signature_input.now))
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → specs.Because why key.now label.now signature_input.now signature.now components.now now max_age tolerance
+                    (length work.old) (length components.now)
+                × (why ≢ types.Uncovered)
+    }
+    ensures left {
+        specs.Part (specs.base_of label.now signature_input.now components.now) work.old work.new
+    }
+{
+    let member = read_member(label, signature_input)?;
+    let Some(signature) = read_signature(label, signature) else { return Err(Refusal::Encoding); };
+    let created = member.parameters.created as u128;
+    if now as u128 > created + max_age as u128 + tolerance as u128 {
+        return Err(Refusal::TooOld);
+    }
+    if created > now as u128 + tolerance as u128 {
+        return Err(Refusal::TooNew);
+    }
+    if is_over(member.parameters.expires, now, tolerance) {
+        return Err(Refusal::Expired);
+    }
+    if !are_components(components) {
+        return Err(Refusal::Components);
+    }
+    if has_small_order(key) {
+        return Err(Refusal::Key);
+    }
+    let size = put_base(components, member.inside, member.value, work)?;
+    let message = front(work, size);
+    if !verify_ed25519(key, message, &signature) {
+        return Err(Refusal::Signature);
+    }
+    Ok(member)
+}
+
+/// The code of `verify`, which adds the clause `complete`.
+#[total]
+fn judge<'a>(
+    key: &[u8; 32], label: &[u8], signature_input: &'a [u8], signature: &[u8], components: &[Component<'_>], now: u64,
+    max_age: u64, tolerance: u64, work: &mut [u8], covered: &mut [bool],
+) -> Result<Parameters<'a>, Refusal>
+    ensures work_size { length work.new ≡ length work.old }
+    ensures covered_size { length covered.new ≡ length covered.old }
+    ensures accepted {
+        (parameters : types.Parameters) → result ≡ Ok parameters
+            → specs.Right key.now label.now signature_input.now signature.now components.now now max_age tolerance
+                    parameters
+                × (covered.new
+                    ≡ specs.marks components.now (specs.covered_by (specs.value_at label.now signature_input.now)))
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → specs.Because why key.now label.now signature_input.now signature.now components.now now max_age tolerance
+                    (length work.old) (length covered.old)
+                × (covered.new ≡ replicate (length covered.old) false)
+    }
+    ensures left {
+        specs.Part (specs.base_of label.now signature_input.now components.now) work.old work.new
+    }
+{
+    unmark(covered);
+    if covered.len() != components.len() {
+        return Err(Refusal::Room);
+    }
+    let member = check(key, label, signature_input, signature, components, now, max_age, tolerance, work)?;
+    if !mark(components, member.inside, covered) {
+        unmark(covered);
+        return Err(Refusal::Uncovered);
+    }
+    Ok(member.parameters)
+}
+
+/// Check that a message was signed with the secret key that belongs to `key`. If it was, returns the parameters of the
+/// signature.
+///
+/// - `label` is the name of the signature in the two headers, such as `sig1`. `label_at` lists them.
+/// - `signature_input` and `signature` are the values of the headers `Signature-Input` and `Signature`. If a message has
+///   more than one header of the same name, join their values with `, `.
+/// - `components` are the parts of the message that the signature may cover, with the values that the message has.
+///   Those with `required` have to be covered.
+/// - `now` is the time in seconds since 1970, `max_age` the seconds for which a signature is good after `created`, and
+///   `tolerance` the seconds by which clocks may differ.
+/// - `work` is lent for the signature base: the sum, over the covered components, of both lengths and 3, and then 22 and
+///   the length of the member without its label.
+/// - `covered` has one place for each component. **Trust only the components that have `true` there.** The signature
+///   says nothing about the others. After a refusal all are `false`.
+///
+/// It does not compare `keyid` and `tag` with anything and does not remember nonces. See the README.
+#[total]
+pub fn verify<'a>(
+    key: &[u8; 32], label: &[u8], signature_input: &'a [u8], signature: &[u8], components: &[Component<'_>], now: u64,
+    max_age: u64, tolerance: u64, work: &mut [u8], covered: &mut [bool],
+) -> Result<Parameters<'a>, Refusal>
+    ensures accepted {
+        (parameters : types.Parameters) → result ≡ Ok parameters
+            → specs.Right key.now label.now signature_input.now signature.now components.now now max_age tolerance
+                    parameters
+                × (covered.new
+                    ≡ specs.marks components.now (specs.covered_by (specs.value_at label.now signature_input.now)))
+    }
+    ensures complete {
+        (parameters : types.Parameters)
+            → specs.Right key.now label.now signature_input.now signature.now components.now now max_age tolerance
+                parameters
+            → length (specs.base_of label.now signature_input.now components.now) ≤ length work.old
+            → length covered.old ≡ length components.now
+            → (found : types.Parameters) × (result ≡ Ok found)
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → specs.Because why key.now label.now signature_input.now signature.now components.now now max_age tolerance
+                    (length work.old) (length covered.old)
+                × (covered.new ≡ replicate (length covered.old) false)
+    }
+    ensures sizes { (length work.new ≡ length work.old) × (length covered.new ≡ length covered.old) }
+    ensures left {
+        specs.Part (specs.base_of label.now signature_input.now components.now) work.old work.new
+    }
+    ensures limits { types.MAX_TIME ≡ 999999999999999 }
+{
+    judge(key, label, signature_input, signature, components, now, max_age, tolerance, work, covered)
+}
+
+// ---- Signing
+
+/// The digits of a time, at the end of the array. They start at the place that is returned with it.
+#[total]
+fn digits_of(n: u64) -> ([u8; 15], usize)
+    requires { n ≤ 999999999999999 }
+    ensures small { result.1 ≤ 14 }
+    ensures value { drop result.1 result.0 ≡ specs.decimal n }
+{
+    let mut digits = [0u8; 15];
+    let mut rest = n;
+    let mut i: usize = 14;
+    while rest >= 10 {
+        digits[i] = 48 + (rest % 10) as u8;
+        rest = rest / 10;
+        i -= 1;
+    }
+    digits[i] = 48 + rest as u8;
+    (digits, i)
+}
+
+/// Write a time.
+#[total]
+fn put_time(out: &mut [u8], at: Option<usize>, time: u64) -> Option<usize>
+    requires { time ≤ 999999999999999 }
+    ensures size { length out.new ≡ length out.old }
+    ensures text {
+        (before text : List ℕ) → specs.Wrote before out.old at text
+            → specs.Wrote before out.new result (text ++ specs.decimal time)
+    }
+{
+    let (digits, start) = digits_of(time);
+    put(out, at, skip(&digits, start))
+}
+
+/// Write a parameter that is a time, if there is one.
+#[total]
+fn put_expires(out: &mut [u8], at: Option<usize>, time: Option<u64>) -> Option<usize>
+    requires { specs.time_fits time ≡ true }
+    ensures size { length out.new ≡ length out.old }
+    ensures text {
+        (before text : List ℕ) → specs.Wrote before out.old at text
+            → specs.Wrote before out.new result (text ++ specs.time_text (bytes ";expires=") time)
+    }
+{
+    let Some(time) = time else { return at; };
+    let a = put(out, at, b";expires=");
+    put_time(out, a, time)
+}
+
+/// Write a parameter that is a string, if there is one. `name` has the semicolon and the equals sign.
+#[total]
+fn put_string(out: &mut [u8], at: Option<usize>, name: &[u8], value: Option<&[u8]>) -> Option<usize>
+    ensures size { length out.new ≡ length out.old }
+    ensures text {
+        (before text : List ℕ) → specs.Wrote before out.old at text
+            → specs.Wrote before out.new result (text ++ specs.string_text name.now (specs.shown value))
+    }
+{
+    let Some(value) = value else { return at; };
+    let a = put(out, at, name);
+    let b = put(out, a, b"\"");
+    let c = put(out, b, value);
+    put(out, c, b"\"")
+}
+
+/// The first component, and the others.
+#[total]
+fn uncons<'a, 'b>(components: &'b [Component<'a>]) -> Option<(Component<'a>, &'b [Component<'a>])>
+    ensures found {
+        (first : types.Component) (more : RefValue (List types.Component)) → result ≡ Some (first, more)
+            → components.now ≡ first ∷ more.now
+    }
+    ensures missing { result ≡ None → components.now ≡ [] }
+{
+    let [first, more @ ..] = components else { return None; };
+    Some((*first, more))
+}
+
+/// Write the identifiers of all components, with a space between two of them.
+#[total]
+fn put_names(out: &mut [u8], at: Option<usize>, components: &[Component<'_>]) -> Option<usize>
+    ensures size { length out.new ≡ length out.old }
+    ensures text {
+        (before text : List ℕ) → specs.Wrote before out.old at text
+            → specs.Wrote before out.new result (text ++ specs.joined components.now)
+    }
+{
+    let Some((first, more)) = uncons(components) else { return at; };
+    let mut end = put(out, at, first.identifier);
+    let mut rest = more;
+    'names: while let Some((next, others)) = uncons(rest) {
+        let a = put(out, end, b" ");
+        end = put(out, a, next.identifier);
+        rest = others;
+    }
+    end
+}
+
+/// Write the header Signature-Input, and return its length.
+#[total]
+fn put_input(out: &mut [u8], label: &[u8], components: &[Component<'_>], parameters: &Parameters<'_>) -> Option<usize>
+    requires { specs.settings_right parameters.now ≡ true }
+    ensures size { length out.new ≡ length out.old }
+    ensures text {
+        specs.Wrote out.old out.new result (specs.input_text label.now components.now parameters.now)
+    }
+{
+    let a = put(out, Some(0), label);
+    let b = put(out, a, b"=(");
+    let c = put_names(out, b, components);
+    let d = put(out, c, b");created=");
+    let e = put_time(out, d, parameters.created);
+    let f = put_expires(out, e, parameters.expires);
+    let g = put_string(out, f, b";nonce=", parameters.nonce);
+    let h = put_string(out, g, b";keyid=", parameters.keyid);
+    put_string(out, h, b";tag=", parameters.tag)
+}
+
+/// Write the header Signature, and return its length.
+#[total]
+fn put_signature(out: &mut [u8], label: &[u8], signature: &[u8; 64]) -> Option<usize>
+    ensures size { length out.new ≡ length out.old }
+    ensures text { specs.Wrote out.old out.new result (specs.signature_header label.now signature.now) }
+{
+    let mut text = [0u8; 88];
+    encode(signature, &mut text);
+    let a = put(out, Some(0), label);
+    let b = put(out, a, b"=:");
+    let c = put(out, b, &text);
+    put(out, c, b":")
+}
+
+#[total]
+fn text_fits(text: Option<&[u8]>) -> bool
+    ensures { result ≡ specs.text_fits (specs.shown text) }
+{
+    match text {
+        Some(text) => every(Bytes::TextBytes, text),
+        None => true,
+    }
+}
+
+#[total]
+fn time_fits(time: Option<u64>) -> bool
+    ensures { result ≡ specs.time_fits time }
+{
+    match time {
+        Some(time) => time <= MAX_TIME,
+        None => true,
+    }
+}
+
+/// Whether a signature can have these parameters.
+#[total]
+fn are_settings(parameters: &Parameters<'_>) -> bool
+    ensures { result ≡ specs.settings_right parameters.now }
+{
+    parameters.created <= MAX_TIME && time_fits(parameters.expires) && text_fits(parameters.nonce)
+        && text_fits(parameters.keyid) && text_fits(parameters.tag)
+}
+
+/// Whether every component is covered.
+#[total]
+fn covers_all(components: &[Component<'_>], inside: &[u8]) -> bool
+    ensures { result ≡ specs.all_covered components.now (specs.parts 32 false inside.now) }
+{
+    let mut rest = components;
+    while let [first, more @ ..] = rest {
+        if !among(first.identifier, inside) {
+            return false;
+        }
+        rest = more;
+    }
+    true
+}
+
+#[total]
+fn same_text(one: Option<&[u8]>, other: Option<&[u8]>) -> bool
+    ensures yes { result ≡ true → specs.shown one ≡ specs.shown other }
+    ensures no { result ≡ false → specs.shown one ≡ specs.shown other → ⊥ }
+{
+    match (one, other) {
+        (None, None) => true,
+        (Some(a), Some(b)) => equal(a, b),
+        _ => false,
+    }
+}
+
+#[total]
+fn same_time(one: Option<u64>, other: Option<u64>) -> bool
+    ensures yes { result ≡ true → one ≡ other }
+    ensures no { result ≡ false → one ≡ other → ⊥ }
+{
+    match (one, other) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// Whether the same member says both.
+#[total]
+fn agree(one: &Parameters<'_>, other: &Parameters<'_>) -> bool
+    ensures yes { result ≡ true → (value : List ℕ) → specs.Says value one.now → specs.Says value other.now }
+    ensures no { result ≡ false → (value : List ℕ) → specs.Says value one.now → specs.Says value other.now → ⊥ }
+{
+    one.created == other.created && same_time(one.expires, other.expires) && same_text(one.nonce, other.nonce)
+        && same_text(one.keyid, other.keyid) && same_text(one.tag, other.tag)
+}
+
+/// Store zeros everywhere.
+#[total]
+fn wipe(out: &mut [u8])
+    ensures { out.new ≡ replicate (length out.old) 0 }
+{
+    let mut i: usize = 0;
+    while i < out.len() {
+        out[i] = 0;
+        i += 1;
+    }
+}
+
+/// A refusal of the functions that `verify` uses, for the caller of `sign`.
+#[total]
+fn own_reason(why: Refusal) -> Refusal
+    ensures { result ≡ specs.own_reason why }
+{
+    match why {
+        Refusal::Room => Refusal::Room,
+        _ => Refusal::Signature,
+    }
+}
+
+/// The code of `sign`, which clears `signature` after a refusal.
+#[total]
+fn make(
+    seed: &[u8; 32], label: &[u8], components: &[Component<'_>], parameters: &Parameters<'_>, work: &mut [u8],
+    signature_input: &mut [u8], signature: &mut [u8],
+) -> Result<(usize, usize), Refusal>
+    ensures work_size { length work.new ≡ length work.old }
+    ensures input_size { length signature_input.new ≡ length signature_input.old }
+    ensures signature_size { length signature.new ≡ length signature.old }
+    ensures made {
+        (n m : ℕ) → result ≡ Ok (n, m)
+            → specs.Wrote signature_input.old signature_input.new (Some n)
+                    (specs.input_text label.now components.now parameters.now)
+                × specs.Wrote signature.old signature.new (Some m)
+                    (specs.signed_text seed.now label.now components.now parameters.now)
+                × specs.Made seed.now label.now components.now parameters.now
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → specs.BecauseSign why seed.now label.now components.now parameters.now (length work.old)
+                (length signature_input.old) (length signature.old)
+    }
+    ensures work_left {
+        specs.Part (specs.base_of label.now (specs.input_text label.now components.now parameters.now) components.now)
+            work.old work.new
+    }
+    ensures input_left {
+        specs.Part (specs.input_text label.now components.now parameters.now) signature_input.old signature_input.new
+    }
+{
+    if !is_key(label) {
+        return Err(Refusal::Label);
+    }
+    if components.len() == 0 || !are_components(components) {
+        return Err(Refusal::Components);
+    }
+    if !are_settings(parameters) {
+        return Err(Refusal::Parameter);
+    }
+    if is_over(parameters.expires, parameters.created, 0) {
+        return Err(Refusal::Expired);
+    }
+    let Some(n) = put_input(signature_input, label, components, parameters) else { return Err(Refusal::Room); };
+    let input = front(signature_input, n);
+    let Ok(member) = read_member(label, input) else { return Err(Refusal::Signature); };
+    let size = match put_base(components, member.inside, member.value, work) {
+        Ok(size) => size,
+        Err(why) => return Err(own_reason(why)),
+    };
+    let message = front(work, size);
+    let bytes = sign_ed25519(seed, message);
+    let Some(m) = put_signature(signature, label, &bytes) else { return Err(Refusal::Room); };
+    let key = public_key(seed);
+    let header = front(signature, m);
+    let found = match check(&key, label, input, header, components, parameters.created, 0, 0, work) {
+        Ok(found) => found,
+        Err(why) => return Err(own_reason(why)),
+    };
+    if !agree(&found.parameters, parameters) {
+        return Err(Refusal::Signature);
+    }
+    if !covers_all(components, found.inside) {
+        return Err(Refusal::Signature);
+    }
+    Ok((n, m))
+}
+
+/// Sign a message with a secret key. Writes the value of the header `Signature-Input` at the start of
+/// `signature_input` and the value of `Signature` at the start of `signature`, and returns the two lengths.
+///
+/// - `seed` is the secret key of Ed25519, 32 random bytes.
+/// - `components` are the parts of the message that the signature covers: all of them, in this order, whatever
+///   `required` says.
+/// - `work` is lent for the signature base. It is as long as `verify` needs it.
+/// - `signature` needs 91 bytes more than the label has.
+///
+/// Before it returns, it checks the new headers as `verify` does. After a refusal `signature` has only zeros, and the
+/// other two buffers have at most the front of the text that belongs there.
+#[total]
+pub fn sign(
+    seed: &[u8; 32], label: &[u8], components: &[Component<'_>], parameters: &Parameters<'_>, work: &mut [u8],
+    signature_input: &mut [u8], signature: &mut [u8],
+) -> Result<(usize, usize), Refusal>
+    ensures made {
+        (n m : ℕ) → result ≡ Ok (n, m)
+            → specs.Wrote signature_input.old signature_input.new (Some n)
+                    (specs.input_text label.now components.now parameters.now)
+                × specs.Wrote signature.old signature.new (Some m)
+                    (specs.signed_text seed.now label.now components.now parameters.now)
+                × specs.Made seed.now label.now components.now parameters.now
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → specs.BecauseSign why seed.now label.now components.now parameters.now (length work.old)
+                    (length signature_input.old) (length signature.old)
+                × (signature.new ≡ replicate (length signature.old) 0)
+    }
+    ensures sizes {
+        (length work.new ≡ length work.old) × (length signature_input.new ≡ length signature_input.old)
+            × (length signature.new ≡ length signature.old)
+    }
+    ensures work_left {
+        specs.Part (specs.base_of label.now (specs.input_text label.now components.now parameters.now) components.now)
+            work.old work.new
+    }
+    ensures input_left {
+        specs.Part (specs.input_text label.now components.now parameters.now) signature_input.old signature_input.new
+    }
+    ensures limits { types.MAX_TIME ≡ 999999999999999 }
+{
+    match make(seed, label, components, parameters, work, signature_input, signature) {
+        Ok(sizes) => Ok(sizes),
+        Err(why) => {
+            wipe(signature);
+            Err(why)
+        }
+    }
+}

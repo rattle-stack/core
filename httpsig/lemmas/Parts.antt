@@ -1,0 +1,110 @@
+-- Texts, and parts between separators.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.stack_httpsig.specs.Defs use after_key, end, every, flip, key_of, number, parts, push, same, trim, values
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, drop, eqb, false, inl, inr, length, not, refl, take, true, ℕ, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌,
+    ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Equal texts
+
+pub same-refl : (text : List ℕ) → same text text ≡ true
+same-refl [] = refl
+same-refl (b ∷ rest) = grind (same-refl rest)
+
+pub same-eq : (one other : List ℕ) → same one other ≡ true → one ≡ other
+same-eq [] [] _ = refl
+same-eq [] (_ ∷ _) is = absurd (cc only is)
+same-eq (_ ∷ _) [] is = absurd (cc only is)
+same-eq (a ∷ one) (b ∷ other) is =
+  let both : (eqb a b ≡ true) × (same one other ≡ true) = split (eqb a b) (same one other) is in
+  let head : a ≡ b = grind only (both.0) in
+  let tail : one ≡ other = same-eq one other both.1 in
+  λ i. head i ∷ tail i
+  where
+    split : (x y : Bool) → (x && y) ≡ true → (x ≡ true) × (y ≡ true)
+    split true y is' = (refl, is')
+    split false y is' = absurd (cc only is')
+
+-- ---- Parts
+
+pub end-bound : (separator : ℕ) (quoted : Bool) (text : List ℕ) → end separator quoted text ≤ length text
+end-bound separator quoted [] = omega
+end-bound separator quoted (b ∷ rest) =
+  go (eqb b separator && not quoted) (end-bound separator (flip quoted b) rest)
+  where
+    go : (stop : Bool) → end separator (flip quoted b) rest ≤ length rest
+      → cond stop 0 (suc (end separator (flip quoted b) rest)) ≤ length (b ∷ rest)
+    go true _ = omega
+    go false less = omega less
+
+-- The first part of a text, and the parts of what follows its separator.
+pub parts-cut :
+  (separator : ℕ) (quoted : Bool) (text : List ℕ) → end separator quoted text < length text
+  → parts separator quoted text
+    ≡ take (end separator quoted text) text ∷ parts separator false (drop (suc (end separator quoted text)) text)
+parts-cut separator quoted [] less = absurd (omega only less)
+parts-cut separator quoted (b ∷ rest) less =
+  go (eqb b separator && not quoted) (parts-cut separator (flip quoted b) rest) less
+  where
+    at : ℕ
+    at = end separator (flip quoted b) rest
+    go : (stop : Bool)
+      → (at < length rest
+          → parts separator (flip quoted b) rest ≡ take at rest ∷ parts separator false (drop (suc at) rest))
+      → cond stop 0 (suc at) < length (b ∷ rest)
+      → cond stop ([] ∷ parts separator false rest) (push b (parts separator (flip quoted b) rest))
+        ≡ take (cond stop 0 (suc at)) (b ∷ rest)
+          ∷ parts separator false (drop (suc (cond stop 0 (suc at))) (b ∷ rest))
+    go true _ _ = refl
+    go false later less' = ap (push b) (later (omega less'))
+
+-- A text without a separator has one part.
+pub parts-whole :
+  (separator : ℕ) (quoted : Bool) (text : List ℕ) → length text ≤ end separator quoted text
+  → parts separator quoted text ≡ text ∷ []
+parts-whole separator quoted [] _ = refl
+parts-whole separator quoted (b ∷ rest) less =
+  go (eqb b separator && not quoted) (parts-whole separator (flip quoted b) rest) less
+  where
+    go : (stop : Bool)
+      → (length rest ≤ end separator (flip quoted b) rest → parts separator (flip quoted b) rest ≡ rest ∷ [])
+      → length (b ∷ rest) ≤ cond stop 0 (suc (end separator (flip quoted b) rest))
+      → cond stop ([] ∷ parts separator false rest) (push b (parts separator (flip quoted b) rest))
+        ≡ (b ∷ rest) ∷ []
+    go true _ less' = absurd (omega less')
+    go false later less' = ap (push b) (later (omega less'))
+
+pub values-more :
+  (key part : List ℕ) (more : List (List ℕ)) → values key (part ∷ more) ≡ values key [ part ] ++ values key more
+values-more key part more = go (same (key_of (trim part)) key)
+  where
+    go : (is : Bool)
+      → cond is (after_key (trim part) ∷ values key more) (values key more)
+        ≡ cond is (after_key (trim part) ∷ []) [] ++ values key more
+    go true = refl
+    go false = refl
+
+-- What a comparison answers.
+pub same-tells :
+  (answer : Bool) (one other : List ℕ) → (answer ≡ true → one ≡ other) → (answer ≡ false → one ≡ other → ⊥)
+  → answer ≡ same one other
+same-tells true one other yes' _ = sym (subst (λ l. same one l ≡ true) (yes' refl) (same-refl one))
+same-tells false one other _ no' = go (same one other) refl
+  where
+    go : (is : Bool) → same one other ≡ is → false ≡ is
+    go true is = absurd (no' refl (same-eq one other is))
+    go false _ = refl
+
+-- ---- Numbers
+
+pub number-grows : (seen : ℕ) (text : List ℕ) → seen ≤ number seen text
+number-grows seen [] = omega
+number-grows seen (b ∷ rest) = omega (number-grows (seen * 10 + (b - 48)) rest)
+
+-- ---- Answers
+
+pub and-false : (one other : Bool) → other ≡ false → (one && other) ≡ false
+and-false true other is = is
+and-false false other _ = refl

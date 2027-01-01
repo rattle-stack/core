@@ -1,0 +1,134 @@
+//! Use stack_httpsig from another crate. The exit code is the number of the first failing case, and zero when every
+//! case passes.
+#![total]
+
+mod cases;
+
+use stack_httpsig::{Component, Parameters, Refusal, label_at, read, sign, verify};
+
+ghost { from Rattle.stack_ed25519.specs.Defs use verify as right_signature };
+ghost { from Rattle.stack_httpsig.types use Parameters };
+ghost { from Rattle.stack_httpsig.specs.Defs use Says, base_of, covered_by, none_missing, signature_of, value_at };
+
+/// Whether to let a request in. Proved from the contracts: its signature is right for this key and for the signature
+/// base of these components, it covers each of them that is required, and it was made at most 65 seconds ago.
+fn admits(key: &[u8; 32], label: &[u8], input: &[u8], signature: &[u8], components: &[Component<'_>], now: u64) -> bool
+    ensures signed {
+        result ≡ true
+            → right_signature key.now (base_of label.now input.now components.now) (signature_of label.now signature.now)
+                ≡ true
+    }
+    ensures covered {
+        result ≡ true → none_missing components.now (covered_by (value_at label.now input.now)) ≡ true
+    }
+    ensures recent {
+        result ≡ true → (said : Parameters) × Says (value_at label.now input.now) said × (now ≤ said.created + 65)
+    }
+{
+    let mut work = [0u8; 1024];
+    let mut covered = [false; 8];
+    if components.len() > 8 {
+        return false;
+    }
+    let marks = covered.split_at_mut(components.len()).0;
+    verify(key, label, input, signature, components, now, 60, 5, &mut work, marks).is_ok()
+}
+
+fn same(one: &[u8], other: &[u8]) -> bool {
+    if one.len() != other.len() {
+        return false;
+    }
+    for i in 0..one.len() {
+        if one[i] != other[i] {
+            return false;
+        }
+    }
+    true
+}
+
+fn same_marks(one: &[bool], other: &[bool]) -> bool {
+    if one.len() != other.len() {
+        return false;
+    }
+    for i in 0..one.len() {
+        if one[i] != other[i] {
+            return false;
+        }
+    }
+    true
+}
+
+fn same_text(one: Option<&[u8]>, other: Option<&[u8]>) -> bool {
+    match (one, other) {
+        (Some(a), Some(b)) => same(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn same_result(one: Result<Parameters<'_>, Refusal>, other: Result<Parameters<'_>, Refusal>) -> bool {
+    match (one, other) {
+        (Ok(a), Ok(b)) => {
+            a.created == b.created && a.expires == b.expires && same_text(a.nonce, b.nonce)
+                && same_text(a.keyid, b.keyid) && same_text(a.tag, b.tag)
+        }
+        (Err(a), Err(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// The result, and for each component whether it is covered. `marks` also says how many places there are.
+fn checks_verify(
+    key: &[u8; 32], label: &[u8], input: &[u8], signature: &[u8], components: &[Component<'_>], now: u64, max_age: u64,
+    tolerance: u64, room: usize, expected: Result<Parameters<'_>, Refusal>, marks: &[bool],
+) -> bool {
+    let mut work = [0u8; 1024];
+    let mut covered = [true; 8];
+    if room > 1024 || marks.len() > 8 {
+        return false;
+    }
+    let found = verify(
+        key, label, input, signature, components, now, max_age, tolerance, work.split_at_mut(room).0,
+        covered.split_at_mut(marks.len()).0,
+    );
+    same_result(found, expected) && same_marks(covered.split_at(marks.len()).0, marks)
+}
+
+/// The two headers, or the refusal and only zeros in place of the signature.
+fn checks_sign(
+    seed: &[u8; 32], label: &[u8], components: &[Component<'_>], parameters: &Parameters<'_>, room: usize,
+    input_room: usize, signature_room: usize, expected: Result<(&[u8], &[u8]), Refusal>,
+) -> bool {
+    let mut work = [0u8; 1024];
+    let mut input = [1u8; 1024];
+    let mut signature = [1u8; 1024];
+    if room > 1024 || input_room > 1024 || signature_room > 1024 {
+        return false;
+    }
+    let found = sign(
+        seed, label, components, parameters, work.split_at_mut(room).0, input.split_at_mut(input_room).0,
+        signature.split_at_mut(signature_room).0,
+    );
+    match (found, expected) {
+        (Ok((n, m)), Ok((one, other))) => {
+            n <= 1024 && m <= 1024 && same(input.split_at(n).0, one) && same(signature.split_at(m).0, other)
+        }
+        (Err(a), Err(b)) => a == b && same(signature.split_at(signature_room).0, [0u8; 1024].split_at(signature_room).0),
+        _ => false,
+    }
+}
+
+fn checks_read(label: &[u8], input: &[u8], expected: Result<Parameters<'_>, Refusal>) -> bool {
+    same_result(read(label, input), expected)
+}
+
+fn checks_label(input: &[u8], place: usize, expected: Option<&[u8]>) -> bool {
+    same_text(label_at(input, place), expected)
+}
+
+fn main() -> u8 {
+    if admits(&[1; 32], b"sig1", b"", b"", &[], 0) {
+        return 1;
+    }
+    cases::run()
+}

@@ -42,6 +42,7 @@ TARGETS = {
     "hmac": ["sha256", "tagcmp"],
     "hmac512": ["sha512", "tagcmp"],
     "hpke": ["aead", "chacha20", "hkdf", "hmac", "poly1305", "sha256", "x25519"],
+    "httpsig": ["base64", "ed25519"],
     "inverse": ["numbers"],
     "json": [],
     "jwk": ["json", "jws", "jwt", "p256", "sha256"],
