@@ -56,12 +56,13 @@ For a large file, hash it in pieces with `Blake2b` from [`stack_blake2b`](../bla
 | `public_of(key: &SecretKey) -> Key` | The public key that belongs to it |
 | `sign_hashed(key, digest, comment, out: &mut [u8; 8454]) -> Option<usize>` | `Some(size)` only if the first `size` bytes of `out` are a text with `specs.Signs key digest comment text`. `None` only if that holds for no text, and then `out` is unchanged |
 
-None of them has a `requires`. `specs.Verified` has four parts:
+None of them has a `requires`. `specs.Verified` has five parts:
 
 1. The key id in the signature file is the key's.
 2. The algorithm is `ED`: the signature is made for the BLAKE2b-512 hash of the file.
-3. The signature is right for the digest.
-4. The global signature is right for the signature followed by the trusted comment.
+3. The public key has no [small order](../ed25519/README.md#what-verify-accepts). With such a key anyone can sign.
+4. The signature is right for the digest.
+5. The global signature is right for the signature followed by the trusted comment.
 
 The caller computes the digest, so no contract here says that it is the hash of your file. The program
 `minisign_verify` proves that step too.
@@ -159,9 +160,16 @@ The minisign program is more lenient in places: it takes a CR at the end of a li
 the fourth line. It is stricter in one: it refuses a trusted comment that is not UTF-8.
 
 **Odd keys and signatures.** The Ed25519 check uses the RFC's equation with the factor 8. For what an honest
-signer makes, that changes nothing. If a public key or a signature contains a point of small order, this
-library can accept what a verifier without the factor refuses, or one that rejects such points. The
-[Ed25519 library](../ed25519/README.md) has the details.
+signer makes, that changes nothing. The minisign program checks with libsodium's `crypto_sign_verify_detached`.
+For the public key, both refuse the same ones when they check a signature: a point of small order, bytes that are
+no point, and a y-coordinate of 2^255 - 19 or more. `parse_key` takes them, as the program does when it reads a key.
+Two differences stay, and nobody meets them with an honest signer:
+
+- libsodium also refuses a signature whose R has small order. This library does not.
+- libsodium's releases up to 1.0.22 use the equation without the factor 8. If a point of small order is a part of the
+  public key or of R, they can refuse what this library accepts.
+
+The [Ed25519 library](../ed25519/README.md) has the details.
 
 ## For a proof that uses this library
 
@@ -190,6 +198,7 @@ Python's `base64` and `hashlib`, its scrypt too, and the Ed25519 model of [`ed25
   [aead/minisign](https://github.com/aead/minisign). [VECTORS.txt](tests/VECTORS.txt) has the source and the
   licence. It has the usual cost, so the script takes 1 GiB for a few seconds to open it. The compiled test does
   not open it, and uses it only for refusals.
+- The eight public keys of small order, each with a file that RFC 8032 alone would accept.
 - Files signed with two test keys. Their seeds are in `reference.py`, so never use them for anything else.
 - Keys with a password that our own model makes, at small costs. They are not published vectors.
 

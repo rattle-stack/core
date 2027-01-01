@@ -6,7 +6,7 @@
 
 use stack_blake2b::{blake2b_into, Blake2b};
 use stack_chacha20::{quarter_round, xor_stream};
-use stack_ed25519::{sign, verify};
+use stack_ed25519::{has_small_order, sign, verify};
 use stack_jws::{decode, encode, encoded_len};
 use stack_tagcmp::{equal, equal32};
 
@@ -14,7 +14,7 @@ ghost { from native.List use drop, take };
 ghost { from Rattle.stack_blake2b.specs use Fits, Represents, blake2b };
 ghost { use Rattle.stack_chacha20.specs.Defs as chacha };
 ghost { from Rattle.stack_jws.specs.Defs use Bytes, Lacks, encode, text_size };
-ghost { from Rattle.stack_ed25519.specs.Defs use public_key as ed25519_public };
+ghost { from Rattle.stack_ed25519.specs.Defs use public_key as ed25519_public, sign as ed25519_sign };
 
 // ---- Writing
 
@@ -123,6 +123,8 @@ fn is_footer(tail: &[u8], footer: &[u8], work: &mut [u8]) -> bool
     ensures no {
         result ≡ false → length footer.now ≤ length work.old → tail.now ≡ specs.footer_part footer.now → ⊥
     }
+    ensures wrote { result ≡ true → work.new ≡ specs.over footer.now work.old }
+    ensures left { result ≡ false → specs.Unopened tail.now work.old work.new }
 {
     if footer.len() == 0 {
         return tail.len() == 0;
@@ -153,6 +155,10 @@ fn open_token(header: &[u8], token: &[u8], footer: &[u8], work: &mut [u8]) -> Op
         result ≡ None → (body : List ℕ) → Bytes body → length body ≤ length work.old
             → length footer.now ≤ length work.old → token.now ≡ specs.token_of header.now body footer.now → ⊥
     }
+    ensures wrote {
+        (size : ℕ) → result ≡ Some size → specs.Opened header.now footer.now token.now work.old work.new
+    }
+    ensures left { result ≡ None → specs.Unopened token.now work.old work.new }
 {
     if token.len() < header.len() {
         return None;
@@ -195,7 +201,8 @@ fn cut(text: &[u8]) -> Option<(&[u8], &[u8])>
 /// it at the start of `out` and returns its length, which is 0 if there is none. Nobody vouches for these
 /// bytes: give them to `verify_public` or `decrypt_local` as the footer, and use them only if that accepts.
 ///
-/// None if the text does not have the parts of a token, or if `out` is too short. Then `out` is unchanged.
+/// None if the text does not have the parts of a token, with no dot at its end, or if `out` is too short. Then
+/// `out` is unchanged.
 #[total]
 pub fn read_footer(token: &[u8], out: &mut [u8]) -> Option<usize>
     ensures size { length out.new ≡ length out.old }
@@ -204,6 +211,10 @@ pub fn read_footer(token: &[u8], out: &mut [u8]) -> Option<usize>
             → Bytes footer → token.now ≡ specs.token_of header body footer → length footer ≤ length out.old
             → (result ≡ Some (length footer)) × (take (length footer) out.new ≡ footer)
     }
+    ensures found { (size : ℕ) → result ≡ Some size → specs.HasFooter token.now (take size out.new) }
+    ensures refused {
+        result ≡ None → (footer : List ℕ) → specs.HasFooter token.now footer → length footer ≤ length out.old → ⊥
+    }
     ensures bound { (size : ℕ) → result ≡ Some size → size ≤ length out.old }
     ensures rest { (size : ℕ) → result ≡ Some size → drop size out.new ≡ drop size out.old }
     ensures kept { result ≡ None → out.new ≡ out.old }
@@ -211,6 +222,9 @@ pub fn read_footer(token: &[u8], out: &mut [u8]) -> Option<usize>
     let Some((_version, after_version)) = cut(token) else { return None; };
     let Some((_purpose, parts)) = cut(after_version) else { return None; };
     let Some((_body, text)) = cut(parts) else { return Some(0); };
+    if text.len() == 0 {
+        return None;
+    }
     decode(text, out)
 }
 
@@ -220,6 +234,9 @@ pub fn read_footer(token: &[u8], out: &mut [u8]) -> Option<usize>
 fn message_len(header: usize, token: usize, footer: usize, extra: usize) -> Option<usize>
     ensures value {
         (message : ℕ) → token ≡ specs.token_size header (message + extra) footer → result ≡ Some message
+    }
+    ensures found {
+        (message : ℕ) → result ≡ Some message → token ≡ specs.token_size header (message + extra) footer
     }
     ensures bound { (size : ℕ) → result ≡ Some size → size ≤ token }
 {
@@ -231,6 +248,10 @@ fn message_len(header: usize, token: usize, footer: usize, extra: usize) -> Opti
         return None;
     }
     let text = token - header - tail;
+    // No bytes have a text of this length.
+    if text % 4 == 1 {
+        return None;
+    }
     let body = text / 4 * 3 + text % 4 * 3 / 4;
     if body < extra {
         return None;
@@ -272,7 +293,8 @@ impl SecretKey {
 }
 
 impl PublicKey {
-    /// A key from its 32 bytes. Bytes that are no point on the curve verify nothing.
+    /// A key from its 32 bytes. Bytes that are no point on the curve verify nothing, and neither does a point of
+    /// small order, for which anyone can sign.
     #[total]
     pub fn from_bytes(bytes: [u8; 32]) -> PublicKey
         ensures { result.bytes ≡ bytes }
@@ -312,10 +334,12 @@ pub fn public_len(message: usize, footer: usize) -> Option<usize>
 }
 
 /// The length of the message in a `v4.public` token, from the lengths of the token and its footer, to make
-/// room for it before the check. This says nothing about whether the token is right.
+/// room for it before the check. None if no token has these lengths. This says nothing about whether the token
+/// is right.
 #[total]
 pub fn public_message_len(token: usize, footer: usize) -> Option<usize>
     ensures value { (message : ℕ) → token ≡ specs.public_size message footer → result ≡ Some message }
+    ensures found { (message : ℕ) → result ≡ Some message → token ≡ specs.public_size message footer }
     ensures bound { (size : ℕ) → result ≡ Some size → size ≤ token }
 {
     message_len(10, token, footer, 64)
@@ -353,6 +377,7 @@ fn end_input(footer: &[u8], implicit: &[u8], work: &mut [u8], at: usize) -> usiz
     ensures end { result ≡ at + 16 + length footer.now + length implicit.now }
     ensures size { length work.new ≡ length work.old }
     ensures text { take result work.new ≡ take at work.old ++ specs.pieces [ footer.now, implicit.now ] }
+    ensures rest { drop result work.new ≡ drop result work.old }
 {
     let next = put_piece(work, at, footer);
     put_piece(work, next, implicit)
@@ -362,9 +387,9 @@ fn end_input(footer: &[u8], implicit: &[u8], work: &mut [u8], at: usize) -> usiz
 /// return its length. Empty slices stand for no footer and no implicit assertion. The implicit assertion is
 /// signed, and it is not in the token.
 ///
-/// None if `out` is shorter than `public_len` or `work` is shorter than `public_work_len`, or if the new
-/// signature does not pass `verify`, which would mean that the computer made a mistake. Then `out` is
-/// unchanged. `work` holds the message afterwards and nothing that is secret.
+/// None if `out` is shorter than `public_len` or `work` is shorter than `public_work_len`, or if the new token
+/// would not pass `verify_public`, which would mean that the computer made a mistake. Then `out` is unchanged.
+/// `work` holds the message, the signature and what was signed afterwards, and nothing that is secret.
 #[total]
 pub fn sign_public(
     key: &SecretKey,
@@ -388,6 +413,18 @@ pub fn sign_public(
                 (specs.signed_public key.now.seed footer.now implicit.now message.now)
             → ⊥
     }
+    ensures covered {
+        (size : ℕ) → result ≡ Some size
+            → work.new
+                ≡ specs.over
+                    (message.now ++ ed25519_sign key.now.seed (specs.public_input message.now footer.now implicit.now))
+                    (specs.over (specs.public_input message.now footer.now implicit.now) work.old)
+    }
+    ensures left {
+        result ≡ None
+            → (work.new ≡ work.old)
+                ⊎ (work.new ≡ specs.over (specs.public_input message.now footer.now implicit.now) work.old)
+    }
     ensures rest { (size : ℕ) → result ≡ Some size → drop size out.new ≡ drop size out.old }
     ensures kept { result ≡ None → out.new ≡ out.old }
 {
@@ -399,11 +436,15 @@ pub fn sign_public(
     if room > work.len() {
         return None;
     }
+    let public = stack_ed25519::public_key(&key.seed);
+    if has_small_order(&public) {
+        return None;
+    }
     let at = start_input(message.len(), work);
     let middle = put(work, at, message);
     let end = end_input(footer, implicit, work, middle);
     let signature = sign(&key.seed, work.split_at(end).0);
-    if !verify(&stack_ed25519::public_key(&key.seed), work.split_at(end).0, &signature) {
+    if !verify(&public, work.split_at(end).0, &signature) {
         return None;
     }
     let half = put(work, 0, message);
@@ -414,8 +455,8 @@ pub fn sign_public(
 /// Check a `v4.public` token against a public key and the footer and implicit assertion that the caller
 /// expects. If it is right, writes its message at the start of `out` and returns the message's length.
 ///
-/// None for every other token, if `out` is shorter than the message, or if `work` is shorter than
-/// `public_work_len`. Then `out` is unchanged.
+/// None for every other token, if the key has small order, if `out` is shorter than the message, or if `work` is
+/// shorter than `public_work_len`. Then `out` is unchanged.
 #[total]
 pub fn verify_public(
     key: &PublicKey,
@@ -453,6 +494,9 @@ pub fn verify_public(
     }
     let Some(room) = public_work_len(message, footer.len(), implicit.len()) else { return None; };
     if room > work.len() {
+        return None;
+    }
+    if has_small_order(&key.bytes) {
         return None;
     }
     let mut signature = [0u8; 64];
@@ -592,10 +636,12 @@ pub fn local_len(message: usize, footer: usize) -> Option<usize>
 }
 
 /// The length of the message in a `v4.local` token, from the lengths of the token and its footer, to make
-/// room for it before the check. This says nothing about whether the token is right.
+/// room for it before the check. None if no token has these lengths. This says nothing about whether the token
+/// is right.
 #[total]
 pub fn local_message_len(token: usize, footer: usize) -> Option<usize>
     ensures value { (message : ℕ) → token ≡ specs.local_size message footer → result ≡ Some message }
+    ensures found { (message : ℕ) → result ≡ Some message → token ≡ specs.local_size message footer }
     ensures bound { (size : ℕ) → result ≡ Some size → size ≤ token }
 {
     message_len(9, token, footer, 64)
@@ -688,8 +734,8 @@ fn compute_tag(key: &[u8; 32], nonce: &[u8; 32], sent: &[u8], footer: &[u8], imp
 /// `nonce` must be 32 fresh bytes from a secure random generator for every token.
 ///
 /// None if `out` is shorter than `local_len` or `work` is shorter than `local_work_len`, or for a message of
-/// more than 2^38 bytes. Then both buffers are unchanged. Otherwise `work` starts with the token's body, and
-/// not with the message.
+/// more than 2^38 bytes. Then both buffers are unchanged. Otherwise `work` starts with the token's body, and the
+/// rest of it is unchanged.
 #[total]
 pub fn encrypt_local(
     key: &LocalKey,
@@ -711,6 +757,10 @@ pub fn encrypt_local(
         (size : ℕ) → result ≡ Some size
             → take (length message.now + 64) work.new
                 ≡ specs.local_body key.now.bytes nonce.now footer.now implicit.now message.now
+    }
+    ensures beyond {
+        (size : ℕ) → result ≡ Some size
+            → drop (length message.now + 64) work.new ≡ drop (length message.now + 64) work.old
     }
     ensures refused {
         result ≡ None
@@ -748,6 +798,8 @@ pub fn encrypt_local(
 ///
 /// None for every other token, and if `out` is shorter than the message. It can also be None if `work` is
 /// shorter than `local_work_len`. Then `out` is unchanged.
+///
+/// `work` holds the token's footer and body afterwards, and nothing of the message or the key.
 #[total]
 pub fn decrypt_local(
     key: &LocalKey,
@@ -768,6 +820,14 @@ pub fn decrypt_local(
             → length message ≤ length out.old
             → specs.local_work (length message) (length footer.now) ≤ length work.old
             → (result ≡ Some (length message)) × (take (length message) out.new ≡ message)
+    }
+    ensures covered {
+        (size : ℕ) → result ≡ Some size → specs.Opened specs.local_header footer.now token.now work.old work.new
+    }
+    ensures left {
+        result ≡ None
+            → specs.Opened specs.local_header footer.now token.now work.old work.new
+                ⊎ specs.Unopened token.now work.old work.new
     }
     ensures rest { (size : ℕ) → result ≡ Some size → drop size out.new ≡ drop size out.old }
     ensures kept { result ≡ None → out.new ≡ out.old }

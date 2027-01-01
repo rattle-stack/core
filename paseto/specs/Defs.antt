@@ -4,10 +4,10 @@
 
 from Rattle.stack_blake2b.specs.Defs use blake2b
 from Rattle.stack_chacha20.specs.Defs use chacha20, initial, rounds, serialise, word
-from Rattle.stack_ed25519.specs.Defs use public_key, sign, verify
-from Rattle.stack_jws.specs.Defs use Bytes, SomeBytes, encode, text_size
+from Rattle.stack_ed25519.specs.Defs use has_small_order, public_key, sign, verify
+from Rattle.stack_jws.specs.Defs use Bytes, Lacks, SomeBytes, encode, text_size
 from RattleGenerated.Prelude use
-    List, [], drop, length, take, true, ℕ, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌
+    List, [], drop, false, length, take, true, ℕ, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌
 from Prim.Native.Nat use suc, zero
 
 -- ---- Common.md, "Authentication Padding"
@@ -58,6 +58,30 @@ footer_size (suc n) = 1 + text_size (suc n)
 abbrev pub token_size : (header body footer : ℕ) → ℕ
 token_size header body footer = header + (text_size body + footer_size footer)
 
+-- The text has the parts of a token, whatever they are, and this footer: a version, a purpose and a body without
+-- dots. Nothing says that the version exists or that the body is base64url.
+abbrev pub HasFooter : (token footer : List ℕ) → Type 0
+HasFooter token footer =
+  (version purpose body : List ℕ) × Lacks 46 version × Lacks 46 purpose × Lacks 46 body × Bytes footer
+  × (token ≡ version ++ (46 ∷ (purpose ++ (46 ∷ (body ++ footer_part footer)))))
+
+-- ---- What is left in the buffer `work`. Not in the standard.
+
+-- A buffer after this text was written at its start.
+abbrev pub over : (text buffer : List ℕ) → List ℕ
+over text buffer = text ++ drop (length text) buffer
+
+-- A token with this header and footer was read: the footer was written, and then the body over it. Both are in
+-- the token for everyone to read.
+abbrev pub Opened : (header footer token old new : List ℕ) → Type 0
+Opened header footer token old new =
+  (body : List ℕ) × Bytes body × (token ≡ token_of header body footer) × (new ≡ over body (over footer old))
+
+-- Another text was refused: at most the footer at its end was written. With an empty one, nothing was.
+abbrev pub Unopened : (text old new : List ℕ) → Type 0
+Unopened text old new =
+  (front footer : List ℕ) × Bytes footer × (text ≡ front ++ footer_part footer) × (new ≡ over footer old)
+
 -- ---- Version4.md, "Sign" and "Verify"
 
 -- m2, what is signed.
@@ -66,12 +90,14 @@ public_input message footer implicit = PAE [ public_header, message, footer, imp
 
 -- The token is right for this public key, footer and implicit assertion, and carries this message: its body
 -- is the message and then 64 bytes, which are a signature of m2. `verify` is RFC 8032's check, with the
--- factor 8.
+-- factor 8. Version4.md names libsodium's `crypto_sign_verify_detached`, which also refuses a public key of
+-- small order: with such a key anyone can sign.
 abbrev pub Public : (public_key footer implicit message token : List ℕ) → Type 0
 Public public_key footer implicit message token =
   (signature : List ℕ) × SomeBytes 64 signature × Bytes message
   × (token ≡ token_of public_header (message ++ signature) footer)
   × (verify public_key (public_input message footer implicit) signature ≡ true)
+  × (has_small_order public_key ≡ false)
 
 -- The token that the signer makes from a secret seed.
 abbrev pub signed_public : (seed footer implicit message : List ℕ) → List ℕ

@@ -10,7 +10,7 @@ use stack_paseto::{
 };
 
 ghost { from native.List use take };
-ghost { from Rattle.stack_paseto.specs.Defs use local_size, local_work, max_message };
+ghost { from Rattle.stack_paseto.specs.Defs use local_size, local_work, max_message, public_work };
 
 /// Encrypt, and decrypt the token that was written. With room in the three buffers this gives the message
 /// back, for every key, nonce, message, footer and implicit assertion. Proved from the contracts.
@@ -28,6 +28,21 @@ fn round_trip(
 {
     let Some(size) = encrypt_local(key, nonce, message, footer, implicit, work, token) else { return None; };
     decrypt_local(key, token.split_at(size).0, footer, implicit, work, out)
+}
+
+/// Sign, and check the token that was written under the public key of the same seed. If signing gives a token,
+/// that is right, for every seed, message, footer and implicit assertion. Proved from the contracts.
+fn signed_round_trip(
+    key: &SecretKey, message: &[u8], footer: &[u8], implicit: &[u8], work: &mut [u8], token: &mut [u8],
+    out: &mut [u8],
+) -> bool
+    ensures works {
+        public_work (length message.now) (length footer.now) (length implicit.now) ≤ length work.old
+            → length message.now ≤ length out.old → result ≡ true
+    }
+{
+    let Some(size) = sign_public(key, message, footer, implicit, work, token) else { return true; };
+    verify_public(&key.public_key(), token.split_at(size).0, footer, implicit, work, out).is_some()
 }
 
 /// Whether `out` holds these bytes and then only the filler 165.
@@ -115,6 +130,10 @@ fn signs_public(seed: &[u8; 32], message: &[u8], footer: &[u8], implicit: &[u8],
     if !is(size, true, token.len()) || !holds(&out, token) {
         return false;
     }
+    let mut back = [165u8; 400];
+    if !signed_round_trip(&key, message, footer, implicit, &mut work, &mut out, &mut back) || !holds(&back, message) {
+        return false;
+    }
     // And back, under the public key of the seed.
     let public = key.public_key().to_bytes();
     reads_public(&public, token, footer, implicit, true, message)
@@ -188,6 +207,11 @@ fn makes_local(
 fn gives_footer(token: &[u8], found: bool, footer: &[u8]) -> bool {
     let mut buffer = [165u8; 20];
     is(read_footer(token, &mut buffer), found, footer.len()) && holds(&buffer, footer)
+}
+
+/// What `public_message_len` and `local_message_len` give for these lengths.
+fn gives_lengths(token: usize, footer: usize, public: bool, message: usize, local: bool, other: usize) -> bool {
+    is(public_message_len(token, footer), public, message) && is(local_message_len(token, footer), local, other)
 }
 
 fn main() -> u8 {

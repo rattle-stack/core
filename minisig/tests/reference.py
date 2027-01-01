@@ -187,7 +187,7 @@ def answer(key, text, file):
     if found is None:
         return "BadSignature", b""
     algorithm, key_id, signature, comment, overall = found
-    good = (key_id == key[0] and algorithm == b"ED"
+    good = (key_id == key[0] and algorithm == b"ED" and not ed25519.has_small_order(key[1])
             and ed25519.verify(key[1], hashlib.blake2b(file).digest(), signature)
             and ed25519.verify(key[1], signature + comment, overall))
     return ("Verified", comment) if good else ("Refused", b"")
@@ -214,6 +214,18 @@ def loose(line):
     if base64.b64decode(changed) != base64.b64decode(line):
         raise ValueError("The change should not matter to a loose decoder.")
     return changed
+
+
+def forged(point):
+    """A key of small order, and a signature file that is right for it by the check of RFC 8032 alone: R is the neutral
+    point and S is 0."""
+    key = ed25519.encode(point)
+    signature = ed25519.encode(ed25519.ZERO) + bytes(32)
+    if not ed25519.verify(key, b"any message", signature):
+        raise ValueError("RFC 8032 should accept this signature.")
+    return (base64.b64encode(b"Ed" + TEST_ID + key),
+            b"".join((UNTRUSTED, b"nobody signed this", b"\n", base64.b64encode(b"ED" + TEST_ID + signature), b"\n",
+                      TRUSTED, b"forged", b"\n", base64.b64encode(signature), b"\n")))
 
 
 def groups():
@@ -263,6 +275,9 @@ def groups():
             ("the legacy algorithm", key, legacy, file, "Refused"),
             ("a legacy signature that is called hashed", key,
              with_line(legacy, 1, lambda l: base64.b64encode(b"ED" + base64.b64decode(l)[2:])), file, "Refused"),
+        ]),
+        ("Small order: n times a point of order 8 as the key, and a file that anyone can make", [
+            (f"n is {number}", *forged(point), file, "Refused") for number, point in enumerate(ed25519.small_points())
         ]),
         ("Not a key", [
             ("empty", b"", good, file, "BadKey"),

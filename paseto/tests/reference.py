@@ -75,9 +75,9 @@ def sign(seed, message, footer, implicit):
 
 
 def verify(public, token, footer, implicit):
-    """The message of a right token, or None."""
+    """The message of a right token, or None. A key of small order has no right tokens, as in libsodium."""
     body = apart(b"public", token, footer)
-    if body is None or len(body) < 64:
+    if body is None or len(body) < 64 or ed25519.has_small_order(public):
         return None
     message, signature = body[:-64], body[-64:]
     right = ed25519.verify(public, pae(b"v4.public.", message, footer, implicit), signature)
@@ -285,7 +285,26 @@ def public_cases():
         ("A body of 63 bytes", PUBLIC, short, b"", b"", None),
         ("A signature of zeros", PUBLIC, b"v4.public." + encode(CLAIMS + bytes(64)), b"", b"", None),
     ]
+    # With R the neutral point and S = 0, the check of RFC 8032 accepts any message under these keys.
+    forged = encode_point(ed25519.ZERO) + bytes(32)
+    for number, point in enumerate(ed25519.small_points()):
+        weak, text = encode_point(point), b"v4.public." + encode(b'{"admin":true}' + forged)
+        if not ed25519.verify(weak, pae(b"v4.public.", b'{"admin":true}', b"", b""), forged):
+            raise ValueError("RFC 8032 should accept this signature.")
+        reading.append((f"Small order: {number} times a point of order 8 as the key, and a token that anyone can make",
+                        weak, text, b"", b"", None))
+    if weak_token() != b"v4.public." + encode(b'{"admin":true}' + forged):
+        raise ValueError("This is not the token that was reported.")
     return signing, reading
+
+
+def encode_point(point):
+    return ed25519.encode(point)
+
+
+def weak_token():
+    """A token without a footer that `verify_public` took for the key 01 00 .. 00 before version 0.18.0."""
+    return b"v4.public.eyJhZG1pbiI6dHJ1ZX0B" + b"A" * 84
 
 
 def local_cases():
@@ -340,12 +359,29 @@ def footer_cases():
     return [
         ("The footer of a token that nobody made", b"v4.public.AAAA.Zm9v", True, b"foo"),
         ("No footer", b"v4.local.AAAA", True, b""),
+        ("A dot with nothing behind it", b"v4.local.AA.", False, b""),
+        ("A version, a purpose and a body that no standard names", b"v9.any.?.Zm9v", True, b"foo"),
         ("A footer with padding", b"v4.local.AAAA.Zg==", False, b""),
         ("A footer with an unused bit", b"v4.local.AAAA.Zh", False, b""),
         ("A fifth part", b"v4.local.AAAA.Zm9v.Zm9v", False, b""),
         ("Only a version and a purpose", b"v4.local", False, b""),
         ("Nothing", b"", False, b""),
     ]
+
+
+def length_cases():
+    """(note, length of a token, length of its footer, and for each purpose whether there is such a message and its
+    length). The model makes tokens of every size and looks for one that is as long."""
+    def found(purpose, token, footer):
+        sizes = [n for n in range(200) if len(joined(purpose, bytes(n + 64), bytes(footer))) == token]
+        return (True, sizes[0]) if sizes else (False, 0)
+
+    rows = []
+    for token, footer in ((0, 0), (94, 0), (95, 0), (96, 0), (97, 0), (98, 0), (99, 0), (100, 0), (101, 0),
+                          (99, 1), (100, 1), (102, 1), (115, 14), (118, 14)):
+        rows.append((f"A token of {token} characters and a footer of {footer} bytes", token, footer,
+                     *found(b"public", token, footer), *found(b"local", token, footer)))
+    return rows
 
 
 # ---- The Rattle cases
@@ -375,7 +411,7 @@ def cases():
             lines.append(f"    // {note}.")
             lines.append(f"    if !{function}(")
             for value in values:
-                text = str(value).lower() if isinstance(value, bool) else literal(value)
+                text = literal(value) if isinstance(value, bytes) else str(value).lower()
                 lines.append(f"        {text},")
             lines.append(f"    ) {{ return {number}; }}")
         lines.extend(["    0", "}", ""])
@@ -408,8 +444,10 @@ def cases():
         group("decrypts", "v4.local: key, token, expected footer and implicit assertion, whether it is right, and "
               "its message.", "reads_local", told(reading, decrypt)),
         group("footers", "A token, whether there is a footer to read, and the footer.", "gives_footer", footer_cases()),
+        group("lengths", "The lengths of a token and its footer, and for v4.public and v4.local whether a message has "
+              "such a token, and its length.", "gives_lengths", length_cases()),
     ]
-    used = ["gives_footer", "makes_local", "reads_local", "reads_public", "signs_public"]
+    used = ["gives_footer", "gives_lengths", "makes_local", "reads_local", "reads_public", "signs_public"]
     if number > 250:
         raise ValueError("Too many cases for an exit code.")
     lines[2] = f"use super::{{{', '.join(sorted(used))}}};"

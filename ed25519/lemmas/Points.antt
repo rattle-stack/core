@@ -1,10 +1,17 @@
--- What `mul_loop` does with more turns than the number has bits, and that it is the RFC's loop.
+-- What `mul_loop` does with more turns than the number has bits, that it is the RFC's loop, and what becomes of
+-- a public key that is no point.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
-from Rattle.stack_ed25519.specs.Defs use Point, mul_loop, point_add, point_double
+from Rattle.stack_ed25519.specs.Defs use
+    Point, decodeLittleEndian, decodePoint, equation, has_small_order, mul_loop, point_add, point_double,
+    small_point, verify
+from Rattle.stack_sha512.specs.Defs use sha512
 from native.Bool use eqb
+from native.List use drop, take
 from native.Nat use two-pow-succ
-from std.Bool use cond
+from std.Bool use cond, false
+from std.List use List, ◌++◌
+from std.Option use Option, none, some
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
 -- `point_mul` in section 6, with its test `while s > 0`. The fuel only bounds the recursion.
@@ -40,3 +47,19 @@ more-turns (suc turns) extra s Q P h =
   let half : s / 2 < 2 ^ turns = omega (two-pow-succ turns) in
   ap (λ n. mul_loop n s Q P) e
     ∙ more-turns turns extra (s / 2) (cond (eqb (s % 2) 1) (point_add Q P) Q) (point_double P) half
+
+-- Bytes that are no point have no small order, and no signature is right for them.
+pub no-point : (key message signature : List ℕ) → decodePoint key ≡ none →
+    (has_small_order key ≡ false) × (verify key message signature ≡ false)
+unfolding has_small_order small_point verify equation
+no-point key message signature nothing =
+  ( ap small_point nothing
+  , ap (λ A. equation (decodePoint (take 32 signature)) A (decodeLittleEndian (drop 32 signature)) k) nothing
+      ∙ never (decodePoint (take 32 signature))
+  )
+  where
+    k : ℕ
+    k = decodeLittleEndian (sha512 (take 32 signature ++ key ++ message))
+    never : (R : Option Point) → equation R none (decodeLittleEndian (drop 32 signature)) k ≡ false
+    never none = refl
+    never (some R) = refl

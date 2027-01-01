@@ -90,9 +90,15 @@ library decides them as follows.
 | Any origin that is not empty | Allowed by `parse_checkpoint` |
 
 **Odd keys and signatures.** The Ed25519 check uses the RFC's equation with the factor 8. For what an honest
-signer makes, that changes nothing. If a public key or a signature contains a point of small order, this
-library can accept what a verifier without the factor refuses. The
-[Ed25519 library](../ed25519/README.md) has the details.
+signer makes, that changes nothing. Go's `sumdb/note` checks with Go's `crypto/ed25519`, which has no factor. For
+odd inputs:
+
+- A public key of small order is accepted here and in Go. Anyone can sign for such a key. A log's key
+  comes from your own list. If yours can come from a stranger, ask `has_small_order` of the
+  [Ed25519 library](../ed25519/README.md) first.
+- If a point of small order is a part of the public key or of a signature, this library can accept what Go refuses.
+- Go also accepts a public key whose y-coordinate is 2^255 - 19 or more, or that has x = 0 with the sign bit set. Here
+  no signature is right for it.
 
 ## For a proof that uses this library
 

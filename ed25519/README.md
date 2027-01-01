@@ -2,7 +2,7 @@
 
 Ed25519 signatures from RFC 8032: the public key of a secret seed, the signature of a message, and the
 check of a signature. Each public function is proved equal to a definition written from section 5.1 of
-the RFC, for every input. Nothing allocates and nothing can panic. SHA-512 comes from
+the RFC, for every input. One more function finds public keys of small order. Nothing allocates and nothing can panic. SHA-512 comes from
 [`stack_sha512`](../sha512).
 
 **Read this before use.**
@@ -34,6 +34,7 @@ if !verify(&public, message, &signature) { return false; }
 | `public_key(seed: &[u8; 32]) -> [u8; 32]` | `result ≡ specs.public_key seed.now` |
 | `sign(seed: &[u8; 32], message: &[u8]) -> [u8; 64]` | `result ≡ specs.sign seed.now message.now` |
 | `verify(public_key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bool` | `result ≡ specs.verify public_key.now message.now signature.now` |
+| `has_small_order(public_key: &[u8; 32]) -> bool` | `result ≡ specs.has_small_order public_key.now` |
 
 There is no `requires`. The message may have any length that a slice can have. This is plain Ed25519:
 there is no context and no prehashing, so Ed25519ctx and Ed25519ph are not covered.
@@ -53,11 +54,18 @@ For odd inputs:
 - If no x fits y, or if x is 0 and its sign bit is 1, the signature is refused.
 - A point of small order may be the public key or R, or part of either. `verify` does not look for it.
   A public key of small order has signatures that anyone can make. The RFC does not refuse
-  such keys. If keys come from people you do not trust and this matters to you, check for it yourself.
+  such keys. If keys come from people you do not trust, ask `has_small_order` first.
 - With a point of small order in R or in the public key, this function can accept a signature that a
   library with the equation without the 8 refuses. If every party has to reach the same answer, they
   all need the same equation.
 - k is used as the 512-bit number that section 5.1.7 names, not reduced modulo L.
+
+`has_small_order` is true if the 32 bytes are a point and 8 times the point is the neutral one. Eight encodings are
+like that. It is false for bytes that are no point, and `verify` is false for those with every message and
+signature: that is the lemma `Points.no-point`. So a caller who refuses keys of small order and then calls `verify`
+refuses the same public keys as libsodium's `crypto_sign_verify_detached`. libsodium refuses more: an R of small
+order, and in its releases up to 1.0.22 what only the equation with the 8 accepts. A key that is the sum of an
+ordinary point and one of small order is not refused by either.
 
 ## The definition
 
@@ -77,6 +85,7 @@ For odd inputs:
   prove that they give the same point.
 - `verify`, `public_key`, `sign`: sections 5.1.7, 5.1.5 and 5.1.6. `sign` reduces r modulo L before it
   multiplies, as step 3 of section 5.1.6 says.
+- `small_point`, `has_small_order`: 8 times the point is the neutral point. They are not in the RFC.
 - `limbs` and `IsReduced` describe how the code holds a number. They are not in the RFC.
 
 The definitions take lists of any length. They mean the RFC's functions for a seed and a public key of
@@ -93,6 +102,10 @@ Other crates may import these from `Rattle.stack_ed25519.specs.Lemmas`.
 | `Vectors.verify-1` | `verify` is true for that key, message and signature |
 | `Points.fixed-is-while` | the loop with a fixed number of turns is the loop with the test `s > 0` |
 | `Points.more-turns` | for s below 2^n, more than n turns give the same point |
+| `Points.no-point` | bytes that are no point have no small order, and `verify` is false for them |
+| `SmallOrder.small-0` to `small-7` | `has_small_order` is true for the eight encodings |
+| `SmallOrder.nothing-0` to `nothing-5` | six more encodings, which some programs read as such points, are no point |
+| `SmallOrder.key-1-is-not-small` | the public key of TEST 1 has no small order |
 
 The checker computes the vectors from the definitions, SHA-512 included. It cannot write out
 `z^(p - 2)`, so `Powers` first proves that repeated squaring gives the same number.
@@ -124,12 +137,16 @@ and adding, one bit at a time, so there is no division and no product wider than
 `python3 -B ed25519/tests/reference.py` needs no compiler. It holds a model on Python's big integers
 that keeps points as plain x and y and adds them with the addition law of the curve. It checks the
 model against all five vectors of section 7.1 (TEST 1, 2, 3, 1024 and SHA(abc)), copied from the RFC's
-text, and then checks that `tests/src/cases.rt` is current. `--emit` prints that file.
+text, and then checks that `tests/src/cases.rt` and `lemmas/SmallOrder.antt` are current. `--emit` and
+`--emit-lemmas` print those files. For small order the model multiplies by 8, and compares that with the test on x and
+y that libsodium has.
 
 `tests/` builds `ed25519_vectors`, which returns 0 or the number of the first failing case. It has the
 five vectors, 8 more signatures from the model, and 22 cases for `verify` alone: a changed bit in R, S,
 the public key and the message, S + L, a y of 2^255 - 18, an x of 0 with the sign bit, a y without an x,
-and points of small order. Three functions in `tests/src/main.rt` have contracts that name the RFC's
+and points of small order. The cases for `has_small_order` are the eight points, other bytes for the same points,
+bytes that are no point, ordinary keys, and an ordinary key with each small point added. Five functions in
+`tests/src/main.rt` have contracts that name the RFC's
 results, proved from the lemmas above.
 
 `tests/wrong/` is a negative control. It checks only that the highest three bits of S are 0, which lets
