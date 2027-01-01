@@ -1,4 +1,7 @@
-//! The text of an X25519 identity: `AGE-SECRET-KEY-1` and 58 more characters.
+//! The text of an X25519 identity, `AGE-SECRET-KEY-1` and 58 more characters, and of a recipient,
+//! `age1` and 58 more.
+
+use crate::header::starts;
 
 ghost { use Rattle.stack_age.specs.Identity as spec };
 ghost { from native.List use get_or };
@@ -8,6 +11,9 @@ const PREFIX: [u8; 16] = *b"age-secret-key-1";
 
 /// The checksum's register after `age-secret-key-`, which is the same for every identity.
 const START: u32 = 811347005;
+
+/// The same after `age`, for a recipient.
+const RECIPIENT_START: u32 = 81605724;
 
 #[total]
 fn lower(c: u8) -> u8
@@ -122,35 +128,35 @@ fn five(secret: &[u8; 32], i: usize) -> u8
     ((pair >> (11 - 5 * i % 8)) % 32) as u8
 }
 
-/// Put the bits of 52 characters together. This has no contract: `parse_identity` checks what comes
-/// out by taking it apart again.
+/// Put the bits of the 52 characters at `from` together. This has no contract: The callers check what comes out by
+/// taking it apart again.
 #[total]
-fn pack(text: &[u8]) -> [u8; 32]
-    requires { length text.now ≡ 74 }
+fn pack(text: &[u8], from: usize) -> [u8; 32]
+    requires { from ≤ 16 × length text.now ≡ from + 58 }
 {
     let mut secret = [0u8; 32];
     let mut j = 0;
     while j < 32 {
         let k = 8 * j / 5;
-        let bits = (value(text[16 + k]) as u32) * 1024 + (value(text[17 + k]) as u32) * 32
-            + (value(text[18 + k]) as u32);
+        let bits = (value(text[from + k]) as u32) * 1024 + (value(text[from + k + 1]) as u32) * 32
+            + (value(text[from + k + 2]) as u32);
         secret[j] = ((bits >> (7 - 8 * j % 5)) % 256) as u8;
         j += 1;
     }
     secret
 }
 
-/// Whether the 52 characters stand for the bits of this secret.
+/// Whether the 52 characters at `from` stand for the bits of this secret.
 #[total]
-fn has_bits(text: &[u8], secret: &[u8; 32]) -> bool
-    requires { length text.now ≡ 74 }
+fn has_bits(text: &[u8], from: usize, secret: &[u8; 32]) -> bool
+    requires { from ≤ 16 × length text.now ≡ from + 58 }
     ensures yes {
-        result ≡ true → (i : ℕ) → i < 52 → spec.value (get_or text.now (16 + i) 0) ≡ spec.five secret.now i
+        result ≡ true → (i : ℕ) → i < 52 → spec.value (get_or text.now (from + i) 0) ≡ spec.five secret.now i
     }
 {
     let mut i = 0;
     while i < 52 {
-        if value(text[16 + i]) != five(secret, i) {
+        if value(text[from + i]) != five(secret, i) {
             return false;
         }
         i += 1;
@@ -176,6 +182,24 @@ pub fn parse_identity(text: &[u8]) -> Option<[u8; 32]>
     if !has_prefix(text) || !all_values(rest) || checksum(START, rest) != 1 {
         return None;
     }
-    let secret = pack(text);
-    if has_bits(text, &secret) { Some(secret) } else { None }
+    let secret = pack(text, 16);
+    if has_bits(text, 16, &secret) { Some(secret) } else { None }
+}
+
+/// Read a recipient: `age1` and 58 more characters in lower case, without a newline. None for any
+/// text that is not one. Any 32 bytes can be a recipient: `write_header` refuses the few that give a
+/// shared secret of zero.
+#[total]
+pub fn parse_recipient(text: &[u8]) -> Option<[u8; 32]>
+    ensures parsed { (share : List ℕ) → result ≡ Some share → spec.IsRecipient text.now share }
+{
+    if text.len() != 62 || has_upper(text) || !starts(text, b"age1") {
+        return None;
+    }
+    let rest = text.split_at(4).1;
+    if !all_values(rest) || checksum(RECIPIENT_START, rest) != 1 {
+        return None;
+    }
+    let share = pack(text, 4);
+    if has_bits(text, 4, &share) { Some(share) } else { None }
 }
