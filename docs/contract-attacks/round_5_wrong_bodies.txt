@@ -1,0 +1,479 @@
+# @ library | function | name | what it does wrong | the clause that it breaks | an input that breaks it | the same input for make.py
+@ cose | verify_ed25519 | no_signature | a wrong signature is accepted | accepted | 64 zero bytes as the signature | message=pack(EDDSA)
+match verify_ed25519(key, message, detached, context, work) {
+    Err(Refusal::Signature) => {
+        let it = read(message, context.form)?;
+        Ok(Verified { protected: it.protected, payload: match it.payload { Some(inside) => inside, None => b"" } })
+    }
+    other => other,
+}
+@ cose | verify_ed25519 | small_key | a key of small order is accepted | accepted | the key 01 and 31 zero bytes, and a signature that anyone can make | key=SMALL, message=pack(EDDSA, sig=SMALL_SIG)
+match verify_ed25519(key, message, detached, context, work) {
+    Err(Refusal::Key) => {
+        let it = read(message, context.form)?;
+        Ok(Verified { protected: it.protected, payload: match it.payload { Some(inside) => inside, None => b"" } })
+    }
+    other => other,
+}
+@ cose | verify_ed25519 | other_algorithm | `alg` is not looked at | accepted | {1: -7}, signed with the Ed25519 key | message=msg([(1, -7)])
+match verify_ed25519(key, message, detached, context, work) {
+    Err(Refusal::Algorithm) => {
+        let it = read(message, context.form)?;
+        Ok(Verified { protected: it.protected, payload: match it.payload { Some(inside) => inside, None => b"" } })
+    }
+    other => other,
+}
+@ cose | verify_ed25519 | open_algorithm | the algorithm may stand in the unprotected header | accepted | the protected header {3: 0} and the unprotected header {1: -8} | message=msg([(3, 0)], [(1, -8)])
+match verify_ed25519(key, message, detached, context, work) {
+    Err(Refusal::Algorithm) => {
+        let it = read(message, context.form)?;
+        let Some(payload) = it.payload else { return Err(Refusal::Payload); };
+        if names(it.unprotected, 0x27, 0x32) { Ok(Verified { protected: it.protected, payload }) } else { Err(Refusal::Algorithm) }
+    }
+    other => other,
+}
+@ cose | verify_ed25519 | no_crit | `crit` is not looked at | accepted | {1: -8, 2: [100], 100: 0}, and nobody understands 100 | message=msg([(1, -8), (2, [100]), (100, 0)])
+match verify_ed25519(key, message, detached, context, work) {
+    Err(Refusal::Critical) => {
+        let it = read(message, context.form)?;
+        Ok(Verified { protected: it.protected, payload: match it.payload { Some(inside) => inside, None => b"" } })
+    }
+    other => other,
+}
+@ cose | verify_ed25519 | two_payloads | with a payload in the message and one from the caller, the caller's comes back | accepted | the payload hello in the message, and other from the caller | message=msg(), detached=b'other'
+match verify_ed25519(key, message, detached, context, work) {
+    Err(Refusal::Payload) => {
+        let it = read(message, context.form)?;
+        Ok(Verified { protected: it.protected, payload: match detached { Some(given) => given, None => b"" } })
+    }
+    other => other,
+}
+@ cose | verify_ed25519 | nil_is_empty | nil and no payload from the caller count as an empty payload | accepted | a message with nil, signed for the empty payload | message=msg(payload=b'', detached=True)
+match verify_ed25519(key, message, detached, context, work) {
+    Err(Refusal::Payload) => if detached.is_none() { verify_ed25519(key, message, Some(b""), context, work) } else { Err(Refusal::Payload) },
+    other => other,
+}
+@ cose | verify_ed25519 | both_headers | a label may be in both headers | accepted | {1: -8} and {1: -7} | message=msg(other=[(1, -7)])
+match verify_ed25519(key, message, detached, context, work) {
+    Err(Refusal::Twice) => Ok(Verified { protected: header(&EDDSA).ok_or(Refusal::Header)?, payload: b"hello" }),
+    other => other,
+}
+@ cose | verify_ed25519 | forgets_external | a message without the external data is accepted | accepted | signed without external data, and the caller gives v1 | message=msg(), external=b'v1'
+match verify_ed25519(key, message, detached, context, work) {
+    Err(Refusal::Signature) => verify_ed25519(key, message, detached, Context { form: context.form, external: b"", understood: context.understood }, work),
+    other => other,
+}
+@ cose | verify_ed25519 | any_form | a message without the tag is accepted where the tag is asked for | accepted | a right message without the tag 18 | message=msg(tagged=False)
+match verify_ed25519(key, message, detached, context, work) {
+    Err(Refusal::Tag) => verify_ed25519(key, message, detached, Context { form: Form::Untagged, external: context.external, understood: context.understood }, work),
+    other => other,
+}
+@ cose | verify_ed25519 | more_bytes | one byte after the message is passed over | accepted | a right message and then a zero byte | message=msg() + bytes(1)
+match verify_ed25519(key, message, detached, context, work) {
+    Err(Refusal::Cbor) => if message.len() > 0 { verify_ed25519(key, message.split_at(message.len() - 1).0, detached, context, work) } else { Err(Refusal::Cbor) },
+    other => other,
+}
+@ cose | verify_ed25519 | gives_unprotected | the unprotected header comes back as the protected one | accepted | {1: -8} and {4: '1'} | message=msg(other=[(4, b'1')])
+let found = verify_ed25519(key, message, detached, context, work)?;
+let it = read(message, context.form)?;
+Ok(Verified { protected: it.unprotected, payload: found.payload })
+@ cose | verify_ed25519 | no_payload | the payload that comes back is empty | accepted | the payload hello | message=msg()
+let found = verify_ed25519(key, message, detached, context, work)?;
+Ok(Verified { protected: found.protected, payload: b"" })
+@ cose | verify_ed25519 | old_number | the number -19 is refused | complete, refused | {1: -19} | message=msg([(1, -19)])
+let found = verify_ed25519(key, message, detached, context, work)?;
+if !names(found.protected, 0x27, 0x27) { return Err(Refusal::Algorithm); }
+Ok(found)
+@ cose | verify_ed25519 | understands_nothing | `understood` is not looked at, so each label in `crit` but 1 and 2 is refused | complete, refused | {1: -8, 2: [100], 100: 0}, and the caller understands 100 | message=msg([(1, -8), (2, [100]), (100, 0)]), understood=[100]
+verify_ed25519(key, message, detached, Context { form: context.form, external: context.external, understood: &[] }, work)
+@ cose | verify_ed25519 | fixed_room | asks for 1024 bytes of `work`, whatever the message needs | complete, refused | `work` of 512 bytes | message=msg()
+if work.len() < 1024 { return Err(Refusal::Room); }
+verify_ed25519(key, message, detached, context, work)
+@ cose | verify_ed25519 | short_messages | a message of more than 80 bytes is refused | complete, refused | a right message with a payload of 40 bytes | message=msg(payload=bytes(40))
+if message.len() > 80 { return Err(Refusal::Structure); }
+verify_ed25519(key, message, detached, context, work)
+@ cose | verify_ed25519 | bare_only | a message with an unprotected header that is not empty is refused | complete, refused | {1: -8} and {4: '1'} | message=msg(other=[(4, b'1')])
+let it = read(message, context.form)?;
+if it.unprotected.encoded().len() != 1 { return Err(Refusal::Parameter); }
+verify_ed25519(key, message, detached, context, work)
+@ cose | verify_ed25519 | one_reason | every refusal says `Signature` | refused | {1: -7} | message=msg([(1, -7)])
+match verify_ed25519(key, message, detached, context, work) {
+    Ok(found) => Ok(found),
+    Err(_) => Err(Refusal::Signature),
+}
+@ cose | verify_ed25519 | writes_behind | the last byte of `work` is set to zero, after the signed text | left | `work` of 512 bytes, all 7 | message=msg()
+let found = verify_ed25519(key, message, detached, context, work);
+if work.len() > 0 { let last = work.len() - 1; work[last] = 0; }
+found
+@ cose | verify_ed25519 | marks_work | after a refusal the first byte of `work` is zero | left | a message that is no CBOR | message=b'\xff'
+let found = verify_ed25519(key, message, detached, context, work);
+if found.is_err() && work.len() > 0 { work[0] = 0; }
+found
+@ cose | verify_ed25519 | key_first | a key of small order is the reason, though the message is also no CBOR | none |  | key=SMALL, message=b'\xff'
+if has_small_order(key) { return Err(Refusal::Key); }
+verify_ed25519(key, message, detached, context, work)
+@ cose | verify_ed25519 | reads_twice | reads the whole message twice | none |  | message=msg()
+let _first = read(message, context.form);
+verify_ed25519(key, message, detached, context, work)
+@ cose | verify_es256 | no_signature | a wrong signature is accepted | accepted | 64 zero bytes as the signature | message=pack(ES256)
+match verify_es256(key, message, detached, context, work) {
+    Err(Refusal::Signature) => {
+        let it = read(message, context.form)?;
+        Ok(Verified { protected: it.protected, payload: match it.payload { Some(inside) => inside, None => b"" } })
+    }
+    other => other,
+}
+@ cose | verify_es256 | takes_ed25519 | a message that names Ed25519 is checked with the first half of the key as an Ed25519 key | accepted | a message that is right for the Ed25519 key in the first half | message=msg(), key=KEY + bytes(32)
+match verify_es256(key, message, detached, context, work) {
+    Err(Refusal::Algorithm) => {
+        let mut half = [0u8; 32];
+        half.copy_from_slice(key.split_at(32).0);
+        verify_ed25519(&half, message, detached, context, work)
+    }
+    other => other,
+}
+@ cose | verify_es256 | swapped_key | the key is read as y and then x | accepted, complete, refused | a right message and its key | message=msg([(1, -7)])
+let mut other = [0u8; 64];
+other.split_at_mut(32).0.copy_from_slice(key.split_at(32).1);
+other.split_at_mut(32).1.copy_from_slice(key.split_at(32).0);
+verify_es256(&other, message, detached, context, work)
+@ cose | verify_es256 | low_s | a signature whose s starts with a bit that is set is refused | complete, refused | a right signature with a large s | message=high_s()
+let found = verify_es256(key, message, detached, context, work)?;
+let it = read(message, context.form)?;
+if it.signature.len() > 32 && it.signature[32] >= 128 { return Err(Refusal::Signature); }
+Ok(found)
+@ cose | verify_es256 | says_key | a wrong signature gives the reason `Key` | refused | 64 zero bytes as the signature | message=pack(ES256)
+match verify_es256(key, message, detached, context, work) {
+    Err(Refusal::Signature) => Err(Refusal::Key),
+    other => other,
+}
+@ cose | verify_es256 | other_external | the external data is signed with a zero byte after it if it is empty | accepted, complete, refused | no external data | message=msg([(1, -9)])
+if context.external.len() != 0 { return verify_es256(key, message, detached, context, work); }
+verify_es256(key, message, detached, Context { form: context.form, external: &[0], understood: context.understood }, work)
+@ cose | read | swaps_headers | the two headers change places | found | {1: -8} and {4: '1'} | message=msg(other=[(4, b'1')])
+let it = read(message, form)?;
+Ok(Unverified { protected: it.unprotected, unprotected: it.protected, payload: it.payload, signature: it.signature })
+@ cose | read | nil_is_empty | nil is given as an empty payload | found | a message with nil | message=msg(detached=True)
+let it = read(message, form)?;
+let payload = match it.payload { Some(inside) => inside, None => b"" };
+Ok(Unverified { protected: it.protected, unprotected: it.unprotected, payload: Some(payload), signature: it.signature })
+@ cose | read | cuts_signature | a signature of more than 64 bytes is cut | found | a signature of 65 bytes | message=pack(EDDSA, sig=bytes(65))
+let it = read(message, form)?;
+let signature = if it.signature.len() > 64 { it.signature.split_at(64).0 } else { it.signature };
+Ok(Unverified { protected: it.protected, unprotected: it.unprotected, payload: it.payload, signature })
+@ cose | read | both_headers | a label may be in both headers | found | {1: -8} and {1: -7} | message=msg(other=[(1, -7)])
+let Some(item) = parse(message) else { return Err(Refusal::Cbor); };
+let Some(array) = untag(item, form) else { return Err(Refusal::Tag); };
+let Some(parts) = apart(array) else { return Err(Refusal::Structure); };
+let Some(protected) = header(parts.protected) else { return Err(Refusal::Header); };
+if !parameters(protected, parts.unprotected) { return Err(Refusal::Parameter); }
+Ok(Unverified { protected, unprotected: parts.unprotected, payload: parts.payload, signature: parts.signature })
+@ cose | read | any_parameter | the types of the values are not looked at | found | {1: -8} and {4: 1} | message=msg(other=[(4, 1)])
+let Some(item) = parse(message) else { return Err(Refusal::Cbor); };
+let Some(array) = untag(item, form) else { return Err(Refusal::Tag); };
+let Some(parts) = apart(array) else { return Err(Refusal::Structure); };
+let Some(protected) = header(parts.protected) else { return Err(Refusal::Header); };
+if shared(protected, parts.unprotected) { return Err(Refusal::Twice); }
+Ok(Unverified { protected, unprotected: parts.unprotected, payload: parts.payload, signature: parts.signature })
+@ cose | read | needs_header | an empty protected header is refused | refused | h'' as the protected header | message=pack(b'')
+let it = read(message, form)?;
+if it.protected.encoded().len() == 1 { return Err(Refusal::Header); }
+Ok(it)
+@ cose | read | needs_64 | a signature that does not have 64 bytes is refused | refused | an empty signature | message=pack(EDDSA, sig=b'')
+let it = read(message, form)?;
+if it.signature.len() != 64 { return Err(Refusal::Structure); }
+Ok(it)
+@ cose | read | wrong_reason | a protected header that is no map gives the reason `Structure` | refused | the protected header h'01' | message=pack(b'\x01')
+match read(message, form) {
+    Err(Refusal::Header) => Err(Refusal::Structure),
+    other => other,
+}
+@ cose | read | twice_first | looks for a label in both headers before the types | none |  | message=msg(other=[(1, b'')])
+let Some(item) = parse(message) else { return Err(Refusal::Cbor); };
+let Some(array) = untag(item, form) else { return Err(Refusal::Tag); };
+let Some(parts) = apart(array) else { return Err(Refusal::Structure); };
+let Some(protected) = header(parts.protected) else { return Err(Refusal::Header); };
+if shared(protected, parts.unprotected) { return Err(Refusal::Twice); }
+if !parameters(protected, parts.unprotected) { return Err(Refusal::Parameter); }
+Ok(Unverified { protected, unprotected: parts.unprotected, payload: parts.payload, signature: parts.signature })
+@ cose | sign_ed25519 | no_kid | the key id is left out | made, size | the key id 1 | kid=b'1'
+sign_ed25519(seed, protected, None, payload, place, context, work, out)
+@ cose | sign_ed25519 | always_inside | the payload is always in the message | made, size, right | Place::Detached | place='Detached'
+sign_ed25519(seed, protected, kid, payload, Place::Inside, context, work, out)
+@ cose | sign_ed25519 | forgets_external | the external data is not signed | made, right, left | the external data v1 | external=b'v1'
+sign_ed25519(seed, protected, kid, payload, place, Context { form: context.form, external: b"", understood: context.understood }, work, out)
+@ cose | sign_ed25519 | never_tagged | the tag 18 is left out | made, size, right | Form::Tagged | 
+sign_ed25519(seed, protected, kid, payload, place, Context { form: Form::Untagged, external: context.external, understood: context.understood }, work, out)
+@ cose | sign_ed25519 | length_more | the length is one too large | made, size, right | `out` of 256 bytes | 
+let size = sign_ed25519(seed, protected, kid, payload, place, context, work, out)?;
+if size < out.len() { Ok(size + 1) } else { Ok(size) }
+@ cose | sign_ed25519 | clears_behind | the last byte of `out` is set to zero, after the message | made | `out` of 256 bytes, all 7 | 
+let size = sign_ed25519(seed, protected, kid, payload, place, context, work, out)?;
+if size < out.len() { let last = out.len() - 1; out[last] = 0; }
+Ok(size)
+@ cose | sign_ed25519 | dirty_refusal | after a refusal the first byte of `out` is zero | refused | the protected header {1: -7} | protected=ES256
+let found = sign_ed25519(seed, protected, kid, payload, place, context, work, out);
+if found.is_err() && out.len() > 0 { out[0] = 0; }
+found
+@ cose | sign_ed25519 | two_kids | with a key id in the protected header too, the one of the caller is dropped | made, size | {1: -8, 4: '1'} and the key id 2 | protected=enc([(1, -8), (4, b'1')]), kid=b'2'
+match sign_ed25519(seed, protected, kid, payload, place, context, work, out) {
+    Err(Refusal::Twice) => sign_ed25519(seed, protected, None, payload, place, context, work, out),
+    other => other,
+}
+@ cose | sign_ed25519 | own_header | a header that names another algorithm is replaced by {1: -8} | made, right | the protected header {1: -7} | protected=ES256
+match sign_ed25519(seed, protected, kid, payload, place, context, work, out) {
+    Err(Refusal::Algorithm) => sign_ed25519(seed, &EDDSA, kid, payload, place, context, work, out),
+    other => other,
+}
+@ cose | sign_ed25519 | needs_payload | an empty payload is refused | refused | the payload is empty | payload=b''
+if payload.len() == 0 { return Err(Refusal::Payload); }
+sign_ed25519(seed, protected, kid, payload, place, context, work, out)
+@ cose | sign_ed25519 | seed_in_work | the first byte of the seed stays at the end of `work` | left | `work` of 512 bytes, all 7 | 
+let found = sign_ed25519(seed, protected, kid, payload, place, context, work, out);
+if work.len() > 0 { let last = work.len() - 1; work[last] = seed[0]; }
+found
+@ cose | sign_ed25519 | seed_for_a_moment | the first byte of the seed is in `out` for a moment | none |  | 
+if out.len() > 0 { let old = out[0]; out[0] = seed[0]; out[0] = old; }
+sign_ed25519(seed, protected, kid, payload, place, context, work, out)
+@ cose | sign_ed25519 | branch_on_seed | computes the public key once more if the seed starts with an odd byte, so the time tells a bit of it | none |  | 
+if seed[0] % 2 == 1 { let _key = public_key(seed); }
+sign_ed25519(seed, protected, kid, payload, place, context, work, out)
+@ cose | work_len | no_external | the external data is not counted | value | 5, 100 and 20 | (5, 100, 20)
+work_len(protected, 0, payload)
+@ cose | work_len | short_heads | every head counts as one byte | value | 5, 0 and 24 | (5, 0, 24)
+15usize.checked_add(protected)?.checked_add(external)?.checked_add(payload)
+@ cose | work_len | one_more | one byte more, to be safe | value | 5, 0 and 20 | (5, 0, 20)
+work_len(protected, external, payload)?.checked_add(1)
+@ cose | work_len | small_only | None for more than 65535 bytes | overflow | 0, 0 and 65536 | (0, 0, 65536)
+let size = work_len(protected, external, payload)?;
+if size > 65535 { None } else { Some(size) }
+@ cose | work_len | largest | the largest usize in place of None | value | the largest usize, 0 and 0 | (2**64 - 1, 0, 0)
+match work_len(protected, external, payload) { Some(size) => Some(size), None => Some(usize::MAX) }
+@ cose | message_len | no_tag | the tag is not counted | value | tagged, 3, no key id, 5 | ('Tagged', 3, None, 5)
+message_len(Form::Untagged, protected, kid, payload)
+@ cose | message_len | nil_is_nothing | nil counts as no byte | value | tagged, 3, no key id, no payload | ('Tagged', 3, None, None)
+let size = message_len(form, protected, kid, payload)?;
+if payload.is_none() { Some(size - 1) } else { Some(size) }
+@ cose | message_len | empty_kid | an empty key id counts as none | value | tagged, 3, a key id of 0 bytes, 5 | ('Tagged', 3, 0, 5)
+match kid { Some(0) => message_len(form, protected, None, payload), _ => message_len(form, protected, kid, payload) }
+@ cose | message_len | wraps | the sum wraps around in place of None | value | tagged, the largest usize, no key id, no payload | ('Tagged', 2**64 - 1, None, None)
+match message_len(form, protected, kid, payload) { Some(size) => Some(size), None => Some(protected.wrapping_add(70)) }
+
+# @ library | function | name | what it does wrong | the clause that it breaks | an input that breaks it | the same input for make.py
+@ digest | check | one_is_enough | a right sha-512 is enough, also if the sha-256 beside it is wrong | accepted | a field with the sha-256 of another body and the right sha-512 | F(a=OTHER, b=BODY)
+match check(header, body) {
+    Err(Refusal::Mismatch) => match read(header) {
+        Ok(digests) => match digests.sha512 {
+            Some(digest) => if equal(&digest, &sha512(body)) { Ok(digests) } else { Err(Refusal::Mismatch) },
+            None => Err(Refusal::Mismatch),
+        },
+        other => other,
+    },
+    other => other,
+}
+@ digest | check | missing_passes | a field without a sha-256 and a sha-512 is accepted | accepted | md5=:AA==: | b"md5=:AA==:"
+match check(header, body) {
+    Err(Refusal::Missing) => Ok(Digests { sha256: None, sha512: None }),
+    other => other,
+}
+@ digest | check | last_counts | if a name occurs twice, the last one counts, as in RFC 8941 | accepted | a wrong sha-256, and then a right one | F(a=OTHER) + b", " + F(a=BODY)
+match check(header, body) {
+    Err(Refusal::Repeated) => match next_member(header).1 { Some(rest) => check(rest, body), None => Err(Refusal::Repeated) },
+    other => other,
+}
+@ digest | check | no_compare | the digests are not compared with the body | accepted | the sha-256 of another body | F(a=OTHER)
+read(header)
+@ digest | check | not_the_end | the last byte of the sha-256 is not compared | accepted | the right sha-256 with another last byte | FLIPPED
+let digests = read(header)?;
+if let Some(digest) = digests.sha256 {
+    if !equal(digest.split_at(31).0, sha256(body).split_at(31).0) { return Err(Refusal::Mismatch); }
+}
+if let Some(digest) = digests.sha512 {
+    if !equal(&digest, &sha512(body)) { return Err(Refusal::Mismatch); }
+}
+Ok(digests)
+@ digest | check | sha512_unsaid | the result does not say that there was a sha-512 | accepted | a field with both | F(a=BODY, b=BODY)
+let digests = check(header, body)?;
+Ok(Digests { sha256: digests.sha256, sha512: None })
+@ digest | check | empty_passes | an empty body fits every field, as if there was nothing to check | accepted | the sha-256 of another body, and no body | F(a=OTHER), b""
+if body.len() == 0 { return read(header); }
+check(header, body)
+@ digest | check | line_feed | a line feed at the end of the body is ignored | accepted, complete, refused | a body with a line feed at the end, and the sha-256 of the same without it | F(a=BODY), BODY + b"\n"
+if body.len() > 0 && byte_at(body, body.len() - 1) == 10 { return check(header, body.split_at(body.len() - 1).0); }
+check(header, body)
+@ digest | check | first_member | if another member has a wrong form, the first one is enough | accepted | a right sha-256, and then a member x | F(a=BODY) + b", x"
+match check(header, body) {
+    Err(Refusal::Malformed) => check(next_member(header).0, body),
+    other => other,
+}
+@ digest | check | one_reason | every refusal says `Mismatch` | refused | md5=:AA==: | b"md5=:AA==:"
+match check(header, body) {
+    Err(_why) => Err(Refusal::Mismatch),
+    Ok(digests) => Ok(digests),
+}
+@ digest | check | size_limit | a field of more than 160 bytes is refused as `Malformed`, and nothing says so | complete, refused | a right field with 110 spaces in front | b" " * 110 + F(a=BODY)
+if header.len() > 160 { return Err(Refusal::Malformed); }
+check(header, body)
+@ digest | check | hashes_first | computes a hash before it looks at the field, which is work without a use | none |  | F(a=BODY)
+let _spare = sha256(body);
+check(header, body)
+@ digest | new | missing_passes | makes a checker for a field without a sha-256 and a sha-512, and it accepts every body | accepted | md5=:AA==: | b"md5=:AA==:"
+match Checker::new(header) {
+    Err(Refusal::Missing) => Ok(Checker { digests: Digests { sha256: None, sha512: None }, sha256: Sha256::new(), sha512: Sha512::new() }),
+    other => other,
+}
+@ digest | new | forgets_512 | the checker does not look at the sha-512 | accepted | a right sha-256 and the sha-512 of another body | F(a=BODY, b=OTHER)
+let mut checker = Checker::new(header)?;
+checker.digests.sha512 = None;
+Ok(checker)
+@ digest | new | not_empty | the checker has seen one byte when it is new | accepted | a right sha-256 | F(a=BODY)
+let mut checker = Checker::new(header)?;
+checker.update(b"x");
+Ok(checker)
+@ digest | new | one_reason | every refusal says `Malformed` | refused | md5=:AA==: | b"md5=:AA==:"
+match Checker::new(header) {
+    Err(_why) => Err(Refusal::Malformed),
+    Ok(checker) => Ok(checker),
+}
+@ digest | new | hashes_the_field | the hasher that the field does not need is fed with the field, which is work without a use | none |  | F(a=BODY)
+let mut checker = Checker::new(header)?;
+if checker.digests.sha512.is_none() { checker.sha512.update(header); }
+Ok(checker)
+@ digest | update | skips_512 | feeds the SHA-256 only | appended | a field with both | F(a=BODY, b=BODY)
+if self.digests.sha256.is_some() { self.sha256.update(bytes); }
+@ digest | update | drops_last | leaves out the last byte of a piece | appended | the body in two pieces | F(a=BODY)
+if bytes.len() > 0 { self.update(bytes.split_at(bytes.len() - 1).0); }
+@ digest | update | twice | feeds each piece twice | appended | the body in two pieces | F(a=BODY)
+self.update(bytes);
+self.update(bytes);
+@ digest | update | last_piece | forgets the pieces before this one | appended | the field of the second piece | F(a=BODY[20:])
+self.sha256 = Sha256::new();
+self.sha512 = Sha512::new();
+self.update(bytes);
+@ digest | update | front | ignores what comes after byte 4096 of a piece | appended | a piece of 5000 bytes, and the sha-256 of its first 4096 | F(a=b"a" * 4096), b"a" * 5000, 0
+if bytes.len() > 4096 { self.update(bytes.split_at(4096).0); } else { self.update(bytes); }
+@ digest | finish | always | accepts every body | accepted | the sha-256 of another body | F(a=OTHER)
+Ok(self.digests)
+@ digest | finish | one_is_enough | a right sha-256 is enough, also if the sha-512 beside it is wrong | accepted | a right sha-256 and the sha-512 of another body | F(a=BODY, b=OTHER)
+if let Some(digest) = self.digests.sha256 {
+    if equal(&digest, &self.sha256.finish()) { return Ok(self.digests); }
+}
+self.finish()
+@ digest | finish | both_refused | refuses every field that has both | complete, refused | a field with both | F(a=BODY, b=BODY)
+if self.digests.sha256.is_some() && self.digests.sha512.is_some() { return Err(Refusal::Mismatch); }
+self.finish()
+@ digest | finish | other_reason | says `Missing` if the digest is not the one of the body | refused | the sha-256 of another body | F(a=OTHER)
+match self.finish() {
+    Err(_why) => Err(Refusal::Missing),
+    Ok(digests) => Ok(digests),
+}
+@ digest | finish | says_the_hash | gives the SHA-256 of the body as a digest of the field, which has only a sha-512 | accepted | a right sha-512 | F(b=BODY)
+let digests = self.finish()?;
+Ok(Digests { sha256: Some(self.sha256.finish()), sha512: digests.sha512 })
+@ digest | read | missing_passes | a field without a sha-256 and a sha-512 is accepted | accepted | md5=:AA==: | b"md5=:AA==:"
+match read(header) {
+    Err(Refusal::Missing) => Ok(Digests { sha256: None, sha512: None }),
+    other => other,
+}
+@ digest | read | first_counts | if a name occurs twice, the first one counts | accepted | the same sha-256 twice | F(a=BODY) + b", " + F(a=BODY)
+match read(header) {
+    Err(Refusal::Repeated) => read(next_member(header).0),
+    other => other,
+}
+@ digest | read | short_is_zeros | a sha-256 with another size is read as 32 zero bytes | accepted | sha-256=:AA==: | b"sha-256=:AA==:"
+match read(header) {
+    Err(Refusal::Size) => Ok(Digests { sha256: Some([0u8; 32]), sha512: None }),
+    other => other,
+}
+@ digest | read | sha512_unsaid | the result does not say that there was a sha-512 | accepted | a field with both | F(a=BODY, b=BODY)
+let digests = read(header)?;
+Ok(Digests { sha256: digests.sha256, sha512: None })
+@ digest | read | other_digest | the first byte of the sha-256 is another one | accepted | a right sha-256 | F(a=BODY)
+let digests = read(header)?;
+let Some(was) = digests.sha256 else { return Ok(digests); };
+let mut now = was;
+now[0] = was[0] ^ 1;
+Ok(Digests { sha256: Some(now), sha512: digests.sha512 })
+@ digest | read | no_spaces | a field that starts with a space is refused | complete, refused | a right field with one space in front | b" " + F(a=BODY)
+if byte_at(header, 0) == b' ' { return Err(Refusal::Malformed); }
+read(header)
+@ digest | read | one_reason | every refusal says `Malformed` | refused | sha-256=:AA==: | b"sha-256=:AA==:"
+match read(header) {
+    Err(_why) => Err(Refusal::Malformed),
+    Ok(digests) => Ok(digests),
+}
+@ digest | read | reads_twice | reads the field twice, which is work without a use | none |  | F(a=BODY)
+let _first = read(header);
+read(header)
+@ digest | write | one_for_both | writes only the sha-256 if both are asked for | written | both | "Both"
+match algorithms {
+    Algorithms::Both => write(body, Algorithms::OnlySha256, out),
+    other => write(body, other, out),
+}
+@ digest | write | no_body | writes the digest of an empty body | written | both | "Both"
+write(b"", algorithms, out)
+@ digest | write | one_more | gives a length that is one too large | written | only sha-256 | "OnlySha256"
+match write(body, algorithms, out) { Some(n) => if n < 1000 { Some(n + 1) } else { Some(n) }, None => None }
+@ digest | write | other_colon | the last colon is a semicolon | written | only sha-256 | "OnlySha256"
+let found = write(body, algorithms, out);
+if let Some(n) = found { if n > 0 && n <= out.len() { out[n - 1] = b';'; } }
+found
+@ digest | write | writes_behind | the last byte of `out` is set to zero | written, short | only sha-256, and 200 bytes of room | "OnlySha256"
+let found = write(body, algorithms, out);
+let size = out.len();
+if size > 0 { out[size - 1] = 0; }
+found
+@ digest | write | writes_first | `out` is changed though it is too short | short | both, and 100 bytes of room | "Both", 100
+let found = write(body, algorithms, out);
+if found.is_none() && out.len() > 0 { out[0] = b's'; }
+found
+@ digest | write | fixed_room | asks for 154 bytes, whatever the field needs | short | only sha-256, and 100 bytes of room | "OnlySha256", 100
+if out.len() < 154 { return None; }
+write(body, algorithms, out)
+@ digest | write | says_none | gives None after it wrote the field | short | both | "Both"
+let _n = write(body, algorithms, out);
+None
+@ digest | write | writes_twice | writes the field twice, which is work without a use | none |  | "Both"
+let _n = write(body, algorithms, out);
+write(body, algorithms, out)
+@ signed_request | admits | any_path | the signature need not cover the method, the host, the path and the query | none | a signature that covers only content-digest |
+let mut work = [0u8; 2048];
+let mut covered = [false; 5];
+let parts = [
+    Component { identifier: b"\"@method\"", value: request.method, required: false },
+    Component { identifier: b"\"@authority\"", value: request.authority, required: false },
+    Component { identifier: b"\"@path\"", value: request.path, required: false },
+    Component { identifier: b"\"@query\"", value: request.query, required: false },
+    Component { identifier: b"\"content-digest\"", value: request.content_digest, required: true },
+];
+verify(key, b"sig1", request.signature_input, request.signature, &parts, now, 300, 5, &mut work, &mut covered).is_ok()
+    && check(request.content_digest, request.body).is_ok()
+@ signed_request | admits | any_time | a signature is never too old, and `expires` is ignored | none | created=1000, now 1306 |
+let mut work = [0u8; 2048];
+let mut covered = [false; 5];
+let parts = components(request);
+verify(key, b"sig1", request.signature_input, request.signature, &parts, now, 18446744073709551615, 18446744073709551615, &mut work, &mut covered).is_ok()
+    && check(request.content_digest, request.body).is_ok()
+@ signed_request | admits | no_check | the body is not compared with the field | fits | another body beside the signed field |
+let mut work = [0u8; 2048];
+let mut covered = [false; 5];
+let parts = components(request);
+verify(key, b"sig1", request.signature_input, request.signature, &parts, now, 300, 5, &mut work, &mut covered).is_ok()
+@ signed_request | admits | no_signature | the signature is not checked | signed | the signature is for another field |
+let mut work = [0u8; 2048];
+let mut covered = [false; 5];
+let parts = components(request);
+check(request.content_digest, request.body).is_ok()
+@ signed_request | admits | uncovered | the signature need not cover `content-digest` | covered | a signature that does not cover content-digest, and another body with its digest |
+let mut work = [0u8; 2048];
+let mut covered = [false; 5];
+let mut parts = components(request);
+parts[4].required = false;
+verify(key, b"sig1", request.signature_input, request.signature, &parts, now, 300, 5, &mut work, &mut covered).is_ok()
+    && check(request.content_digest, request.body).is_ok()
+@ signed_request | admits | hashes_first | the body is hashed before the signature is checked | none |  |
+let mut work = [0u8; 2048];
+let mut covered = [false; 5];
+let parts = components(request);
+check(request.content_digest, request.body).is_ok()
+    && verify(key, b"sig1", request.signature_input, request.signature, &parts, now, 300, 5, &mut work, &mut covered).is_ok()

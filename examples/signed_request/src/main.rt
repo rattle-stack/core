@@ -8,7 +8,9 @@ use stack_httpsig::{Component, Parameters, sign, verify};
 
 ghost { from Rattle.stack_digest.specs.Defs use Fits };
 ghost { from Rattle.stack_ed25519.specs.Defs use verify as right_signature };
-ghost { from Rattle.stack_httpsig.specs.Defs use among, base_of, covered_by, signature_of, value_at };
+ghost { from Rattle.stack_httpsig.specs.Defs use InTime, Says, Unexpired, base_of, covered_by, none_missing };
+ghost { from Rattle.stack_httpsig.specs.Defs use signature_of, value_at };
+ghost { from Rattle.stack_httpsig.types use Parameters };
 ghost { from text.TextBytes use bytes };
 
 /// A request as the program will use it. A field that comes in several lines is their values with ", " between them.
@@ -20,12 +22,13 @@ struct Request<'a> {
     /// With the question mark, and `?` alone if there is none.
     query: &'a [u8],
     content_digest: &'a [u8],
+    content_type: &'a [u8],
     signature_input: &'a [u8],
     signature: &'a [u8],
     body: &'a [u8],
 }
 
-fn components<'a>(request: &Request<'a>) -> [Component<'a>; 5]
+fn components<'a>(request: &Request<'a>) -> [Component<'a>; 6]
     ensures { result ≡ specs.components request.now }
 {
     [
@@ -33,12 +36,13 @@ fn components<'a>(request: &Request<'a>) -> [Component<'a>; 5]
         Component { identifier: b"\"@authority\"", value: request.authority, required: true },
         Component { identifier: b"\"@path\"", value: request.path, required: true },
         Component { identifier: b"\"@query\"", value: request.query, required: true },
+        Component { identifier: b"\"content-type\"", value: request.content_type, required: true },
         Component { identifier: b"\"content-digest\"", value: request.content_digest, required: true },
     ]
 }
 
-/// Whether to let a request in, at the time `now` in Unix seconds. The signature is checked first, so nobody without the
-/// key can make the server hash a body.
+/// Whether to let a request in, at the time `now` in Unix seconds. The signature is checked first, so a stranger with no
+/// signed request cannot make the server hash a body.
 fn admits(key: &[u8; 32], request: &Request<'_>, now: u64) -> bool
     ensures signed {
         result ≡ true
@@ -49,14 +53,19 @@ fn admits(key: &[u8; 32], request: &Request<'_>, now: u64) -> bool
     }
     ensures covered {
         result ≡ true
-            → among (bytes "\"content-digest\"")
+            → none_missing (specs.components request.now)
                     (covered_by (value_at (bytes "sig1") request.now.signature_input.now))
                 ≡ true
+    }
+    ensures recent {
+        result ≡ true
+            → (said : Parameters) × Says (value_at (bytes "sig1") request.now.signature_input.now) said
+                × InTime said now 300 5 × Unexpired said.expires now 5
     }
     ensures fits { result ≡ true → Fits request.now.content_digest.now request.now.body.now }
 {
     let mut work = [0u8; 2048];
-    let mut covered = [false; 5];
+    let mut covered = [false; 6];
     let parts = components(request);
     verify(key, b"sig1", request.signature_input, request.signature, &parts, now, 300, 5, &mut work, &mut covered).is_ok()
         && check(request.content_digest, request.body).is_ok()
@@ -73,16 +82,17 @@ fn main() -> u8 {
     }
     let plain = Request {
         method: b"POST", authority: b"example.com", path: b"/pay", query: b"?", content_digest: field.split_at(size).0,
+        content_type: b"application/json",
         signature_input: b"", signature: b"", body,
     };
     let said = Parameters { created: 1000, expires: None, nonce: None, keyid: None, tag: None };
 
-    // The client signs all five components, and another time all but the last one.
+    // The client signs all six components, and another time all but the last one.
     let (mut input, mut signature) = ([0u8; 200], [0u8; 100]);
     let parts = components(&plain);
     let Ok((n, m)) = sign(&seed, b"sig1", &parts, &said, &mut work, &mut input, &mut signature) else { return 2; };
     let (mut other_input, mut other_signature) = ([0u8; 200], [0u8; 100]);
-    let fewer = parts.split_at(4).0;
+    let fewer = parts.split_at(5).0;
     let Ok((i, j)) = sign(&seed, b"sig1", fewer, &said, &mut work, &mut other_input, &mut other_signature) else {
         return 2;
     };
@@ -114,6 +124,8 @@ fn main() -> u8 {
         7
     } else if admits(&key, &good, 2000) {
         8
+    } else if admits(&key, &Request { content_type: b"text/plain", ..good }, 1010) {
+        9
     } else {
         0
     }

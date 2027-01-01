@@ -91,15 +91,20 @@ The comparison can stop at the first byte that differs. Nothing in it is secret.
 - The right bytes. For `Content-Digest` they are the content as it came, without the chunks of a transfer coding and before
   a `Content-Encoding` is undone. For `Repr-Digest` they are the whole selected representation, which is not the content if
   the response is partial or answers `HEAD`.
-- A limit on the length of the body. Check a signature first, so that a stranger cannot make you hash much.
+- **`Content-Type` and `Content-Encoding`.** A digest covers the bytes and not what they mean. Someone who changes one of these
+  two fields leaves the body right, and your program reads it in another way. Let the signature cover `content-type`, and
+  `content-encoding` if the request has one, and refuse a request that has one of them uncovered. See RFC 9530, section 6.3.
+- A limit on the length of the body. Check a signature first, so that a stranger with no signed request cannot make you hash
+  much. Someone who has copied one still can.
 - `Want-Content-Digest` and `Want-Repr-Digest` are not here.
 
 ## With a signature
 
 [`examples/signed_request`](../examples/signed_request/) joins this library and `stack_httpsig` as a server would. Its
 function `admits` proves that a request is let in only if the signature is right for the method, the authority, the path,
-the query and `content-digest`, only if it covers `content-digest`, and only if that same field fits the body. The program
-also tries a changed body, a changed body with a new digest, and a signature that does not cover the field.
+the query, `content-type` and `content-digest`, only if it covers all of them and is recent, and only if that same
+`content-digest` fits the body. The program also tries a changed body, a changed body with a new digest, and a signature that
+does not cover the digest.
 
 ## For a proof that uses this library
 
