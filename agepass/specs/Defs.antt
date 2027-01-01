@@ -1,0 +1,98 @@
+-- The header of an age file that is protected with a passphrase, from c2sp.org/age, section "The
+-- scrypt recipient type", on lists of bytes. scrypt, ChaCha20-Poly1305, Base64 and the header's MAC
+-- are the definitions of the crates with those names.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_aead.specs.Defs use Opens
+from Rattle.stack_age.specs.Defs use header_mac
+from Rattle.stack_age.specs.Header use marked
+from Rattle.stack_age.specs.Seal use encode32, sealed
+from Rattle.stack_base64.specs.Defs use Bytes, encode
+from Rattle.stack_scrypt.specs.Defs use scrypt
+from native.Bool use leb, ltb
+from native.List use drop, length, replicate, take
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+from text.TextBytes use bytes
+
+-- "wrap key = scrypt(N = work factor, r = 8, p = 1, dkLen = 32,
+--      S = "age-encryption.org/v1/scrypt" || salt, P = passphrase)".
+-- The header has "the base-two logarithm of the scrypt work factor", which is log_n here.
+abbrev pub wrap_key : (passphrase salt : List ℕ) (log_n : ℕ) → List ℕ
+wrap_key passphrase salt log_n =
+  scrypt passphrase (bytes "age-encryption.org/v1/scrypt" ++ salt) (2 ^ log_n) 8 1 32
+
+-- The memory that scrypt needs for this, in words of 32 bits. Not in the standard.
+abbrev pub Fits : (log_n words : ℕ) → Type 0
+Fits log_n words = 256 * (2 ^ log_n + 2) ≤ words
+
+-- "Standard Base 64 encoding [...] without `=` padding characters [...] decoders MUST reject
+-- non-canonical encodings". `equals` is the padding that the format leaves out, and `value` has
+-- `size` bytes.
+abbrev pub Encodes : (size : ℕ) (equals text value : List ℕ) → Type 0
+Encodes size equals text value = (length value ≡ size) × Bytes value × (text ++ equals ≡ encode value)
+
+-- "a decimal number composed of only digits with no leading zeroes (`%x31-39 *DIGIT` in ABNF or
+-- `^[1-9][0-9]*$` in regular expression)".
+abbrev pub starts_well : List ℕ → Bool
+starts_well [] = false
+starts_well (c ∷ rest) = leb 49 c && leb c 57
+
+abbrev pub all_digits : List ℕ → Bool
+all_digits [] = true
+all_digits (c ∷ rest) = (leb 48 c && leb c 57) && all_digits rest
+
+-- The number that digits stand for, after digits that stand for `before`.
+abbrev pub number : (before : ℕ) → List ℕ → ℕ
+number before [] = before
+number before (c ∷ rest) = number (before * 10 + (c - 48)) rest
+
+abbrev pub Decimal : (text : List ℕ) (value : ℕ) → Type 0
+Decimal text value = (starts_well text ≡ true) × (all_digits text ≡ true) × (value ≡ number 0 text)
+
+-- "An scrypt recipient stanza has three arguments. The first is the string `scrypt`, the second is a
+-- base64-encoded salt [...], and the third is the base-two logarithm of the scrypt work factor in
+-- decimal." Then comes the body, on a line of its own.
+abbrev pub stanza : (salt_text log_text body_text : List ℕ) → List ℕ
+stanza salt_text log_text body_text =
+  (bytes "-> scrypt " ++ (salt_text ++ (32 ∷ (log_text ++ [ 10 ])))) ++ (body_text ++ [ 10 ])
+
+-- The text of a header that has one stanza, of this type: "An scrypt stanza, if present, MUST be the
+-- only stanza in the header."
+-- The salt is "a canonical base64 encoding of a 16-byte value", and an implementation "MUST check
+-- that the body length is exactly 32 bytes". `marked` is the version line, the stanza and `---`.
+-- `covered` is what the MAC is computed "over": "the whole header up to and including the `---` mark".
+pub record Shape (text salt : List ℕ) (log_n : ℕ) (body covered mac : List ℕ) : Type 0 where
+  pub salt_text : List ℕ
+  pub log_text : List ℕ
+  pub body_text : List ℕ
+  pub mac_text : List ℕ
+  pub covers : covered ≡ marked (stanza salt_text log_text body_text)
+  pub whole : text ≡ covered ++ (32 ∷ (mac_text ++ [ 10 ]))
+  pub salt_read : Encodes 16 (bytes "==") salt_text salt
+  pub log_read : Decimal log_text log_n
+  pub body_read : Encodes 32 (bytes "=") body_text body
+  pub mac_read : Encodes 32 (bytes "=") mac_text mac
+
+-- A header that the passphrase opens to the file key: "body = ChaCha20-Poly1305(key = wrap key,
+-- plaintext = file key) where the ChaCha20-Poly1305 nonce is fixed as 12 0x00 bytes", and the MAC of
+-- the header is right for that file key.
+pub record IsHeader (passphrase file_key : List ℕ) (log_n : ℕ) (text : List ℕ) : Type 0 where
+  pub salt : List ℕ
+  pub body : List ℕ
+  pub covered : List ℕ
+  pub mac : List ℕ
+  pub shape : Shape text salt log_n body covered mac
+  pub unwraps : Opens (wrap_key passphrase salt log_n) (replicate 12 0) [] (take 16 body) (drop 16 body) file_key
+  pub passes : mac ≡ header_mac file_key covered
+
+-- What the sender writes. Two digits are enough: no memory has 2 ^ 100 bytes.
+abbrev pub decimal : ℕ → List ℕ
+decimal n = cond (ltb n 10) [ 48 + n ] [ 48 + n / 10, 48 + n % 10 ]
+
+abbrev pub header : (passphrase file_key salt : List ℕ) (log_n : ℕ) → List ℕ
+header passphrase file_key salt log_n =
+  let body = sealed (wrap_key passphrase salt log_n) (replicate 12 0) file_key in
+  let start = marked (stanza (take 22 (encode salt)) (decimal log_n) (encode32 body)) in
+  start ++ (32 ∷ (encode32 (header_mac file_key start) ++ [ 10 ]))

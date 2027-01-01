@@ -1,0 +1,201 @@
+//! Opening a header with a passphrase.
+
+use stack_aead::open;
+use stack_age::header_passes;
+
+use crate::parts::{cut, decimal, decode16, decode32, line, starts};
+use crate::writing::wrap_key;
+
+ghost { from native.List use drop };
+ghost { from text.TextBytes use bytes };
+
+/// What the text of a header says.
+#[derive(Clone, Copy)]
+struct Parts {
+    salt: [u8; 16],
+    /// The logarithm of the work factor. 1000 stands for every number from 1000 on.
+    log_n: u32,
+    body: [u8; 32],
+    mac: [u8; 32],
+    /// How many bytes the header takes. The last 45 are not under the MAC.
+    size: usize,
+}
+
+/// The pieces of a header's text, each found by counting from the one before. Nothing is checked yet.
+/// The last four are the texts themselves. Each of the others starts where its name should be.
+#[derive(Clone, Copy)]
+struct Pieces<'a> {
+    space: &'a [u8],
+    newline: &'a [u8],
+    dashes: &'a [u8],
+    end: &'a [u8],
+    salt_text: &'a [u8],
+    log_text: &'a [u8],
+    body_text: &'a [u8],
+    mac_text: &'a [u8],
+}
+
+#[total]
+fn split(file: &[u8]) -> Pieces<'_>
+    ensures found {
+        (text rest salt body covered mac : List ℕ) (n : ℕ) → file.now ≡ text ++ rest
+            → specs.Shape text salt n body covered mac
+            → (file.now ≡ bytes "age-encryption.org/v1\n-> scrypt " ++ drop 32 file.now)
+                × (result.space.now ≡ bytes " " ++ drop 1 result.space.now)
+                × (result.newline.now ≡ bytes "\n" ++ drop 1 result.newline.now)
+                × (result.dashes.now ≡ bytes "\n--- " ++ drop 5 result.dashes.now)
+                × (result.end.now ≡ bytes "\n" ++ rest)
+                × specs.Encodes 16 (bytes "==") result.salt_text.now salt
+                × specs.Decimal result.log_text.now n
+                × specs.Encodes 32 (bytes "=") result.body_text.now body
+                × specs.Encodes 32 (bytes "=") result.mac_text.now mac
+                × (take (length text - 45) file.now ≡ covered)
+    }
+    ensures joined {
+        (salt body mac : List ℕ) (n size : ℕ)
+            → file.now ≡ bytes "age-encryption.org/v1\n-> scrypt " ++ drop 32 file.now
+            → result.space.now ≡ bytes " " ++ drop 1 result.space.now
+            → result.newline.now ≡ bytes "\n" ++ drop 1 result.newline.now
+            → result.dashes.now ≡ bytes "\n--- " ++ drop 5 result.dashes.now
+            → result.end.now ≡ bytes "\n" ++ drop 1 result.end.now
+            → specs.Encodes 16 (bytes "==") result.salt_text.now salt
+            → specs.Decimal result.log_text.now n
+            → specs.Encodes 32 (bytes "=") result.body_text.now body
+            → specs.Encodes 32 (bytes "=") result.mac_text.now mac
+            → size ≡ length file.now - (length result.end.now - 1)
+            → (size ≤ length file.now) × (45 ≤ size)
+                × specs.Shape (take size file.now) salt n body (take (size - 45) file.now) mac
+    }
+    ensures within { length result.end.now ≤ length file.now }
+{
+    let a = cut(file, 32).1;
+    let (salt_text, space) = cut(a, 22);
+    let c = cut(space, 1).1;
+    let (log_text, newline) = cut(c, line(c));
+    let e = cut(newline, 1).1;
+    let (body_text, dashes) = cut(e, 43);
+    let g = cut(dashes, 5).1;
+    let (mac_text, end) = cut(g, 43);
+    Pieces { space, newline, dashes, end, salt_text, log_text, body_text, mac_text }
+}
+
+/// Read the text of the header that a file starts with. None if it is not one with exactly one
+/// stanza, of the type scrypt, that keeps every rule of the format.
+#[total]
+fn read(file: &[u8]) -> Option<Parts>
+    ensures sound {
+        (parts : types.reading-Parts) → result ≡ Some parts
+            → (n : ℕ) × (parts.log_n ≡ min n 1000) × (parts.size ≤ length file.now) × (45 ≤ parts.size)
+                × specs.Shape (take parts.size file.now) parts.salt n parts.body
+                    (take (parts.size - 45) file.now) parts.mac
+    }
+    ensures complete {
+        (text rest salt body covered mac : List ℕ) (n : ℕ) → file.now ≡ text ++ rest
+            → specs.Shape text salt n body covered mac
+            → (parts : types.reading-Parts) × (result ≡ Some parts) × (parts.salt ≡ salt)
+                × (parts.log_n ≡ min n 1000) × (parts.body ≡ body) × (parts.mac ≡ mac)
+                × (parts.size ≡ length text) × (take (parts.size - 45) file.now ≡ covered)
+    }
+{
+    let pieces = split(file);
+    if !starts(file, b"age-encryption.org/v1\n-> scrypt ") {
+        return None;
+    }
+    if !starts(pieces.space, b" ") {
+        return None;
+    }
+    if !starts(pieces.newline, b"\n") {
+        return None;
+    }
+    if !starts(pieces.dashes, b"\n--- ") {
+        return None;
+    }
+    if !starts(pieces.end, b"\n") {
+        return None;
+    }
+    let Some(salt) = decode16(pieces.salt_text) else { return None };
+    let Some(log_n) = decimal(pieces.log_text) else { return None };
+    let Some(body) = decode32(pieces.body_text) else { return None };
+    let Some(mac) = decode32(pieces.mac_text) else { return None };
+    // What follows the header is what follows the newline that `end` starts with.
+    Some(Parts { salt, log_n, body, mac, size: file.len() - (pieces.end.len() - 1) })
+}
+
+/// A header that a passphrase opens.
+#[derive(Clone, Copy)]
+pub struct Header {
+    /// The key of the file.
+    pub key: [u8; 16],
+    /// How many bytes the header takes. The payload starts there.
+    pub size: usize,
+}
+
+/// What became of a header.
+#[derive(Clone, Copy)]
+pub enum Opened {
+    /// The passphrase opens it.
+    Key(Header),
+    /// The file does not start with a header for a passphrase, or that header breaks a rule.
+    NotPassphrase,
+    /// The header is well formed, but its work factor is above the limit, or the memory is too small
+    /// for it. This is the logarithm that the header asks for, with 1000 for every number from 1000 on.
+    TooCostly(u32),
+    /// The header is well formed, and this passphrase does not open it. The passphrase is wrong, or
+    /// the header is damaged. Nobody can tell which.
+    Refused,
+}
+
+/// Open the header that a file starts with. `max_log_n` is the limit to the logarithm of the work
+/// factor, and `memory` has at least `memory_words(log_n)` words for the header's own `log_n`. What
+/// `memory` holds afterwards is secret.
+#[total]
+pub fn open_header(passphrase: &[u8], max_log_n: u32, memory: &mut [u32], file: &[u8]) -> Opened
+    ensures opened {
+        (header : types.reading-Header) → result ≡ types.reading-Opened.Key header
+            → (n : ℕ) × (n ≤ max_log_n) × specs.Fits n (length memory.old) × (header.size ≤ length file.now)
+                × specs.IsHeader passphrase.now header.key n (take header.size file.now)
+    }
+    ensures complete {
+        (key text rest : List ℕ) (n : ℕ) → file.now ≡ text ++ rest → specs.IsHeader passphrase.now key n text
+            → n ≤ max_log_n → specs.Fits n (length memory.old)
+            → (header : types.reading-Header) × (result ≡ types.reading-Opened.Key header)
+                × (header.key ≡ key) × (header.size ≡ length text)
+    }
+    ensures not_passphrase {
+        result ≡ types.reading-Opened.NotPassphrase
+            → (text rest salt body covered mac : List ℕ) (n : ℕ) → file.now ≡ text ++ rest
+            → specs.Shape text salt n body covered mac → ⊥
+    }
+    ensures too_costly {
+        (asked : ℕ) → result ≡ types.reading-Opened.TooCostly asked
+            → (size : ℕ) × (n : ℕ) × (salt : List ℕ) × (body : List ℕ) × (covered : List ℕ) × (mac : List ℕ)
+                × specs.Shape (take size file.now) salt n body covered mac × (asked ≡ min n 1000)
+                × (n ≤ max_log_n → specs.Fits n (length memory.old) → ⊥)
+    }
+    ensures refused {
+        result ≡ types.reading-Opened.Refused
+            → (key text rest : List ℕ) (n : ℕ) → file.now ≡ text ++ rest
+            → specs.IsHeader passphrase.now key n text → ⊥
+    }
+{
+    let parts = match read(file) {
+        Some(parts) => parts,
+        None => return Opened::NotPassphrase,
+    };
+    if parts.log_n > max_log_n || parts.log_n >= 1000 {
+        return Opened::TooCostly(parts.log_n);
+    }
+    let key = match wrap_key(passphrase, &parts.salt, parts.log_n, memory) {
+        Some(key) => key,
+        None => return Opened::TooCostly(parts.log_n),
+    };
+    let mut file_key = *parts.body.first_chunk::<16>().unwrap();
+    let tag = *parts.body.last_chunk::<16>().unwrap();
+    if !open(&key, &[0u8; 12], &[], &mut file_key, &tag) {
+        return Opened::Refused;
+    }
+    if !header_passes(&file_key, cut(file, parts.size - 45).0, &parts.mac) {
+        return Opened::Refused;
+    }
+    Opened::Key(Header { key: file_key, size: parts.size })
+}

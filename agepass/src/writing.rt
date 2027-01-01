@@ -1,0 +1,151 @@
+//! Making a header for a passphrase.
+
+use stack_aead::seal;
+use stack_base64::encode;
+use stack_hkdf::{expand, extract};
+use stack_hmac::hmac_sha256;
+use stack_scrypt::scrypt;
+
+use crate::parts::append;
+
+ghost { use Rattle.stack_age.specs.Seal as sender };
+ghost { use Rattle.stack_age.specs.Defs as age };
+ghost { from Rattle.stack_base64.specs.Defs use encode as base64 };
+ghost { from native.List use drop, replicate };
+
+/// How many words of 32 bits scrypt needs for a work factor of 2^log_n: 256 * (2^log_n + 2). None if
+/// `log_n` is 0, which the format does not allow, or if the number does not fit a `usize`.
+#[total]
+pub fn memory_words(log_n: u32) -> Option<usize>
+    ensures needed { (count : ℕ) → result ≡ Some count → (0 < log_n) × (count ≡ 256 * (2 ^ log_n + 2)) }
+    ensures refused { result ≡ None → 0 < log_n → 2 ^ usize_bits ≤ 256 * (2 ^ log_n + 2) }
+{
+    let Some(n) = 1usize.checked_shl(log_n) else { return None };
+    stack_scrypt::memory_words(n, 8, 1)
+}
+
+/// The key that the file key is encrypted with. None if `log_n` is 0 or `memory` is too small.
+#[total]
+pub(crate) fn wrap_key(passphrase: &[u8], salt: &[u8; 16], log_n: u32, memory: &mut [u32]) -> Option<[u8; 32]>
+    ensures value {
+        (key : List ℕ) → result ≡ Some key
+            → (key ≡ specs.wrap_key passphrase.now salt.now log_n) × (0 < log_n)
+                × specs.Fits log_n (length memory.old)
+    }
+    ensures refused { result ≡ None → 0 < log_n → specs.Fits log_n (length memory.old) → ⊥ }
+{
+    let Some(n) = 1usize.checked_shl(log_n) else { return None };
+    let mut label = [0u8; 44];
+    append(&mut label, 0, b"age-encryption.org/v1/scrypt");
+    append(&mut label, 28, salt);
+    let mut key = [0u8; 32];
+    if scrypt(passphrase, &label, n, 8, 1, memory, &mut key) { Some(key) } else { None }
+}
+
+/// The 22 characters of Base64 for 16 bytes, without the `==`.
+#[total]
+fn encode16(value: &[u8; 16]) -> [u8; 22]
+    ensures value { result ≡ take 22 (base64 value.now) }
+{
+    let mut padded = [0u8; 24];
+    encode(value, &mut padded);
+    let mut text = [0u8; 22];
+    append(&mut text, 0, padded.split_at(22).0);
+    text
+}
+
+/// The 43 characters of Base64 for 32 bytes, without the `=`.
+#[total]
+fn encode32(value: &[u8; 32]) -> [u8; 43]
+    ensures value { result ≡ sender.encode32 value.now }
+{
+    let mut padded = [0u8; 44];
+    encode(value, &mut padded);
+    let mut text = [0u8; 43];
+    append(&mut text, 0, padded.split_at(43).0);
+    text
+}
+
+/// Encrypt the file key with a nonce of zeros: the 16 encrypted bytes and then the tag.
+#[total]
+fn seal_key(key: &[u8; 32], file_key: &[u8; 16]) -> [u8; 32]
+    ensures value { result ≡ sender.sealed key.now (replicate 12 0) file_key.now }
+{
+    let mut sent = *file_key;
+    let (tag, _) = seal(key, &[0u8; 12], &[], &mut sent);
+    let mut body = [0u8; 32];
+    append(&mut body, 0, &sent);
+    append(&mut body, 16, &tag);
+    body
+}
+
+/// The MAC of a header, given up to and including its `---`.
+#[total]
+fn header_mac(file_key: &[u8; 16], covered: &[u8]) -> [u8; 32]
+    ensures value { result ≡ age.header_mac file_key.now covered.now }
+{
+    let mut key = [0u8; 32];
+    expand(&extract(&[], file_key), b"header", &mut key);
+    hmac_sha256(&key, covered)
+}
+
+/// A number below 100 in decimal, and how many digits that is.
+#[total]
+fn digits(n: u32) -> ([u8; 2], usize)
+    requires { n < 100 }
+    ensures value { take result.1 result.0 ≡ specs.decimal n }
+    ensures size { (result.1 ≡ length (specs.decimal n)) × (1 ≤ result.1) × (result.1 ≤ 2) }
+{
+    if n < 10 { ([48 + n as u8, 0], 1) } else { ([48 + (n / 10) as u8, 48 + (n % 10) as u8], 2) }
+}
+
+/// Write the header of a file for a passphrase at the start of `out`, and return its size, which is
+/// 149 for a `log_n` of one digit and 150 for two.
+///
+/// `file_key` and `salt` have to be fresh random bytes for every file. `log_n` is the logarithm of
+/// scrypt's work factor, and `memory` needs at least `memory_words(log_n)` words. What `memory` holds
+/// afterwards is secret.
+///
+/// The result is 0, and `out` is as it was, if `log_n` is 0 or if `memory` or `out` is too small.
+#[total]
+pub fn write_header(
+    passphrase: &[u8], file_key: &[u8; 16], salt: &[u8; 16], log_n: u32, memory: &mut [u32], out: &mut [u8],
+) -> usize
+    ensures value {
+        0 < result
+            → (result ≡ 148 + length (specs.decimal log_n)) × (result ≤ length out.old)
+                × (take result out.new ≡ specs.header passphrase.now file_key.now salt.now log_n)
+                × (0 < log_n) × specs.Fits log_n (length memory.old)
+    }
+    ensures rest { drop result out.new ≡ drop result out.old }
+    ensures size { length out.new ≡ length out.old }
+    ensures opens { 0 < result → specs.IsHeader passphrase.now file_key.now log_n (take result out.new) }
+    ensures refused { result ≡ 0 → out.new ≡ out.old }
+    ensures accepts {
+        0 < log_n → specs.Fits log_n (length memory.old) → 148 + length (specs.decimal log_n) ≤ length out.old
+            → 0 < result
+    }
+{
+    if log_n >= 64 {
+        return 0;
+    }
+    let (log_text, count) = digits(log_n);
+    if out.len() < 148 + count {
+        return 0;
+    }
+    let Some(key) = wrap_key(passphrase, salt, log_n, memory) else { return 0 };
+    let mut text = [0u8; 150];
+    append(&mut text, 0, b"age-encryption.org/v1\n-> scrypt ");
+    append(&mut text, 32, &encode16(salt));
+    append(&mut text, 54, b" ");
+    append(&mut text, 55, log_text.split_at(count).0);
+    append(&mut text, 55 + count, b"\n");
+    append(&mut text, 56 + count, &encode32(&seal_key(&key, file_key)));
+    append(&mut text, 99 + count, b"\n---");
+    let mac = header_mac(file_key, text.split_at(103 + count).0);
+    append(&mut text, 103 + count, b" ");
+    append(&mut text, 104 + count, &encode32(&mac));
+    append(&mut text, 147 + count, b"\n");
+    append(out, 0, text.split_at(148 + count).0);
+    148 + count
+}

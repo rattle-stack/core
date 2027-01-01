@@ -55,8 +55,9 @@ A proof is only as good as its contract, so we [attacked our own contracts](docs
 | [Merkle](merkle/) | Check that an entry is in a public log, and that the log only grew (RFC 9162, as in Certificate Transparency). If a false proof were accepted, the theorem hands you two different strings with the same SHA-256. | sha256, tagcmp |
 | [scrypt](scrypt/) | Turn a password into a key with scrypt or PBKDF2-HMAC-SHA-256, proved equal to RFC 7914 and RFC 8018. You bring the memory. scrypt is not constant time, by design. | hmac, sha256 |
 | [Login codes](otp/) | The codes of authenticator apps (HOTP and TOTP, RFC 4226 and RFC 6238). A code is accepted exactly when it is right for a time step in the window that is later than the last one used, so the same step never passes twice. | hmac, sha256 |
+| [agepass](agepass/) | Reads and writes the headers of [age](https://age-encryption.org) files with a passphrase. What it writes is proved to open again with the same passphrase, and it finds every header that the passphrase opens. `age` does the rest of the file. | aead, age, base64, chacha20, hkdf, hmac, poly1305, scrypt, sha256 |
 
-The cryptography libraries are proved equal to their published standards. The proofs do not cover timing, so a separate [timing test](timing/) runs the compiled code with different secrets and fails if any jump, memory address or division depends on them. The test leaves out `scrypt` itself, which reads memory at places that depend on the password by design. Nobody has audited these libraries. Do not protect real secrets with them.
+The cryptography libraries are proved equal to their published standards. The proofs do not cover timing, so a separate [timing test](timing/) runs the compiled code with different secrets and fails if any jump, memory address or division depends on them. The test leaves out `scrypt` itself and `agepass`, which calls it. `scrypt` reads memory at places that depend on the password by design. Nobody has audited these libraries. Do not protect real secrets with them.
 
 ## Start a project
 

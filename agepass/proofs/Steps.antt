@@ -1,0 +1,287 @@
+-- The steps of the proofs, stated on plain lists and numbers.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_agepass.specs.Defs use
+    Decimal, Encodes, Fits, Shape, all_digits, number, stanza, starts_well
+from Rattle.stack_age.specs.Header use line, marked
+from Rattle.stack_base64.specs.Defs use encode
+from Rattle.stack_base64.specs.Lemmas.RoundTrip use length-encode
+from native.Bool use eqb, leb
+from std.Bool use false, true
+from std.Logic use inl, inr, ◌⊎◌
+from native.Bits use two-pow-le-two-pow, two-pow-lt-two-pow
+from native.Nat use mod-eq_of_lt
+from Rattle.stack_scrypt.specs.Defs use Allowed
+from text.TextBytes use bytes
+from Rattle.stack_agepass.specs.Lemmas.Sealed use drop_first, take_first
+from RattleGenerated.Prelude use min
+from native.List use drop, length, length-append, length-take_of_le, take, take-append-drop, take-take
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A buffer that has a list written over it from `at` on.
+pub over :
+  (old list written : List ℕ) (at size : ℕ) → size ≡ length list → written ≡ list
+  → (take at (take (at + size) old) ++ written) ++ drop (at + size) old
+      ≡ (take at old ++ list) ++ drop (at + length list) old
+over old list written at size long same =
+  let front : min at (at + size) ≡ at = omega in
+  (λ i. ((take-take at (at + size) old ∙ ap (λ n. take n old) front) i ++ same i) ++ drop (at + size) old)
+    ∙ ap (λ n. (take at old ++ list) ++ drop (at + n) old) long
+
+pub over_front :
+  (old list new : List ℕ) (at : ℕ) → at ≤ length old
+  → new ≡ (take at old ++ list) ++ drop (at + length list) old → take (at + length list) new ≡ take at old ++ list
+over_front old list new at room is =
+  ap (take (at + length list)) is
+    ∙ take_first (at + length list) (take at old ++ list) (drop (at + length list) old)
+        (length-append (take at old) list ∙ ap (λ n. n + length list) (length-take_of_le at old room))
+
+pub over_rest :
+  (old list new : List ℕ) (at : ℕ) → at ≤ length old
+  → new ≡ (take at old ++ list) ++ drop (at + length list) old
+  → drop (at + length list) new ≡ drop (at + length list) old
+over_rest old list new at room is =
+  ap (drop (at + length list)) is
+    ∙ drop_first (at + length list) (take at old ++ list) (drop (at + length list) old)
+        (length-append (take at old) list ∙ ap (λ n. n + length list) (length-take_of_le at old room))
+
+-- More digits never make a number smaller.
+pub number-grows : (before : ℕ) (rest : List ℕ) → before ≤ number before rest
+number-grows before [] = omega
+number-grows before (c ∷ rest) = omega (number-grows (before * 10 + (c - 48)) rest)
+
+-- So a number above 1000 may be taken for 1000, if only numbers up to there are told apart.
+pub number-capped :
+  (many : ℕ) (rest : List ℕ) → 1000 < many → min (number 1000 rest) 1000 ≡ min (number many rest) 1000
+number-capped many rest large =
+  let one = number-grows 1000 rest in
+  let other = number-grows many rest in
+  grind only (one, other, large)
+
+-- The digits of a number have no newline, so the line that they start is theirs.
+pub line-digits : (digits rest : List ℕ) → all_digits digits ≡ true → line (digits ++ (10 ∷ rest)) ≡ length digits
+line-digits [] rest _ = refl
+line-digits (c ∷ digits) rest good =
+  let here : eqb c 10 ≡ false = grind in
+  let more : all_digits digits ≡ true = grind in
+  grind only (here, line-digits digits rest more)
+
+-- The header's text and what follows it, one piece after the other.
+pub regroup :
+  (intro word salt log body dashes mac rest : List ℕ)
+  → ((intro ++ (((word ++ (salt ++ (32 ∷ (log ++ [ 10 ])))) ++ (body ++ [ 10 ])) ++ dashes)) ++ (32 ∷ (mac ++ [ 10 ])))
+        ++ rest
+      ≡ (intro ++ word) ++ (salt ++ (32 ∷ (log ++ (10 ∷ (body ++ (10 ∷ (dashes ++ (32 ∷ (mac ++ (10 ∷ rest))))))))))
+regroup intro word salt log body dashes mac rest = simp append_assoc
+
+length-encodes : (size : ℕ) (equals text value : List ℕ) → Encodes size equals text value
+  → length text + length equals ≡ 4 * ((size + 2) / 3)
+length-encodes size equals text value reads =
+  sym (length-append text equals) ∙ ap length reads.2 ∙ length-encode value
+    ∙ ap (λ n. 4 * ((n + 2) / 3)) reads.0
+
+abbrev pub intro : List ℕ
+intro = bytes "age-encryption.org/v1" ++ [ 10 ]
+
+abbrev pub word : List ℕ
+word = bytes "-> scrypt "
+
+-- Where each piece of a header starts, and how long its digits are.
+abbrev pub after_word : List ℕ → List ℕ
+after_word file = drop 32 file
+
+abbrev pub after_salt : List ℕ → List ℕ
+after_salt file = drop 22 (after_word file)
+
+abbrev pub at_log : List ℕ → List ℕ
+at_log file = drop 1 (after_salt file)
+
+abbrev pub after_log : List ℕ → List ℕ
+after_log file = drop (line (at_log file)) (at_log file)
+
+abbrev pub at_body : List ℕ → List ℕ
+at_body file = drop 1 (after_log file)
+
+abbrev pub after_body : List ℕ → List ℕ
+after_body file = drop 43 (at_body file)
+
+abbrev pub at_mac : List ℕ → List ℕ
+at_mac file = drop 5 (after_body file)
+
+abbrev pub after_mac : List ℕ → List ℕ
+after_mac file = drop 43 (at_mac file)
+
+-- A file that starts with a header has each piece in its place.
+pub found :
+  (file text rest salt body covered mac : List ℕ) (n : ℕ) → file ≡ text ++ rest
+  → Shape text salt n body covered mac
+  → (file ≡ (intro ++ word) ++ drop 32 file)
+      × (after_salt file ≡ bytes " " ++ drop 1 (after_salt file))
+      × (after_log file ≡ [ 10 ] ++ drop 1 (after_log file))
+      × (after_body file ≡ (10 ∷ bytes "--- ") ++ drop 5 (after_body file))
+      × (after_mac file ≡ [ 10 ] ++ rest)
+      × Encodes 16 (bytes "==") (take 22 (after_word file)) salt
+      × Decimal (take (line (at_log file)) (at_log file)) n
+      × Encodes 32 (bytes "=") (take 43 (at_body file)) body
+      × Encodes 32 (bytes "=") (take 43 (at_mac file)) mac
+      × (take (length text - 45) file ≡ covered)
+found file text rest salt body covered mac n starts shape =
+  let st = shape.salt_text in
+  let lt = shape.log_text in
+  let bt = shape.body_text in
+  let mt = shape.mac_text in
+  let x4 : List ℕ = mt ++ (10 ∷ rest) in
+  let x3 : List ℕ = bt ++ (10 ∷ (bytes "---" ++ (32 ∷ x4))) in
+  let x2 : List ℕ = lt ++ (10 ∷ x3) in
+  let x1 : List ℕ = st ++ (32 ∷ x2) in
+  let st_size : length st ≡ 22 = omega only (length-encodes 16 (bytes "==") st salt shape.salt_read) in
+  let bt_size : length bt ≡ 43 = omega only (length-encodes 32 (bytes "=") bt body shape.body_read) in
+  let mt_size : length mt ≡ 43 = omega only (length-encodes 32 (bytes "=") mt mac shape.mac_read) in
+  let flat : file ≡ (intro ++ word) ++ x1 =
+    starts ∙ ap (λ l. l ++ rest) (shape.whole ∙ ap (λ l. l ++ (32 ∷ (mt ++ [ 10 ]))) shape.covers)
+      ∙ regroup intro word st lt bt (bytes "---") mt rest in
+  let a : after_word file ≡ x1 = ap (drop 32) flat in
+  let b : after_salt file ≡ 32 ∷ x2 = ap (drop 22) a ∙ drop_first 22 st (32 ∷ x2) st_size in
+  let c : at_log file ≡ x2 = ap (drop 1) b in
+  let count : line (at_log file) ≡ length lt = ap line c ∙ line-digits lt x3 shape.log_read.1 in
+  let d : after_log file ≡ 10 ∷ x3 =
+    (λ i. drop (count i) (c i)) ∙ drop_first (length lt) lt (10 ∷ x3) refl in
+  let e : at_body file ≡ x3 = ap (drop 1) d in
+  let f : after_body file ≡ 10 ∷ (bytes "---" ++ (32 ∷ x4)) =
+    ap (drop 43) e ∙ drop_first 43 bt (10 ∷ (bytes "---" ++ (32 ∷ x4))) bt_size in
+  let g : at_mac file ≡ x4 = ap (drop 5) f in
+  let h : after_mac file ≡ 10 ∷ rest = ap (drop 43) g ∙ drop_first 43 mt (10 ∷ rest) mt_size in
+  let tail : List ℕ = 32 ∷ (mt ++ [ 10 ]) in
+  let tail_size : length tail ≡ 45 = ap suc (length-append mt [ 10 ]) ∙ omega only mt_size in
+  let text_size : length text ≡ length covered + length tail = ap length shape.whole ∙ length-append covered tail in
+  let covered_size : length covered ≡ length text - 45 = omega only (text_size, tail_size) in
+  let split : file ≡ covered ++ (tail ++ rest) =
+    starts ∙ ap (λ l. l ++ rest) shape.whole ∙ append_assoc covered tail rest in
+  (flat ∙ ap (λ l. (intro ++ word) ++ l) (sym a),
+    b ∙ ap (λ l. 32 ∷ l) (sym c),
+    d ∙ ap (λ l. 10 ∷ l) (sym e),
+    f ∙ ap (λ l. (10 ∷ bytes "--- ") ++ l) (sym g),
+    h,
+    subst (λ t. Encodes 16 (bytes "==") t salt) (sym (ap (take 22) a ∙ take_first 22 st (32 ∷ x2) st_size)) shape.salt_read,
+    subst (λ t. Decimal t n)
+      (sym ((λ i. take (count i) (c i)) ∙ take_first (length lt) lt (10 ∷ x3) refl)) shape.log_read,
+    subst (λ t. Encodes 32 (bytes "=") t body)
+      (sym (ap (take 43) e ∙ take_first 43 bt (10 ∷ (bytes "---" ++ (32 ∷ x4))) bt_size)) shape.body_read,
+    subst (λ t. Encodes 32 (bytes "=") t mac)
+      (sym (ap (take 43) g ∙ take_first 43 mt (10 ∷ rest) mt_size)) shape.mac_read,
+    ap (take (length text - 45)) split ∙ take_first (length text - 45) covered (tail ++ rest) covered_size)
+
+-- And a file that has each piece in its place starts with a header.
+pub joined :
+  (file salt body mac : List ℕ) (n size : ℕ)
+  → file ≡ (intro ++ word) ++ drop 32 file
+  → after_salt file ≡ bytes " " ++ drop 1 (after_salt file)
+  → after_log file ≡ [ 10 ] ++ drop 1 (after_log file)
+  → after_body file ≡ (10 ∷ bytes "--- ") ++ drop 5 (after_body file)
+  → after_mac file ≡ [ 10 ] ++ drop 1 (after_mac file)
+  → Encodes 16 (bytes "==") (take 22 (after_word file)) salt
+  → Decimal (take (line (at_log file)) (at_log file)) n
+  → Encodes 32 (bytes "=") (take 43 (at_body file)) body
+  → Encodes 32 (bytes "=") (take 43 (at_mac file)) mac
+  → size ≡ length file - (length (after_mac file) - 1)
+  → (size ≤ length file) × (45 ≤ size) × Shape (take size file) salt n body (take (size - 45) file) mac
+joined file salt body mac n size a b d f h salt_read log_read body_read mac_read is =
+  let count = line (at_log file) in
+  let st = take 22 (after_word file) in
+  let lt = take count (at_log file) in
+  let bt = take 43 (at_body file) in
+  let mt = take 43 (at_mac file) in
+  let rest = drop 1 (after_mac file) in
+  let covered = marked (stanza st lt bt) in
+  let tail : List ℕ = 32 ∷ (mt ++ [ 10 ]) in
+  let text = covered ++ tail in
+  let mt_size : length mt ≡ 43 = omega only (length-encodes 32 (bytes "=") mt mac mac_read) in
+  let g : at_mac file ≡ mt ++ (10 ∷ rest) =
+    sym (take-append-drop 43 (at_mac file)) ∙ ap (λ l. mt ++ l) h in
+  let e : at_body file ≡ bt ++ (10 ∷ (bytes "---" ++ (32 ∷ (mt ++ (10 ∷ rest))))) =
+    sym (take-append-drop 43 (at_body file)) ∙ ap (λ l. bt ++ l) (f ∙ ap (λ l. (10 ∷ bytes "--- ") ++ l) g) in
+  let c : at_log file ≡ lt ++ (10 ∷ (bt ++ (10 ∷ (bytes "---" ++ (32 ∷ (mt ++ (10 ∷ rest))))))) =
+    sym (take-append-drop count (at_log file)) ∙ ap (λ l. lt ++ l) (d ∙ ap (λ l. 10 ∷ l) e) in
+  let whole : file ≡ text ++ rest =
+    a ∙ ap (λ l. (intro ++ word) ++ l)
+        (sym (take-append-drop 22 (after_word file)) ∙ ap (λ l. st ++ l) (b ∙ ap (λ l. 32 ∷ l) c))
+      ∙ sym (regroup intro word st lt bt (bytes "---") mt rest) in
+  let tail_size : length tail ≡ 45 = ap suc (length-append mt [ 10 ]) ∙ omega only mt_size in
+  let text_size : length text ≡ length covered + length tail = length-append covered tail in
+  let file_size : length file ≡ length text + length rest = ap length whole ∙ length-append text rest in
+  let end_size : length (after_mac file) ≡ suc (length rest) = ap length h in
+  let size-is : length text ≡ size = omega only (is, file_size, end_size) in
+  let covered_size : length covered ≡ size - 45 = omega only (text_size, tail_size, size-is) in
+  (omega only (size-is, file_size),
+    omega only (size-is, text_size, tail_size),
+    record {
+      salt_text = st;
+      log_text = lt;
+      body_text = bt;
+      mac_text = mt;
+      covers =
+        ap (take (size - 45)) (whole ∙ append_assoc covered tail rest)
+          ∙ take_first (size - 45) covered (tail ++ rest) covered_size;
+      whole =
+        ap (take size) whole ∙ take_first size text rest size-is
+          ∙ ap (λ l. l ++ tail)
+              (sym (ap (take (size - 45)) (whole ∙ append_assoc covered tail rest)
+                ∙ take_first (size - 45) covered (tail ++ rest) covered_size));
+      salt_read = salt_read;
+      log_read = log_read;
+      body_read = body_read;
+      mac_read = mac_read;
+    })
+
+pub decimal-some : (text : List ℕ) (n : ℕ) → Decimal text n → 0 < n
+decimal-some [] n reads = absurd (grind only reads.0)
+decimal-some (c ∷ rest) n reads =
+  let first : 49 ≤ c = grind in
+  omega only (first, number-grows (0 * 10 + (c - 48)) rest, reads.2)
+
+-- No slice has room for a work factor of 2 ^ 64 or more.
+pub no_room :
+  (n words space bits : ℕ) → (bits ≡ 32) ⊎ (bits ≡ 64) → bits ≤ n → space ≡ 2 ^ bits → 2 * words < space
+  → Fits n words → ⊥
+no_room n words space bits _ large space-is fits needs =
+  omega only (two-pow-le-two-pow bits n large, space-is, fits, needs)
+
+pub not_capped : (n m : ℕ) → m ≡ min n 1000 → m < 1000 → m ≡ n
+not_capped n m is small = grind
+
+pub capped_below : (n m : ℕ) → m ≡ min n 1000 → m ≤ n
+capped_below n m is = grind
+
+-- What a buffer starts with after one more list was written where the last one ended.
+pub written :
+  (old new start list : List ℕ) (at next : ℕ) → next ≡ at + length list → take at old ≡ start
+  → take (at + length list) new ≡ take at old ++ list → take next new ≡ start ++ list
+written old new start list at next place before is =
+  ap (λ n. take n new) place ∙ is ∙ ap (λ l. l ++ list) before
+
+-- The pieces that `write_header` puts one after the other, as the definition groups them.
+pub grouped :
+  (intro word salt log body dashes : List ℕ)
+  → (((((((intro ++ word) ++ salt) ++ [ 32 ]) ++ log) ++ [ 10 ]) ++ body) ++ ([ 10 ] ++ dashes))
+      ≡ intro ++ (((word ++ (salt ++ (32 ∷ (log ++ [ 10 ])))) ++ (body ++ [ 10 ])) ++ dashes)
+grouped intro word salt log body dashes = simp append_assoc
+
+-- A shift that stays inside a word is the power of two.
+pub shifted :
+  (n log_n bits : ℕ) → (log_n < bits) × (n ≡ (1 * 2 ^ log_n) % 2 ^ bits) → n ≡ 2 ^ log_n
+shifted n log_n bits is =
+  let one : 1 * 2 ^ log_n ≡ 2 ^ log_n = omega in
+  is.1 ∙ ap (λ m. m % 2 ^ bits) one ∙ mod-eq_of_lt (two-pow-lt-two-pow log_n bits is.0)
+
+-- The conditions of RFC 7914 hold for r = 8 and p = 1, and every N = 2 ^ log_n that a word can hold.
+pub allowed : (n log_n bits : ℕ) → (bits ≡ 32) ⊎ (bits ≡ 64) → n ≡ 2 ^ log_n → 0 < log_n → log_n < bits → Allowed n 8 1
+allowed n log_n bits width is some small =
+  let least : 2 ^ 1 ≤ 2 ^ log_n = two-pow-le-two-pow 1 log_n some in
+  let wide : log_n < 128 = omega only (width, small) in
+  (omega, omega, omega, omega only (least, is), (log_n, is),
+    subst (λ m. m < 2 ^ 128) (sym is) (two-pow-lt-two-pow log_n 128 wide))
+
+pub allowed-some : (n log_n : ℕ) → n ≡ 2 ^ log_n → Allowed n 8 1 → 0 < log_n
+allowed-some n zero is fits = absurd (omega only (is, fits.3))
+allowed-some n (suc log_n) is fits = omega

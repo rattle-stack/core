@@ -16,6 +16,7 @@ MODULE = "rattlestack_core"
 TARGETS = {
     "aead": ["chacha20", "poly1305", "tagcmp"],
     "age": ["aead", "base64", "hkdf", "hmac", "x25519"],
+    "agepass": ["aead", "age", "base64", "chacha20", "hkdf", "hmac", "poly1305", "scrypt", "sha256"],
     "ascii": [],
     "base64": [],
     "binary": ["bytes"],

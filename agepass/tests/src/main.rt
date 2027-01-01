@@ -1,0 +1,106 @@
+//! Known answers from the public age test files with a passphrase (C2SP/CCTV), and headers that the
+//! model in reference.py writes. Each failing case returns a distinct process exit code.
+#![total]
+
+mod cases;
+
+use stack_agepass::{Opened, memory_words, open_header, write_header};
+
+/// The words that log N = 10 needs, the largest case here. They take 1 MiB of the stack, once: every
+/// case uses the same memory, with what the one before left in it.
+const MEMORY: usize = 262656;
+
+ghost { from Rattle.stack_agepass.specs.Defs use Fits };
+
+/// Write a header, and open it again with the same passphrase. The contract says that this never
+/// fails, for any input. It is proved from the contracts of the two functions alone, so the build
+/// itself shows that what one writes the other opens.
+fn comes_back(
+    passphrase: &[u8], file_key: &[u8; 16], salt: &[u8; 16], log_n: u32, memory: &mut [u32], file: &mut [u8],
+) -> bool
+    ensures always { result ≡ true }
+{
+    let size = write_header(passphrase, file_key, salt, log_n, memory, file);
+    if size == 0 {
+        return true;
+    }
+    match open_header(passphrase, log_n, memory, file) {
+        Opened::Key(header) => header.key == *file_key && header.size == size,
+        _ => false,
+    }
+}
+
+fn opens(memory: &mut [u32], passphrase: &[u8], most: u32, file: &[u8], key: &[u8; 16], size: usize) -> bool {
+    match open_header(passphrase, most, memory, file) {
+        Opened::Key(header) => header.key == *key && header.size == size,
+        _ => false,
+    }
+}
+
+fn is_not_passphrase(memory: &mut [u32], passphrase: &[u8], most: u32, file: &[u8]) -> bool {
+    match open_header(passphrase, most, memory, file) {
+        Opened::NotPassphrase => true,
+        _ => false,
+    }
+}
+
+fn is_too_costly(memory: &mut [u32], passphrase: &[u8], most: u32, file: &[u8], log_n: u32) -> bool {
+    match open_header(passphrase, most, memory, file) {
+        Opened::TooCostly(asked) => asked == log_n,
+        _ => false,
+    }
+}
+
+fn is_refused(memory: &mut [u32], passphrase: &[u8], most: u32, file: &[u8]) -> bool {
+    match open_header(passphrase, most, memory, file) {
+        Opened::Refused => true,
+        _ => false,
+    }
+}
+
+/// What `write_header` writes, with exactly the memory that `memory_words` asks for, and that
+/// `open_header` reads it. With a word of memory less, both refuse. With a byte of room less,
+/// `write_header` refuses. Then nothing is written.
+fn writes(
+    memory: &mut [u32], passphrase: &[u8], file_key: &[u8; 16], salt: &[u8; 16], log_n: u32, text: &[u8],
+) -> bool {
+    let mut out = [0x5au8; 160];
+    let Some(needed) = memory_words(log_n) else { return false };
+    let size = text.len();
+    if needed == 0 || needed > memory.len() || size == 0 || size >= 160 {
+        return false;
+    }
+    let short = write_header(passphrase, file_key, salt, log_n, &mut memory[..needed - 1], &mut out);
+    let narrow = write_header(passphrase, file_key, salt, log_n, &mut memory[..needed], &mut out[..size - 1]);
+    if short != 0 || narrow != 0 || out != [0x5au8; 160] {
+        return false;
+    }
+    if write_header(passphrase, file_key, salt, log_n, &mut memory[..needed], &mut out) != size {
+        return false;
+    }
+    if out[..size] != *text || out[size] != 0x5a || out[159] != 0x5a {
+        return false;
+    }
+    let costly = match open_header(passphrase, log_n, &mut memory[..needed - 1], &out) {
+        Opened::TooCostly(asked) => asked == log_n,
+        _ => false,
+    };
+    costly && opens(memory, passphrase, log_n, &out, file_key, size)
+}
+
+/// A work factor of 1 is not allowed, and no memory is enough for 2^64.
+fn check_limits(memory: &mut [u32]) -> bool {
+    let mut out = [0x5au8; 160];
+    let zero = write_header(b"password", &[1u8; 16], &[2u8; 16], 0, memory, &mut out);
+    let large = write_header(b"password", &[1u8; 16], &[2u8; 16], 64, memory, &mut out);
+    zero == 0 && large == 0 && out == [0x5au8; 160] && memory_words(0).is_none() && memory_words(64).is_none()
+        && memory_words(10) == Some(MEMORY) && memory_words(18) == Some(67109376)
+}
+
+fn main() -> u8 {
+    let mut memory = [0u32; MEMORY];
+    let mut file = [0u8; 200];
+    if !check_limits(&mut memory) { return 101; }
+    if !comes_back(b"password", &[1u8; 16], &[2u8; 16], 1, &mut memory, &mut file) { return 102; }
+    cases::run(&mut memory)
+}

@@ -40,6 +40,7 @@ Apache-2.0. Not affiliated with Anthropic.
 ABOUT = {
     "aead": "ChaCha20-Poly1305 authenticated encryption of RFC 8439, with a proved round trip",
     "age": "Reads and writes age files for X25519 keys: the identity, the recipient, the header and each chunk of the payload",
+    "agepass": "Headers of age files with a passphrase: what one call writes, the other opens with the same passphrase",
     "ascii": "Decimal and hex digit values, and a decimal accumulator that reports overflow",
     "base64": "Base64 (RFC 4648) encode and decode with padding, with both round trips proved",
     "binary": "16- and 32-bit big- and little-endian reads and writes at a cursor in a byte slice",

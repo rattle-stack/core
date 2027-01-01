@@ -1,0 +1,122 @@
+-- What the sender writes is what the passphrase opens.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_aead.specs.Defs use Opens, encrypt, max_length, tag
+from Rattle.stack_aead.specs.Lemmas.RoundTrip use encrypt-length, open-seal
+from Rattle.stack_age.specs.Defs use derive, header_mac
+from Rattle.stack_age.specs.Header use marked
+from Rattle.stack_age.specs.Lemmas.Sealed use encodes32
+from Rattle.stack_age.specs.Seal use encode32, sealed
+from Rattle.stack_agepass.specs.Defs use
+    Decimal, Encodes, IsHeader, Shape, all_digits, decimal, header, number, stanza, starts_well, wrap_key
+from Rattle.stack_base64.specs.Defs use Bytes, char, encode
+from Rattle.stack_hmac.specs.Defs use hmac
+from Rattle.stack_hmac.specs.Lemmas.Keys use all_bytes-hmac, length-hmac
+from Rattle.stack_sha256.specs.Lemmas.Blocks use AllBytes
+from native.Bool use leb, ltb
+from native.List use drop, length, replicate, take
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, transport, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+pub take_first : (n : ℕ) (a b : List ℕ) → length a ≡ n → take n (a ++ b) ≡ a
+take_first zero [] b _ = refl
+take_first zero (x ∷ a) b long = absurd (omega only long)
+take_first (suc n) [] b long = absurd (omega only long)
+take_first (suc n) (x ∷ a) b long =
+  let left : length a ≡ n = omega only long in ap (λ l. x ∷ l) (take_first n a b left)
+
+pub drop_first : (n : ℕ) (a b : List ℕ) → length a ≡ n → drop n (a ++ b) ≡ b
+drop_first zero [] b _ = refl
+drop_first zero (x ∷ a) b long = absurd (omega only long)
+drop_first (suc n) [] b long = absurd (omega only long)
+drop_first (suc n) (x ∷ a) b long =
+  let left : length a ≡ n = omega only long in drop_first n a b left
+
+-- Every list, by its first three items.
+abbrev pub most : List ℕ → List ℕ
+most [] = []
+most (a ∷ []) = char (a / 4) ∷ char (a % 4 * 16) ∷ []
+most (a ∷ b ∷ []) = []
+most (a ∷ b ∷ c ∷ rest) =
+  char (a / 4) ∷ char (a % 4 * 16 + b / 16) ∷ char (b % 16 * 4 + c / 64) ∷ char (c % 64) ∷ most rest
+
+-- The Base64 text of a list whose length leaves 1 when divided by 3 ends with two `=`.
+encode-most : (value : List ℕ) → length value % 3 ≡ 1 → encode value ≡ most value ++ bytes "=="
+encode-most [] one = absurd (omega only one)
+encode-most (a ∷ []) one = refl
+encode-most (a ∷ b ∷ []) one = absurd (omega only one)
+encode-most (a ∷ b ∷ c ∷ rest) one =
+  let left : length rest % 3 ≡ 1 = omega only one in
+  ap (λ l. char (a / 4) ∷ char (a % 4 * 16 + b / 16) ∷ char (b % 16 * 4 + c / 64) ∷ char (c % 64) ∷ l)
+    (encode-most rest left)
+
+length-most : (value : List ℕ) → length value % 3 ≡ 1 → length (most value) + 2 ≡ 4 * ((length value + 2) / 3)
+length-most [] one = absurd (omega only one)
+length-most (a ∷ []) one = refl
+length-most (a ∷ b ∷ []) one = absurd (omega only one)
+length-most (a ∷ b ∷ c ∷ rest) one =
+  let left : length rest % 3 ≡ 1 = omega only one in omega only (length-most rest left, one)
+
+pub encodes16 : (value : List ℕ) → length value ≡ 16 → take 22 (encode value) ++ bytes "==" ≡ encode value
+encodes16 value long =
+  let one : length value % 3 ≡ 1 = omega only long in
+  let size : length (most value) ≡ 22 = omega only (length-most value one, long) in
+  ap (λ l. l ++ bytes "==") (ap (take 22) (encode-most value one) ∙ take_first 22 (most value) (bytes "==") size)
+    ∙ sym (encode-most value one)
+
+pub decimal-read : (n : ℕ) → 0 < n → n < 100 → Decimal (decimal n) n
+decimal-read n some small =
+  let cases : (n < 10) ⊎ (10 ≤ n) = omega in
+  elim cases [ inl one ↦ (grind, grind, grind) | inr two ↦ (grind, grind, grind) ]
+
+-- Two crates have a name of their own for lists of bytes.
+as_bytes : (list : List ℕ) → AllBytes list → Bytes list
+as_bytes [] _ = tt
+as_bytes (x ∷ list) small = (small.0, as_bytes list small.1)
+
+-- The headline. The header that the sender writes is one that the same passphrase opens to the same
+-- file key. Nothing is assumed of scrypt but that it is a function: both sides get the same key.
+pub header-opens :
+  (passphrase file_key salt : List ℕ) (log_n : ℕ)
+  → length file_key ≡ 16 → length salt ≡ 16 → Bytes salt → 0 < log_n → log_n < 100
+  → Bytes (sealed (wrap_key passphrase salt log_n) (replicate 12 0) file_key)
+  → length (sealed (wrap_key passphrase salt log_n) (replicate 12 0) file_key) ≡ 32
+  → IsHeader passphrase file_key log_n (header passphrase file_key salt log_n)
+header-opens passphrase file_key salt log_n size salt_size salt_bytes some small body_bytes body_size =
+  let key = wrap_key passphrase salt log_n in
+  let zeros = replicate 12 0 in
+  let sent = encrypt key zeros file_key in
+  let mac = tag key zeros [] sent in
+  let body = sealed key zeros file_key in
+  let start = marked (stanza (take 22 (encode salt)) (decimal log_n) (encode32 body)) in
+  let sixteen : length sent ≡ 16 = encrypt-length key zeros file_key ∙ size in
+  let fits : length file_key ≤ max_length = omega only size in
+  let mac_key = derive file_key [] (bytes "header") in
+  let mac_size : length (header_mac file_key start) ≡ 32 = length-hmac mac_key start in
+  let mac_bytes : Bytes (header_mac file_key start) = as_bytes (hmac mac_key start) (all_bytes-hmac mac_key start) in
+  record {
+    salt = salt;
+    body = body;
+    covered = start;
+    mac = header_mac file_key start;
+    shape = record {
+      salt_text = take 22 (encode salt);
+      log_text = decimal log_n;
+      body_text = encode32 body;
+      mac_text = encode32 (header_mac file_key start);
+      covers = refl;
+      whole = refl;
+      salt_read = (salt_size, salt_bytes, encodes16 salt salt_size);
+      log_read = decimal-read log_n some small;
+      body_read = (body_size, body_bytes, (encodes32 body body_size).1);
+      mac_read = (mac_size, mac_bytes, (encodes32 (header_mac file_key start) mac_size).1);
+    };
+    unwraps =
+      transport
+        (λ i. Opens key zeros [] (sym (take_first 16 sent mac sixteen) i) (sym (drop_first 16 sent mac sixteen) i) file_key)
+        (open-seal key zeros [] file_key fits);
+    passes = refl;
+  }

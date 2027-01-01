@@ -41,6 +41,7 @@ targets=(
     //merkle:stack_merkle
     //scrypt:stack_scrypt
     //otp:stack_otp
+    //agepass:stack_agepass
     //examples/roundtrip:roundtrip //examples/frame:frame //examples/cursor:cursor
     //examples/stream:stream //examples/compressed_receiver:compressed_receiver
     //examples/sealed:sealed //examples/minisign:minisign_verify //examples/age:age_decrypt
@@ -82,6 +83,7 @@ executables=(
     //merkle/tests:merkle_vectors
     //scrypt/tests:scrypt_vectors
     //otp/tests:otp_vectors
+    //agepass/tests:agepass_vectors
 )
 
 case "${1:-full}" in

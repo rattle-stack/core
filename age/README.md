@@ -87,7 +87,7 @@ To read a file:
 | An armored file (`-----BEGIN AGE ENCRYPTED FILE-----`) | Refused. Decode it first |
 | A stanza of an unknown type | Skipped, if it is well formed |
 | An `X25519` stanza with other than one argument of 43 characters and a body of 43 | The file is refused |
-| Any `scrypt` stanza | The file is refused. The specification allows one only alone |
+| Any `scrypt` stanza | The file is refused. The specification allows one only alone. [`stack_agepass`](../agepass) opens those |
 | Base64 with `=`, or with an unused bit set | The file is refused |
 | Stanzas after the one that gave the file key | They have to be well formed. An X25519 stanza among them is not opened |
 
