@@ -1,0 +1,134 @@
+-- The loops of the code, one step at a time, without fuel.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.stack_json.specs.Defs use IsMember, Value, is_space
+from Rattle.stack_json.specs.Lemmas.Pieces use
+    Scanner, Sound, after-shorter, char-sound, char-taken, cond_some
+from Rattle.stack_json.specs.Lemmas.Values use member-sound, value-sound
+use Rattle.stack_json.specs.Scan as scan
+from native.Bool use eqb
+from native.List use length, length-append
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- What a char leaves is no longer than what follows its first byte.
+pub char-shorter :
+  (first : ℕ) (text rest : List ℕ) → eqb first 34 ≡ false → scan.char first text ≡ some rest
+  → length rest ≤ length text
+char-shorter first text rest quote is =
+  let cut = char-sound first text rest quote is in
+  let taken = char-taken cut.0 cut.2 in
+  omega only (ap length (cut.1 ∙ ap (λ l. l ++ rest) taken.2), length-append taken.1 rest)
+
+-- Any fuel that is at least the length gives the same.
+pub chars-fuel :
+  (n m : ℕ) (text : List ℕ) → length text ≤ n → length text ≤ m → scan.chars n text ≡ scan.chars m text
+chars-fuel zero zero text _ _ = refl
+chars-fuel zero (suc m) [] _ _ = refl
+chars-fuel zero (suc m) (byte ∷ text) big _ = absurd (omega only big)
+chars-fuel (suc n) zero [] _ _ = refl
+chars-fuel (suc n) zero (byte ∷ text) _ big = absurd (omega only big)
+chars-fuel (suc n) (suc m) [] _ _ = refl
+chars-fuel (suc n) (suc m) (byte ∷ text) big big' =
+  go (eqb byte 34) refl (scan.char byte text) refl (chars-fuel n m)
+  where
+    go : (b : Bool) → eqb byte 34 ≡ b → (r : Option (List ℕ)) → scan.char byte text ≡ r
+      → ((text : List ℕ) → length text ≤ n → length text ≤ m → scan.chars n text ≡ scan.chars m text)
+      → cond (eqb byte 34) (some text) (scan.next (scan.char byte text) (scan.chars n))
+        ≡ cond (eqb byte 34) (some text) (scan.next (scan.char byte text) (scan.chars m))
+    go true is r char again = rw is refl
+    go false is none char again = rw (is, char) refl
+    go false is (some rest) char again =
+      let shorter = char-shorter byte text rest is char in
+      rw (is, char) (again rest (omega only (big, shorter)) (omega only (big', shorter)))
+
+pub body-step :
+  (byte : ℕ) (text : List ℕ)
+  → scan.body (byte ∷ text) ≡ cond (eqb byte 34) (some text) (scan.next (scan.char byte text) scan.body)
+body-step byte text = go (eqb byte 34) refl (scan.char byte text) refl
+  where
+    go : (b : Bool) → eqb byte 34 ≡ b → (r : Option (List ℕ)) → scan.char byte text ≡ r
+      → scan.body (byte ∷ text) ≡ cond (eqb byte 34) (some text) (scan.next (scan.char byte text) scan.body)
+    go true is r char = rw is refl
+    go false is none char = rw (is, char) refl
+    go false is (some rest) char =
+      rw (is, char)
+        (chars-fuel (length text) (length rest) rest (char-shorter byte text rest is char) (omega))
+
+abbrev pub Shrinks : Scanner → Type 0
+Shrinks scan = (text rest : List ℕ) → scan text ≡ some rest → length rest ≤ length text
+
+pub shrinks : (f : Scanner) (Piece : List ℕ → Type 0) → Sound f Piece → Shrinks f
+shrinks f Piece sound text rest is =
+  let cut = sound text rest is in
+  omega only (ap length cut.1, length-append cut.0 rest)
+
+pub item-shrinks : (object : Bool) (depth : ℕ) → Shrinks (scan.item object depth)
+item-shrinks false depth = shrinks (scan.value depth) (Value depth) (value-sound depth)
+item-shrinks true depth =
+  shrinks (scan.member (scan.value depth)) (IsMember (Value depth))
+    (member-sound (scan.value depth) (Value depth) (value-sound depth))
+
+after_item-same :
+  (close : ℕ) (f g : Scanner) (text : List ℕ)
+  → ((rest : List ℕ) → length rest < length text → f rest ≡ g rest)
+  → scan.after_item close f text ≡ scan.after_item close g text
+after_item-same close f g [] same = refl
+after_item-same close f g (byte ∷ text) same =
+  ap (λ l. cond (eqb byte close) (some text) (cond (eqb byte 44) l none))
+    (same (scan.skip_ws text) (omega only (after-shorter is_space text)))
+
+pub items-fuel :
+  (item : Scanner) → Shrinks item → (close n m : ℕ) (text : List ℕ) → length text < n → length text < m
+  → scan.items item close n text ≡ scan.items item close m text
+items-fuel item less close zero m text big _ = absurd (omega only big)
+items-fuel item less close (suc n) zero text _ big = absurd (omega only big)
+items-fuel item less close (suc n) (suc m) text big big' = go (item text) refl (items-fuel item less close n m)
+  where
+    go : (r : Option (List ℕ)) → item text ≡ r
+      → ((text : List ℕ) → length text < n → length text < m
+          → scan.items item close n text ≡ scan.items item close m text)
+      → scan.next (item text) (λ rest. scan.after_item close (scan.items item close n) (scan.skip_ws rest))
+        ≡ scan.next (item text) (λ rest. scan.after_item close (scan.items item close m) (scan.skip_ws rest))
+    go none is again = rw is refl
+    go (some rest) is again =
+      let shorter = less text rest is in
+      let shorter' = after-shorter is_space rest in
+      rw is
+        (after_item-same close _ _ (scan.skip_ws rest)
+          (λ rest' small. again rest' (omega only (small, shorter, shorter', big))
+            (omega only (small, shorter, shorter', big'))))
+
+pub all_items-step :
+  (object : Bool) (depth : ℕ) (text : List ℕ)
+  → scan.all_items object depth text
+    ≡ scan.next (scan.item object depth text)
+        (λ rest. scan.after_item (scan.close_of object) (scan.all_items object depth) (scan.skip_ws rest))
+all_items-step object depth text = go (scan.item object depth text) refl
+  where
+    go : (r : Option (List ℕ)) → scan.item object depth text ≡ r
+      → scan.all_items object depth text
+        ≡ scan.next (scan.item object depth text)
+            (λ rest. scan.after_item (scan.close_of object) (scan.all_items object depth) (scan.skip_ws rest))
+    go none is = rw is refl
+    go (some rest) is =
+      let shorter = item-shrinks object depth text rest is in
+      let shorter' = after-shorter is_space rest in
+      rw is
+        (after_item-same (scan.close_of object) _ _ (scan.skip_ws rest)
+          (λ rest' small.
+            items-fuel (scan.item object depth) (item-shrinks object depth) (scan.close_of object)
+              (length text) (suc (length rest')) rest' (omega only (small, shorter, shorter')) omega))
+
+-- Any other first character starts a scalar.
+pub value-scalar :
+  (depth first : ℕ) (rest : List ℕ) → first ≢ 91 → first ≢ 123
+  → scan.value depth (first ∷ rest) ≡ scan.scalar (first ∷ rest)
+value-scalar zero first rest _ _ = refl
+value-scalar (suc depth) first rest one other =
+  let t1 : eqb first 91 ≡ false = grind only one in
+  let t2 : eqb first 123 ≡ false = grind only other in
+  rw (t1, t2) refl

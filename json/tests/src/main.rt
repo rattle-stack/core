@@ -1,0 +1,133 @@
+//! Read a small request with stack_json, then run the generated cases.
+//! It returns zero, or the number of the first case that fails.
+#![total]
+
+mod cases;
+
+use stack_json::{Kind, Lookup, Value, parse, valid};
+
+/// Every answer that `Value::get` can give, without the value.
+#[derive(Clone, Copy)]
+enum Expected {
+    One,
+    Missing,
+    Repeated,
+    NotObject,
+}
+
+fn same(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut a = left;
+    let mut b = right;
+    while let ([x, more_a @ ..], [y, more_b @ ..]) = (a, b) {
+        if *x != *y {
+            return false;
+        }
+        a = more_a;
+        b = more_b;
+    }
+    true
+}
+
+/// Both `valid` and `parse` have to give this answer.
+fn parses(text: &[u8], expected: bool) -> bool {
+    valid(text) == expected && parse(text).is_some() == expected
+}
+
+fn same_kind(left: Kind, right: Kind) -> bool {
+    match (left, right) {
+        (Kind::Null, Kind::Null) => true,
+        (Kind::True, Kind::True) => true,
+        (Kind::False, Kind::False) => true,
+        (Kind::Number, Kind::Number) => true,
+        (Kind::String, Kind::String) => true,
+        (Kind::Array, Kind::Array) => true,
+        (Kind::Object, Kind::Object) => true,
+        _ => false,
+    }
+}
+
+/// The kind, and the texts of the elements, or of the names and values, in order.
+fn steps(text: &[u8], kind: Kind, parts: &[&[u8]]) -> bool {
+    let Some(value) = parse(text) else { return false; };
+    if !same_kind(value.kind(), kind) {
+        return false;
+    }
+    let mut left = parts;
+    if let Some(all) = value.elements() {
+        let mut elements = all;
+        while let Some(element) = elements.next() {
+            let [part, more @ ..] = left else { return false; };
+            if !same(element.text(), *part) {
+                return false;
+            }
+            left = more;
+        }
+    }
+    if let Some(all) = value.members() {
+        let mut members = all;
+        while let Some((name, member)) = members.next() {
+            let [first, second, more @ ..] = left else { return false; };
+            if !same(name.text(), *first) || !same(member.text(), *second) {
+                return false;
+            }
+            left = more;
+        }
+    }
+    left.len() == 0
+}
+
+fn looks_up(text: &[u8], name: &[u8], expected: Expected, found: &[u8]) -> bool {
+    let Some(value) = parse(text) else { return false; };
+    match (value.get(name), expected) {
+        (Lookup::One(it), Expected::One) => same(it.text(), found),
+        (Lookup::Missing, Expected::Missing) => true,
+        (Lookup::Repeated, Expected::Repeated) => true,
+        (Lookup::NotObject, Expected::NotObject) => true,
+        _ => false,
+    }
+}
+
+/// Read a string into a buffer of `size` bytes. When it is refused, the buffer is not looked at.
+fn reads(text: &[u8], size: usize, fits: bool, said: &[u8]) -> bool {
+    let Some(value) = parse(text) else { return false; };
+    let Some(string) = value.string() else { return false; };
+    let mut buffer = [0u8; 32];
+    let Some((out, _)) = buffer.split_at_mut_checked(size) else { return false; };
+    let Some(count) = string.read(out) else { return !fits; };
+    let Some((front, _)) = buffer.split_at_checked(count) else { return false; };
+    fits && same(front, said) && string.is(said)
+}
+
+fn integers(text: &[u8], natural: Option<u64>, signed: Option<i64>) -> bool {
+    let Some(value) = parse(text) else { return false; };
+    let first = match (value.as_u64(), natural) {
+        (Some(a), Some(b)) => a == b,
+        (None, None) => true,
+        _ => false,
+    };
+    let second = match (value.as_i64(), signed) {
+        (Some(a), Some(b)) => a == b,
+        (None, None) => true,
+        _ => false,
+    };
+    first && second
+}
+
+/// The port in a configuration, if the configuration names one and only one.
+fn port(config: &[u8]) -> Option<u64> {
+    let value = parse(config)?;
+    let Lookup::One(server) = value.get(b"server") else { return None; };
+    let Lookup::One(port) = server.get(b"port") else { return None; };
+    port.as_u64()
+}
+
+fn main() -> u8 {
+    let Some(8080) = port(b"{\"server\": {\"host\": \"::1\", \"port\": 8080}}") else { return 254; };
+    if port(b"{\"server\": {\"port\": 8080, \"p\\u006frt\": 22}}").is_some() {
+        return 255;
+    }
+    cases::run()
+}

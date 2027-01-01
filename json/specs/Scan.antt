@@ -1,0 +1,250 @@
+-- The scanner that the code follows, as functions on lists. Each takes a text and gives what is left
+-- of it after the piece at its front, or none if there is no such piece. Nobody has to trust this file:
+-- Lemmas.Pieces and Lemmas.Values prove that it agrees with the grammar in Defs.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.stack_json.specs.Defs use
+    code_of, false-text, is_digit, is_hex, is_short, is_space, joined, null-text, short_code, true-text, utf8
+from RattleOwnership.References use RefValue
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- What a result of the code stands for.
+abbrev pub plain : Option (RefValue (List ℕ)) → Option (List ℕ)
+plain none = none
+plain (some rest) = some rest.now
+
+abbrev pub next : Option (List ℕ) → (List ℕ → Option (List ℕ)) → Option (List ℕ)
+next none scan = none
+next (some rest) scan = scan rest
+
+-- What is left after the bytes at the front that pass the test.
+abbrev pub after : (ℕ → Bool) → List ℕ → List ℕ
+after test [] = []
+after test (byte ∷ rest) = cond (test byte) (after test rest) (byte ∷ rest)
+
+-- One byte that passes the test.
+abbrev pub one : (ℕ → Bool) → List ℕ → Option (List ℕ)
+one test [] = none
+one test (byte ∷ rest) = cond (test byte) (some rest) none
+
+-- ---- Numbers
+
+abbrev pub digits : List ℕ → Option (List ℕ)
+digits [] = none
+digits (byte ∷ rest) = cond (is_digit byte) (some (after is_digit rest)) none
+
+abbrev pub minus : List ℕ → List ℕ
+minus [] = []
+minus (byte ∷ rest) = cond (eqb byte 45) rest (byte ∷ rest)
+
+abbrev pub int : List ℕ → Option (List ℕ)
+int [] = none
+int (byte ∷ rest) = cond (eqb byte 48) (some rest) (digits (byte ∷ rest))
+
+abbrev pub frac : List ℕ → Option (List ℕ)
+frac [] = some []
+frac (byte ∷ rest) = cond (eqb byte 46) (digits rest) (some (byte ∷ rest))
+
+abbrev pub power : List ℕ → Option (List ℕ)
+power [] = none
+power (byte ∷ rest) = cond (eqb byte 43 || eqb byte 45) (digits rest) (digits (byte ∷ rest))
+
+abbrev pub exp : List ℕ → Option (List ℕ)
+exp [] = some []
+exp (byte ∷ rest) = cond (eqb byte 101 || eqb byte 69) (power rest) (some (byte ∷ rest))
+
+abbrev pub number : List ℕ → Option (List ℕ)
+number text = next (next (int (minus text)) frac) exp
+
+-- ---- Strings
+
+abbrev pub within : (low high : ℕ) → List ℕ → Option (List ℕ)
+within low high [] = none
+within low high (byte ∷ rest) = cond (leb low byte && leb byte high) (some rest) none
+
+abbrev pub tail : List ℕ → Option (List ℕ)
+tail = within 128 191
+
+-- The bytes after the first one of a character above U+007F.
+abbrev pub wide : (first : ℕ) → List ℕ → Option (List ℕ)
+wide first rest =
+  cond (leb first 193) none
+    (cond (leb first 223) (tail rest)
+      (cond (leb first 239)
+        (next (within (cond (eqb first 224) 160 128) (cond (eqb first 237) 159 191) rest) tail)
+        (cond (leb first 244)
+          (next (next (within (cond (eqb first 240) 144 128) (cond (eqb first 244) 143 191) rest) tail) tail)
+          none)))
+
+abbrev pub hex : List ℕ → Option (List ℕ)
+hex = one is_hex
+
+abbrev pub escape : List ℕ → Option (List ℕ)
+escape [] = none
+escape (byte ∷ rest) =
+  cond (eqb byte 117) (next (next (next (hex rest) hex) hex) hex) (cond (is_short byte) (some rest) none)
+
+-- One char, which starts with this byte.
+abbrev pub char : (first : ℕ) → List ℕ → Option (List ℕ)
+char first rest =
+  cond (eqb first 92) (escape rest)
+    (cond (leb first 31) none (cond (leb first 127) (some rest) (wide first rest)))
+
+-- The chars up to the quotation mark. The fuel bounds their number.
+abbrev pub chars : (fuel : ℕ) → List ℕ → Option (List ℕ)
+chars zero text = none
+chars (suc fuel) [] = none
+chars (suc fuel) (byte ∷ rest) = cond (eqb byte 34) (some rest) (next (char byte rest) (chars fuel))
+
+abbrev pub string : List ℕ → Option (List ℕ)
+string [] = none
+string (byte ∷ rest) = cond (eqb byte 34) (chars (length rest) rest) none
+
+-- ---- Arrays, objects and values
+
+abbrev pub literal : (wanted : List ℕ) → List ℕ → Option (List ℕ)
+literal [] text = some text
+literal (byte ∷ wanted) [] = none
+literal (byte ∷ wanted) (first ∷ rest) = cond (eqb first byte) (literal wanted rest) none
+
+abbrev pub scalar : List ℕ → Option (List ℕ)
+scalar [] = none
+scalar (byte ∷ rest) =
+  cond (eqb byte 34) (string (byte ∷ rest))
+    (cond (eqb byte 110) (literal null-text (byte ∷ rest))
+      (cond (eqb byte 116) (literal true-text (byte ∷ rest))
+        (cond (eqb byte 102) (literal false-text (byte ∷ rest)) (number (byte ∷ rest)))))
+
+abbrev pub skip_ws : List ℕ → List ℕ
+skip_ws = after is_space
+
+-- What to do after an item, where `again` reads the next ones.
+abbrev pub after_item : (close : ℕ) (again : List ℕ → Option (List ℕ)) → List ℕ → Option (List ℕ)
+after_item close again [] = none
+after_item close again (byte ∷ rest) =
+  cond (eqb byte close) (some rest) (cond (eqb byte 44) (again (skip_ws rest)) none)
+
+-- Items up to the last character. The fuel bounds their number.
+abbrev pub items : (item : List ℕ → Option (List ℕ)) (close fuel : ℕ) → List ℕ → Option (List ℕ)
+items item close zero text = none
+items item close (suc fuel) text =
+  next (item text) (λ rest. after_item close (items item close fuel) (skip_ws rest))
+
+abbrev pub first_item : (item : List ℕ → Option (List ℕ)) (close : ℕ) → List ℕ → Option (List ℕ)
+first_item item close [] = none
+first_item item close (byte ∷ rest) =
+  cond (eqb byte close) (some rest) (items item close (suc (length (byte ∷ rest))) (byte ∷ rest))
+
+-- What follows the first character of an array or object.
+abbrev pub group : (item : List ℕ → Option (List ℕ)) (close : ℕ) → List ℕ → Option (List ℕ)
+group item close text = first_item item close (skip_ws text)
+
+abbrev pub colon : List ℕ → Option (List ℕ)
+colon [] = none
+colon (byte ∷ rest) = cond (eqb byte 58) (some (skip_ws rest)) none
+
+-- A string, the colon and the space around it.
+abbrev pub name : List ℕ → Option (List ℕ)
+name text = next (string text) (λ rest. colon (skip_ws rest))
+
+abbrev pub member : (value : List ℕ → Option (List ℕ)) → List ℕ → Option (List ℕ)
+member value text = next (name text) value
+
+abbrev pub value : (depth : ℕ) → List ℕ → Option (List ℕ)
+value zero text = scalar text
+value (suc depth) [] = none
+value (suc depth) (byte ∷ rest) =
+  cond (eqb byte 91) (group (value depth) 93 rest)
+    (cond (eqb byte 123) (group (member (value depth)) 125 rest) (scalar (byte ∷ rest)))
+
+-- One element of an array, or one member of an object.
+abbrev pub item : (object : Bool) (depth : ℕ) → List ℕ → Option (List ℕ)
+item false depth = value depth
+item true depth = member (value depth)
+
+-- The last character of an array or object.
+abbrev pub close_of : (object : Bool) → ℕ
+close_of false = 93
+close_of true = 125
+
+-- The chars up to the quotation mark, and the items up to the last character, with fuel enough.
+abbrev pub body : List ℕ → Option (List ℕ)
+body text = chars (length text) text
+
+abbrev pub all_items : (object : Bool) (depth : ℕ) → List ℕ → Option (List ℕ)
+all_items object depth text = items (item object depth) (close_of object) (suc (length text)) text
+
+abbrev pub end : List ℕ → Option (List ℕ)
+end [] = some []
+end (byte ∷ rest) = none
+
+-- A whole text: white space, a value and white space.
+abbrev pub json : (depth : ℕ) → List ℕ → Option (List ℕ)
+json depth text = next (value depth (skip_ws text)) (λ rest. end (skip_ws rest))
+
+-- ---- What a string says. Here a text starts after the first quotation mark or after a backslash.
+
+abbrev pub Code : Type 0
+Code = Option (ℕ × List ℕ)
+
+-- Four hexadecimal digits, and what is left after them.
+abbrev pub four : List ℕ → Code
+four [] = none
+four (a ∷ []) = none
+four (a ∷ (b ∷ [])) = none
+four (a ∷ (b ∷ (c ∷ []))) = none
+four (a ∷ (b ∷ (c ∷ (d ∷ rest)))) =
+  cond (is_hex a && (is_hex b && (is_hex c && is_hex d))) (some (code_of a b c d, rest)) none
+
+abbrev pub four_more : List ℕ → Code
+four_more [] = none
+four_more (a ∷ []) = none
+four_more (a ∷ (b ∷ rest)) = cond (eqb a 92 && eqb b 117) (four rest) none
+
+abbrev pub paired : (high : ℕ) → Code → Code
+paired high none = none
+paired high (some low) =
+  cond (leb 56320 low.0 && ltb low.0 57344) (some (joined high low.0, low.1)) none
+
+abbrev pub coded : Code → Code
+coded none = none
+coded (some one) =
+  cond (ltb one.0 55296 || leb 57344 one.0) (some one)
+    (cond (ltb one.0 56320) (paired one.0 (four_more one.1)) none)
+
+-- The character that an escape stands for, or a pair of them, and what is left.
+abbrev pub escaped : List ℕ → Code
+escaped [] = none
+escaped (letter ∷ rest) =
+  cond (eqb letter 117) (coded (four rest)) (cond (is_short letter) (some (short_code letter, rest)) none)
+
+abbrev pub before : List ℕ → Option (List ℕ) → Option (List ℕ)
+before front none = none
+before front (some rest) = some (front ++ rest)
+
+abbrev pub after_code : Code → (List ℕ → Option (List ℕ)) → Option (List ℕ)
+after_code none again = none
+after_code (some one) again = before (utf8 one.0) (again one.1)
+
+abbrev pub says : (fuel : ℕ) → List ℕ → Option (List ℕ)
+says zero text = none
+says (suc fuel) [] = none
+says (suc fuel) (byte ∷ rest) =
+  cond (eqb byte 34) (some [])
+    (cond (eqb byte 92) (after_code (escaped rest) (says fuel)) (before [ byte ] (says fuel rest)))
+
+abbrev pub unescape : List ℕ → Option (List ℕ)
+unescape text = says (length text) text
+
+-- What the whole text of a string says.
+abbrev pub content : List ℕ → Option (List ℕ)
+content [] = none
+content (byte ∷ rest) = unescape rest
+
+abbrev pub plain_code : Option (ℕ × RefValue (List ℕ)) → Code
+plain_code none = none
+plain_code (some one) = some (one.0, one.1.now)

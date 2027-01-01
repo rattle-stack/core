@@ -1,0 +1,428 @@
+-- What the functions on values do, one step at a time, on plain lists.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.stack_json.specs.Defs use
+    Group, IsKind, IsMember, ItemOf, Items, JsonOf, JsonText, Left, Member, Picks, Says, Several, StringText, Value, Ws, is_space
+from Rattle.stack_json.specs.Lemmas.Pieces use
+    Complete, Scanner, Sound, after-complete, next_some, number-first, string-complete, string-sound
+from Rattle.stack_json.specs.Lemmas.Values use
+    Closes, Solid, Starts, close-solid, brackets, front-is, inside, items-start, json-of, json-scan, member-complete,
+    member-sound, member-starts, name-complete, same-front, scalar-starts, space-stops, starts, starts-solid, value-complete,
+    value-solid, value-sound, value-starts
+use Rattle.stack_json.specs.Scan as scan
+from Rattle.stack_json.types use Array, False, Kind, Null, Number, Object, String, True
+from Rattle.stack_json.types use Value as Value-Value
+from native.Bool use eqb, leb
+from native.List use drop, length, length-append, take
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub is-nil : (list : List ℕ) → length list ≡ 0 → list ≡ []
+is-nil [] _ = refl
+is-nil (byte ∷ list) is = absurd (omega only is)
+
+-- ---- Whole texts
+
+pub parse-found :
+  (depth : ℕ) (text start rest left front : List ℕ) → start ≡ scan.skip_ws text
+  → scan.value depth start ≡ some rest → left ≡ scan.skip_ws rest → length left ≡ 0
+  → front ≡ take (length start - length rest) start → JsonOf depth front text
+parse-found depth text start rest left front start_is found left_is none_left front_is =
+  let all : scan.skip_ws rest ≡ [] = sym left_is ∙ is-nil left none_left in
+  let (value, cut, good) = json-of depth text rest (ap (scan.value depth) (sym start_is) ∙ found) all in
+  let same : front ≡ value = front_is ∙ front-is start value rest (start_is ∙ cut) in
+  subst (λ l. JsonOf depth l text) (sym same) good
+
+pub parse-none :
+  (depth : ℕ) (text start : List ℕ) → start ≡ scan.skip_ws text → scan.value depth start ≡ none
+  → JsonText depth text → ⊥
+parse-none depth text start start_is failed (value, is) =
+  let (rest, _, good, _) = json-scan depth value text is in
+  cc only (sym failed ∙ ap (scan.value depth) start_is ∙ good)
+
+pub parse-more :
+  (depth : ℕ) (text start rest left : List ℕ) → start ≡ scan.skip_ws text
+  → scan.value depth start ≡ some rest → left ≡ scan.skip_ws rest → length left ≢ 0
+  → JsonText depth text → ⊥
+parse-more depth text start rest left start_is found left_is more (value, is) =
+  let (rest', _, good, all) = json-scan depth value text is in
+  let same : rest ≡ rest' = inside (sym found ∙ ap (scan.value depth) start_is ∙ good) in
+  more (ap length (left_is ∙ ap scan.skip_ws same ∙ all))
+
+-- ---- One item
+
+pub item-sound : (object : Bool) (depth : ℕ) → Sound (scan.item object depth) (ItemOf object depth)
+item-sound false depth = value-sound depth
+item-sound true depth = member-sound (scan.value depth) (Value depth) (value-sound depth)
+
+pub item-complete : (object : Bool) (depth : ℕ) → Complete (scan.item object depth) (ItemOf object depth)
+item-complete false depth = value-complete depth
+item-complete true depth =
+  member-complete (scan.value depth) (Value depth) (value-starts depth) (value-complete depth)
+
+pub item-starts : (object : Bool) (depth : ℕ) → Starts (ItemOf object depth)
+item-starts false depth = value-starts depth
+item-starts true depth = member-starts (Value depth)
+
+pub closes : (object : Bool) → Closes (scan.close_of object)
+closes false = inl refl
+closes true = inr refl
+
+abbrev pub These : (object : Bool) (depth : ℕ) → List (List ℕ) → List ℕ → Type 0
+These object depth = Items (ItemOf object depth) (scan.close_of object)
+
+-- What stands after an item and white space, if these items follow.
+abbrev pub Then : (object : Bool) (depth : ℕ) → List (List ℕ) → List ℕ → Type 0
+Then object depth [] text = text ≡ [ scan.close_of object ]
+Then object depth (one ∷ more) text =
+  (rest : List ℕ) × (text ≡ 44 ∷ rest) × These object depth (one ∷ more) (scan.skip_ws rest)
+
+abbrev pub Cut : (object : Bool) (depth : ℕ) (items : List (List ℕ)) (text after : List ℕ) → Type 0
+Cut object depth items text after =
+  (one : List ℕ) × (more : List (List ℕ))
+  × (items ≡ one ∷ more) × (text ≡ one ++ after) × Then object depth more (scan.skip_ws after)
+
+-- A body with an item is scanned, and the scanner stops right after that item.
+pub item-cut :
+  (object : Bool) (depth : ℕ) (one : List ℕ) (more : List (List ℕ)) (text : List ℕ)
+  → These object depth (one ∷ more) text
+  → (after : List ℕ) × (scan.item object depth text ≡ some after) × Cut object depth (one ∷ more) text after
+item-cut object depth one [] text (space, is, item, ws) =
+  let close = scan.close_of object in
+  (space ++ [ close ],
+    ap (scan.item object depth) is
+      ∙ item-complete object depth one (space ++ [ close ]) item (space-stops space [] close ws (inr (closes object))),
+    (one, [], refl, is,
+      after-complete is_space space [ close ] ws (close-solid close (closes object))))
+item-cut object depth one (two ∷ more) text (space, space', u, is, item, ws, ws', others) =
+  (space ++ (44 ∷ (space' ++ u)),
+    ap (scan.item object depth) is
+      ∙ item-complete object depth one (space ++ (44 ∷ (space' ++ u))) item
+          (space-stops space (space' ++ u) 44 ws (inl refl)),
+    (one, two ∷ more, refl, is,
+      (space' ++ u, after-complete is_space space (44 ∷ (space' ++ u)) ws refl,
+        subst (These object depth (two ∷ more)) (sym (after-complete is_space space' u ws' (solid others))) others)))
+  where
+    solid : These object depth (two ∷ more) u → Solid u
+    solid others =
+      let (byte, rest, same, fine) =
+        items-start (ItemOf object depth) (item-starts object depth) (scan.close_of object) two more u others in
+      let space : is_space byte ≡ false = grind only fine in
+      subst Solid (sym same) space
+
+pub item-found :
+  (object : Bool) (depth : ℕ) (items : List (List ℕ)) (text after : List ℕ)
+  → These object depth items text → scan.item object depth text ≡ some after → Cut object depth items text after
+item-found object depth [] text after is found =
+  let (piece, cut, item) = item-sound object depth text after found in
+  let (byte, more, same, fine) = item-starts object depth piece item in
+  let first : scan.close_of object ≡ byte = cc only (sym is ∙ cut ∙ ap (λ l. l ++ after) same) in
+  absurd (ends object (ap starts first ∙ fine))
+  where
+    ends : (object : Bool) → starts (scan.close_of object) ≡ false → ⊥
+    ends false is = cc only is
+    ends true is = cc only is
+item-found object depth (one ∷ more) text after is found =
+  let (after', found', cut) = item-cut object depth one more text is in
+  subst (Cut object depth (one ∷ more) text) (inside (sym found' ∙ found)) cut
+
+pub item-none :
+  (object : Bool) (depth : ℕ) (items : List (List ℕ)) (text : List ℕ)
+  → These object depth items text → scan.item object depth text ≡ none → items ≡ []
+item-none object depth [] text is failed = refl
+item-none object depth (one ∷ more) text is failed =
+  absurd (cc only (sym failed ∙ (item-cut object depth one more text is).1))
+
+closing : (object : Bool) → scan.close_of object ≡ 44 → ⊥
+closing false is = omega only is
+closing true is = omega only is
+
+pub then-comma :
+  (object : Bool) (depth : ℕ) (more : List (List ℕ)) (text rest : List ℕ)
+  → Then object depth more text → text ≡ 44 ∷ rest → These object depth more (scan.skip_ws rest)
+then-comma object depth [] text rest is same =
+  absurd (closing object (cc only (sym is ∙ same)))
+then-comma object depth (one ∷ more) text rest (rest', is, left) same =
+  subst (λ l. These object depth (one ∷ more) (scan.skip_ws l)) (ap (drop 1) (sym is ∙ same)) left
+
+pub then-last :
+  (object : Bool) (depth : ℕ) (more : List (List ℕ)) (text rest : List ℕ) (byte : ℕ)
+  → Then object depth more text → text ≡ byte ∷ rest → byte ≢ 44 → These object depth more text
+then-last object depth [] text rest byte is _ _ = is
+then-last object depth (one ∷ more) text rest byte (rest', is, left) same other =
+  absurd (other (cc only (sym same ∙ is)))
+
+pub then-nil :
+  (object : Bool) (depth : ℕ) (more : List (List ℕ)) → Then object depth more [] → ⊥
+then-nil object depth [] is = cc only is
+then-nil object depth (one ∷ more) is = cc only (is.1)
+
+-- The first item of a body is an item.
+pub these-first :
+  (object : Bool) (depth : ℕ) (one : List ℕ) (more : List (List ℕ)) (text : List ℕ)
+  → These object depth (one ∷ more) text → ItemOf object depth one
+these-first object depth one [] text (space, is, item, ws) = item
+these-first object depth one (two ∷ more) text (space, space', u, is, item, ws, ws', others) = item
+
+-- ---- Arrays and objects
+
+pub group-open :
+  (object : Bool) (depth : ℕ) (open' : ℕ) (items : List (List ℕ)) (text rest : List ℕ) (first : ℕ)
+  → Group (ItemOf object depth) open' (scan.close_of object) items text → text ≡ first ∷ rest
+  → (first ≡ open') × These object depth items (scan.skip_ws rest)
+group-open object depth open' items text rest first (space, body, is, ws, all) same =
+  let back : space ++ body ≡ rest = ap (drop 1) (sym is ∙ same) in
+  (cc only (sym same ∙ is),
+    subst (These object depth items)
+      (sym (after-complete is_space space body ws (solid items all)) ∙ ap scan.skip_ws back) all)
+  where
+    solid : (items : List (List ℕ)) → These object depth items body → Solid body
+    solid [] is = subst Solid (sym is) (close-solid (scan.close_of object) (closes object))
+    solid (one ∷ more) is =
+      let (byte, rest, same, fine) =
+        items-start (ItemOf object depth) (item-starts object depth) (scan.close_of object) one more body is in
+      let space : is_space byte ≡ false = grind only fine in
+      subst Solid (sym same) space
+
+-- ---- Members
+
+pub member-cut :
+  (depth : ℕ) (name value member after : List ℕ) → Member (Value depth) name value member
+  → scan.string member ≡ some after
+  → (member ≡ name ++ after) × (scan.colon (scan.skip_ws after) ≡ some value)
+member-cut depth name value member after (space, space', is, string, ws, ws', good) found =
+  let rest = space ++ (58 ∷ (space' ++ value)) in
+  let whole : scan.string member ≡ some rest = ap scan.string is ∙ string-complete name rest string in
+  let same : rest ≡ after = inside (sym whole ∙ found) in
+  let solid : Solid value = subst Solid (append-nil value) (value-solid depth value [] good) in
+  (is ∙ ap (λ l. name ++ l) same,
+    ap (λ l. scan.colon (scan.skip_ws l)) (sym same)
+      ∙ ap (λ t. scan.next t (λ l. scan.colon (scan.skip_ws l))) (sym (string-complete name rest string))
+      ∙ name-complete name space space' value string ws ws' solid)
+
+-- A member has one name and one value.
+pub member-same :
+  (depth : ℕ) (name name' value value' member : List ℕ)
+  → Member (Value depth) name value member → Member (Value depth) name' value' member
+  → (name ≡ name') × (value ≡ value')
+member-same depth name name' value value' member one other =
+  let (_, _, is, string, _, _, _) = one in
+  let whole = ap scan.string is ∙ string-complete name _ string in
+  let a = member-cut depth name value member _ one whole in
+  let b = member-cut depth name' value' member _ other whole in
+  (same-front name name' _ (sym a.0 ∙ b.0), inside (sym a.1 ∙ b.1))
+
+-- ---- The code's own relation `Left`, which has the limit 128
+
+pub to-these : (object : Bool) (items : List (List ℕ)) (text : List ℕ) → Left object items text → These object 127 items text
+to-these false items text is = is
+to-these true items text is = is
+
+pub from-these : (object : Bool) (items : List (List ℕ)) (text : List ℕ) → These object 127 items text → Left object items text
+from-these false items text is = is
+from-these true items text is = is
+
+-- An item takes at least one byte.
+pub item-strict :
+  (object : Bool) (depth : ℕ) (text after : List ℕ) → scan.item object depth text ≡ some after
+  → length after < length text
+item-strict object depth text after found =
+  let (piece, cut, item) = item-sound object depth text after found in
+  let (byte, more, same, fine) = item-starts object depth piece item in
+  omega only (ap length (cut ∙ ap (λ l. l ++ after) same), length-append more after)
+
+-- What follows an item, with the comma and the space after it gone.
+pub step-next :
+  (object : Bool) (depth : ℕ) (items : List (List ℕ)) (text after one next rest : List ℕ)
+  → These object depth items text → scan.item object depth text ≡ some after
+  → one ≡ take (length text - length after) text → next ≡ scan.skip_ws after
+  → ((more : List (List ℕ)) → Then object depth more next → These object depth more rest)
+  → (more : List (List ℕ)) × (items ≡ one ∷ more) × These object depth more rest
+step-next object depth items text after one next rest left found one_is next_is go =
+  let (one', more, items_is, text_is, then) = item-found object depth items text after left found in
+  let same : one' ≡ one = sym (front-is text one' after text_is) ∙ sym one_is in
+  (more, items_is ∙ ap (λ l. l ∷ more) same,
+    go more (subst (Then object depth more) (sym next_is) then))
+
+-- ---- Values that start with a bracket
+
+pub value-array :
+  (depth : ℕ) (text rest : List ℕ) → Value (suc depth) text → text ≡ 91 ∷ rest
+  → (items : List (List ℕ)) × Group (Value depth) 91 93 items text
+value-array depth text rest (inl is) same =
+  let (byte, more, first, fine) = scalar-starts text is in
+  let byte_is : byte ≡ 91 = cc only (sym first ∙ same) in
+  absurd (cc only (ap brackets (sym byte_is) ∙ fine))
+value-array depth text rest (inr (inl is)) same = is
+value-array depth text rest (inr (inr (items, (s, u, is, _, _)))) same = absurd (cc only (sym is ∙ same))
+
+pub value-object :
+  (depth : ℕ) (text rest : List ℕ) → Value (suc depth) text → text ≡ 123 ∷ rest
+  → (items : List (List ℕ)) × Group (IsMember (Value depth)) 123 125 items text
+value-object depth text rest (inl is) same =
+  let (byte, more, first, fine) = scalar-starts text is in
+  let byte_is : byte ≡ 123 = cc only (sym first ∙ same) in
+  absurd (cc only (ap brackets (sym byte_is) ∙ fine))
+value-object depth text rest (inr (inl (items, (s, u, is, _, _)))) same = absurd (cc only (sym is ∙ same))
+value-object depth text rest (inr (inr is)) same = is
+
+pub member-front :
+  (depth : ℕ) (name value member after front : List ℕ) → Member (Value depth) name value member
+  → scan.string member ≡ some after → front ≡ take (length member - length after) member → name ≡ front
+member-front depth name value member after front is found front_is =
+  sym (front-is member name after (member-cut depth name value member after is found).0) ∙ sym front_is
+
+-- ---- A text is read in one way
+
+pub these-same :
+  (object : Bool) (depth : ℕ) (one other : List (List ℕ)) (text : List ℕ)
+  → These object depth one text → These object depth other text → one ≡ other
+these-same object depth [] [] text _ _ = refl
+these-same object depth [] (b ∷ other) text is that =
+  let (after, found, _) = item-cut object depth b other text that in
+  let (c, more, bad, _, _) = item-found object depth [] text after is found in
+  absurd (cc only bad)
+these-same object depth (a ∷ one) [] text is that =
+  let (after, found, _) = item-cut object depth a one text is in
+  let (c, more, bad, _, _) = item-found object depth [] text after that found in
+  absurd (cc only bad)
+these-same object depth (a ∷ one) (b ∷ other) text is that =
+  let (after, found, (a', one', a_is, cut, then)) = item-cut object depth a one text is in
+  let (b', other', b_is, cut', then') = item-found object depth (b ∷ other) text after that found in
+  let first : a ≡ b = cc only a_is ∙ same-front a' b' after (sym cut ∙ cut') ∙ cc only b_is in
+  let one_is : one' ≡ one = cc only a_is in
+  let other_is : other' ≡ other = cc only b_is in
+  let rest : one ≡ other =
+    thens one other (scan.skip_ws after) (subst (λ l. Then object depth l (scan.skip_ws after)) one_is then)
+      (subst (λ l. Then object depth l (scan.skip_ws after)) other_is then') (these-same object depth one) in
+  (λ i. first i ∷ rest i)
+  where
+    thens : (one other : List (List ℕ)) (text : List ℕ) → Then object depth one text → Then object depth other text
+      → ((other : List (List ℕ)) (text : List ℕ) → These object depth one text → These object depth other text → one ≡ other)
+      → one ≡ other
+    thens [] [] text _ _ _ = refl
+    thens [] (b ∷ other) text is (rest, that, _) _ = absurd (closing object (cc only (sym is ∙ that)))
+    thens (a ∷ one) [] text (rest, is, _) that _ = absurd (closing object (cc only (sym that ∙ is)))
+    thens (a ∷ one) (b ∷ other) text (rest, is, left) (rest', that, left') again =
+      let same : rest' ≡ rest = ap (drop 1) (sym that ∙ is) in
+      again (b ∷ other) (scan.skip_ws rest) left (subst (λ l. These object depth (b ∷ other) (scan.skip_ws l)) same left')
+
+-- An array has one list of elements, and an object one list of members.
+pub group-same :
+  (object : Bool) (depth open' : ℕ) (one other : List (List ℕ)) (text : List ℕ)
+  → Group (ItemOf object depth) open' (scan.close_of object) one text
+  → Group (ItemOf object depth) open' (scan.close_of object) other text → one ≡ other
+group-same object depth open' one other text is that =
+  let (space, rest, same, _, _) = is in
+  these-same object depth one other (scan.skip_ws (space ++ rest))
+    (group-open object depth open' one text (space ++ rest) open' is same).1
+    (group-open object depth open' other text (space ++ rest) open' that same).1
+
+-- ---- Picking members by name
+
+pub picks-same :
+  (name : List ℕ) (members one other : List (List ℕ)) → Picks name members one → Picks name members other → one ≡ other
+picks-same name [] one other is that = is ∙ sym that
+picks-same name (member ∷ more) one other (t, v, is, inl (rest, said, one_is, picks)) (t', v', is', inl (rest', said', other_is, picks')) =
+  let same = member-same 127 t t' v v' member is is' in
+  one_is ∙ (λ i. same.1 i ∷ picks-same name more rest rest' picks picks' i) ∙ sym other_is
+picks-same name (member ∷ more) one other (t, v, is, inl (rest, said, one_is, picks)) (t', v', is', inr (silent, picks')) =
+  absurd (silent (subst (λ l. Says l name) (member-same 127 t t' v v' member is is').0 said))
+picks-same name (member ∷ more) one other (t, v, is, inr (silent, picks)) (t', v', is', inl (rest', said', other_is, picks')) =
+  absurd (silent (subst (λ l. Says l name) (sym (member-same 127 t t' v v' member is is').0) said'))
+picks-same name (member ∷ more) one other (t, v, is, inr (silent, picks)) (t', v', is', inr (silent', picks')) =
+  picks-same name more one other picks picks'
+
+abbrev pub is_found : Option Value-Value → Bool
+is_found none = false
+is_found (some it) = true
+
+-- The values that the lookup has seen so far: none, one, or more.
+abbrev pub Seen : (found : Option Value-Value) (repeated : Bool) → List (List ℕ) → Type 0
+Seen none true seen = ⊥
+Seen none false seen = seen ≡ []
+Seen (some it) false seen = seen ≡ [ it.text.now ]
+Seen (some it) true seen = Several seen
+
+-- Whatever the members still to come give, all members give what was seen and then that.
+abbrev pub Sofar : (name : List ℕ) (items seen left : List (List ℕ)) → Type 0
+Sofar name items seen left =
+  (values : List (List ℕ)) → Picks name left values → Picks name items (seen ++ values)
+
+pub sofar-hit :
+  (name : List ℕ) (items seen more : List (List ℕ)) (text value member : List ℕ)
+  → Member (Value 127) text value member → Says text name → Sofar name items seen (member ∷ more)
+  → Sofar name items (seen ++ [ value ]) more
+sofar-hit name items seen more text value member is said before values picks =
+  subst (Picks name items) (sym (append_assoc seen [ value ] values))
+    (before (value ∷ values) (text, value, is, inl (values, said, refl, picks)))
+
+pub sofar-miss :
+  (name : List ℕ) (items seen more : List (List ℕ)) (text value member : List ℕ)
+  → Member (Value 127) text value member → (Says text name → ⊥) → Sofar name items seen (member ∷ more)
+  → Sofar name items seen more
+sofar-miss name items seen more text value member is silent before values picks =
+  before values (text, value, is, inr (silent, picks))
+
+pub sofar-end :
+  (name : List ℕ) (items seen : List (List ℕ)) → Sofar name items seen [] → Picks name items seen
+sofar-end name items seen before = subst (Picks name items) (append-nil seen) (before [] refl)
+
+-- One more value with that name.
+pub seen-hit :
+  (found : Option Value-Value) (repeated : Bool) (seen : List (List ℕ)) (it : Value-Value)
+  → Seen found repeated seen → Seen (some it) (is_found found || repeated) (seen ++ [ it.text.now ])
+seen-hit none true seen it bad = absurd bad
+seen-hit none false seen it is = ap (λ l. l ++ [ it.text.now ]) is
+seen-hit (some old) false seen it is =
+  (old.text.now, it.text.now, [], ap (λ l. l ++ [ it.text.now ]) is)
+seen-hit (some old) true seen it (a, b, rest, is) =
+  (a, b, rest ++ [ it.text.now ], ap (λ l. l ++ [ it.text.now ]) is)
+
+-- ---- A value has one kind
+
+abbrev kind_byte : Kind → ℕ → Bool
+kind_byte Null byte = eqb byte 110
+kind_byte True byte = eqb byte 116
+kind_byte False byte = eqb byte 102
+kind_byte Number byte = leb 45 byte && leb byte 57
+kind_byte String byte = eqb byte 34
+kind_byte Array byte = eqb byte 91
+kind_byte Object byte = eqb byte 123
+
+kind-starts :
+  (kind : Kind) (text : List ℕ) → IsKind kind text
+  → (byte : ℕ) × (more : List ℕ) × (text ≡ byte ∷ more) × (kind_byte kind byte ≡ true)
+kind-starts Null text is = (110, _, is, refl)
+kind-starts True text is = (116, _, is, refl)
+kind-starts False text is = (102, _, is, refl)
+kind-starts Number text is =
+  let (byte, more, same, low, high) = number-first text is in (byte, more, same, grind only (low, high))
+kind-starts String text (chars, rest, is, _) = (34, rest, is, refl)
+kind-starts Array text (items, (space, rest, is, _, _)) = (91, space ++ rest, is, refl)
+kind-starts Object text (items, (space, rest, is, _, _)) = (123, space ++ rest, is, refl)
+
+-- What the first byte says of the kind.
+abbrev kind_of : ℕ → Kind
+kind_of byte =
+  cond (eqb byte 110) Null (cond (eqb byte 116) True (cond (eqb byte 102) False (cond (eqb byte 34) String
+    (cond (eqb byte 91) Array (cond (eqb byte 123) Object Number)))))
+
+kind-of : (kind : Kind) (byte : ℕ) → kind_byte kind byte ≡ true → kind_of byte ≡ kind
+kind-of Null byte is = grind only is
+kind-of True byte is = grind only is
+kind-of False byte is = grind only is
+kind-of Number byte is = grind only is
+kind-of String byte is = grind only is
+kind-of Array byte is = grind only is
+kind-of Object byte is = grind only is
+
+pub kind-same : (one other : Kind) (text : List ℕ) → IsKind one text → IsKind other text → one ≡ other
+kind-same one other text is that =
+  let (a, more, a_is, one_byte) = kind-starts one text is in
+  let (b, more', b_is, other_byte) = kind-starts other text that in
+  let same : a ≡ b = cc only (sym a_is ∙ b_is) in
+  sym (kind-of one a one_byte) ∙ ap kind_of same ∙ kind-of other b other_byte

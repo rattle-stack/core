@@ -1,0 +1,450 @@
+-- The scanner agrees with the grammar on arrays, objects and whole values.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.stack_json.specs.Defs use
+    Every, Group, IsMember, Items, JsonOf, JsonText, Member, Scalar, StringText, Value, Ws, is_digit, is_space
+from Rattle.stack_json.specs.Lemmas.Pieces use
+    Complete, Ends, Scanner, Sound, Stops, after-complete, after-ends, after-shorter, after-sound, cond_some,
+    next_some, not_none, number-first, scalar-complete, scalar-sound, string-complete, string-sound
+use Rattle.stack_json.specs.Scan as scan
+from native.Bool use eqb, leb
+from native.List use length, length-append, take, take_left
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub inside : {a b : List ℕ} → some a ≡ some b → a ≡ b
+inside is = cc only is
+
+-- ---- Members
+
+pub colon-sound :
+  (text rest : List ℕ) → scan.colon text ≡ some rest → (space : List ℕ) × (text ≡ 58 ∷ (space ++ rest)) × Ws space
+colon-sound [] rest is = not_none is
+colon-sound (byte ∷ text) rest is =
+  elim (cond_some (eqb byte 58) _ _ rest is)
+    [ inl way ↦
+        let same : byte ≡ 58 = grind only way.0 in
+        let space = after-sound is_space text in
+        (space.0, (λ i. same i ∷ (space.1 ∙ ap (λ l. space.0 ++ l) (inside way.1)) i), space.2)
+    | inr way ↦ not_none way.1 ]
+
+-- The string, the colon and the space around it.
+pub name-sound :
+  (text rest : List ℕ) → scan.name text ≡ some rest
+  → (name space space' : List ℕ) × (text ≡ name ++ (space ++ (58 ∷ (space' ++ rest))))
+      × StringText name × Ws space × Ws space'
+name-sound text rest is =
+  let cut = next_some (scan.string text) _ rest is in
+  let name = string-sound text cut.0 cut.1 in
+  let space = after-sound is_space cut.0 in
+  let space' = colon-sound (scan.skip_ws cut.0) rest cut.2 in
+  (name.0, space.0, space'.0,
+    name.1 ∙ ap (λ l. name.0 ++ l) (space.1 ∙ ap (λ l. space.0 ++ l) space'.1),
+    name.2, space.2, space'.2)
+
+pub member-sound :
+  (value : Scanner) (Val : List ℕ → Type 0) → Sound value Val → Sound (scan.member value) (IsMember Val)
+member-sound value Val good text rest is =
+  let cut = next_some (scan.name text) value rest is in
+  let name = name-sound text cut.0 cut.1 in
+  let val = good cut.0 rest cut.2 in
+  let whole : text ≡ name.0 ++ (name.1 ++ (58 ∷ (name.2 ++ (val.0 ++ rest)))) =
+    name.3 ∙ ap (λ l. name.0 ++ (name.1 ++ (58 ∷ (name.2 ++ l)))) val.1 in
+  (name.0 ++ (name.1 ++ (58 ∷ (name.2 ++ val.0))),
+    whole ∙ sym (flat name.0 name.1 name.2 val.0 rest),
+    (name.0, val.0, (name.1, name.2, refl, name.4, name.5, name.6, val.2)))
+  where
+    flat : (a b c d e : List ℕ)
+      → (a ++ (b ++ (58 ∷ (c ++ d)))) ++ e ≡ a ++ (b ++ (58 ∷ (c ++ (d ++ e))))
+    flat a b c d e = simp append_assoc
+
+-- No white space in front.
+abbrev pub Solid : List ℕ → Type 0
+Solid = Ends is_space
+
+pub name-complete :
+  (name space space' rest : List ℕ) → StringText name → Ws space → Ws space' → Solid rest
+  → scan.name (name ++ (space ++ (58 ∷ (space' ++ rest)))) ≡ some rest
+name-complete name space space' rest string ws ws' solid =
+  ap (λ t. scan.next t (λ l. scan.colon (scan.skip_ws l))) (string-complete name (space ++ (58 ∷ (space' ++ rest))) string)
+    ∙ ap scan.colon (after-complete is_space space (58 ∷ (space' ++ rest)) ws refl)
+    ∙ ap some (after-complete is_space space' rest ws' solid)
+
+-- What an item starts with: not white space, and not the end of an array or object.
+abbrev pub starts : ℕ → Bool
+starts byte = is_space byte || (eqb byte 93 || (eqb byte 125 || eqb byte 44))
+
+abbrev pub Starts : (List ℕ → Type 0) → Type 0
+Starts Item =
+  (piece : List ℕ) → Item piece → (byte : ℕ) × (more : List ℕ) × (piece ≡ byte ∷ more) × (starts byte ≡ false)
+
+pub member-starts : (Val : List ℕ → Type 0) → Starts (IsMember Val)
+member-starts Val piece (name, value, (space, space', is, (chars, body, quote, _), _, _, _)) =
+  (34, body ++ (space ++ (58 ∷ (space' ++ value))), is ∙ ap (λ l. l ++ (space ++ (58 ∷ (space' ++ value)))) quote, refl)
+
+pub starts-solid :
+  (Item : List ℕ → Type 0) → Starts Item → (piece rest : List ℕ) → Item piece → Solid (piece ++ rest)
+starts-solid Item start piece rest item =
+  let (byte, more, is, other) = start piece item in
+  let solid : is_space byte ≡ false = grind only other in
+  subst (λ l. Solid (l ++ rest)) (sym is) solid
+
+pub member-complete :
+  (value : Scanner) (Val : List ℕ → Type 0) → Starts Val → Complete value Val
+  → Complete (scan.member value) (IsMember Val)
+member-complete value Val start good piece rest (name, val, (space, space', is, string, ws, ws', is_val)) stops =
+  ap (λ l. scan.member value (l ++ rest)) is
+    ∙ ap (scan.member value) (flat name space space' val rest)
+    ∙ ap (λ t. scan.next t value)
+        (name-complete name space space' (val ++ rest) string ws ws' (starts-solid Val start val rest is_val))
+    ∙ good val rest is_val stops
+  where
+    flat : (a b c d e : List ℕ)
+      → (a ++ (b ++ (58 ∷ (c ++ d)))) ++ e ≡ a ++ (b ++ (58 ∷ (c ++ (d ++ e))))
+    flat a b c d e = simp append_assoc
+
+-- ---- Items
+
+abbrev pub Found : (Item : List ℕ → Type 0) (close : ℕ) (text rest : List ℕ) → Type 0
+Found Item close text rest =
+  (first : List ℕ) × (more : List (List ℕ)) × (body : List ℕ)
+  × (text ≡ body ++ rest) × Items Item close (first ∷ more) body
+
+items-step :
+  (item : Scanner) (Item : List ℕ → Type 0) (close fuel : ℕ) (one space follows rest : List ℕ)
+  → Item one → Ws space
+  → scan.after_item close (scan.items item close fuel) follows ≡ some rest
+  → ((text : List ℕ) → scan.items item close fuel text ≡ some rest → Found Item close text rest)
+  → Found Item close (one ++ (space ++ follows)) rest
+items-step item Item close fuel one space [] rest is_item ws is again = not_none is
+items-step item Item close fuel one space (byte ∷ follows) rest is_item ws is again =
+  elim (cond_some (eqb byte close) _ _ rest is)
+    [ inl way ↦
+        let same : byte ≡ close = grind only way.0 in
+        (one, [], one ++ (space ++ [ close ]),
+          (λ i. one ++ (space ++ (same i ∷ inside way.1 i))) ∙ sym (ended one space rest),
+          (space, refl, is_item, ws))
+    | inr way ↦
+        elim (cond_some (eqb byte 44) _ _ rest way.1)
+          [ inl way ↦
+              let same : byte ≡ 44 = grind only way.0 in
+              let space' = after-sound is_space follows in
+              let more = again (scan.skip_ws follows) way.1 in
+              (one, more.0 ∷ more.1, one ++ (space ++ (44 ∷ (space'.0 ++ more.2))),
+                (λ i. one ++ (space ++ (same i ∷ (space'.1 ∙ ap (λ l. space'.0 ++ l) more.3) i)))
+                  ∙ sym (flat one space space'.0 more.2 rest),
+                (space, space'.0, more.2, refl, is_item, ws, space'.2, more.4))
+          | inr way ↦ not_none way.1 ] ]
+  where
+    ended : (a b c : List ℕ) → (a ++ (b ++ [ close ])) ++ c ≡ a ++ (b ++ (close ∷ c))
+    ended a b c = simp append_assoc
+    flat : (a b c d e : List ℕ)
+      → (a ++ (b ++ (44 ∷ (c ++ d)))) ++ e ≡ a ++ (b ++ (44 ∷ (c ++ (d ++ e))))
+    flat a b c d e = simp append_assoc
+
+pub items-sound :
+  (item : Scanner) (Item : List ℕ → Type 0) → Sound item Item → (close fuel : ℕ) (text rest : List ℕ)
+  → scan.items item close fuel text ≡ some rest → Found Item close text rest
+items-sound item Item good close zero text rest is = not_none is
+items-sound item Item good close (suc fuel) text rest is =
+  let cut = next_some (item text) _ rest is in
+  let first = good text cut.0 cut.1 in
+  let space = after-sound is_space cut.0 in
+  subst (λ l. Found Item close l rest) (sym (first.1 ∙ ap (λ l. first.0 ++ l) space.1))
+    (items-step item Item close fuel first.0 space.0 (scan.skip_ws cut.0) rest first.2 space.2 cut.2
+      (λ text is. items-sound item Item good close fuel text rest is))
+
+pub group-sound :
+  (item : Scanner) (Item : List ℕ → Type 0) → Sound item Item → (open' close : ℕ) (text rest : List ℕ)
+  → scan.group item close text ≡ some rest
+  → (piece : List ℕ) × (open' ∷ text ≡ piece ++ rest) × (items : List (List ℕ)) × Group Item open' close items piece
+group-sound item Item good open' close text rest is =
+  let space = after-sound is_space text in
+  let found = go (scan.skip_ws text) is in
+  (open' ∷ (space.0 ++ found.1),
+    ap (λ l. open' ∷ l) (space.1 ∙ ap (λ l. space.0 ++ l) found.2 ∙ sym (append_assoc space.0 found.1 rest)),
+    found.0, (space.0, found.1, refl, space.2, found.3))
+  where
+    go : (text : List ℕ) → scan.first_item item close text ≡ some rest
+      → (items : List (List ℕ)) × (body : List ℕ) × (text ≡ body ++ rest) × Items Item close items body
+    go [] is = not_none is
+    go (byte ∷ text) is =
+      elim (cond_some (eqb byte close) _ _ rest is)
+        [ inl way ↦
+            let same : byte ≡ close = grind only way.0 in
+            ([], [ close ], (λ i. same i ∷ inside way.1 i), refl)
+        | inr way ↦
+            let found = items-sound item Item good close (suc (length (byte ∷ text))) (byte ∷ text) rest way.1 in
+            (found.0 ∷ found.1, found.2, found.3, found.4) ]
+
+-- What follows an item in an array or object can follow a number.
+pub space-stops : (space rest : List ℕ) (byte : ℕ) → Ws space → ((byte ≡ 44) ⊎ ((byte ≡ 93) ⊎ (byte ≡ 125)))
+  → Stops (space ++ (byte ∷ rest))
+space-stops [] rest byte _ is =
+  (grind only is, (λ p. grind only (is, p)), (λ p. grind only (is, p)), (λ p. grind only (is, p)))
+space-stops (first ∷ space) rest byte ws _ =
+  let is = ws.0 in
+  (grind only is, (λ p. grind only (is, p)), (λ p. grind only (is, p)), (λ p. grind only (is, p)))
+
+abbrev pub Closes : ℕ → Type 0
+Closes close = (close ≡ 93) ⊎ (close ≡ 125)
+
+pub close-solid : (close : ℕ) → Closes close → is_space close ≡ false
+close-solid close is = grind only is
+
+-- The items of a body, from a scanner that is complete for one item. Each item has a byte of its own.
+pub items-complete :
+  (item : Scanner) (Item : List ℕ → Type 0) → Starts Item → Complete item Item → (close : ℕ) → Closes close
+  → (fuel : ℕ) (first : List ℕ) (more : List (List ℕ)) (body rest : List ℕ) → length body ≤ fuel
+  → Items Item close (first ∷ more) body → scan.items item close fuel (body ++ rest) ≡ some rest
+items-complete item Item start good close closes zero first [] body rest enough (space, is, is_item, ws) =
+  absurd (omega only (enough, ap length is, length-append first (space ++ [ close ]), length-append space [ close ]))
+items-complete item Item start good close closes zero first (two ∷ more) body rest enough (space, space', u, is, _, _, _, _) =
+  absurd (omega only (enough, ap length is, length-append first (space ++ (44 ∷ (space' ++ u))),
+    length-append space (44 ∷ (space' ++ u))))
+items-complete item Item start good close closes (suc fuel) first [] body rest enough (space, is, is_item, ws) =
+  let again = scan.items item close fuel in
+  ap (λ l. scan.items item close (suc fuel) (l ++ rest)) is
+    ∙ ap (scan.items item close (suc fuel)) (ended first space rest)
+    ∙ ap (λ t. scan.next t (λ l. scan.after_item close again (scan.skip_ws l)))
+        (good first (space ++ (close ∷ rest)) is_item
+          (space-stops space rest close ws (inr closes)))
+    ∙ ap (scan.after_item close again)
+        (after-complete is_space space (close ∷ rest) ws (close-solid close closes))
+    ∙ ap (λ t. cond t (some rest) (cond (eqb close 44) (again (scan.skip_ws rest)) none)) (same close)
+  where
+    same : (n : ℕ) → eqb n n ≡ true
+    same n = grind
+    ended : (a b c : List ℕ) → (a ++ (b ++ [ close ])) ++ c ≡ a ++ (b ++ (close ∷ c))
+    ended a b c = simp append_assoc
+items-complete item Item start good close closes (suc fuel) first (two ∷ more) body rest enough
+    (space, space', u, is, is_item, ws, ws', others) =
+  let again = scan.items item close fuel in
+  let u_solid : Solid (u ++ rest) = items-solid u two more others in
+  let other : eqb 44 close ≡ false = grind only closes in
+  let shorter : length u ≤ fuel =
+    omega only (enough, ap length is, length-append first (space ++ (44 ∷ (space' ++ u))),
+      length-append space (44 ∷ (space' ++ u)), length-append space' u) in
+  ap (λ l. scan.items item close (suc fuel) (l ++ rest)) is
+    ∙ ap (scan.items item close (suc fuel)) (flat first space space' u rest)
+    ∙ ap (λ t. scan.next t (λ l. scan.after_item close again (scan.skip_ws l)))
+        (good first (space ++ (44 ∷ (space' ++ (u ++ rest)))) is_item
+          (space-stops space (space' ++ (u ++ rest)) 44 ws (inl refl)))
+    ∙ ap (scan.after_item close again)
+        (after-complete is_space space (44 ∷ (space' ++ (u ++ rest))) ws refl)
+    ∙ ap (λ t. cond t (some (space' ++ (u ++ rest))) (again (scan.skip_ws (space' ++ (u ++ rest))))) other
+    ∙ ap again (after-complete is_space space' (u ++ rest) ws' u_solid)
+    ∙ items-complete item Item start good close closes fuel two more u rest shorter others
+  where
+    flat : (a b c d e : List ℕ)
+      → (a ++ (b ++ (44 ∷ (c ++ d)))) ++ e ≡ a ++ (b ++ (44 ∷ (c ++ (d ++ e))))
+    flat a b c d e = simp append_assoc
+    items-solid : (u two : List ℕ) (more : List (List ℕ)) → Items Item close (two ∷ more) u → Solid (u ++ rest)
+    items-solid u two [] (s, is, it, _) =
+      subst (λ l. Solid (l ++ rest)) (sym is)
+        (subst Solid (sym (append_assoc two _ rest)) (starts-solid Item start two _ it))
+    items-solid u two (three ∷ more) (s, s', v, is, it, _, _, _) =
+      subst (λ l. Solid (l ++ rest)) (sym is)
+        (subst Solid (sym (append_assoc two _ rest)) (starts-solid Item start two _ it))
+
+-- The first byte of a body with at least one item.
+pub items-start :
+  (Item : List ℕ → Type 0) → Starts Item → (close : ℕ) (first : List ℕ) (more : List (List ℕ)) (body : List ℕ)
+  → Items Item close (first ∷ more) body
+  → (byte : ℕ) × (others : List ℕ) × (body ≡ byte ∷ others) × (starts byte ≡ false)
+items-start Item start close first [] body (s, is, it, _) =
+  let (byte, others, same, fine) = start first it in
+  (byte, others ++ (s ++ [ close ]), is ∙ ap (λ l. l ++ (s ++ [ close ])) same, fine)
+items-start Item start close first (two ∷ more) body (s, s', v, is, it, _, _, _) =
+  let (byte, others, same, fine) = start first it in
+  (byte, others ++ (s ++ (44 ∷ (s' ++ v))), is ∙ ap (λ l. l ++ (s ++ (44 ∷ (s' ++ v)))) same, fine)
+
+pub body-complete :
+  (item : Scanner) (Item : List ℕ → Type 0) → Starts Item → Complete item Item → (close : ℕ) → Closes close
+  → (items : List (List ℕ)) (body rest : List ℕ) → Items Item close items body
+  → (scan.first_item item close (body ++ rest) ≡ some rest) × Solid (body ++ rest)
+body-complete item Item start good close closes [] body rest is =
+  let same : eqb close close ≡ true = grind in
+  (ap (λ l. scan.first_item item close (l ++ rest)) is
+      ∙ ap (λ t. cond t (some rest) (scan.items item close (suc (length (close ∷ rest))) (close ∷ rest))) same,
+    subst (λ l. Solid (l ++ rest)) (sym is) (close-solid close closes))
+body-complete item Item start good close closes (first ∷ more) body rest is =
+  let (byte, others, same, fine) = items-start Item start close first more body is in
+  let solid : is_space byte ≡ false = grind only fine in
+  let other : eqb byte close ≡ false = grind only (fine, closes) in
+  (ap (λ l. scan.first_item item close (l ++ rest)) same
+      ∙ ap (λ t. cond t (some (others ++ rest))
+            (scan.items item close (suc (length (byte ∷ (others ++ rest)))) (byte ∷ (others ++ rest)))) other
+      ∙ ap (λ l. scan.items item close (suc (length (l ++ rest))) (l ++ rest)) (sym same)
+      ∙ items-complete item Item start good close closes (suc (length (body ++ rest))) first more body rest
+          (omega only (length-append body rest)) is,
+    subst (λ l. Solid (l ++ rest)) (sym same) solid)
+
+pub group-complete :
+  (item : Scanner) (Item : List ℕ → Type 0) → Starts Item → Complete item Item → (open' close : ℕ) → Closes close
+  → (items : List (List ℕ)) (piece rest : List ℕ) → Group Item open' close items piece
+  → (body : List ℕ) × (piece ≡ open' ∷ body) × (scan.group item close (body ++ rest) ≡ some rest)
+group-complete item Item start good open' close closes items piece rest (space, body, is, ws, all) =
+  let inner = body-complete item Item start good close closes items body rest all in
+  (space ++ body, is,
+    ap (scan.group item close) (append_assoc space body rest)
+      ∙ ap (scan.first_item item close) (after-complete is_space space (body ++ rest) ws inner.1)
+      ∙ inner.0)
+
+-- ---- Values
+
+pub value-sound : (depth : ℕ) → Sound (scan.value depth) (Value depth)
+value-sound zero text rest is = scalar-sound text rest is
+value-sound (suc depth) [] rest is = not_none is
+value-sound (suc depth) (byte ∷ text) rest is =
+  elim (cond_some (eqb byte 91) _ _ rest is)
+    [ inl way ↦
+        let same : byte ≡ 91 = grind only way.0 in
+        let cut = group-sound (scan.value depth) (Value depth) (value-sound depth) 91 93 text rest way.1 in
+        (cut.0, ap (λ b. b ∷ text) same ∙ cut.1, inr (inl (cut.2, cut.3)))
+    | inr way ↦ elim (cond_some (eqb byte 123) _ _ rest way.1)
+        [ inl way ↦
+            let same : byte ≡ 123 = grind only way.0 in
+            let cut =
+              group-sound (scan.member (scan.value depth)) (IsMember (Value depth))
+                (member-sound (scan.value depth) (Value depth) (value-sound depth)) 123 125 text rest way.1 in
+            (cut.0, ap (λ b. b ∷ text) same ∙ cut.1, inr (inr (cut.2, cut.3)))
+        | inr way ↦
+            let cut = scalar-sound (byte ∷ text) rest way.1 in
+            (cut.0, cut.1, inl cut.2) ] ]
+
+abbrev pub brackets : ℕ → Bool
+brackets byte = eqb byte 91 || (eqb byte 123 || starts byte)
+
+pub scalar-starts :
+  (piece : List ℕ) → Scalar piece
+  → (byte : ℕ) × (more : List ℕ) × (piece ≡ byte ∷ more) × (brackets byte ≡ false)
+scalar-starts piece (inl is) = (110, _, is, refl)
+scalar-starts piece (inr (inl is)) = (116, _, is, refl)
+scalar-starts piece (inr (inr (inl is))) = (102, _, is, refl)
+scalar-starts piece (inr (inr (inr (inl number)))) =
+  let (byte, more, is, low, high) = number-first piece number in
+  (byte, more, is, grind only (low, high))
+scalar-starts piece (inr (inr (inr (inr (chars, body, is, _))))) = (34, body, is, refl)
+
+pub value-starts : (depth : ℕ) → Starts (Value depth)
+value-starts zero piece is =
+  let (byte, more, same, fine) = scalar-starts piece is in (byte, more, same, grind only fine)
+value-starts (suc depth) piece (inl is) =
+  let (byte, more, same, fine) = scalar-starts piece is in (byte, more, same, grind only fine)
+value-starts (suc depth) piece (inr (inl (items, (space, rest, is, _, _)))) = (91, space ++ rest, is, refl)
+value-starts (suc depth) piece (inr (inr (items, (space, rest, is, _, _)))) = (123, space ++ rest, is, refl)
+
+pub value-complete : (depth : ℕ) → Complete (scan.value depth) (Value depth)
+value-complete zero piece rest is stops = scalar-complete piece rest is stops
+value-complete (suc depth) piece rest (inl is) stops =
+  let (byte, more, same, fine) = scalar-starts piece is in
+  let t1 : eqb byte 91 ≡ false = grind only fine in
+  let t2 : eqb byte 123 ≡ false = grind only fine in
+  let u = more ++ rest in
+  ap (λ l. scan.value (suc depth) (l ++ rest)) same
+    ∙ ap (λ t. cond t (scan.group (scan.value depth) 93 u)
+          (cond (eqb byte 123) (scan.group (scan.member (scan.value depth)) 125 u) (scan.scalar (byte ∷ u)))) t1
+    ∙ ap (λ t. cond t (scan.group (scan.member (scan.value depth)) 125 u) (scan.scalar (byte ∷ u))) t2
+    ∙ ap (λ l. scan.scalar (l ++ rest)) (sym same) ∙ scalar-complete piece rest is stops
+value-complete (suc depth) piece rest (inr (inl (items, is))) stops =
+  let all =
+    group-complete (scan.value depth) (Value depth) (value-starts depth) (value-complete depth) 91 93 (inl refl)
+      items piece rest is in
+  ap (λ l. scan.value (suc depth) (l ++ rest)) all.1 ∙ all.2
+value-complete (suc depth) piece rest (inr (inr (items, is))) stops =
+  let all =
+    group-complete (scan.member (scan.value depth)) (IsMember (Value depth)) (member-starts (Value depth))
+      (member-complete (scan.value depth) (Value depth) (value-starts depth) (value-complete depth)) 123 125
+      (inr refl) items piece rest is in
+  ap (λ l. scan.value (suc depth) (l ++ rest)) all.1 ∙ all.2
+
+-- ---- Whole texts
+
+pub ws-stops : (space : List ℕ) → Ws space → Stops space
+ws-stops [] _ = tt
+ws-stops (byte ∷ space) ws =
+  let is = ws.0 in
+  (grind only is, (λ p. grind only (is, p)), (λ p. grind only (is, p)), (λ p. grind only (is, p)))
+
+pub value-solid : (depth : ℕ) (piece rest : List ℕ) → Value depth piece → Solid (piece ++ rest)
+value-solid depth piece rest is = starts-solid (Value depth) (value-starts depth) piece rest is
+
+pub finished : (left rest : List ℕ) → scan.end left ≡ some rest → left ≡ []
+finished [] rest _ = refl
+finished (byte ∷ left) rest is = not_none is
+
+-- White space, a value and white space, as the scanner takes them.
+pub json-of :
+  (depth : ℕ) (text rest : List ℕ) → scan.value depth (scan.skip_ws text) ≡ some rest → scan.skip_ws rest ≡ []
+  → (value : List ℕ) × (scan.skip_ws text ≡ value ++ rest) × JsonOf depth value text
+json-of depth text rest is all =
+  let space = after-sound is_space text in
+  let value = value-sound depth (scan.skip_ws text) rest is in
+  let space' = after-sound is_space rest in
+  let back : rest ≡ space'.0 = space'.1 ∙ ap (λ l. space'.0 ++ l) all ∙ append-nil space'.0 in
+  (value.0, value.1,
+    (space.0, space'.0,
+      space.1 ∙ ap (λ l. space.0 ++ l) (value.1 ∙ ap (λ l. value.0 ++ l) back),
+      space.2, value.2, space'.2))
+
+pub json-scan :
+  (depth : ℕ) (value text : List ℕ) → JsonOf depth value text
+  → (rest : List ℕ) × (scan.skip_ws text ≡ value ++ rest)
+      × (scan.value depth (scan.skip_ws text) ≡ some rest) × (scan.skip_ws rest ≡ [])
+json-scan depth value text (space, space', is, ws, good, ws') =
+  let front : scan.skip_ws text ≡ value ++ space' =
+    ap scan.skip_ws is ∙ after-complete is_space space (value ++ space') ws (value-solid depth value space' good) in
+  (space', front,
+    ap (scan.value depth) front ∙ value-complete depth value space' good (ws-stops space' ws'),
+    ap scan.skip_ws (sym (append-nil space')) ∙ after-complete is_space space' [] ws' tt)
+
+pub json-sound : (depth : ℕ) (text rest : List ℕ) → scan.json depth text ≡ some rest → JsonText depth text
+json-sound depth text rest is =
+  let cut = next_some (scan.value depth (scan.skip_ws text)) _ rest is in
+  let found = json-of depth text cut.0 cut.1 (finished (scan.skip_ws cut.0) rest cut.2) in
+  (found.0, found.2)
+
+pub json-complete : (depth : ℕ) (text : List ℕ) → JsonText depth text → scan.json depth text ≡ some []
+json-complete depth text (value, is) =
+  let (rest, _, good, all) = json-scan depth value text is in
+  ap (λ t. scan.next t (λ rest. scan.end (scan.skip_ws rest))) good ∙ ap scan.end all
+
+-- ---- Cutting a list
+
+pub same-front : (one other rest : List ℕ) → one ++ rest ≡ other ++ rest → one ≡ other
+same-front one other rest is =
+  let size : length one ≡ length other =
+    omega only (ap length is, length-append one rest, length-append other rest) in
+  sym (take_left one rest) ∙ (λ i. take (size i) (is i)) ∙ take_left other rest
+
+pub front-is :
+  (text piece rest : List ℕ) → text ≡ piece ++ rest → take (length text - length rest) text ≡ piece
+front-is text piece rest is =
+  let size : length text - length rest ≡ length piece = omega only (ap length is, length-append piece rest) in
+  (λ i. take (size i) (is i)) ∙ take_left piece rest
+
+-- ---- A higher limit takes the same values and more
+
+pub items-wider :
+  (One Other : List ℕ → Type 0) → ((text : List ℕ) → One text → Other text) → (close : ℕ)
+  (items : List (List ℕ)) (text : List ℕ) → Items One close items text → Items Other close items text
+items-wider One Other wider close [] text is = is
+items-wider One Other wider close (one ∷ []) text (s, is, it, ws) = (s, is, wider one it, ws)
+items-wider One Other wider close (one ∷ (two ∷ more)) text (s, s', u, is, it, ws, ws', others) =
+  (s, s', u, is, wider one it, ws, ws', items-wider One Other wider close (two ∷ more) u others)
+
+pub value-deeper : (depth : ℕ) (text : List ℕ) → Value depth text → Value (suc depth) text
+value-deeper zero text is = inl is
+value-deeper (suc depth) text (inl is) = inl is
+value-deeper (suc depth) text (inr (inl (items, (s, u, is, ws, all)))) =
+  inr (inl (items, (s, u, is, ws,
+    items-wider (Value depth) (Value (suc depth)) (value-deeper depth) 93 items u all)))
+value-deeper (suc depth) text (inr (inr (items, (s, u, is, ws, all)))) =
+  inr (inr (items, (s, u, is, ws,
+    items-wider (IsMember (Value depth)) (IsMember (Value (suc depth)))
+      (λ member it. (it.0, it.1,
+        (it.2.0, it.2.1, it.2.2, it.2.3, it.2.4, it.2.5, value-deeper depth it.1 it.2.6))) 125 items u all)))

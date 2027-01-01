@@ -1,0 +1,482 @@
+-- What a string says: the function that the code follows agrees with `Says`, so a string says one thing
+-- at most.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.stack_json.specs.Defs use
+    Char, Chars, Coded, Escaped, Ranges, Saying, Sayings, Says, StringText, Unescaped, Wide, code_of, is_hex,
+    is_short, joined, short_code, utf8
+from Rattle.stack_json.specs.Lemmas.Pieces use char-taken
+use Rattle.stack_json.specs.Scan as scan
+from native.Bool use eqb, leb, ltb
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next, written_next
+from native.List use drop, drop_left, get_elem?, length, length-append, set, take
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The pieces of an escape
+
+cond_code :
+  (test : Bool) (one : scan.Code) (found : ℕ × List ℕ) → cond test one none ≡ some found
+  → (test ≡ true) × (one ≡ some found)
+cond_code true one found is = (refl, is)
+cond_code false one found is = absurd (cc only is)
+
+cond_codes :
+  (test : Bool) (one other : scan.Code) (found : ℕ × List ℕ) → cond test one other ≡ some found
+  → ((test ≡ true) × (one ≡ some found)) ⊎ ((test ≡ false) × (other ≡ some found))
+cond_codes true one other found is = inl (refl, is)
+cond_codes false one other found is = inr (refl, is)
+
+pub four-is :
+  (text : List ℕ) (code : ℕ) (rest : List ℕ) → scan.four text ≡ some (code, rest)
+  → (piece : List ℕ) × (92 ∷ 117 ∷ text ≡ piece ++ rest) × Coded code piece
+four-is [] code rest is = absurd (cc only is)
+four-is (a ∷ []) code rest is = absurd (cc only is)
+four-is (a ∷ (b ∷ [])) code rest is = absurd (cc only is)
+four-is (a ∷ (b ∷ (c ∷ []))) code rest is = absurd (cc only is)
+four-is (a ∷ (b ∷ (c ∷ (d ∷ text)))) code rest is =
+  let (tests, same) =
+    cond_code (is_hex a && (is_hex b && (is_hex c && is_hex d))) (some (code_of a b c d, text)) (code, rest) is in
+  let code_is : code ≡ code_of a b c d = cc only same in
+  let rest_is : text ≡ rest = cc only same in
+  (92 ∷ 117 ∷ a ∷ b ∷ c ∷ d ∷ [], ap (λ l. 92 ∷ 117 ∷ a ∷ b ∷ c ∷ d ∷ l) rest_is,
+    (a, b, c, d, refl, grind only tests, grind only tests, grind only tests, grind only tests, code_is))
+
+pub four-of :
+  (code : ℕ) (piece rest : List ℕ) → Coded code piece
+  → (text : List ℕ) × (piece ++ rest ≡ 92 ∷ 117 ∷ text) × (scan.four text ≡ some (code, rest))
+four-of code piece rest (a, b, c, d, is, ha, hb, hc, hd, code_is) =
+  let tests : (is_hex a && (is_hex b && (is_hex c && is_hex d))) ≡ true = rw (ha, hb, hc, hd) refl in
+  (a ∷ b ∷ c ∷ d ∷ rest, ap (λ l. l ++ rest) is,
+    ap (λ t. cond t (some (code_of a b c d, rest)) none) tests ∙ ap (λ n. some (n, rest)) (sym code_is))
+
+pub four_more-is :
+  (text : List ℕ) (code : ℕ) (rest : List ℕ) → scan.four_more text ≡ some (code, rest)
+  → (piece : List ℕ) × (text ≡ piece ++ rest) × Coded code piece
+four_more-is [] code rest is = absurd (cc only is)
+four_more-is (a ∷ []) code rest is = absurd (cc only is)
+four_more-is (a ∷ (b ∷ text)) code rest is =
+  let (tests, same) = cond_code (eqb a 92 && eqb b 117) (scan.four text) (code, rest) is in
+  let first : a ≡ 92 = grind only tests in
+  let second : b ≡ 117 = grind only tests in
+  let (piece, cut, good) = four-is text code rest same in
+  (piece, (λ i. first i ∷ second i ∷ text) ∙ cut, good)
+
+-- What an escape stands for. The text starts after its backslash.
+abbrev pub Escape : (code : ℕ) → List ℕ → Type 0
+Escape code piece =
+  ((letter : ℕ) × (piece ≡ 92 ∷ letter ∷ []) × (is_short letter ≡ true) × (code ≡ short_code letter))
+  ⊎ ((Coded code piece × ((code < 55296) ⊎ (57344 ≤ code)))
+  ⊎ ((high low : ℕ) × (one two : List ℕ) × (piece ≡ one ++ two) × Coded high one × Coded low two
+      × (55296 ≤ high) × (high < 56320) × (56320 ≤ low) × (low < 57344) × (code ≡ joined high low)))
+
+pub escaped-is :
+  (text : List ℕ) (code : ℕ) (rest : List ℕ) → scan.escaped text ≡ some (code, rest)
+  → (piece : List ℕ) × (92 ∷ text ≡ piece ++ rest) × Escape code piece
+escaped-is [] code rest is = absurd (cc only is)
+escaped-is (letter ∷ text) code rest is =
+  elim (cond_codes (eqb letter 117) _ _ (code, rest) is)
+    [ inl way ↦
+        let letter_is : letter ≡ 117 = grind only way.0 in
+        let (piece, cut, good) = go (scan.four text) refl way.1 in
+        (piece, ap (λ b. 92 ∷ b ∷ text) letter_is ∙ cut, good)
+    | inr way ↦
+        let (short, same) = cond_code (is_short letter) (some (short_code letter, text)) (code, rest) way.1 in
+        let rest_is : text ≡ rest = cc only same in
+        let code_is : code ≡ short_code letter = cc only same in
+        (92 ∷ letter ∷ [], ap (λ l. 92 ∷ letter ∷ l) rest_is, inl (letter, refl, short, code_is)) ]
+  where
+    go : (found : scan.Code) → scan.four text ≡ found → scan.coded found ≡ some (code, rest)
+      → (piece : List ℕ) × (92 ∷ 117 ∷ text ≡ piece ++ rest) × Escape code piece
+    go none _ is = absurd (cc only is)
+    go (some (high, middle)) four is =
+      let (one, cut, good) = four-is text high middle four in
+      elim (cond_codes (ltb high 55296 || leb 57344 high) _ _ (code, rest) is)
+        [ inl way ↦
+            let code_is : high ≡ code = cc only way.1 in
+            let rest_is : middle ≡ rest = cc only way.1 in
+            let outside : (high < 55296) ⊎ (57344 ≤ high) = grind only way.0 in
+            (one, cut ∙ ap (λ l. one ++ l) rest_is,
+              inr (inl (subst (λ n. Coded n one × ((n < 55296) ⊎ (57344 ≤ n))) code_is (good, outside))))
+        | inr way ↦
+            let (small, same) = cond_code (ltb high 56320) (scan.paired high (scan.four_more middle)) (code, rest) way.1 in
+            pair high middle one cut good (grind only way.0) (grind only small) (scan.four_more middle) refl same ]
+      where
+        pair : (high : ℕ) (middle one : List ℕ) → 92 ∷ 117 ∷ text ≡ one ++ middle → Coded high one
+          → 55296 ≤ high → high < 56320 → (found : scan.Code) → scan.four_more middle ≡ found
+          → scan.paired high found ≡ some (code, rest)
+          → (piece : List ℕ) × (92 ∷ 117 ∷ text ≡ piece ++ rest) × Escape code piece
+        pair high middle one cut good least most none _ is = absurd (cc only is)
+        pair high middle one cut good least most (some (low, rest')) four is =
+          let (tests, same) =
+            cond_code (leb 56320 low && ltb low 57344) (some (joined high low, rest')) (code, rest) is in
+          let code_is : code ≡ joined high low = cc only same in
+          let rest_is : rest' ≡ rest = cc only same in
+          let (two, cut', good') = four_more-is middle low rest' four in
+          (one ++ two,
+            cut ∙ ap (λ l. one ++ l) (cut' ∙ ap (λ l. two ++ l) rest_is) ∙ sym (append_assoc one two rest),
+            inr (inr (high, low, one, two, refl, good, good', least, most, grind only tests, grind only tests, code_is)))
+
+pub escaped-of :
+  (code : ℕ) (piece rest : List ℕ) → Escape code piece
+  → (text : List ℕ) × (piece ++ rest ≡ 92 ∷ text) × (scan.escaped text ≡ some (code, rest))
+escaped-of code piece rest (inl (letter, is, short, code_is)) =
+  let other : eqb letter 117 ≡ false = grind only short in
+  (letter ∷ rest, ap (λ l. l ++ rest) is, rw (other, short, code_is) refl)
+escaped-of code piece rest (inr (inl (good, outside))) =
+  let (text, cut, four) = four-of code piece rest good in
+  let test : (ltb code 55296 || leb 57344 code) ≡ true = grind only outside in
+  (117 ∷ text, cut, ap scan.coded four ∙ rw test refl)
+escaped-of code piece rest (inr (inr (high, low, one, two, is, good, good', l1, l2, l3, l4, code_is))) =
+  let (text, cut, four) = four-of high one (two ++ rest) good in
+  let (text', cut', four') = four-of low two rest good' in
+  let t1 : (ltb high 55296 || leb 57344 high) ≡ false = grind only (l1, l2) in
+  let t2 : ltb high 56320 ≡ true = grind only l2 in
+  let t3 : (leb 56320 low && ltb low 57344) ≡ true = grind only (l3, l4) in
+  let more : scan.four_more (two ++ rest) ≡ some (low, rest) = ap scan.four_more cut' ∙ four' in
+  (117 ∷ text, ap (λ l. l ++ rest) is ∙ append_assoc one two rest ∙ cut,
+    ap scan.coded four ∙ rw (t1, t2) (ap (scan.paired high) more ∙ rw (t3, code_is) refl))
+
+pub escaped-shorter :
+  (text : List ℕ) (code : ℕ) (rest : List ℕ) → scan.escaped text ≡ some (code, rest) → length rest < length text
+escaped-shorter text code rest is =
+  let (piece, cut, good) = escaped-is text code rest is in
+  let long : 2 ≤ length piece = size piece good in
+  omega only (long, ap length cut, length-append piece rest)
+  where
+    size : (piece : List ℕ) → Escape code piece → 2 ≤ length piece
+    size piece (inl (letter, is, _, _)) = omega only (ap length is)
+    size piece (inr (inl ((a, b, c, d, is, _, _, _, _, _), _))) = omega only (ap length is)
+    size piece (inr (inr (high, low, one, two, is, (a, b, c, d, one_is, _, _, _, _, _), _, _, _, _, _, _))) =
+      omega only (ap length is, ap length one_is, length-append one two)
+
+-- ---- All of a string
+
+pub says-fuel :
+  (n m : ℕ) (text : List ℕ) → length text ≤ n → length text ≤ m → scan.says n text ≡ scan.says m text
+says-fuel zero zero text _ _ = refl
+says-fuel zero (suc m) [] _ _ = refl
+says-fuel zero (suc m) (byte ∷ text) big _ = absurd (omega only big)
+says-fuel (suc n) zero [] _ _ = refl
+says-fuel (suc n) zero (byte ∷ text) _ big = absurd (omega only big)
+says-fuel (suc n) (suc m) [] _ _ = refl
+says-fuel (suc n) (suc m) (byte ∷ text) big big' =
+  let again : (text : List ℕ) → length text ≤ n → length text ≤ m → scan.says n text ≡ scan.says m text =
+    says-fuel n m in
+  (λ i. cond (eqb byte 34) (some []) (cond (eqb byte 92) (go (scan.escaped text) refl again i)
+    (scan.before [ byte ] (again text (omega only big) (omega only big') i))))
+  where
+    go : (found : scan.Code) → scan.escaped text ≡ found
+      → ((text : List ℕ) → length text ≤ n → length text ≤ m → scan.says n text ≡ scan.says m text)
+      → scan.after_code (scan.escaped text) (scan.says n) ≡ scan.after_code (scan.escaped text) (scan.says m)
+    go none is _ = rw is refl
+    go (some (code, rest)) is again =
+      let small = escaped-shorter text code rest is in
+      rw is (ap (scan.before (utf8 code)) (again rest (omega only (small, big)) (omega only (small, big'))))
+
+pub unescape-step :
+  (byte : ℕ) (text : List ℕ)
+  → scan.unescape (byte ∷ text)
+    ≡ cond (eqb byte 34) (some [])
+        (cond (eqb byte 92) (scan.after_code (scan.escaped text) scan.unescape)
+          (scan.before [ byte ] (scan.unescape text)))
+unescape-step byte text =
+  ap (λ r. cond (eqb byte 34) (some []) (cond (eqb byte 92) r (scan.before [ byte ] (scan.unescape text))))
+    (go (scan.escaped text) refl)
+  where
+    go : (found : scan.Code) → scan.escaped text ≡ found
+      → scan.after_code (scan.escaped text) (scan.says (length text)) ≡ scan.after_code (scan.escaped text) scan.unescape
+    go none is = rw is refl
+    go (some (code, rest)) is =
+      let small = escaped-shorter text code rest is in
+      rw is (ap (scan.before (utf8 code)) (says-fuel (length text) (length rest) rest (omega only small) omega))
+
+pub before-before :
+  (one two : List ℕ) (rest : Option (List ℕ)) → scan.before one (scan.before two rest) ≡ scan.before (one ++ two) rest
+before-before one two none = refl
+before-before one two (some rest) = ap some (sym (append_assoc one two rest))
+
+pub before-some :
+  (front : List ℕ) (rest : Option (List ℕ)) (out : List ℕ) → scan.before front rest ≡ some out
+  → (more : List ℕ) × (rest ≡ some more) × (out ≡ front ++ more)
+before-some front none out is = absurd (cc only is)
+before-some front (some more) out is = (more, refl, cc only is)
+
+-- Bytes that stand for themselves.
+abbrev pub Selves : List ℕ → Type 0
+Selves [] = Unit {0}
+Selves (byte ∷ rest) = ((eqb byte 34 || eqb byte 92) ≡ false) × Selves rest
+
+pub selves-step :
+  (piece rest : List ℕ) → Selves piece → scan.unescape (piece ++ rest) ≡ scan.before piece (scan.unescape rest)
+selves-step [] rest _ = go (scan.unescape rest)
+  where
+    go : (found : Option (List ℕ)) → found ≡ scan.before [] found
+    go none = refl
+    go (some found) = refl
+selves-step (byte ∷ piece) rest all =
+  let t1 : eqb byte 34 ≡ false = grind only (all.0) in
+  let t2 : eqb byte 92 ≡ false = grind only (all.0) in
+  unescape-step byte (piece ++ rest)
+    ∙ rw (t1, t2) (ap (scan.before [ byte ]) (selves-step piece rest all.1) ∙ before-before [ byte ] piece (scan.unescape rest))
+
+abbrev High : List (ℕ × ℕ) → Type 0
+High [] = Unit {0}
+High (range ∷ ranges) = (128 ≤ range.0) × High ranges
+
+ranges-selves : (ranges : List (ℕ × ℕ)) (piece : List ℕ) → High ranges → Ranges ranges piece → Selves piece
+ranges-selves [] piece _ is = subst Selves (sym is) tt
+ranges-selves (range ∷ ranges) [] _ bad = absurd bad
+ranges-selves (range ∷ ranges) (byte ∷ piece) high is =
+  (grind only (high.0, is.0), ranges-selves ranges piece high.1 is.2)
+
+wide-selves : (piece : List ℕ) → Wide piece → Selves piece
+wide-selves piece (inl is) = ranges-selves ((194, 223) ∷ (128, 191) ∷ []) piece (omega, (omega, tt)) is
+wide-selves piece (inr (inl is)) = ranges-selves ((224, 224) ∷ (160, 191) ∷ (128, 191) ∷ []) piece (omega, (omega, (omega, tt))) is
+wide-selves piece (inr (inr (inl is))) = ranges-selves ((225, 236) ∷ (128, 191) ∷ (128, 191) ∷ []) piece (omega, (omega, (omega, tt))) is
+wide-selves piece (inr (inr (inr (inl is)))) = ranges-selves ((237, 237) ∷ (128, 159) ∷ (128, 191) ∷ []) piece (omega, (omega, (omega, tt))) is
+wide-selves piece (inr (inr (inr (inr (inl is))))) = ranges-selves ((238, 239) ∷ (128, 191) ∷ (128, 191) ∷ []) piece (omega, (omega, (omega, tt))) is
+wide-selves piece (inr (inr (inr (inr (inr (inl is)))))) = ranges-selves ((240, 240) ∷ (144, 191) ∷ (128, 191) ∷ (128, 191) ∷ []) piece (omega, (omega, (omega, (omega, tt)))) is
+wide-selves piece (inr (inr (inr (inr (inr (inr (inl is))))))) = ranges-selves ((241, 243) ∷ (128, 191) ∷ (128, 191) ∷ (128, 191) ∷ []) piece (omega, (omega, (omega, (omega, tt)))) is
+wide-selves piece (inr (inr (inr (inr (inr (inr (inr is))))))) = ranges-selves ((244, 244) ∷ (128, 143) ∷ (128, 191) ∷ (128, 191) ∷ []) piece (omega, (omega, (omega, (omega, tt)))) is
+
+pub unescaped-selves : (piece : List ℕ) → Unescaped piece → Selves piece
+unescaped-selves piece (inl (byte, is, _, _, other)) = subst Selves (sym is) (other, tt)
+unescaped-selves piece (inr is) = wide-selves piece is
+
+pub escape-step :
+  (code : ℕ) (piece rest : List ℕ) → Escape code piece
+  → scan.unescape (piece ++ rest) ≡ scan.before (utf8 code) (scan.unescape rest)
+escape-step code piece rest is =
+  let (text, cut, found) = escaped-of code piece rest is in
+  ap scan.unescape cut ∙ unescape-step 92 text ∙ ap (λ c. scan.after_code c scan.unescape) found
+
+short-utf8 : (letter : ℕ) → is_short letter ≡ true → utf8 (short_code letter) ≡ [ short_code letter ]
+short-utf8 letter short =
+  let small : short_code letter < 128 = grind only short in
+  let test : ltb (short_code letter) 128 ≡ true = grind only small in
+  rw test refl
+
+pub sayings-unescape :
+  (pieces : List (List ℕ × List ℕ)) (text out : List ℕ) → Sayings pieces text out → scan.unescape text ≡ some out
+sayings-unescape [] text out (is, none_out) = ap scan.unescape is ∙ ap some (sym none_out)
+sayings-unescape ((piece, said) ∷ more) text out (rest, out', is, out_is, good, others) =
+  let again = sayings-unescape more rest out' others in
+  ap scan.unescape is ∙ first good ∙ ap (scan.before said) again ∙ ap some (sym out_is)
+  where
+    first : Saying piece said → scan.unescape (piece ++ rest) ≡ scan.before said (scan.unescape rest)
+    first (inl (plain, same)) =
+      selves-step piece rest (unescaped-selves piece plain) ∙ ap (λ l. scan.before l (scan.unescape rest)) (sym same)
+    first (inr (inl (letter, is, short, same))) =
+      escape-step (short_code letter) piece rest (inl (letter, is, short, refl))
+        ∙ ap (λ l. scan.before l (scan.unescape rest)) (short-utf8 letter short ∙ sym same)
+    first (inr (inr (inl (code, good, outside, same)))) =
+      escape-step code piece rest (inr (inl (good, outside)))
+        ∙ ap (λ l. scan.before l (scan.unescape rest)) (sym same)
+    first (inr (inr (inr (high, low, a, b, is, one, two, l1, l2, l3, l4, same)))) =
+      escape-step (joined high low) piece rest (inr (inr (high, low, a, b, is, one, two, l1, l2, l3, l4, refl)))
+        ∙ ap (λ l. scan.before l (scan.unescape rest)) (sym same)
+
+-- The function answers for every string that says something, and a string says one thing at most.
+pub says-unescape : (text rest out : List ℕ) → text ≡ 34 ∷ rest → Says text out → scan.unescape rest ≡ some out
+says-unescape text rest out is (pieces, rest', is', good) =
+  let same : rest' ≡ rest = ap (drop 1) (sym is' ∙ is) in
+  ap scan.unescape (sym same) ∙ sayings-unescape pieces rest' out good
+
+pub says_same : (text one other : List ℕ) → Says text one → Says text other → one ≡ other
+says_same text one other (pieces, rest, is, good) said =
+  cc only (sym (sayings-unescape pieces rest one good) ∙ says-unescape text rest other is said)
+
+-- Every string that is no half of a pair says something.
+coded-step :
+  (code : ℕ) (piece rest : List ℕ) → Coded code piece
+  → scan.unescape (piece ++ rest) ≡ scan.after_code (scan.coded (some (code, rest))) scan.unescape
+coded-step code piece rest good =
+  let (text, cut, four) = four-of code piece rest good in
+  ap scan.unescape cut ∙ unescape-step 92 (117 ∷ text) ∙ ap (λ c. scan.after_code (scan.coded c) scan.unescape) four
+
+-- The char in front of a text that starts like \u.
+second :
+  (piece rest : List ℕ) (found : ℕ × List ℕ) → Char piece → scan.four_more (piece ++ rest) ≡ some found
+  → (low : ℕ) × Coded low piece × (found ≡ (low, rest))
+second piece rest found (inl plain) is =
+  let (first, more, same, _, _) = char-taken piece (inl plain) in
+  let selves = subst Selves same (unescaped-selves piece plain) in
+  let other : eqb first 92 ≡ false = grind only (selves.0) in
+  absurd (never first (more ++ rest) other (ap (λ l. scan.four_more (l ++ rest)) (sym same) ∙ is))
+  where
+    never : (first : ℕ) (text : List ℕ) → eqb first 92 ≡ false → scan.four_more (first ∷ text) ≡ some found → ⊥
+    never first [] _ is = cc only is
+    never first (b ∷ text) other is =
+      cc only (sym (ap (λ t. cond (t && eqb b 117) (scan.four text) none) other) ∙ is)
+second piece rest found (inr (inl (letter, same, short))) is =
+  let other : eqb letter 117 ≡ false = grind only short in
+  absurd (cc only (sym (ap (λ l. scan.four_more (l ++ rest)) same
+    ∙ ap (λ t. cond t (scan.four rest) none) other) ∙ is))
+second piece rest found (inr (inr (a, b, c, d, same, ha, hb, hc, hd))) is =
+  let good : Coded (code_of a b c d) piece = (a, b, c, d, same, ha, hb, hc, hd, refl) in
+  let (text, cut, four) = four-of (code_of a b c d) piece rest good in
+  (code_of a b c d, good, cc only (sym is ∙ ap scan.four_more cut ∙ four))
+
+-- One saying in front of others.
+join :
+  (piece said rest text out : List ℕ) → text ≡ piece ++ rest → Saying piece said
+  → scan.before said (scan.unescape rest) ≡ some out
+  → ((out : List ℕ) → scan.unescape rest ≡ some out → (all : List (List ℕ × List ℕ)) × Sayings all rest out)
+  → (all : List (List ℕ × List ℕ)) × Sayings all text out
+join piece said rest text out is good found again =
+  let (more, found', out_is) = before-some said (scan.unescape rest) out found in
+  let (all, sayings) = again more found' in
+  ((piece, said) ∷ all, (rest, more, is, out_is, good, sayings))
+
+pair_test :
+  (high : ℕ) (rest out : List ℕ) → 55296 ≤ high → high < 57344
+  → scan.after_code (scan.coded (some (high, rest))) scan.unescape ≡ some out
+  → (high < 56320) × (low : ℕ) × (last : List ℕ) × (scan.four_more rest ≡ some (low, last))
+      × (56320 ≤ low) × (low < 57344) × (scan.before (utf8 (joined high low)) (scan.unescape last) ≡ some out)
+pair_test high rest out least most is =
+  let t1 : (ltb high 55296 || leb 57344 high) ≡ false = grind only (least, most) in
+  go (ltb high 56320) refl (scan.four_more rest) refl
+    (ap (λ t. scan.after_code (cond t (some (high, rest))
+        (cond (ltb high 56320) (scan.paired high (scan.four_more rest)) none)) scan.unescape) (sym t1) ∙ is)
+  where
+    low_test : (t : Bool) (low : ℕ) (last : List ℕ)
+      → scan.after_code (cond t (some (joined high low, last)) none) scan.unescape ≡ some out
+      → (t ≡ true) × (scan.before (utf8 (joined high low)) (scan.unescape last) ≡ some out)
+    low_test true low last is = (refl, is)
+    low_test false low last is = absurd (cc only is)
+    go : (b : Bool) → ltb high 56320 ≡ b → (found : scan.Code) → scan.four_more rest ≡ found
+      → scan.after_code (cond (ltb high 56320) (scan.paired high (scan.four_more rest)) none) scan.unescape ≡ some out
+      → (high < 56320) × (low : ℕ) × (last : List ℕ) × (scan.four_more rest ≡ some (low, last))
+          × (56320 ≤ low) × (low < 57344) × (scan.before (utf8 (joined high low)) (scan.unescape last) ≡ some out)
+    go false test found _ is =
+      absurd (cc only (ap (λ t. scan.after_code (cond t (scan.paired high (scan.four_more rest)) none) scan.unescape) (sym test) ∙ is))
+    go true test none four is =
+      absurd (cc only (sym (ap (λ t. scan.after_code (cond t (scan.paired high (scan.four_more rest)) none) scan.unescape) test
+        ∙ ap (λ c. scan.after_code (scan.paired high c) scan.unescape) four) ∙ is))
+    go true test (some (low, last)) four is =
+      let (range, same) =
+        low_test (leb 56320 low && ltb low 57344) low last
+          (sym (ap (λ t. scan.after_code (cond t (scan.paired high (scan.four_more rest)) none) scan.unescape) test
+            ∙ ap (λ c. scan.after_code (scan.paired high c) scan.unescape) four) ∙ is) in
+      (grind only test, low, last, four, grind only range, grind only range, same)
+
+pub chars-sayings :
+  (pieces : List (List ℕ)) (text out : List ℕ) → Chars pieces text → scan.unescape text ≡ some out
+  → (said : List (List ℕ × List ℕ)) × Sayings said text out
+chars-sayings [] text out is found = ([], (is, cc only (sym found ∙ ap scan.unescape is)))
+chars-sayings (piece ∷ pieces) text out (rest, is, inl plain, chars) found =
+  join piece piece rest text out is (inl (plain, refl))
+    (sym (selves-step piece rest (unescaped-selves piece plain)) ∙ ap scan.unescape (sym is) ∙ found)
+    (λ out found. chars-sayings pieces rest out chars found)
+chars-sayings (piece ∷ pieces) text out (rest, is, inr (inl (letter, same, short)), chars) found =
+  join piece [ short_code letter ] rest text out is (inr (inl (letter, same, short, refl)))
+    (ap (λ l. scan.before l (scan.unescape rest)) (sym (short-utf8 letter short))
+      ∙ sym (escape-step (short_code letter) piece rest (inl (letter, same, short, refl)))
+      ∙ ap scan.unescape (sym is) ∙ found)
+    (λ out found. chars-sayings pieces rest out chars found)
+chars-sayings (piece ∷ []) text out (rest, is, inr (inr (a, b, c, d, same, ha, hb, hc, hd)), chars) found =
+  let code = code_of a b c d in
+  let good : Coded code piece = (a, b, c, d, same, ha, hb, hc, hd, refl) in
+  let cases : ((code < 55296) ⊎ (57344 ≤ code)) ⊎ ((55296 ≤ code) × (code < 57344)) = grind only in
+  elim cases
+    [ inl outside ↦
+        join piece (utf8 code) rest text out is (inr (inr (inl (code, good, outside, refl))))
+          (sym (escape-step code piece rest (inr (inl (good, outside)))) ∙ ap scan.unescape (sym is) ∙ found)
+          (λ out found. chars-sayings [] rest out chars found)
+    | inr half ↦
+        let pair =
+          pair_test code rest out half.0 half.1
+            (sym (coded-step code piece rest good) ∙ ap scan.unescape (sym is) ∙ found) in
+        absurd (cc only (ap scan.four_more (sym chars) ∙ pair.3)) ]
+chars-sayings (piece ∷ (two ∷ pieces)) text out (rest, is, inr (inr (a, b, c, d, same, ha, hb, hc, hd)), chars) found =
+  let code = code_of a b c d in
+  let good : Coded code piece = (a, b, c, d, same, ha, hb, hc, hd, refl) in
+  let cases : ((code < 55296) ⊎ (57344 ≤ code)) ⊎ ((55296 ≤ code) × (code < 57344)) = grind only in
+  elim cases
+    [ inl outside ↦
+        join piece (utf8 code) rest text out is (inr (inr (inl (code, good, outside, refl))))
+          (sym (escape-step code piece rest (inr (inl (good, outside)))) ∙ ap scan.unescape (sym is) ∙ found)
+          (λ out found. chars-sayings (two ∷ pieces) rest out chars found)
+    | inr half ↦
+        let (small, low, last, four, l3, l4, found') =
+          pair_test code rest out half.0 half.1
+            (sym (coded-step code piece rest good) ∙ ap scan.unescape (sym is) ∙ found) in
+        let (rest', is', char', chars') = chars in
+        let (low', good', same') = second two rest' (low, last) char' (ap scan.four_more (sym is') ∙ four) in
+        let low_is : low' ≡ low = cc only same' in
+        let last_is : last ≡ rest' = cc only same' in
+        join (piece ++ two) (utf8 (joined code low)) rest' text out
+          (is ∙ ap (λ l. piece ++ l) is' ∙ sym (append_assoc piece two rest'))
+          (inr (inr (inr (code, low, piece, two, refl, good, subst (λ n. Coded n two) low_is good', half.0, small, l3, l4, refl))))
+          (ap (λ l. scan.before (utf8 (joined code low)) (scan.unescape l)) (sym last_is) ∙ found')
+          (λ out found. chars-sayings pieces rest' out chars' found) ]
+
+-- ---- The whole text of a string
+
+pub says-content : (text out : List ℕ) → Says text out → scan.content text ≡ some out
+says-content text out said =
+  let (pieces, rest, is, good) = said in
+  ap scan.content is ∙ sayings-unescape pieces rest out good
+
+pub content-says : (text out : List ℕ) → StringText text → scan.content text ≡ some out → Says text out
+content-says text out (pieces, rest, is, chars) found =
+  let (said, good) = chars-sayings pieces rest out chars (ap scan.content (sym is) ∙ found) in
+  (said, rest, is, good)
+
+-- ---- Writing into a buffer
+
+pub appended :
+  (buffer start list : List ℕ) (at i next v : ℕ) → at + i < length buffer → next ≡ i + 1
+  → get_elem? list i ≡ some v → take (at + i) buffer ≡ start ++ take i list
+  → take (at + next) (set buffer (at + i) v) ≡ start ++ take next list
+appended buffer start list at i next v fits is found before =
+  let place : at + next ≡ (at + i) + 1 = omega only is in
+  ap (λ n. take n (set buffer (at + i) v)) place ∙ written_next buffer (at + i) v fits
+    ∙ ap (λ l. l ++ [ v ]) before ∙ append_assoc start (take i list) [ v ]
+    ∙ ap (λ l. start ++ l) (sym (take_next list i found) ∙ ap (λ n. take n list) (sym is))
+
+-- ---- Reading, one step at a time. `done` is what the chars so far said.
+
+pub content-code :
+  (text done byte_rest after : List ℕ) (code : ℕ) → scan.content text ≡ scan.before done (scan.unescape (92 ∷ byte_rest))
+  → scan.escaped byte_rest ≡ some (code, after)
+  → scan.content text ≡ scan.before (done ++ utf8 code) (scan.unescape after)
+content-code text done rest after code is found =
+  is ∙ ap (scan.before done) (unescape-step 92 rest ∙ ap (λ c. scan.after_code c scan.unescape) found)
+    ∙ before-before done (utf8 code) (scan.unescape after)
+
+pub content-none :
+  (text done rest : List ℕ) → scan.content text ≡ scan.before done (scan.unescape (92 ∷ rest))
+  → scan.escaped rest ≡ none → scan.content text ≡ none
+content-none text done rest is found =
+  is ∙ ap (scan.before done) (unescape-step 92 rest ∙ ap (λ c. scan.after_code c scan.unescape) found)
+
+pub content-byte :
+  (text done rest : List ℕ) (byte : ℕ) → scan.content text ≡ scan.before done (scan.unescape (byte ∷ rest))
+  → byte ≢ 34 → byte ≢ 92 → scan.content text ≡ scan.before (done ++ [ byte ]) (scan.unescape rest)
+content-byte text done rest byte is one other =
+  let t1 : eqb byte 34 ≡ false = grind only one in
+  let t2 : eqb byte 92 ≡ false = grind only other in
+  is ∙ ap (scan.before done) (unescape-step byte rest ∙ rw (t1, t2) refl)
+    ∙ before-before done [ byte ] (scan.unescape rest)
+
+pub content-end :
+  (text done rest : List ℕ) → scan.content text ≡ scan.before done (scan.unescape (34 ∷ rest))
+  → scan.content text ≡ some done
+content-end text done rest is = is ∙ ap some (append-nil done)
+
+-- What is said is at least as long as what was said so far.
+pub content-length :
+  (text done out : List ℕ) (rest : Option (List ℕ)) → scan.content text ≡ scan.before done rest
+  → scan.content text ≡ some out → (more : List ℕ) × (rest ≡ some more) × (out ≡ done ++ more)
+content-length text done out rest is found = before-some done rest out (sym is ∙ found)
+
+pub left-is :
+  (name done left piece more : List ℕ) → name ≡ done ++ left → name ≡ (done ++ piece) ++ more → left ≡ piece ++ more
+left-is name done left piece more one other =
+  sym (drop_left done left) ∙ ap (drop (length done)) (sym one ∙ other ∙ append_assoc done piece more)
+    ∙ drop_left done (piece ++ more)

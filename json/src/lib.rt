@@ -1,0 +1,912 @@
+//! A strict JSON reader.
+
+ghost { from native.List use take };
+
+/// The most arrays and objects that may stand around one place of a text.
+pub const DEPTH: usize = 128;
+
+// ---- Bytes
+
+/// Whether the byte is white space.
+#[total]
+fn is_space(byte: u8) -> bool
+    ensures value { result ≡ specs.is_space byte }
+{
+    byte == b' ' || byte == b'\t' || byte == b'\n' || byte == b'\r'
+}
+
+/// Whether the byte is a decimal digit.
+#[total]
+fn is_digit(byte: u8) -> bool
+    ensures value { result ≡ specs.is_digit byte }
+{
+    b'0' <= byte && byte <= b'9'
+}
+
+/// Whether the byte is a hexadecimal digit.
+#[total]
+fn is_hex(byte: u8) -> bool
+    ensures value { result ≡ specs.is_hex byte }
+{
+    is_digit(byte) || (b'A' <= byte && byte <= b'F') || (b'a' <= byte && byte <= b'f')
+}
+
+/// Whether the byte can follow a backslash by itself.
+#[total]
+fn is_short(byte: u8) -> bool
+    ensures value { result ≡ specs.is_short byte }
+{
+    byte == b'"' || byte == b'\\' || byte == b'/' || byte == b'b' || byte == b'f' || byte == b'n'
+        || byte == b'r' || byte == b't'
+}
+
+// ---- Scanning. Each function takes a text and returns what is left after the piece at its front.
+
+/// What is left after the white space.
+#[total]
+fn skip_ws(text: &[u8]) -> &[u8]
+    ensures value { result.now ≡ specs.scan.skip_ws text.now }
+{
+    let mut rest = text;
+    while let [byte, more @ ..] = rest {
+        if !is_space(*byte) {
+            return rest;
+        }
+        rest = more;
+    }
+    rest
+}
+
+/// What is left after one or more digits.
+#[total]
+fn digits(text: &[u8]) -> Option<&[u8]>
+    ensures value { specs.plain result ≡ specs.scan.digits text.now }
+{
+    let [first, more @ ..] = text else { return None; };
+    if !is_digit(*first) {
+        return None;
+    }
+    let mut rest = more;
+    while let [byte, more @ ..] = rest {
+        if !is_digit(*byte) {
+            return Some(rest);
+        }
+        rest = more;
+    }
+    Some(rest)
+}
+
+/// After the whole part of a number.
+#[total]
+fn int(text: &[u8]) -> Option<&[u8]>
+    ensures value { specs.plain result ≡ specs.scan.int text.now }
+{
+    let [first, rest @ ..] = text else { return None; };
+    if *first == b'0' { Some(rest) } else { digits(text) }
+}
+
+/// After the fraction, if there is one.
+#[total]
+fn frac(text: &[u8]) -> Option<&[u8]>
+    ensures value { specs.plain result ≡ specs.scan.frac text.now }
+{
+    let [first, rest @ ..] = text else { return Some(text); };
+    if *first == b'.' { digits(rest) } else { Some(text) }
+}
+
+/// After the sign and the digits of an exponent.
+#[total]
+fn power(text: &[u8]) -> Option<&[u8]>
+    ensures value { specs.plain result ≡ specs.scan.power text.now }
+{
+    let [first, rest @ ..] = text else { return None; };
+    if *first == b'+' || *first == b'-' { digits(rest) } else { digits(text) }
+}
+
+/// After the exponent, if there is one.
+#[total]
+fn exp(text: &[u8]) -> Option<&[u8]>
+    ensures value { specs.plain result ≡ specs.scan.exp text.now }
+{
+    let [first, rest @ ..] = text else { return Some(text); };
+    if *first == b'e' || *first == b'E' { power(rest) } else { Some(text) }
+}
+
+/// After the minus sign, if there is one.
+#[total]
+fn minus(text: &[u8]) -> &[u8]
+    ensures value { result.now ≡ specs.scan.minus text.now }
+{
+    let [first, rest @ ..] = text else { return text; };
+    if *first == b'-' { rest } else { text }
+}
+
+/// After a number.
+#[total]
+fn number(text: &[u8]) -> Option<&[u8]>
+    ensures value { specs.plain result ≡ specs.scan.number text.now }
+{
+    let Some(a) = int(minus(text)) else { return None; };
+    let Some(b) = frac(a) else { return None; };
+    exp(b)
+}
+
+/// After one byte in a range.
+#[total]
+fn within(low: u8, high: u8, text: &[u8]) -> Option<&[u8]>
+    ensures value { specs.plain result ≡ specs.scan.within low high text.now }
+{
+    let [byte, rest @ ..] = text else { return None; };
+    if low <= *byte && *byte <= high { Some(rest) } else { None }
+}
+
+/// After the other bytes of a character above U+007F in UTF-8.
+#[total]
+fn wide(first: u8, text: &[u8]) -> Option<&[u8]>
+    ensures value { specs.plain result ≡ specs.scan.wide first text.now }
+{
+    if first <= 193 {
+        return None;
+    }
+    if first <= 223 {
+        return within(128, 191, text);
+    }
+    if first <= 239 {
+        let low = if first == 224 { 160 } else { 128 };
+        let high = if first == 237 { 159 } else { 191 };
+        let Some(b) = within(low, high, text) else { return None; };
+        return within(128, 191, b);
+    }
+    if first <= 244 {
+        let low = if first == 240 { 144 } else { 128 };
+        let high = if first == 244 { 143 } else { 191 };
+        let Some(b) = within(low, high, text) else { return None; };
+        let Some(c) = within(128, 191, b) else { return None; };
+        return within(128, 191, c);
+    }
+    None
+}
+
+/// After one hexadecimal digit.
+#[total]
+fn hex(text: &[u8]) -> Option<&[u8]>
+    ensures value { specs.plain result ≡ specs.scan.hex text.now }
+{
+    let [byte, rest @ ..] = text else { return None; };
+    if is_hex(*byte) { Some(rest) } else { None }
+}
+
+/// After what follows a backslash.
+#[total]
+fn escape(text: &[u8]) -> Option<&[u8]>
+    ensures value { specs.plain result ≡ specs.scan.escape text.now }
+{
+    let [byte, rest @ ..] = text else { return None; };
+    if *byte == b'u' {
+        let Some(a) = hex(rest) else { return None; };
+        let Some(b) = hex(a) else { return None; };
+        let Some(c) = hex(b) else { return None; };
+        return hex(c);
+    }
+    if is_short(*byte) { Some(rest) } else { None }
+}
+
+/// After the other bytes of a char that starts with `first`, which is no quotation mark.
+#[total]
+fn char(first: u8, text: &[u8]) -> Option<&[u8]>
+    ensures value { specs.plain result ≡ specs.scan.char first text.now }
+{
+    if first == b'\\' {
+        return escape(text);
+    }
+    if first <= 31 {
+        return None;
+    }
+    if first <= 127 {
+        return Some(text);
+    }
+    wide(first, text)
+}
+
+/// After the chars of a string and its second quotation mark.
+#[total]
+fn body(text: &[u8]) -> Option<&[u8]>
+    ensures value { specs.plain result ≡ specs.scan.body text.now }
+{
+    let mut rest = text;
+    while let [first, more @ ..] = rest {
+        if *first == b'"' {
+            return Some(more);
+        }
+        let Some(after) = char(*first, more) else { return None; };
+        rest = after;
+    }
+    None
+}
+
+/// After a string.
+#[total]
+fn string(text: &[u8]) -> Option<&[u8]>
+    ensures value { specs.plain result ≡ specs.scan.string text.now }
+{
+    let [first, rest @ ..] = text else { return None; };
+    if *first == b'"' { body(rest) } else { None }
+}
+
+/// After these bytes.
+#[total]
+fn literal<'a>(wanted: &[u8], text: &'a [u8]) -> Option<&'a [u8]>
+    ensures value { specs.plain result ≡ specs.scan.literal wanted.now text.now }
+{
+    let mut left = wanted;
+    let mut rest = text;
+    while let [byte, more_left @ ..] = left {
+        let [first, more @ ..] = rest else { return None; };
+        if *first != *byte {
+            return None;
+        }
+        left = more_left;
+        rest = more;
+    }
+    Some(rest)
+}
+
+/// After a value that is no array or object.
+#[total]
+fn scalar(text: &[u8]) -> Option<&[u8]>
+    ensures value { specs.plain result ≡ specs.scan.scalar text.now }
+{
+    let [first, _rest @ ..] = text else { return None; };
+    if *first == b'"' {
+        return string(text);
+    }
+    if *first == b'n' {
+        return literal(&[110, 117, 108, 108], text);
+    }
+    if *first == b't' {
+        return literal(&[116, 114, 117, 101], text);
+    }
+    if *first == b'f' {
+        return literal(&[102, 97, 108, 115, 101], text);
+    }
+    number(text)
+}
+
+/// After the colon at the front and white space.
+#[total]
+fn colon(text: &[u8]) -> Option<&[u8]>
+    ensures value { specs.plain result ≡ specs.scan.colon text.now }
+{
+    let [first, rest @ ..] = text else { return None; };
+    if *first == b':' { Some(skip_ws(rest)) } else { None }
+}
+
+/// After the name of a member and the colon.
+#[total]
+fn name(text: &[u8]) -> Option<&[u8]>
+    ensures value { specs.plain result ≡ specs.scan.name text.now }
+{
+    let Some(rest) = string(text) else { return None; };
+    colon(skip_ws(rest))
+}
+
+/// After one element of an array, or one member of an object.
+#[total]
+fn item(object: bool, depth: usize, text: &[u8]) -> Option<&[u8]>
+    ensures value { specs.plain result ≡ specs.scan.item object depth text.now }
+{
+    if !object {
+        return value(depth, text);
+    }
+    let Some(rest) = name(text) else { return None; };
+    value(depth, rest)
+}
+
+/// After an array or object whose first character is gone.
+#[total]
+fn group(object: bool, depth: usize, text: &[u8]) -> Option<&[u8]>
+    ensures value {
+        specs.plain result ≡ specs.scan.group (specs.scan.item object depth) (specs.scan.close_of object) text.now
+    }
+{
+    let close = if object { b'}' } else { b']' };
+    let mut rest = skip_ws(text);
+    let [first, others @ ..] = rest else { return None; };
+    if *first == close {
+        return Some(others);
+    }
+    loop {
+        let Some(after) = item(object, depth, rest) else { return None; };
+        let [byte, more @ ..] = skip_ws(after) else { return None; };
+        if *byte == close {
+            return Some(more);
+        }
+        if *byte != b',' {
+            return None;
+        }
+        rest = skip_ws(more);
+    }
+}
+
+/// After a value with at most `depth` arrays and objects around any place in it.
+#[total]
+fn value(depth: usize, text: &[u8]) -> Option<&[u8]>
+    ensures value { specs.plain result ≡ specs.scan.value depth text.now }
+{
+    if depth == 0 {
+        return scalar(text);
+    }
+    let [first, rest @ ..] = text else { return None; };
+    if *first == b'[' {
+        return group(false, depth - 1, rest);
+    }
+    if *first == b'{' {
+        return group(true, depth - 1, rest);
+    }
+    scalar(text)
+}
+
+/// What stands before the rest of a text.
+#[total]
+fn front<'a>(text: &'a [u8], rest: &[u8]) -> &'a [u8]
+    ensures value { result.now ≡ take (length text.now - length rest.now) text.now }
+{
+    if rest.len() > text.len() {
+        return &[];
+    }
+    text.split_at(text.len() - rest.len()).0
+}
+
+// ---- What a string says
+
+/// The value of a hexadecimal digit.
+#[total]
+fn hex_value(byte: u8) -> u32
+    requires { specs.is_hex byte ≡ true }
+    ensures value { result ≡ specs.hex_value byte }
+    ensures small { result < 16 }
+{
+    if byte <= b'9' {
+        (byte - 48) as u32
+    } else if byte <= b'F' {
+        (byte - 55) as u32
+    } else {
+        (byte - 87) as u32
+    }
+}
+
+/// The number that four hexadecimal digits give, and what is left after them.
+#[total]
+fn four(text: &[u8]) -> Option<(u32, &[u8])>
+    ensures value { specs.scan.plain_code result ≡ specs.scan.four text.now }
+    ensures small { (code rest : _) → result ≡ Some (code, rest) → code < 65536 }
+{
+    let [a, b, c, d, rest @ ..] = text else { return None; };
+    if !(is_hex(*a) && is_hex(*b) && is_hex(*c) && is_hex(*d)) {
+        return None;
+    }
+    let code = ((hex_value(*a) * 16 + hex_value(*b)) * 16 + hex_value(*c)) * 16 + hex_value(*d);
+    Some((code, rest))
+}
+
+/// The same after a backslash and a `u`.
+#[total]
+fn four_more(text: &[u8]) -> Option<(u32, &[u8])>
+    ensures value { specs.scan.plain_code result ≡ specs.scan.four_more text.now }
+{
+    let [a, b, rest @ ..] = text else { return None; };
+    if *a == b'\\' && *b == b'u' { four(rest) } else { None }
+}
+
+/// The character that an escape stands for, and what is left. The text starts after the backslash. None
+/// if it is half of a surrogate pair.
+#[total]
+fn escaped(text: &[u8]) -> Option<(u32, &[u8])>
+    ensures value { specs.scan.plain_code result ≡ specs.scan.escaped text.now }
+    ensures small { (code rest : _) → result ≡ Some (code, rest) → code ≤ 1114111 }
+{
+    let [letter, rest @ ..] = text else { return None; };
+    if *letter == b'u' {
+        let Some((high, middle)) = four(rest) else { return None; };
+        if high < 55296 || high >= 57344 {
+            return Some((high, middle));
+        }
+        if high >= 56320 {
+            return None;
+        }
+        let Some((low, last)) = four_more(middle) else { return None; };
+        if low < 56320 || low >= 57344 {
+            return None;
+        }
+        return Some((65536 + ((high - 55296) * 1024 + (low - 56320)), last));
+    }
+    if !is_short(*letter) {
+        return None;
+    }
+    let code = match *letter {
+        b'b' => 8,
+        b'f' => 12,
+        b'n' => 10,
+        b'r' => 13,
+        b't' => 9,
+        other => other,
+    };
+    Some((code as u32, rest))
+}
+
+/// A character in UTF-8: the bytes, and how many of them count.
+#[total]
+fn encode(code: u32) -> ([u8; 4], usize)
+    requires { code ≤ 1114111 }
+    ensures size { result.1 ≤ 4 }
+    ensures value { take result.1 result.0 ≡ specs.utf8 code }
+{
+    if code < 128 {
+        return ([code as u8, 0, 0, 0], 1);
+    }
+    if code < 2048 {
+        return ([(192 + code / 64) as u8, (128 + code % 64) as u8, 0, 0], 2);
+    }
+    if code < 65536 {
+        return ([(224 + code / 4096) as u8, (128 + code / 64 % 64) as u8, (128 + code % 64) as u8, 0], 3);
+    }
+    (
+        [
+            (240 + code / 262144) as u8,
+            (128 + code / 4096 % 64) as u8,
+            (128 + code / 64 % 64) as u8,
+            (128 + code % 64) as u8,
+        ],
+        4,
+    )
+}
+
+/// Write a list into the buffer at `at`. What is before it stays.
+#[total]
+fn append(buffer: &mut [u8], at: usize, list: &[u8])
+    requires { at + length list.now ≤ length buffer.old }
+    ensures size { length buffer.new ≡ length buffer.old }
+    ensures value { take (at + length list.now) buffer.new ≡ take at buffer.old ++ list.now }
+{
+    let mut i: usize = 0;
+    while i < list.len() {
+        buffer[at + i] = list[i];
+        i += 1;
+    }
+}
+
+// ---- Values
+
+/// The seven kinds of value. RFC 8259 calls the first three literal names.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    Null,
+    True,
+    False,
+    Number,
+    String,
+    Array,
+    Object,
+}
+
+/// A JSON value, as its text without white space at the two ends. Only a valid text gives one.
+#[derive(Clone, Copy)]
+pub struct Value<'a> {
+    text: &'a [u8],
+
+    ghost is_value: { specs.Value 128 text.now },
+}
+
+/// Read a JSON text. None if it is not one by the grammar of RFC 8259, or if more than 128 arrays and
+/// objects stand around a place in it.
+#[total]
+pub fn parse(text: &[u8]) -> Option<Value<'_>>
+    ensures parsed { (it : types.Value) → result ≡ Some it → specs.JsonOf 128 it.text.now text.now }
+    ensures refused { result ≡ None → specs.JsonText 128 text.now → ⊥ }
+{
+    let start = skip_ws(text);
+    let Some(rest) = value(DEPTH, start) else { return None; };
+    if skip_ws(rest).len() != 0 {
+        return None;
+    }
+    Some(Value { text: front(start, rest) })
+}
+
+/// Whether the text is one JSON text by the grammar of RFC 8259, with at most 128 arrays and objects
+/// around any place in it.
+#[total]
+pub fn valid(text: &[u8]) -> bool
+    ensures yes { result ≡ true → specs.JsonText 128 text.now }
+    ensures no { result ≡ false → specs.JsonText 128 text.now → ⊥ }
+{
+    match parse(text) {
+        Some(_) => true,
+        None => false,
+    }
+}
+
+/// Cut one element or member off what is left of an array or object. Returns its text, and what is left
+/// after it. None at the end.
+#[total]
+fn step<'a>(object: bool, text: &'a [u8]) -> Option<(&'a [u8], &'a [u8])>
+    ensures found {
+        (one rest : _) → result ≡ Some (one, rest) → (items : List (List ℕ))
+            → specs.Left object items text.now
+            → (more : List (List ℕ)) × (items ≡ one.now ∷ more) × specs.Left object more rest.now
+    }
+    ensures shorter { (one rest : _) → result ≡ Some (one, rest) → length rest.now < length text.now }
+    ensures refused {
+        result ≡ None → (items : List (List ℕ)) → specs.Left object items text.now → items ≡ []
+    }
+{
+    let Some(after) = item(object, DEPTH - 1, text) else { return None; };
+    let next = skip_ws(after);
+    let [byte, more @ ..] = next else { return None; };
+    let one = front(text, after);
+    if *byte == b',' { Some((one, skip_ws(more))) } else { Some((one, next)) }
+}
+
+/// What `get` finds in an object.
+#[derive(Clone, Copy)]
+pub enum Lookup<'a> {
+    /// One member has the name, and this is its value.
+    One(Value<'a>),
+    /// No member has the name.
+    Missing,
+    /// Two or more members have the name.
+    Repeated,
+    /// The value is no object.
+    NotObject,
+}
+
+/// The number that a text of digits stands for. None if the text is anything else, if it has a zero in
+/// front of other digits, or if the number is 2^64 or more.
+#[total]
+fn natural(text: &[u8]) -> Option<u64>
+    ensures found { (number : ℕ) → result ≡ Some number → specs.IsNatural text.now number }
+    ensures refused { result ≡ None → (number : ℕ) → specs.IsNatural text.now number → 2 ^ 64 ≤ number }
+{
+    let [first, others @ ..] = text else { return None; };
+    if *first == b'0' && others.len() != 0 {
+        return None;
+    }
+    let mut rest = text;
+    let mut number: u64 = 0;
+    while let [byte, more @ ..] = rest {
+        if !is_digit(*byte) {
+            return None;
+        }
+        let digit = (*byte - 48) as u64;
+        if number > (18446744073709551615 - digit) / 10 {
+            return None;
+        }
+        number = number * 10 + digit;
+        rest = more;
+    }
+    Some(number)
+}
+
+/// The elements of an array that are still to come.
+#[derive(Clone, Copy)]
+pub struct Elements<'a> {
+    rest: &'a [u8],
+
+    ghost is_rest: { (items : List (List ℕ)) × specs.ElementsLeft items rest.now },
+}
+
+/// The members of an object that are still to come.
+#[derive(Clone, Copy)]
+pub struct Members<'a> {
+    rest: &'a [u8],
+
+    ghost is_rest: { (items : List (List ℕ)) × specs.MembersLeft items rest.now },
+}
+
+/// The text of a string, with its quotation marks and escapes.
+#[derive(Clone, Copy)]
+pub struct JsonString<'a> {
+    text: &'a [u8],
+
+    ghost is_string: { specs.StringText text.now },
+}
+
+impl<'a> Value<'a> {
+    /// The text of the value.
+    #[total]
+    pub fn text(self) -> &'a [u8]
+        ensures value { result.now ≡ self.text.now }
+    {
+        self.text
+    }
+
+    /// What kind of value it is.
+    #[total]
+    pub fn kind(self) -> Kind
+        ensures value { specs.IsKind result self.text.now }
+    {
+        let [first, _rest @ ..] = self.text else { return Kind::Null; };
+        if *first == b'n' {
+            return Kind::Null;
+        }
+        if *first == b't' {
+            return Kind::True;
+        }
+        if *first == b'f' {
+            return Kind::False;
+        }
+        if *first == b'"' {
+            return Kind::String;
+        }
+        if *first == b'[' {
+            return Kind::Array;
+        }
+        if *first == b'{' {
+            return Kind::Object;
+        }
+        Kind::Number
+    }
+
+    /// The elements of an array. None for any other value.
+    #[total]
+    pub fn elements(self) -> Option<Elements<'a>>
+        ensures found {
+            (it : types.Elements) → result ≡ Some it → (items : List (List ℕ))
+                → specs.ArrayText 127 items self.text.now → specs.ElementsLeft items it.rest.now
+        }
+        ensures array {
+            (it : types.Elements) → result ≡ Some it → (items : List (List ℕ)) × specs.ArrayText 127 items self.text.now
+        }
+        ensures refused { result ≡ None → (items : List (List ℕ)) → specs.ArrayText 127 items self.text.now → ⊥ }
+    {
+        let [first, rest @ ..] = self.text else { return None; };
+        if *first != b'[' {
+            return None;
+        }
+        Some(Elements { rest: skip_ws(rest) })
+    }
+
+    /// The members of an object. None for any other value.
+    #[total]
+    pub fn members(self) -> Option<Members<'a>>
+        ensures found {
+            (it : types.Members) → result ≡ Some it → (items : List (List ℕ))
+                → specs.ObjectText 127 items self.text.now → specs.MembersLeft items it.rest.now
+        }
+        ensures object {
+            (it : types.Members) → result ≡ Some it → (items : List (List ℕ)) × specs.ObjectText 127 items self.text.now
+        }
+        ensures refused { result ≡ None → (items : List (List ℕ)) → specs.ObjectText 127 items self.text.now → ⊥ }
+    {
+        let [first, rest @ ..] = self.text else { return None; };
+        if *first != b'{' {
+            return None;
+        }
+        Some(Members { rest: skip_ws(rest) })
+    }
+
+    /// The string, if the value is one.
+    #[total]
+    pub fn string(self) -> Option<JsonString<'a>>
+        ensures found {
+            (it : types.JsonString) → result ≡ Some it
+                → it.text.now ≡ self.text.now × specs.StringText self.text.now
+        }
+        ensures refused { result ≡ None → specs.StringText self.text.now → ⊥ }
+    {
+        let [first, _rest @ ..] = self.text else { return None; };
+        if *first != b'"' {
+            return None;
+        }
+        Some(JsonString { text: self.text })
+    }
+
+    /// The value of the member with this name, which is compared after the escapes in the object's names
+    /// are resolved. An object that has the name twice is told apart, and gives no value.
+    #[total]
+    pub fn get(self, name: &[u8]) -> Lookup<'a>
+        ensures one {
+            (it : types.Value) → result ≡ types.One it → (items : List (List ℕ))
+                → specs.ObjectText 127 items self.text.now → specs.Picks name.now items [ it.text.now ]
+        }
+        ensures missing {
+            result ≡ types.Missing → (items : List (List ℕ))
+                → specs.ObjectText 127 items self.text.now → specs.Picks name.now items []
+        }
+        ensures repeated {
+            result ≡ types.Repeated → (items : List (List ℕ)) → specs.ObjectText 127 items self.text.now
+                → (values : List (List ℕ)) × specs.Several values × specs.Picks name.now items values
+        }
+        ensures object {
+            result ≢ types.NotObject → (items : List (List ℕ)) × specs.ObjectText 127 items self.text.now
+        }
+        ensures not_object {
+            result ≡ types.NotObject → (items : List (List ℕ)) → specs.ObjectText 127 items self.text.now → ⊥
+        }
+    {
+        let Some(start) = self.members() else { return Lookup::NotObject; };
+        let mut members = start;
+        let mut found: Option<Value<'a>> = None;
+        let mut repeated = false;
+        while let Some((key, value)) = members.next() {
+            if key.is(name) {
+                if let Some(_) = found {
+                    repeated = true;
+                }
+                found = Some(value);
+            }
+        }
+        match found {
+            None => Lookup::Missing,
+            Some(it) => if repeated { Lookup::Repeated } else { Lookup::One(it) },
+        }
+    }
+
+    /// The number, if it is written with digits alone and is less than 2^64. None for any other value,
+    /// also for `-0`, `1.0` and `1e3`.
+    #[total]
+    pub fn as_u64(self) -> Option<u64>
+        ensures found { (number : ℕ) → result ≡ Some number → specs.IsNatural self.text.now number }
+        ensures refused {
+            result ≡ None → (number : ℕ) → specs.IsNatural self.text.now number → 2 ^ 64 ≤ number
+        }
+    {
+        natural(self.text)
+    }
+
+    /// The number, if it is written without a fraction or an exponent and fits in an `i64`. None for any
+    /// other value. `-0` is 0.
+    #[total]
+    pub fn as_i64(self) -> Option<i64>
+        ensures found { (number : ℤ) → result ≡ Some number → specs.IsInteger self.text.now number }
+        ensures refused {
+            result ≡ None → (number : ℤ) → specs.IsInteger self.text.now number
+                → (number <ℤ pos 0 -ℤ pos (2 ^ 63)) ⊎ (pos (2 ^ 63) ≤ℤ number)
+        }
+    {
+        if let [first, rest @ ..] = self.text {
+            if *first == b'-' {
+                let Some(size) = natural(rest) else { return None; };
+                if size > 9223372036854775808 {
+                    return None;
+                }
+                if size == 9223372036854775808 {
+                    return Some(-9223372036854775808);
+                }
+                return Some(-(size as i64));
+            }
+        }
+        let Some(size) = natural(self.text) else { return None; };
+        if size >= 9223372036854775808 {
+            return None;
+        }
+        Some(size as i64)
+    }
+}
+
+impl<'a> Elements<'a> {
+    /// The next element. None at the end.
+    #[total]
+    pub fn next(&mut self) -> Option<Value<'a>>
+        ensures found {
+            (it : types.Value) → result ≡ Some it → (items : List (List ℕ))
+                → specs.ElementsLeft items self.old.rest.now
+                → (more : List (List ℕ)) × (items ≡ it.text.now ∷ more) × specs.ElementsLeft more self.new.rest.now
+        }
+        ensures shorter {
+            (it : types.Value) → result ≡ Some it → length self.new.rest.now < length self.old.rest.now
+        }
+        ensures done { result ≡ None → specs.ElementsLeft [] self.old.rest.now × (self.new ≡ self.old) }
+    {
+        let Some((one, rest)) = step(false, self.rest) else { return None; };
+        *self = Elements { rest };
+        Some(Value { text: one })
+    }
+}
+
+impl<'a> Members<'a> {
+    /// The name and the value of the next member. None at the end.
+    #[total]
+    pub fn next(&mut self) -> Option<(JsonString<'a>, Value<'a>)>
+        ensures found {
+            (name : types.JsonString) (it : types.Value) → result ≡ Some (name, it) → (items : List (List ℕ))
+                → specs.MembersLeft items self.old.rest.now
+                → (one : List ℕ) × (more : List (List ℕ)) × (items ≡ one ∷ more)
+                    × specs.Member (specs.Value 127) name.text.now it.text.now one
+                    × specs.MembersLeft more self.new.rest.now
+        }
+        ensures shorter {
+            (name : types.JsonString) (it : types.Value) → result ≡ Some (name, it)
+                → length self.new.rest.now < length self.old.rest.now
+        }
+        ensures done { result ≡ None → specs.MembersLeft [] self.old.rest.now × (self.new ≡ self.old) }
+    {
+        let Some((one, rest)) = step(true, self.rest) else { return None; };
+        let Some(after) = string(one) else { return None; };
+        let Some(text) = colon(skip_ws(after)) else { return None; };
+        *self = Members { rest };
+        Some((JsonString { text: front(one, after) }, Value { text }))
+    }
+}
+
+impl<'a> JsonString<'a> {
+    /// The text of the string, with its quotation marks and escapes.
+    #[total]
+    pub fn text(self) -> &'a [u8]
+        ensures value { result.now ≡ self.text.now }
+    {
+        self.text
+    }
+
+    /// Write what the string says at the start of `out`, as UTF-8, and return how many bytes that is. None
+    /// if `out` is too short, or if the string says nothing because it has half of a surrogate pair. Then
+    /// `out` may be partly written.
+    #[total]
+    pub fn read(self, out: &mut [u8]) -> Option<usize>
+        ensures size { length out.new ≡ length out.old }
+        ensures found {
+            (count : ℕ) → result ≡ Some count
+                → (count ≤ length out.old) × specs.Says self.text.now (take count out.new)
+        }
+        ensures refused {
+            result ≡ None → (said : List ℕ) → specs.Says self.text.now said → length out.old < length said
+        }
+    {
+        let [_quote, start @ ..] = self.text else { return None; };
+        let mut rest = start;
+        let mut at: usize = 0;
+        while let [byte, more @ ..] = rest {
+            if *byte == b'"' {
+                return Some(at);
+            }
+            if *byte == b'\\' {
+                let Some((code, after)) = escaped(more) else { return None; };
+                let (bytes, size) = encode(code);
+                if size > out.len() - at {
+                    return None;
+                }
+                append(out, at, bytes.split_at(size).0);
+                at += size;
+                rest = after;
+            } else {
+                if at >= out.len() {
+                    return None;
+                }
+                out[at] = *byte;
+                at += 1;
+                rest = more;
+            }
+        }
+        None
+    }
+
+    /// Whether the string says exactly these bytes.
+    #[total]
+    pub fn is(self, name: &[u8]) -> bool
+        ensures yes { result ≡ true → specs.Says self.text.now name.now }
+        ensures no { result ≡ false → specs.Says self.text.now name.now → ⊥ }
+    {
+        let [_quote, start @ ..] = self.text else { return false; };
+        let mut rest = start;
+        let mut left = name;
+        while let [byte, more @ ..] = rest {
+            if *byte == b'"' {
+                return left.len() == 0;
+            }
+            if *byte == b'\\' {
+                let Some((code, after)) = escaped(more) else { return false; };
+                let (bytes, size) = encode(code);
+                let Some(others) = literal(bytes.split_at(size).0, left) else { return false; };
+                left = others;
+                rest = after;
+            } else {
+                let [first, others @ ..] = left else { return false; };
+                if *first != *byte {
+                    return false;
+                }
+                left = others;
+                rest = more;
+            }
+        }
+        false
+    }
+}

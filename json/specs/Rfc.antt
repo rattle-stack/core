@@ -1,0 +1,53 @@
+-- The rules of RFC 8259 for values, arrays, objects and whole texts, letter for letter: here the white
+-- space belongs to the structural characters, so one text can be cut in several ways. Nothing in the
+-- code uses this file. Lemmas.Rfc proves that its texts are those of `JsonText` in Defs.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.stack_json.specs.Defs use Scalar, StringText, Ws
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- begin-array     = ws %x5B ws  ; [ left square bracket
+-- begin-object    = ws %x7B ws  ; { left curly bracket
+-- end-array       = ws %x5D ws  ; ] right square bracket
+-- end-object      = ws %x7D ws  ; } right curly bracket
+-- name-separator  = ws %x3A ws  ; : colon
+-- value-separator = ws %x2C ws  ; , comma
+abbrev pub Structural : (character : ℕ) → List ℕ → Type 0
+Structural character text =
+  (before : List ℕ) × (after : List ℕ) × (text ≡ before ++ (character ∷ after)) × Ws before × Ws after
+
+-- *( value-separator value ), and the same for members
+abbrev pub More : (Item : List ℕ → Type 0) → List (List ℕ) → List ℕ → Type 0
+More Item [] text = text ≡ []
+More Item (one ∷ more) text =
+  (comma : List ℕ) × (rest : List ℕ)
+  × (text ≡ comma ++ (one ++ rest)) × Structural 44 comma × Item one × More Item more rest
+
+-- array  = begin-array [ value *( value-separator value ) ] end-array
+-- object = begin-object [ member *( value-separator member ) ] end-object
+abbrev pub Between : (Item : List ℕ → Type 0) (open' close : ℕ) → List ℕ → Type 0
+Between Item open' close text =
+  (begin : List ℕ) × (end : List ℕ) × Structural open' begin × Structural close end
+  × ((text ≡ begin ++ end)
+    ⊎ ((one : List ℕ) × (more : List (List ℕ)) × (rest : List ℕ)
+        × (text ≡ begin ++ (one ++ (rest ++ end))) × Item one × More Item more rest))
+
+-- member = string name-separator value
+abbrev pub RfcMember : (Val : List ℕ → Type 0) → List ℕ → Type 0
+RfcMember Val text =
+  (name : List ℕ) × (colon : List ℕ) × (value : List ℕ)
+  × (text ≡ name ++ (colon ++ value)) × StringText name × Structural 58 colon × Val value
+
+-- value = false / null / true / object / array / number / string
+abbrev pub RfcValue : (depth : ℕ) → List ℕ → Type 0
+RfcValue zero text = Scalar text
+RfcValue (suc depth) text =
+  Scalar text ⊎ (Between (RfcValue depth) 91 93 text ⊎ Between (RfcMember (RfcValue depth)) 123 125 text)
+
+-- JSON-text = ws value ws
+abbrev pub RfcText : (depth : ℕ) → List ℕ → Type 0
+RfcText depth text =
+  (before : List ℕ) × (value : List ℕ) × (after : List ℕ)
+  × (text ≡ before ++ (value ++ after)) × Ws before × RfcValue depth value × Ws after

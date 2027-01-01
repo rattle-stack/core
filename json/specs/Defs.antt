@@ -1,0 +1,324 @@
+-- The grammar of RFC 8259, whose rules are quoted in the comments. A byte is a natural number below
+-- 256, and a text is the list of its bytes.
+--
+-- The RFC lets white space stand around each of the six structural characters. Here it stands inside
+-- an array or object, next to those characters, and never at the two ends of a value. So a text can be cut
+-- in one way only. Rfc has the rules in the RFC's form, and Lemmas.Rfc proves that they give the same texts.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.stack_json.types use Array, False, Kind, Null, Number, Object, String, True
+from RattleGenerated.Prelude use pos, ℤ, ◌-ℤ◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- Every byte of the list passes the test.
+abbrev pub Every : (test : ℕ → Bool) → List ℕ → Type 0
+Every test [] = Unit {0}
+Every test (byte ∷ rest) = (test byte ≡ true) × Every test rest
+
+-- ws = *( %x20 / %x09 / %x0A / %x0D )
+abbrev pub is_space : ℕ → Bool
+is_space byte = eqb byte 32 || (eqb byte 9 || (eqb byte 10 || eqb byte 13))
+
+abbrev pub Ws : List ℕ → Type 0
+Ws = Every is_space
+
+-- ---- Numbers
+
+-- DIGIT = %x30-39
+abbrev pub is_digit : ℕ → Bool
+is_digit byte = leb 48 byte && leb byte 57
+
+-- 1*DIGIT
+abbrev pub Digits : List ℕ → Type 0
+Digits [] = ⊥
+Digits (byte ∷ rest) = (is_digit byte ≡ true) × Every is_digit rest
+
+-- minus = %x2D
+abbrev pub Minus : List ℕ → Type 0
+Minus part = (part ≡ []) ⊎ (part ≡ [ 45 ])
+
+-- int = zero / ( digit1-9 *DIGIT )
+abbrev pub Int : List ℕ → Type 0
+Int [] = ⊥
+Int (byte ∷ rest) =
+  ((byte ≡ 48) × (rest ≡ [])) ⊎ ((49 ≤ byte) × (byte ≤ 57) × Every is_digit rest)
+
+-- frac = decimal-point 1*DIGIT, where decimal-point = %x2E. Nothing stands for no frac.
+abbrev pub Frac : List ℕ → Type 0
+Frac [] = Unit {0}
+Frac (byte ∷ rest) = (byte ≡ 46) × Digits rest
+
+-- The part of exp after the e: [ minus / plus ] 1*DIGIT, where plus = %x2B
+abbrev pub Power : List ℕ → Type 0
+Power [] = ⊥
+Power (byte ∷ rest) = (((byte ≡ 43) ⊎ (byte ≡ 45)) × Digits rest) ⊎ Digits (byte ∷ rest)
+
+-- exp = e [ minus / plus ] 1*DIGIT, where e = %x65 / %x45. Nothing stands for no exp.
+abbrev pub Exp : List ℕ → Type 0
+Exp [] = Unit {0}
+Exp (byte ∷ rest) = ((byte ≡ 101) ⊎ (byte ≡ 69)) × Power rest
+
+-- number = [ minus ] int [ frac ] [ exp ]
+abbrev pub NumberText : List ℕ → Type 0
+NumberText text =
+  (sign whole frac exp : List ℕ)
+  × (text ≡ sign ++ (whole ++ (frac ++ exp)))
+  × Minus sign × Int whole × Frac frac × Exp exp
+
+-- ---- Strings
+
+-- HEXDIG, where a letter may have either case
+abbrev pub is_hex : ℕ → Bool
+is_hex byte = is_digit byte || ((leb 65 byte && leb byte 70) || (leb 97 byte && leb byte 102))
+
+-- The letter of an escape of two characters: %x22 / %x5C / %x2F / %x62 / %x66 / %x6E / %x72 / %x74
+abbrev pub is_short : ℕ → Bool
+is_short byte =
+  eqb byte 34 || (eqb byte 92 || (eqb byte 47 || (eqb byte 98 || (eqb byte 102
+    || (eqb byte 110 || (eqb byte 114 || eqb byte 116))))))
+
+-- The bytes lie in the ranges, one by one.
+abbrev pub Ranges : List (ℕ × ℕ) → List ℕ → Type 0
+Ranges [] text = text ≡ []
+Ranges (range ∷ ranges) [] = ⊥
+Ranges (range ∷ ranges) (byte ∷ rest) = (range.0 ≤ byte) × (byte ≤ range.1) × Ranges ranges rest
+
+-- A character above U+007F in UTF-8, by the grammar of RFC 3629, section 4:
+--   UTF8-tail = %x80-BF
+--   UTF8-2    = %xC2-DF UTF8-tail
+--   UTF8-3    = %xE0 %xA0-BF UTF8-tail / %xE1-EC 2( UTF8-tail ) /
+--               %xED %x80-9F UTF8-tail / %xEE-EF 2( UTF8-tail )
+--   UTF8-4    = %xF0 %x90-BF 2( UTF8-tail ) / %xF1-F3 3( UTF8-tail ) /
+--               %xF4 %x80-8F 2( UTF8-tail )
+abbrev pub Wide : List ℕ → Type 0
+Wide text =
+  Ranges ((194, 223) ∷ (128, 191) ∷ []) text
+  ⊎ (Ranges ((224, 224) ∷ (160, 191) ∷ (128, 191) ∷ []) text
+  ⊎ (Ranges ((225, 236) ∷ (128, 191) ∷ (128, 191) ∷ []) text
+  ⊎ (Ranges ((237, 237) ∷ (128, 159) ∷ (128, 191) ∷ []) text
+  ⊎ (Ranges ((238, 239) ∷ (128, 191) ∷ (128, 191) ∷ []) text
+  ⊎ (Ranges ((240, 240) ∷ (144, 191) ∷ (128, 191) ∷ (128, 191) ∷ []) text
+  ⊎ (Ranges ((241, 243) ∷ (128, 191) ∷ (128, 191) ∷ (128, 191) ∷ []) text
+  ⊎ Ranges ((244, 244) ∷ (128, 143) ∷ (128, 191) ∷ (128, 191) ∷ []) text))))))
+
+-- unescaped = %x20-21 / %x23-5B / %x5D-10FFFF, as UTF-8
+abbrev pub Unescaped : List ℕ → Type 0
+Unescaped text =
+  ((byte : ℕ) × (text ≡ [ byte ]) × (32 ≤ byte) × (byte ≤ 127) × ((eqb byte 34 || eqb byte 92) ≡ false))
+  ⊎ Wide text
+
+-- escape ( one of eight letters / %x75 4HEXDIG ), where escape = %x5C. The RFC's grammar takes any four
+-- digits, and so it takes half of a surrogate pair, such as \ud800 alone.
+abbrev pub Escaped : List ℕ → Type 0
+Escaped text =
+  ((byte : ℕ) × (text ≡ 92 ∷ byte ∷ []) × (is_short byte ≡ true))
+  ⊎ ((a b c d : ℕ) × (text ≡ 92 ∷ 117 ∷ a ∷ b ∷ c ∷ d ∷ [])
+      × (is_hex a ≡ true) × (is_hex b ≡ true) × (is_hex c ≡ true) × (is_hex d ≡ true))
+
+-- char = unescaped / escape (...)
+abbrev pub Char : List ℕ → Type 0
+Char text = Unescaped text ⊎ Escaped text
+
+-- *char quotation-mark, where quotation-mark = %x22. The list holds the text of each char.
+abbrev pub Chars : List (List ℕ) → List ℕ → Type 0
+Chars [] text = text ≡ [ 34 ]
+Chars (char ∷ chars) text = (rest : List ℕ) × (text ≡ char ++ rest) × Char char × Chars chars rest
+
+-- string = quotation-mark *char quotation-mark
+abbrev pub StringText : List ℕ → Type 0
+StringText text = (chars : List (List ℕ)) × (rest : List ℕ) × (text ≡ 34 ∷ rest) × Chars chars rest
+
+-- ---- Arrays and objects
+
+-- What stands in an array or object after the white space that follows its first character. The list
+-- holds the text of each item, and `close` is the last character.
+--   value-separator = ws %x2C ws
+--   end-array       = ws %x5D ws
+--   end-object      = ws %x7D ws
+abbrev pub Items : (Item : List ℕ → Type 0) (close : ℕ) → List (List ℕ) → List ℕ → Type 0
+Items Item close [] text = text ≡ [ close ]
+Items Item close (one ∷ []) text =
+  (space : List ℕ) × (text ≡ one ++ (space ++ [ close ])) × Item one × Ws space
+Items Item close (one ∷ (two ∷ more)) text =
+  (space : List ℕ) × (space' : List ℕ) × (rest : List ℕ)
+  × (text ≡ one ++ (space ++ (44 ∷ (space' ++ rest))))
+  × Item one × Ws space × Ws space' × Items Item close (two ∷ more) rest
+
+-- begin-array = ws %x5B ws, begin-object = ws %x7B ws
+abbrev pub Group : (Item : List ℕ → Type 0) (open' close : ℕ) → List (List ℕ) → List ℕ → Type 0
+Group Item open' close items text =
+  (space : List ℕ) × (rest : List ℕ)
+  × (text ≡ open' ∷ (space ++ rest)) × Ws space × Items Item close items rest
+
+-- member = string name-separator value, where name-separator = ws %x3A ws
+abbrev pub Member : (Val : List ℕ → Type 0) → (name value member : List ℕ) → Type 0
+Member Val name value member =
+  (space : List ℕ) × (space' : List ℕ)
+  × (member ≡ name ++ (space ++ (58 ∷ (space' ++ value))))
+  × StringText name × Ws space × Ws space' × Val value
+
+abbrev pub IsMember : (Val : List ℕ → Type 0) → List ℕ → Type 0
+IsMember Val member = (name : List ℕ) × (value : List ℕ) × Member Val name value member
+
+-- false = %x66.61.6c.73.65, null = %x6e.75.6c.6c, true = %x74.72.75.65
+abbrev pub null-text : List ℕ
+null-text = 110 ∷ 117 ∷ 108 ∷ 108 ∷ []
+
+abbrev pub true-text : List ℕ
+true-text = 116 ∷ 114 ∷ 117 ∷ 101 ∷ []
+
+abbrev pub false-text : List ℕ
+false-text = 102 ∷ 97 ∷ 108 ∷ 115 ∷ 101 ∷ []
+
+abbrev pub Scalar : List ℕ → Type 0
+Scalar text =
+  (text ≡ null-text) ⊎ ((text ≡ true-text) ⊎ ((text ≡ false-text) ⊎ (NumberText text ⊎ StringText text)))
+
+-- value = false / null / true / object / array / number / string
+-- with at most `depth` arrays and objects around any place in it.
+--   array  = begin-array [ value *( value-separator value ) ] end-array
+--   object = begin-object [ member *( value-separator member ) ] end-object
+abbrev pub Value : (depth : ℕ) → List ℕ → Type 0
+Value zero text = Scalar text
+Value (suc depth) text =
+  Scalar text
+  ⊎ (((items : List (List ℕ)) × Group (Value depth) 91 93 items text)
+  ⊎ ((items : List (List ℕ)) × Group (IsMember (Value depth)) 123 125 items text))
+
+-- The text is an array whose elements have these texts.
+abbrev pub ArrayText : (depth : ℕ) → List (List ℕ) → List ℕ → Type 0
+ArrayText depth = Group (Value depth) 91 93
+
+-- The text is an object whose members have these texts.
+abbrev pub ObjectText : (depth : ℕ) → List (List ℕ) → List ℕ → Type 0
+ObjectText depth = Group (IsMember (Value depth)) 123 125
+
+-- JSON-text = ws value ws, where this is the value.
+abbrev pub JsonOf : (depth : ℕ) → (value text : List ℕ) → Type 0
+JsonOf depth value text =
+  (space : List ℕ) × (space' : List ℕ)
+  × (text ≡ space ++ (value ++ space')) × Ws space × Value depth value × Ws space'
+
+abbrev pub JsonText : (depth : ℕ) → List ℕ → Type 0
+JsonText depth text = (value : List ℕ) × JsonOf depth value text
+
+-- ---- What the types of the library stand for. The limit is 128 arrays and objects around any place, so
+-- there are at most 127 around the inside of an element.
+
+abbrev pub IsKind : Kind → List ℕ → Type 0
+IsKind Null text = text ≡ null-text
+IsKind True text = text ≡ true-text
+IsKind False text = text ≡ false-text
+IsKind Number text = NumberText text
+IsKind String text = StringText text
+IsKind Array text = (items : List (List ℕ)) × ArrayText 127 items text
+IsKind Object text = (items : List (List ℕ)) × ObjectText 127 items text
+
+-- These elements of an array are still to come, and then its last character.
+abbrev pub ElementsLeft : List (List ℕ) → List ℕ → Type 0
+ElementsLeft = Items (Value 127) 93
+
+-- These members of an object are still to come, and then its last character.
+abbrev pub MembersLeft : List (List ℕ) → List ℕ → Type 0
+MembersLeft = Items (IsMember (Value 127)) 125
+
+-- Both of them, where `object` tells which. This is for the code's own use.
+abbrev pub ItemOf : (object : Bool) (depth : ℕ) → List ℕ → Type 0
+ItemOf false depth = Value depth
+ItemOf true depth = IsMember (Value depth)
+
+abbrev pub Left : (object : Bool) → List (List ℕ) → List ℕ → Type 0
+Left false = ElementsLeft
+Left true = MembersLeft
+
+-- ---- What a string says
+
+-- The value of a hexadecimal digit.
+abbrev pub hex_value : ℕ → ℕ
+hex_value byte = cond (leb byte 57) (byte - 48) (cond (leb byte 70) (byte - 55) (byte - 87))
+
+abbrev pub code_of : (a b c d : ℕ) → ℕ
+code_of a b c d = ((hex_value a * 16 + hex_value b) * 16 + hex_value c) * 16 + hex_value d
+
+-- The character that an escape of two characters stands for, by RFC 8259, section 7: \b is U+0008, \f is
+-- U+000C, \n is U+000A, \r is U+000D, \t is U+0009, and the other three stand for themselves.
+abbrev pub short_code : ℕ → ℕ
+short_code letter =
+  cond (eqb letter 98) 8 (cond (eqb letter 102) 12 (cond (eqb letter 110) 10
+    (cond (eqb letter 114) 13 (cond (eqb letter 116) 9 letter))))
+
+-- The UTF-8 encoding of a character, by the table in RFC 3629, section 3.
+abbrev pub utf8 : (code : ℕ) → List ℕ
+utf8 code =
+  cond (ltb code 128) [ code ]
+    (cond (ltb code 2048) ((192 + code / 64) ∷ (128 + code % 64) ∷ [])
+      (cond (ltb code 65536) ((224 + code / 4096) ∷ (128 + code / 64 % 64) ∷ (128 + code % 64) ∷ [])
+        ((240 + code / 262144) ∷ (128 + code / 4096 % 64) ∷ (128 + code / 64 % 64) ∷ (128 + code % 64) ∷ [])))
+
+-- \uXXXX, and the number that the four digits give.
+abbrev pub Coded : (code : ℕ) → List ℕ → Type 0
+Coded code text =
+  (a b c d : ℕ) × (text ≡ 92 ∷ 117 ∷ a ∷ b ∷ c ∷ d ∷ [])
+  × (is_hex a ≡ true) × (is_hex b ≡ true) × (is_hex c ≡ true) × (is_hex d ≡ true)
+  × (code ≡ code_of a b c d)
+
+-- "To escape an extended character that is not in the Basic Multilingual Plane, the character is
+-- represented as a 12-character sequence, encoding the UTF-16 surrogate pair."
+abbrev pub joined : (high low : ℕ) → ℕ
+joined high low = 65536 + ((high - 55296) * 1024 + (low - 56320))
+
+-- A piece of a string and the bytes that it says. Half of a surrogate pair says nothing by itself.
+abbrev pub Saying : (piece out : List ℕ) → Type 0
+Saying piece out =
+  (Unescaped piece × (out ≡ piece))
+  ⊎ (((letter : ℕ) × (piece ≡ 92 ∷ letter ∷ []) × (is_short letter ≡ true) × (out ≡ [ short_code letter ]))
+  ⊎ (((code : ℕ) × Coded code piece × ((code < 55296) ⊎ (57344 ≤ code)) × (out ≡ utf8 code))
+  ⊎ ((high low : ℕ) × (one two : List ℕ) × (piece ≡ one ++ two) × Coded high one × Coded low two
+      × (55296 ≤ high) × (high < 56320) × (56320 ≤ low) × (low < 57344) × (out ≡ utf8 (joined high low)))))
+
+-- The pieces up to the last quotation mark, each with what it says.
+abbrev pub Sayings : List (List ℕ × List ℕ) → (text out : List ℕ) → Type 0
+Sayings [] text out = (text ≡ [ 34 ]) × (out ≡ [])
+Sayings (one ∷ more) text out =
+  (rest : List ℕ) × (out' : List ℕ) × (text ≡ one.0 ++ rest) × (out ≡ one.1 ++ out')
+  × Saying one.0 one.1 × Sayings more rest out'
+
+-- The text of a string, with its quotation marks, says these bytes, which are UTF-8.
+abbrev pub Says : (text out : List ℕ) → Type 0
+Says text out =
+  (pieces : List (List ℕ × List ℕ)) × (rest : List ℕ) × (text ≡ 34 ∷ rest) × Sayings pieces rest out
+
+-- ---- The members of an object that have a name
+
+-- The values, in order, of those members whose name says `name`.
+abbrev pub Picks : (name : List ℕ) → (members values : List (List ℕ)) → Type 0
+Picks name [] values = values ≡ []
+Picks name (member ∷ more) values =
+  (text : List ℕ) × (value : List ℕ) × Member (Value 127) text value member
+  × (((rest : List (List ℕ)) × Says text name × (values ≡ value ∷ rest) × Picks name more rest)
+    ⊎ ((Says text name → ⊥) × Picks name more values))
+
+-- ---- Whole numbers
+
+-- The number that decimal digits give, after digits that gave `seen`.
+abbrev pub decimal : (seen : ℕ) → List ℕ → ℕ
+decimal seen [] = seen
+decimal seen (byte ∷ rest) = decimal (seen * 10 + (byte - 48)) rest
+
+-- A number without minus, frac and exp.
+abbrev pub IsNatural : List ℕ → ℕ → Type 0
+IsNatural text number = Int text × (number ≡ decimal 0 text)
+
+-- A number without frac and exp.
+abbrev pub IsInteger : List ℕ → ℤ → Type 0
+IsInteger text number =
+  ((size : ℕ) × IsNatural text size × (number ≡ pos size))
+  ⊎ ((rest : List ℕ) × (size : ℕ) × (text ≡ 45 ∷ rest) × IsNatural rest size × (number ≡ pos 0 -ℤ pos size))
+
+-- Two or more of them.
+abbrev pub Several : List (List ℕ) → Type 0
+Several values = (one : List ℕ) × (two : List ℕ) × (more : List (List ℕ)) × (values ≡ one ∷ two ∷ more)

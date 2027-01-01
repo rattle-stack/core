@@ -1,0 +1,642 @@
+-- The scanner agrees with the grammar on white space, numbers, strings and literals.
+--
+-- `Sound scan Piece`: what the scanner leaves follows a piece at the front of the text.
+-- `Complete scan Piece`: if there is a piece and the rest may follow it, the scanner leaves that rest.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.stack_json.specs.Defs use
+    Char, Chars, Digits, Escaped, Every, Exp, Frac, Int, Minus, NumberText, Power, Ranges, Scalar, StringText,
+    Unescaped, Wide, Ws, false-text, is_digit, is_hex, is_short, is_space, null-text, true-text
+use Rattle.stack_json.specs.Scan as scan
+from native.Bool use eqb, leb
+from native.List use length, length-append
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Scanner : Type 0
+Scanner = List ℕ → Option (List ℕ)
+
+abbrev pub Sound : Scanner → (List ℕ → Type 0) → Type 0
+Sound scan Piece =
+  (text rest : List ℕ) → scan text ≡ some rest → (piece : List ℕ) × (text ≡ piece ++ rest) × Piece piece
+
+-- What may follow a number: none of its own characters that could make it longer.
+abbrev pub Stops : List ℕ → Type 0
+Stops [] = Unit {0}
+Stops (byte ∷ rest) = (is_digit byte ≡ false) × (byte ≢ 46) × (byte ≢ 101) × (byte ≢ 69)
+
+abbrev pub Complete : Scanner → (List ℕ → Type 0) → Type 0
+Complete scan Piece = (piece rest : List ℕ) → Piece piece → Stops rest → scan (piece ++ rest) ≡ some rest
+
+-- ---- Tests and optional results
+
+pub cond_some :
+  (test : Bool) (one other : Option (List ℕ)) (rest : List ℕ) → cond test one other ≡ some rest
+  → ((test ≡ true) × (one ≡ some rest)) ⊎ ((test ≡ false) × (other ≡ some rest))
+cond_some true one other rest is = inl (refl, is)
+cond_some false one other rest is = inr (refl, is)
+
+pub next_some :
+  (first : Option (List ℕ)) (f : Scanner) (rest : List ℕ) → scan.next first f ≡ some rest
+  → (middle : List ℕ) × (first ≡ some middle) × (f middle ≡ some rest)
+next_some none f rest is = absurd (cc only is)
+next_some (some middle) f rest is = (middle, refl, is)
+
+pub not_none : {A : Type 0} {rest : List ℕ} → none ≡ some rest → A
+not_none is = absurd (cc only is)
+
+-- Two pieces, one after the other.
+pub sound_next :
+  {f g : Scanner} {One Two : List ℕ → Type 0} → Sound f One → Sound g Two → (text rest : List ℕ)
+  → scan.next (f text) g ≡ some rest
+  → (one two : List ℕ) × (text ≡ one ++ (two ++ rest)) × One one × Two two
+sound_next {f} {g} first second text rest is =
+  let cut = next_some (f text) g rest is in
+  let a = first text cut.0 cut.1 in
+  let b = second cut.0 rest cut.2 in
+  (a.0, b.0, a.1 ∙ ap (λ l. a.0 ++ l) b.1, a.2, b.2)
+
+-- ---- Bytes that pass a test
+
+pub after-sound :
+  (test : ℕ → Bool) (text : List ℕ) → (piece : List ℕ) × (text ≡ piece ++ scan.after test text) × Every test piece
+after-sound test [] = ([], refl, tt)
+after-sound test (byte ∷ rest) = go (test byte) refl (after-sound test rest)
+  where
+    go : (b : Bool) → test byte ≡ b
+      → ((piece : List ℕ) × (rest ≡ piece ++ scan.after test rest) × Every test piece)
+      → (piece : List ℕ) × (byte ∷ rest ≡ piece ++ cond (test byte) (scan.after test rest) (byte ∷ rest)) × Every test piece
+    go true is more =
+      (byte ∷ more.0,
+        ap (λ l. byte ∷ l) more.1
+          ∙ ap (λ b. byte ∷ (more.0 ++ cond b (scan.after test rest) (byte ∷ rest))) (sym is),
+        (is, more.2))
+    go false is _ = ([], ap (λ b. cond b (scan.after test rest) (byte ∷ rest)) (sym is), tt)
+
+-- The text is empty or its first byte fails the test.
+abbrev pub Ends : (ℕ → Bool) → List ℕ → Type 0
+Ends test [] = Unit {0}
+Ends test (byte ∷ rest) = test byte ≡ false
+
+pub after-ends : (test : ℕ → Bool) (rest : List ℕ) → Ends test rest → scan.after test rest ≡ rest
+after-ends test [] _ = refl
+after-ends test (byte ∷ rest) ends = ap (λ b. cond b (scan.after test rest) (byte ∷ rest)) ends
+
+pub after-complete :
+  (test : ℕ → Bool) (piece rest : List ℕ) → Every test piece → Ends test rest → scan.after test (piece ++ rest) ≡ rest
+after-complete test [] rest _ ends = after-ends test rest ends
+after-complete test (byte ∷ piece) rest all ends =
+  ap (λ b. cond b (scan.after test (piece ++ rest)) (byte ∷ (piece ++ rest))) all.0
+    ∙ after-complete test piece rest all.1 ends
+
+pub after-shorter : (test : ℕ → Bool) (text : List ℕ) → length (scan.after test text) ≤ length text
+after-shorter test text =
+  let cut = after-sound test text in
+  omega only (ap length cut.1, length-append cut.0 (scan.after test text))
+
+-- ---- Numbers
+
+pub digits-sound : Sound scan.digits Digits
+digits-sound [] rest is = not_none is
+digits-sound (byte ∷ text) rest is =
+  elim (cond_some (is_digit byte) _ _ rest is)
+    [ inl way ↦
+        let more = after-sound is_digit text in
+        let same : scan.after is_digit text ≡ rest = cc only way.1 in
+        (byte ∷ more.0, ap (λ l. byte ∷ l) more.1 ∙ ap (λ l. byte ∷ (more.0 ++ l)) same, (way.0, more.2))
+    | inr way ↦ not_none way.1 ]
+
+pub digits-complete : (piece rest : List ℕ) → Digits piece → Ends is_digit rest → scan.digits (piece ++ rest) ≡ some rest
+digits-complete [] rest bad _ = absurd bad
+digits-complete (byte ∷ piece) rest all ends =
+  ap (λ b. cond b (some (scan.after is_digit (piece ++ rest))) none) all.0
+    ∙ ap some (after-complete is_digit piece rest all.1 ends)
+
+pub minus-sound : (text : List ℕ) → (piece : List ℕ) × (text ≡ piece ++ scan.minus text) × Minus piece
+minus-sound [] = ([], refl, inl refl)
+minus-sound (byte ∷ rest) = go (eqb byte 45) refl
+  where
+    go : (b : Bool) → eqb byte 45 ≡ b
+      → (piece : List ℕ) × (byte ∷ rest ≡ piece ++ cond (eqb byte 45) rest (byte ∷ rest)) × Minus piece
+    go true is =
+      let same : byte ≡ 45 = grind only is in
+      ([ 45 ], (λ i. same i ∷ cond (sym is i) rest (byte ∷ rest)), inr refl)
+    go false is = ([], ap (λ b. cond b rest (byte ∷ rest)) (sym is), inl refl)
+
+pub int-sound : Sound scan.int Int
+int-sound [] rest is = not_none is
+int-sound (byte ∷ text) rest is =
+  elim (cond_some (eqb byte 48) _ _ rest is)
+    [ inl way ↦
+        let same : byte ≡ 48 = grind only way.0 in
+        ([ byte ], ap (λ l. byte ∷ l) (cc only way.1), inl (same, refl))
+    | inr way ↦ go (digits-sound (byte ∷ text) rest way.1) way.0 ]
+  where
+    go : (piece : List ℕ) × (byte ∷ text ≡ piece ++ rest) × Digits piece → eqb byte 48 ≡ false
+      → (piece : List ℕ) × (byte ∷ text ≡ piece ++ rest) × Int piece
+    go ([], is, bad) _ = absurd bad
+    go (first ∷ piece, is, all) other =
+      let same : first ≡ byte = cc only is in
+      (first ∷ piece, is, inr (grind only (same, all.0, other), grind only (all.0), all.1))
+
+pub frac-sound : Sound scan.frac Frac
+frac-sound [] rest is = ([], cc only is, tt)
+frac-sound (byte ∷ text) rest is =
+  elim (cond_some (eqb byte 46) _ _ rest is)
+    [ inl way ↦
+        let more = digits-sound text rest way.1 in
+        (byte ∷ more.0, ap (λ l. byte ∷ l) more.1, (grind only way.0, more.2))
+    | inr way ↦ ([], cc only way.1, tt) ]
+
+pub power-sound : Sound scan.power Power
+power-sound [] rest is = not_none is
+power-sound (byte ∷ text) rest is =
+  elim (cond_some (eqb byte 43 || eqb byte 45) _ _ rest is)
+    [ inl way ↦
+        let more = digits-sound text rest way.1 in
+        let sign : (byte ≡ 43) ⊎ (byte ≡ 45) = grind only way.0 in
+        (byte ∷ more.0, ap (λ l. byte ∷ l) more.1, inl (sign, more.2))
+    | inr way ↦ go (digits-sound (byte ∷ text) rest way.1) ]
+  where
+    go : (piece : List ℕ) × (byte ∷ text ≡ piece ++ rest) × Digits piece
+      → (piece : List ℕ) × (byte ∷ text ≡ piece ++ rest) × Power piece
+    go ([], is, bad) = absurd bad
+    go (first ∷ piece, is, all) = (first ∷ piece, is, inr all)
+
+pub exp-sound : Sound scan.exp Exp
+exp-sound [] rest is = ([], cc only is, tt)
+exp-sound (byte ∷ text) rest is =
+  elim (cond_some (eqb byte 101 || eqb byte 69) _ _ rest is)
+    [ inl way ↦
+        let more = power-sound text rest way.1 in
+        let letter : (byte ≡ 101) ⊎ (byte ≡ 69) = grind only way.0 in
+        (byte ∷ more.0, ap (λ l. byte ∷ l) more.1, (letter, more.2))
+    | inr way ↦ ([], cc only way.1, tt) ]
+
+pub number-sound : Sound scan.number NumberText
+number-sound text rest is =
+  let sign = minus-sound text in
+  let cut = next_some (scan.next (scan.int (scan.minus text)) scan.frac) scan.exp rest is in
+  let front = sound_next int-sound frac-sound (scan.minus text) cut.0 cut.1 in
+  let back = exp-sound cut.0 rest cut.2 in
+  let whole : text ≡ sign.0 ++ (front.0 ++ (front.1 ++ (back.0 ++ rest))) =
+    sign.1 ∙ ap (λ l. sign.0 ++ l) (front.2 ∙ ap (λ l. front.0 ++ (front.1 ++ l)) back.1) in
+  (sign.0 ++ (front.0 ++ (front.1 ++ back.0)),
+    whole ∙ sym (four sign.0 front.0 front.1 back.0 rest),
+    (sign.0, front.0, front.1, back.0, refl, sign.2, front.3, front.4, back.2))
+  where
+    four : (a b c d e : List ℕ) → (a ++ (b ++ (c ++ d))) ++ e ≡ a ++ (b ++ (c ++ (d ++ e)))
+    four a b c d e = simp append_assoc
+
+-- What follows the parts of a number.
+pub stops-digit : (rest : List ℕ) → Stops rest → Ends is_digit rest
+stops-digit [] _ = tt
+stops-digit (byte ∷ rest) stops = stops.0
+
+pub exp-digit : (piece rest : List ℕ) → Exp piece → Stops rest → Ends is_digit (piece ++ rest)
+exp-digit [] rest _ stops = stops-digit rest stops
+exp-digit (byte ∷ piece) rest good _ = elim good.0 [ inl is ↦ rw is refl | inr is ↦ rw is refl ]
+
+pub frac-digit : (piece rest : List ℕ) → Frac piece → Ends is_digit rest → Ends is_digit (piece ++ rest)
+frac-digit [] rest _ ends = ends
+frac-digit (byte ∷ piece) rest good _ = rw good.0 refl
+
+pub exp-point : (piece rest : List ℕ) → Exp piece → Stops rest → Ends (λ b. eqb b 46) (piece ++ rest)
+exp-point [] [] _ _ = tt
+exp-point [] (byte ∷ rest) _ stops = grind only (stops.1)
+exp-point (byte ∷ piece) rest good _ = elim good.0 [ inl is ↦ rw is refl | inr is ↦ rw is refl ]
+
+pub minus-complete : (piece rest : List ℕ) → Minus piece → Ends (λ b. eqb b 45) rest → scan.minus (piece ++ rest) ≡ rest
+minus-complete piece rest (inl is) ends = rw is (go rest ends)
+  where
+    go : (rest : List ℕ) → Ends (λ b. eqb b 45) rest → scan.minus rest ≡ rest
+    go [] _ = refl
+    go (byte ∷ rest) ends = ap (λ b. cond b rest (byte ∷ rest)) ends
+minus-complete piece rest (inr is) _ = rw is refl
+
+pub int-minus : (piece rest : List ℕ) → Int piece → Ends (λ b. eqb b 45) (piece ++ rest)
+int-minus [] rest bad = absurd bad
+int-minus (byte ∷ piece) rest (inl is) = rw (is.0) refl
+int-minus (byte ∷ piece) rest (inr is) = grind only (is.0)
+
+pub int-complete : (piece rest : List ℕ) → Int piece → Ends is_digit rest → scan.int (piece ++ rest) ≡ some rest
+int-complete [] rest bad _ = absurd bad
+int-complete (byte ∷ piece) rest (inl is) _ = rw (is.0, is.1) refl
+int-complete (byte ∷ piece) rest (inr is) ends =
+  let other : eqb byte 48 ≡ false = grind only (is.0) in
+  let digit : is_digit byte ≡ true = grind only (is.0, is.1) in
+  ap (λ b. cond b (some (piece ++ rest)) (scan.digits (byte ∷ (piece ++ rest)))) other
+    ∙ digits-complete (byte ∷ piece) rest (digit, is.2) ends
+
+pub frac-complete :
+  (piece rest : List ℕ) → Frac piece → Ends is_digit rest → Ends (λ b. eqb b 46) rest
+  → scan.frac (piece ++ rest) ≡ some rest
+frac-complete [] [] _ _ _ = refl
+frac-complete [] (byte ∷ rest) _ _ other = ap (λ b. cond b (scan.digits rest) (some (byte ∷ rest))) other
+frac-complete (byte ∷ piece) rest good ends _ = rw (good.0) (digits-complete piece rest good.1 ends)
+
+pub power-complete : (piece rest : List ℕ) → Power piece → Ends is_digit rest → scan.power (piece ++ rest) ≡ some rest
+power-complete [] rest bad _ = absurd bad
+power-complete (byte ∷ piece) rest (inl good) ends =
+  let sign : (eqb byte 43 || eqb byte 45) ≡ true = grind only (good.0) in
+  ap (λ b. cond b (scan.digits (piece ++ rest)) (scan.digits (byte ∷ (piece ++ rest)))) sign
+    ∙ digits-complete piece rest good.1 ends
+power-complete (byte ∷ piece) rest (inr good) ends =
+  let other : (eqb byte 43 || eqb byte 45) ≡ false = grind only (good.0) in
+  ap (λ b. cond b (scan.digits (piece ++ rest)) (scan.digits (byte ∷ (piece ++ rest)))) other
+    ∙ digits-complete (byte ∷ piece) rest good ends
+
+pub exp-complete : Complete scan.exp Exp
+exp-complete [] [] _ _ = refl
+exp-complete [] (byte ∷ rest) _ stops =
+  let other : (eqb byte 101 || eqb byte 69) ≡ false = grind only (stops.2, stops.3) in
+  ap (λ b. cond b (scan.power rest) (some (byte ∷ rest))) other
+exp-complete (byte ∷ piece) rest good stops =
+  let letter : (eqb byte 101 || eqb byte 69) ≡ true = grind only (good.0) in
+  ap (λ b. cond b (scan.power (piece ++ rest)) (some (byte ∷ (piece ++ rest)))) letter
+    ∙ power-complete piece rest good.1 (stops-digit rest stops)
+
+pub number-complete : Complete scan.number NumberText
+number-complete piece rest (s, i, f, e, is, sign, whole, frac, exp) stops =
+  let u = e ++ rest in
+  let v = f ++ u in
+  let w = i ++ v in
+  let text : piece ++ rest ≡ s ++ w = ap (λ l. l ++ rest) is ∙ four s i f e rest in
+  let ends = exp-digit e rest exp stops in
+  ap scan.number text
+    ∙ ap (λ t. scan.next (scan.next (scan.int t) scan.frac) scan.exp) (minus-complete s w sign (int-minus i v whole))
+    ∙ ap (λ t. scan.next (scan.next t scan.frac) scan.exp) (int-complete i v whole (frac-digit f u frac ends))
+    ∙ ap (λ t. scan.next t scan.exp) (frac-complete f u frac ends (exp-point e rest exp stops))
+    ∙ exp-complete e rest exp stops
+  where
+    four : (a b c d e : List ℕ) → (a ++ (b ++ (c ++ d))) ++ e ≡ a ++ (b ++ (c ++ (d ++ e)))
+    four a b c d e = simp append_assoc
+
+-- ---- Strings
+
+pub within-sound :
+  (low high : ℕ) (text rest : List ℕ) → scan.within low high text ≡ some rest
+  → (byte : ℕ) × (text ≡ byte ∷ rest) × (low ≤ byte) × (byte ≤ high)
+within-sound low high [] rest is = not_none is
+within-sound low high (byte ∷ text) rest is =
+  elim (cond_some (leb low byte && leb byte high) _ _ rest is)
+    [ inl way ↦ (byte, ap (λ l. byte ∷ l) (cc only way.1), grind only (way.0), grind only (way.0))
+    | inr way ↦ not_none way.1 ]
+
+pub wide-sound :
+  (first : ℕ) (text rest : List ℕ) → scan.wide first text ≡ some rest
+  → (piece : List ℕ) × (first ∷ text ≡ piece ++ rest) × Wide piece
+wide-sound first text rest is =
+  elim (cond_some (leb first 193) _ _ rest is)
+    [ inl low ↦ not_none low.1
+    | inr low ↦
+        elim (cond_some (leb first 223) _ _ rest low.1)
+          [ inl two ↦
+              let b = within-sound 128 191 text rest two.1 in
+              (first ∷ b.0 ∷ [], ap (λ l. first ∷ l) b.1,
+                inl ((grind only low.0), (grind only two.0), (b.2, b.3, refl)))
+          | inr two ↦
+              elim (cond_some (leb first 239) _ _ rest two.1)
+                [ inl three ↦ three_bytes (grind only two.0) (grind only three.0) three.1
+                | inr three ↦
+                    elim (cond_some (leb first 244) _ _ rest three.1)
+                      [ inl four ↦ four_bytes (grind only three.0) (grind only four.0) four.1
+                      | inr four ↦ not_none four.1 ] ] ] ]
+  where
+    three_bytes :
+      224 ≤ first → first ≤ 239
+      → scan.next (scan.within (cond (eqb first 224) 160 128) (cond (eqb first 237) 159 191) text) scan.tail ≡ some rest
+      → (piece : List ℕ) × (first ∷ text ≡ piece ++ rest) × Wide piece
+    three_bytes low high is =
+      let cut = next_some _ scan.tail rest is in
+      let b = within-sound _ _ text cut.0 cut.1 in
+      let c = within-sound 128 191 cut.0 rest cut.2 in
+      let low' = b.2 in
+      let high' = b.3 in
+      let cases : (first ≡ 224) ⊎ (((225 ≤ first) × (first ≤ 236)) ⊎ ((first ≡ 237) ⊎ ((238 ≤ first) × (first ≤ 239)))) =
+        omega only (low, high) in
+      (first ∷ b.0 ∷ c.0 ∷ [], ap (λ l. first ∷ l) (b.1 ∙ ap (λ l. b.0 ∷ l) c.1),
+        elim cases
+          [ inl is ↦ inr (inl (omega only is, omega only is, (grind only (is, low'), grind only (is, high'), (c.2, c.3, refl))))
+          | inr rest ↦ elim rest
+              [ inl is ↦ inr (inr (inl (is.0, is.1, (grind only (is.0, low'), grind only (is.0, is.1, high'), (c.2, c.3, refl)))))
+              | inr rest ↦ elim rest
+                  [ inl is ↦ inr (inr (inr (inl (omega only is, omega only is, (grind only (is, low'), grind only (is, high'), (c.2, c.3, refl))))))
+                  | inr is ↦ inr (inr (inr (inr (inl (is.0, is.1, (grind only (is.0, low'), grind only (is.0, high'), (c.2, c.3, refl))))))) ] ] ])
+    four_bytes :
+      240 ≤ first → first ≤ 244
+      → scan.next (scan.next (scan.within (cond (eqb first 240) 144 128) (cond (eqb first 244) 143 191) text) scan.tail) scan.tail ≡ some rest
+      → (piece : List ℕ) × (first ∷ text ≡ piece ++ rest) × Wide piece
+    four_bytes low high is =
+      let cut' = next_some _ scan.tail rest is in
+      let cut = next_some _ scan.tail cut'.0 cut'.1 in
+      let b = within-sound _ _ text cut.0 cut.1 in
+      let c = within-sound 128 191 cut.0 cut'.0 cut.2 in
+      let d = within-sound 128 191 cut'.0 rest cut'.2 in
+      let low' = b.2 in
+      let high' = b.3 in
+      let cases : (first ≡ 240) ⊎ (((241 ≤ first) × (first ≤ 243)) ⊎ (first ≡ 244)) =
+        omega only (low, high) in
+      (first ∷ b.0 ∷ c.0 ∷ d.0 ∷ [],
+        ap (λ l. first ∷ l) (b.1 ∙ ap (λ l. b.0 ∷ l) (c.1 ∙ ap (λ l. c.0 ∷ l) d.1)),
+        elim cases
+          [ inl is ↦ inr (inr (inr (inr (inr (inl (omega only is, omega only is, (grind only (is, low'), grind only (is, high'), (c.2, c.3, (d.2, d.3, refl)))))))))
+          | inr rest ↦ elim rest
+              [ inl is ↦ inr (inr (inr (inr (inr (inr (inl (is.0, is.1, (grind only (is.0, low'), grind only (is.1, high'), (c.2, c.3, (d.2, d.3, refl))))))))))
+              | inr is ↦ inr (inr (inr (inr (inr (inr (inr (omega only is, omega only is, (grind only (is, low'), grind only (is, high'), (c.2, c.3, (d.2, d.3, refl)))))))))) ] ])
+
+pub one-sound :
+  (test : ℕ → Bool) (text rest : List ℕ) → scan.one test text ≡ some rest
+  → (byte : ℕ) × (text ≡ byte ∷ rest) × (test byte ≡ true)
+one-sound test [] rest is = not_none is
+one-sound test (byte ∷ text) rest is =
+  elim (cond_some (test byte) _ _ rest is)
+    [ inl way ↦ (byte, ap (λ l. byte ∷ l) (cc only way.1), way.0)
+    | inr way ↦ not_none way.1 ]
+
+pub escape-sound :
+  (text rest : List ℕ) → scan.escape text ≡ some rest
+  → (piece : List ℕ) × (92 ∷ text ≡ piece ++ rest) × Escaped piece
+escape-sound [] rest is = not_none is
+escape-sound (byte ∷ text) rest is =
+  elim (cond_some (eqb byte 117) _ _ rest is)
+    [ inl way ↦
+        let letter : byte ≡ 117 = grind only way.0 in
+        let cut3 = next_some _ scan.hex rest way.1 in
+        let cut2 = next_some _ scan.hex cut3.0 cut3.1 in
+        let cut1 = next_some _ scan.hex cut2.0 cut2.1 in
+        let a = one-sound is_hex text cut1.0 cut1.1 in
+        let b = one-sound is_hex cut1.0 cut2.0 cut1.2 in
+        let c = one-sound is_hex cut2.0 cut3.0 cut2.2 in
+        let d = one-sound is_hex cut3.0 rest cut3.2 in
+        (92 ∷ 117 ∷ a.0 ∷ b.0 ∷ c.0 ∷ d.0 ∷ [],
+          (λ i. 92 ∷ letter i ∷ (a.1 ∙ ap (λ l. a.0 ∷ l) (b.1 ∙ ap (λ l. b.0 ∷ l) (c.1 ∙ ap (λ l. c.0 ∷ l) d.1))) i),
+          inr (a.0, b.0, c.0, d.0, refl, a.2, b.2, c.2, d.2))
+    | inr way ↦
+        elim (cond_some (is_short byte) _ _ rest way.1)
+          [ inl short ↦ (92 ∷ byte ∷ [], ap (λ l. 92 ∷ byte ∷ l) (cc only short.1), inl (byte, refl, short.0))
+          | inr short ↦ not_none short.1 ] ]
+
+pub char-sound :
+  (first : ℕ) (text rest : List ℕ) → eqb first 34 ≡ false → scan.char first text ≡ some rest
+  → (piece : List ℕ) × (first ∷ text ≡ piece ++ rest) × Char piece
+char-sound first text rest quote is =
+  elim (cond_some (eqb first 92) _ _ rest is)
+    [ inl way ↦
+        let same : first ≡ 92 = grind only way.0 in
+        let cut = escape-sound text rest way.1 in
+        (cut.0, ap (λ b. b ∷ text) same ∙ cut.1, inr cut.2)
+    | inr way ↦
+        elim (cond_some (leb first 31) _ _ rest way.1)
+          [ inl low ↦ not_none low.1
+          | inr low ↦
+              elim (cond_some (leb first 127) _ _ rest low.1)
+                [ inl plain ↦
+                    (first ∷ [], ap (λ l. first ∷ l) (cc only plain.1),
+                      inl (inl (first, refl, grind only low.0, grind only plain.0, grind only (quote, way.0))))
+                | inr more ↦
+                    let cut = wide-sound first text rest more.1 in
+                    (cut.0, cut.1, inl (inr cut.2)) ] ] ]
+
+pub chars-sound :
+  (fuel : ℕ) (text rest : List ℕ) → scan.chars fuel text ≡ some rest
+  → (pieces : List (List ℕ)) × (body : List ℕ) × (text ≡ body ++ rest) × Chars pieces body
+chars-sound zero text rest is = not_none is
+chars-sound (suc fuel) [] rest is = not_none is
+chars-sound (suc fuel) (byte ∷ text) rest is =
+  elim (cond_some (eqb byte 34) _ _ rest is)
+    [ inl way ↦
+        let quote : byte ≡ 34 = grind only way.0 in
+        ([], [ 34 ], (λ i. quote i ∷ inside (way.1) i), refl)
+    | inr way ↦
+        let cut = next_some (scan.char byte text) (scan.chars fuel) rest way.1 in
+        let first = char-sound byte text cut.0 way.0 cut.1 in
+        let more = chars-sound fuel cut.0 rest cut.2 in
+        (first.0 ∷ more.0, first.0 ++ more.1,
+          first.1 ∙ ap (λ l. first.0 ++ l) more.2 ∙ sym (append_assoc first.0 more.1 rest),
+          (more.1, refl, first.2, more.3)) ]
+  where
+    inside : {a b : List ℕ} → some a ≡ some b → a ≡ b
+    inside is = cc only is
+
+pub string-sound : Sound scan.string StringText
+string-sound [] rest is = not_none is
+string-sound (byte ∷ text) rest is =
+  elim (cond_some (eqb byte 34) _ _ rest is)
+    [ inl way ↦
+        let quote : byte ≡ 34 = grind only way.0 in
+        let more = chars-sound (length text) text rest way.1 in
+        (34 ∷ more.1, (λ i. quote i ∷ more.2 i), (more.0, more.1, refl, more.3))
+    | inr way ↦ not_none way.1 ]
+
+-- Any char starts with a byte that is no quotation mark, and the scanner takes the rest of it.
+abbrev pub Taken : List ℕ → Type 0
+Taken piece =
+  (first : ℕ) × (more : List ℕ) × (piece ≡ first ∷ more) × (eqb first 34 ≡ false)
+  × ((rest : List ℕ) → scan.char first (more ++ rest) ≡ some rest)
+
+pub tail-complete : (b : ℕ) (rest : List ℕ) → 128 ≤ b → b ≤ 191 → scan.tail (b ∷ rest) ≡ some rest
+tail-complete b rest low high = 
+  let inside : (leb 128 b && leb b 191) ≡ true = grind only (low, high) in
+  ap (λ t. cond t (some rest) none) inside
+
+pub two-taken :
+  (piece : List ℕ) → Ranges ((194, 223) ∷ (128, 191) ∷ []) piece → Taken piece
+two-taken [] bad = absurd bad
+two-taken (a ∷ []) bad = absurd bad.2
+two-taken (a ∷ b ∷ c ∷ more) bad = absurd (cc only bad.2.2)
+two-taken (a ∷ b ∷ []) is =
+  (a, [ b ], refl, grind only (is.0), (λ rest. grind only (is.0, is.1, tail-complete b rest is.2.0 is.2.1)))
+
+pub three-taken :
+  (low high low' high' : ℕ) → 224 ≤ low → high ≤ 239 
+  → ((a b : ℕ) → low ≤ a → a ≤ high → low' ≤ b → b ≤ high'
+      → (cond (eqb a 224) 160 128 ≤ b) × (b ≤ cond (eqb a 237) 159 191))
+  → (piece : List ℕ) → Ranges ((low, high) ∷ (low', high') ∷ (128, 191) ∷ []) piece → Taken piece
+three-taken l h l' h' low high fits [] bad = absurd bad
+three-taken l h l' h' low high fits (a ∷ []) bad = absurd bad.2
+three-taken l h l' h' low high fits (a ∷ b ∷ []) bad = absurd bad.2.2
+three-taken l h l' h' low high fits (a ∷ b ∷ c ∷ d ∷ more) bad = absurd (cc only bad.2.2.2)
+three-taken l h l' h' low high fits (a ∷ b ∷ c ∷ []) is =
+  let in_range = fits a b is.0 is.1 is.2.0 is.2.1 in
+  let least : 224 ≤ a = omega only (low, is.0) in
+  let most : a ≤ 239 = omega only (high, is.1) in
+  (a, b ∷ c ∷ [], refl, grind only least,
+    (λ rest.
+      let second : scan.within (cond (eqb a 224) 160 128) (cond (eqb a 237) 159 191) (b ∷ c ∷ rest) ≡ some (c ∷ rest) =
+        ap (λ t. cond t (some (c ∷ rest)) none) (between _ _ b in_range.0 in_range.1) in
+      wide_three a (b ∷ c ∷ rest) least most ∙ ap (λ t. scan.next t scan.tail) second
+        ∙ tail-complete c rest is.2.2.0 is.2.2.1))
+  where
+    between : (low high b : ℕ) → low ≤ b → b ≤ high → (leb low b && leb b high) ≡ true
+    between low high b one two = grind only (one, two)
+    wide_three :
+      (a : ℕ) (text : List ℕ) → 224 ≤ a → a ≤ 239 → scan.char a text
+        ≡ scan.next (scan.within (cond (eqb a 224) 160 128) (cond (eqb a 237) 159 191) text) scan.tail
+    wide_three a text least most =
+      let t1 : eqb a 92 ≡ false = grind only least in
+      let t2 : leb a 31 ≡ false = grind only least in
+      let t3 : leb a 127 ≡ false = grind only least in
+      let t4 : leb a 193 ≡ false = grind only least in
+      let t5 : leb a 223 ≡ false = grind only least in
+      let t6 : leb a 239 ≡ true = grind only most in
+      grind only (t1, t2, t3, t4, t5, t6)
+
+pub four-taken :
+  (low high low' high' : ℕ) → 240 ≤ low → high ≤ 244
+  → ((a b : ℕ) → low ≤ a → a ≤ high → low' ≤ b → b ≤ high'
+      → (cond (eqb a 240) 144 128 ≤ b) × (b ≤ cond (eqb a 244) 143 191))
+  → (piece : List ℕ) → Ranges ((low, high) ∷ (low', high') ∷ (128, 191) ∷ (128, 191) ∷ []) piece → Taken piece
+four-taken l h l' h' low high fits [] bad = absurd bad
+four-taken l h l' h' low high fits (a ∷ []) bad = absurd bad.2
+four-taken l h l' h' low high fits (a ∷ b ∷ []) bad = absurd bad.2.2
+four-taken l h l' h' low high fits (a ∷ b ∷ c ∷ []) bad = absurd bad.2.2.2
+four-taken l h l' h' low high fits (a ∷ b ∷ c ∷ d ∷ e ∷ more) bad = absurd (cc only bad.2.2.2.2)
+four-taken l h l' h' low high fits (a ∷ b ∷ c ∷ d ∷ []) is =
+  let in_range = fits a b is.0 is.1 is.2.0 is.2.1 in
+  let least : 240 ≤ a = omega only (low, is.0) in
+  let most : a ≤ 244 = omega only (high, is.1) in
+  (a, b ∷ c ∷ d ∷ [], refl, grind only least,
+    (λ rest.
+      let second : scan.within (cond (eqb a 240) 144 128) (cond (eqb a 244) 143 191) (b ∷ c ∷ d ∷ rest) ≡ some (c ∷ d ∷ rest) =
+        ap (λ t. cond t (some (c ∷ d ∷ rest)) none) (between _ _ b in_range.0 in_range.1) in
+      wide_four a (b ∷ c ∷ d ∷ rest) least most
+        ∙ ap (λ t. scan.next (scan.next t scan.tail) scan.tail) second
+        ∙ ap (λ t. scan.next t scan.tail) (tail-complete c (d ∷ rest) is.2.2.0 is.2.2.1)
+        ∙ tail-complete d rest is.2.2.2.0 is.2.2.2.1))
+  where
+    between : (low high b : ℕ) → low ≤ b → b ≤ high → (leb low b && leb b high) ≡ true
+    between low high b one two = grind only (one, two)
+    wide_four :
+      (a : ℕ) (text : List ℕ) → 240 ≤ a → a ≤ 244 → scan.char a text
+        ≡ scan.next (scan.next (scan.within (cond (eqb a 240) 144 128) (cond (eqb a 244) 143 191) text) scan.tail) scan.tail
+    wide_four a text least most =
+      let t1 : eqb a 92 ≡ false = grind only least in
+      let t2 : leb a 31 ≡ false = grind only least in
+      let t3 : leb a 127 ≡ false = grind only least in
+      let t4 : leb a 193 ≡ false = grind only least in
+      let t5 : leb a 223 ≡ false = grind only least in
+      let t6 : leb a 239 ≡ false = grind only least in
+      let t7 : leb a 244 ≡ true = grind only most in
+      grind only (t1, t2, t3, t4, t5, t6, t7)
+
+pub wide-taken : (piece : List ℕ) → Wide piece → Taken piece
+wide-taken piece (inl is) = two-taken piece is
+wide-taken piece (inr (inl is)) = three-taken 224 224 160 191 omega omega (λ a b p q r s. grind only (p, q, r, s)) piece is
+wide-taken piece (inr (inr (inl is))) = three-taken 225 236 128 191 omega omega (λ a b p q r s. grind only (p, q, r, s)) piece is
+wide-taken piece (inr (inr (inr (inl is)))) = three-taken 237 237 128 159 omega omega (λ a b p q r s. grind only (p, q, r, s)) piece is
+wide-taken piece (inr (inr (inr (inr (inl is))))) = three-taken 238 239 128 191 omega omega (λ a b p q r s. grind only (p, q, r, s)) piece is
+wide-taken piece (inr (inr (inr (inr (inr (inl is)))))) = four-taken 240 240 144 191 omega omega (λ a b p q r s. grind only (p, q, r, s)) piece is
+wide-taken piece (inr (inr (inr (inr (inr (inr (inl is))))))) = four-taken 241 243 128 191 omega omega (λ a b p q r s. grind only (p, q, r, s)) piece is
+wide-taken piece (inr (inr (inr (inr (inr (inr (inr is))))))) = four-taken 244 244 128 143 omega omega (λ a b p q r s. grind only (p, q, r, s)) piece is
+
+pub char-taken : (piece : List ℕ) → Char piece → Taken piece
+char-taken piece (inl (inl (byte, is, low, high, other))) =
+  let t1 : eqb byte 92 ≡ false = grind only other in
+  let t2 : leb byte 31 ≡ false = grind only low in
+  let t3 : leb byte 127 ≡ true = grind only high in
+  (byte, [], is, grind only other, (λ rest. grind only (t1, t2, t3)))
+char-taken piece (inl (inr is)) = wide-taken piece is
+char-taken piece (inr (inl (byte, is, short))) =
+  let other : eqb byte 117 ≡ false = grind only short in
+  (92, [ byte ], is, refl,
+    (λ rest. ap (λ t. cond t (scan.next (scan.next (scan.next (scan.hex rest) scan.hex) scan.hex) scan.hex) (cond (is_short byte) (some rest) none)) other ∙ ap (λ t. cond t (some rest) none) short))
+char-taken piece (inr (inr (a, b, c, d, is, ha, hb, hc, hd))) =
+  (92, 117 ∷ a ∷ b ∷ c ∷ d ∷ [], is, refl,
+    (λ rest.
+      ap (λ t. scan.next (scan.next (scan.next (cond t (some (b ∷ c ∷ d ∷ rest)) none) scan.hex) scan.hex) scan.hex) ha
+        ∙ ap (λ t. scan.next (scan.next (cond t (some (c ∷ d ∷ rest)) none) scan.hex) scan.hex) hb
+        ∙ ap (λ t. scan.next (cond t (some (d ∷ rest)) none) scan.hex) hc
+        ∙ ap (λ t. cond t (some rest) none) hd))
+
+pub chars-complete :
+  (fuel : ℕ) (pieces : List (List ℕ)) (body rest : List ℕ) → length body ≤ fuel → Chars pieces body
+  → scan.chars fuel (body ++ rest) ≡ some rest
+chars-complete zero [] body rest enough is = absurd (omega only (enough, ap length is))
+chars-complete (suc fuel) [] body rest enough is = rw is refl
+chars-complete zero (piece ∷ pieces) body rest enough (more, is, char, chars) =
+  let taken = char-taken piece char in
+  absurd (omega only (enough, ap length (is ∙ ap (λ l. l ++ more) taken.2)))
+chars-complete (suc fuel) (piece ∷ pieces) body rest enough (more, is, char, chars) =
+  let (first, others, piece_is, quote, takes) = char-taken piece char in
+  let whole : body ≡ first ∷ (others ++ more) = is ∙ ap (λ l. l ++ more) piece_is in
+  let shorter : length more ≤ fuel =
+    omega only (enough, ap length whole, length-append others more) in
+  ap (λ l. scan.chars (suc fuel) (l ++ rest)) whole
+    ∙ ap (λ t. cond t (some ((others ++ more) ++ rest)) (scan.next (scan.char first ((others ++ more) ++ rest)) (scan.chars fuel))) quote
+    ∙ ap (λ l. scan.next (scan.char first l) (scan.chars fuel)) (append_assoc others more rest)
+    ∙ ap (λ t. scan.next t (scan.chars fuel)) (takes (more ++ rest))
+    ∙ chars-complete fuel pieces more rest shorter chars
+
+pub string-complete : (piece rest : List ℕ) → StringText piece → scan.string (piece ++ rest) ≡ some rest
+string-complete piece rest (pieces, body, is, chars) =
+  rw is (chars-complete (length (body ++ rest)) pieces body rest (omega only (length-append body rest)) chars)
+
+-- ---- Literals
+
+pub literal-sound : (wanted text rest : List ℕ) → scan.literal wanted text ≡ some rest → text ≡ wanted ++ rest
+literal-sound [] text rest is = cc only is
+literal-sound (byte ∷ wanted) [] rest is = not_none is
+literal-sound (byte ∷ wanted) (first ∷ text) rest is =
+  elim (cond_some (eqb first byte) _ _ rest is)
+    [ inl way ↦
+        let same : first ≡ byte = grind only way.0 in
+        (λ i. same i ∷ literal-sound wanted text rest way.1 i)
+    | inr way ↦ not_none way.1 ]
+
+pub literal-complete : (wanted rest : List ℕ) → scan.literal wanted (wanted ++ rest) ≡ some rest
+literal-complete [] rest = refl
+literal-complete (byte ∷ wanted) rest =
+  let same : eqb byte byte ≡ true = grind in
+  ap (λ t. cond t (scan.literal wanted (wanted ++ rest)) none) same ∙ literal-complete wanted rest
+
+pub scalar-sound : Sound scan.scalar Scalar
+scalar-sound [] rest is = not_none is
+scalar-sound (byte ∷ text) rest is =
+  elim (cond_some (eqb byte 34) _ _ rest is)
+    [ inl way ↦ let cut = string-sound (byte ∷ text) rest way.1 in (cut.0, cut.1, inr (inr (inr (inr cut.2))))
+    | inr way ↦ elim (cond_some (eqb byte 110) _ _ rest way.1)
+        [ inl way ↦ (null-text, literal-sound null-text (byte ∷ text) rest way.1, inl refl)
+        | inr way ↦ elim (cond_some (eqb byte 116) _ _ rest way.1)
+            [ inl way ↦ (true-text, literal-sound true-text (byte ∷ text) rest way.1, inr (inl refl))
+            | inr way ↦ elim (cond_some (eqb byte 102) _ _ rest way.1)
+                [ inl way ↦ (false-text, literal-sound false-text (byte ∷ text) rest way.1, inr (inr (inl refl)))
+                | inr way ↦
+                    let cut = number-sound (byte ∷ text) rest way.1 in
+                    (cut.0, cut.1, inr (inr (inr (inl cut.2)))) ] ] ] ]
+
+-- A number starts with a minus sign or a digit.
+pub number-first :
+  (piece : List ℕ) → NumberText piece
+  → (byte : ℕ) × (more : List ℕ) × (piece ≡ byte ∷ more) × (45 ≤ byte) × (byte ≤ 57)
+number-first piece (s, [], f, e, is, sign, bad, _, _) = absurd bad
+number-first piece (s, byte ∷ i, f, e, is, inl sign, whole, _, _) =
+  (byte, i ++ (f ++ e), is ∙ ap (λ l. l ++ (byte ∷ (i ++ (f ++ e)))) sign,
+    elim whole [ inl w ↦ omega only (w.0) | inr w ↦ omega only (w.0) ],
+    elim whole [ inl w ↦ omega only (w.0) | inr w ↦ omega only (w.1) ])
+number-first piece (s, byte ∷ i, f, e, is, inr sign, whole, _, _) =
+  (45, byte ∷ (i ++ (f ++ e)), is ∙ ap (λ l. l ++ (byte ∷ (i ++ (f ++ e)))) sign, omega, omega)
+
+pub scalar-complete : Complete scan.scalar Scalar
+scalar-complete piece rest (inl is) _ = rw is refl
+scalar-complete piece rest (inr (inl is)) _ = rw is refl
+scalar-complete piece rest (inr (inr (inl is))) _ = rw is refl
+scalar-complete piece rest (inr (inr (inr (inl number)))) stops =
+  let (byte, more, is, low, high) = number-first piece number in
+  let t1 : eqb byte 34 ≡ false = grind only low in
+  let t2 : eqb byte 110 ≡ false = grind only high in
+  let t3 : eqb byte 116 ≡ false = grind only high in
+  let t4 : eqb byte 102 ≡ false = grind only high in
+  ap (λ l. scan.scalar (l ++ rest)) is
+    ∙ ap (λ t. cond t (scan.string (byte ∷ (more ++ rest))) (cond (eqb byte 110) (scan.literal null-text (byte ∷ (more ++ rest))) (cond (eqb byte 116) (scan.literal true-text (byte ∷ (more ++ rest))) (cond (eqb byte 102) (scan.literal false-text (byte ∷ (more ++ rest))) (scan.number (byte ∷ (more ++ rest))))))) t1
+    ∙ ap (λ t. cond t (scan.literal null-text (byte ∷ (more ++ rest))) (cond (eqb byte 116) (scan.literal true-text (byte ∷ (more ++ rest))) (cond (eqb byte 102) (scan.literal false-text (byte ∷ (more ++ rest))) (scan.number (byte ∷ (more ++ rest)))))) t2
+    ∙ ap (λ t. cond t (scan.literal true-text (byte ∷ (more ++ rest))) (cond (eqb byte 102) (scan.literal false-text (byte ∷ (more ++ rest))) (scan.number (byte ∷ (more ++ rest))))) t3
+    ∙ ap (λ t. cond t (scan.literal false-text (byte ∷ (more ++ rest))) (scan.number (byte ∷ (more ++ rest)))) t4
+    ∙ ap (λ l. scan.number (l ++ rest)) (sym is) ∙ number-complete piece rest number stops
+scalar-complete piece rest (inr (inr (inr (inr string)))) _ =
+  let (pieces, body, is, chars) = string in
+  ap (λ l. scan.scalar (l ++ rest)) is ∙ ap (λ l. scan.string (l ++ rest)) (sym is)
+    ∙ string-complete piece rest string

@@ -1,0 +1,172 @@
+-- The grammar in the RFC's own form and the one in Defs have the same texts.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.stack_json.specs.Defs use Every, Group, IsMember, Items, JsonText, Value, Ws
+from Rattle.stack_json.specs.Rfc use Between, More, RfcMember, RfcText, RfcValue, Structural
+from std.Bool use Bool
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub every-append : (test : ℕ → Bool) (a b : List ℕ) → Every test a → Every test b → Every test (a ++ b)
+every-append test [] b _ all = all
+every-append test (x ∷ a) b all all' = (all.0, every-append test a b all.1 all')
+
+-- A piece with white space around it.
+abbrev pub Padded : (Piece : List ℕ → Type 0) → List ℕ → Type 0
+Padded Piece text =
+  (before : List ℕ) × (piece : List ℕ) × (after : List ℕ)
+  × (text ≡ before ++ (piece ++ after)) × Ws before × Piece piece × Ws after
+
+abbrev pub Pads : (Loose Piece : List ℕ → Type 0) → Type 0
+Pads Loose Piece = (text : List ℕ) → Loose text → Padded Piece text
+
+-- ---- From the RFC's form
+
+-- One item, the further ones and the white space before the last character.
+items-from :
+  (Loose Item : List ℕ → Type 0) → Pads Loose Item → (close : ℕ) (space one : List ℕ) (more : List (List ℕ))
+  (rest : List ℕ) → Ws space → Loose one → More Loose more rest
+  → (front : List ℕ) × (first : List ℕ) × (others : List (List ℕ)) × (body : List ℕ)
+      × (one ++ (rest ++ (space ++ [ close ])) ≡ front ++ body) × Ws front × Items Item close (first ∷ others) body
+items-from Loose Item pads close space one [] rest ws loose none_left =
+  let (w, piece, w', is, good, item, good') = pads one loose in
+  (w, piece, [], piece ++ ((w' ++ space) ++ [ close ]),
+    (λ i. is i ++ (none_left i ++ (space ++ [ close ]))) ∙ flat w piece w' space, good,
+    (w' ++ space, refl, item, every-append _ w' space good' ws))
+  where
+    flat : (a b c d : List ℕ) → (a ++ (b ++ c)) ++ (d ++ [ close ]) ≡ a ++ (b ++ ((c ++ d) ++ [ close ]))
+    flat a b c d = simp append_assoc
+items-from Loose Item pads close space one (two ∷ more) rest ws loose (comma, rest', is, (s, s', comma_is, ws1, ws2), loose', others) =
+  let (w, piece, w', one_is, good, item, good') = pads one loose in
+  let (front, first, those, body, same, ws3, items) =
+    items-from Loose Item pads close space two more rest' ws loose' others in
+  let tail = space ++ [ close ] in
+  let whole : one ++ (rest ++ tail) ≡ w ++ (piece ++ ((w' ++ s) ++ (44 ∷ ((s' ++ front) ++ body)))) =
+    (λ i. one_is i ++ ((is ∙ ap (λ l. l ++ (two ++ rest')) comma_is) i ++ tail))
+      ∙ flat w piece w' s s' two rest' tail
+      ∙ ap (λ l. w ++ (piece ++ ((w' ++ s) ++ (44 ∷ (s' ++ l))))) same
+      ∙ ap (λ l. w ++ (piece ++ ((w' ++ s) ++ (44 ∷ l)))) (sym (append_assoc s' front body)) in
+  (w, piece, first ∷ those, piece ++ ((w' ++ s) ++ (44 ∷ ((s' ++ front) ++ body))), whole, good,
+    (w' ++ s, s' ++ front, body, refl, item, every-append _ w' s good' ws1, every-append _ s' front ws2 ws3, items))
+  where
+    flat : (a b c d e f g h : List ℕ)
+      → (a ++ (b ++ c)) ++ (((d ++ (44 ∷ e)) ++ (f ++ g)) ++ h)
+        ≡ a ++ (b ++ ((c ++ d) ++ (44 ∷ (e ++ (f ++ (g ++ h))))))
+    flat a b c d e f g h = simp append_assoc
+
+between-from :
+  (Loose Item : List ℕ → Type 0) → Pads Loose Item → (open' close : ℕ)
+  → Pads (Between Loose open' close) (λ text. (items : List (List ℕ)) × Group Item open' close items text)
+between-from Loose Item pads open' close text
+    (begin, end, (a, b, begin_is, wa, wb), (c, d, end_is, wc, wd), inl is) =
+  (a, open' ∷ ((b ++ c) ++ [ close ]), d,
+    is ∙ (λ i. begin_is i ++ end_is i) ∙ flat a b c d,
+    wa, ([], (b ++ c, [ close ], refl, every-append _ b c wb wc, refl)), wd)
+  where
+    flat : (a b c d : List ℕ) → (a ++ (open' ∷ b)) ++ (c ++ (close ∷ d)) ≡ a ++ ((open' ∷ ((b ++ c) ++ [ close ])) ++ d)
+    flat a b c d = simp append_assoc
+between-from Loose Item pads open' close text
+    (begin, end, (a, b, begin_is, wa, wb), (c, d, end_is, wc, wd), inr (one, more, rest, is, loose, others)) =
+  let (front, first, those, body, same, wf, items) = items-from Loose Item pads close c one more rest wc loose others in
+  (a, open' ∷ ((b ++ front) ++ body), d,
+    is ∙ (λ i. begin_is i ++ (one ++ (rest ++ end_is i))) ∙ flat a b one rest c d
+      ∙ ap (λ l. a ++ ((open' ∷ (b ++ l)) ++ d)) same
+      ∙ ap (λ l. a ++ ((open' ∷ l) ++ d)) (sym (append_assoc b front body)),
+    wa, (first ∷ those, (b ++ front, body, refl, every-append _ b front wb wf, items)), wd)
+  where
+    flat : (a b one rest c d : List ℕ)
+      → (a ++ (open' ∷ b)) ++ (one ++ (rest ++ (c ++ (close ∷ d))))
+        ≡ a ++ ((open' ∷ (b ++ (one ++ (rest ++ (c ++ [ close ]))))) ++ d)
+    flat a b one rest c d = simp append_assoc
+
+member-from : (Loose Val : List ℕ → Type 0) → Pads Loose Val → Pads (RfcMember Loose) (IsMember Val)
+member-from Loose Val pads text (name, colon, value, is, string, (a, b, colon_is, wa, wb), loose) =
+  let (w, piece, w', value_is, good, val, good') = pads value loose in
+  ([], name ++ (a ++ (58 ∷ ((b ++ w) ++ piece))), w',
+    is ∙ (λ i. name ++ (colon_is i ++ value_is i)) ∙ flat name a b w piece w',
+    tt, (name, piece, (a, b ++ w, refl, string, wa, every-append _ b w wb good, val)), good')
+  where
+    flat : (n a b w p w' : List ℕ)
+      → n ++ ((a ++ (58 ∷ b)) ++ (w ++ (p ++ w'))) ≡ (n ++ (a ++ (58 ∷ ((b ++ w) ++ p)))) ++ w'
+    flat n a b w p w' = simp append_assoc
+
+plainly : (Piece : List ℕ → Type 0) (text : List ℕ) → Piece text → Padded Piece text
+plainly Piece text is = ([], text, [], sym (append-nil text), tt, is, tt)
+
+pub value-from : (depth : ℕ) → Pads (RfcValue depth) (Value depth)
+value-from zero text is = plainly (Value zero) text is
+value-from (suc depth) text (inl is) = plainly (Value (suc depth)) text (inl is)
+value-from (suc depth) text (inr (inl is)) =
+  let (w, piece, w', same, good, array, good') =
+    between-from (RfcValue depth) (Value depth) (value-from depth) 91 93 text is in
+  (w, piece, w', same, good, inr (inl array), good')
+value-from (suc depth) text (inr (inr is)) =
+  let (w, piece, w', same, good, object, good') =
+    between-from (RfcMember (RfcValue depth)) (IsMember (Value depth))
+      (member-from (RfcValue depth) (Value depth) (value-from depth)) 123 125 text is in
+  (w, piece, w', same, good, inr (inr object), good')
+
+-- ---- To the RFC's form
+
+abbrev Into : (Item Loose : List ℕ → Type 0) → Type 0
+Into Item Loose = (text : List ℕ) → Item text → Loose text
+
+items-to :
+  (Item Loose : List ℕ → Type 0) → Into Item Loose → (close : ℕ) (one : List ℕ) (more : List (List ℕ))
+  (body : List ℕ) → Items Item close (one ∷ more) body
+  → (rest : List ℕ) × (end : List ℕ) × (body ≡ one ++ (rest ++ end))
+      × Structural close end × Loose one × More Loose more rest
+items-to Item Loose into close one [] body (space, is, item, ws) =
+  ([], space ++ [ close ], is, (space, [], refl, ws, tt), into one item, refl)
+items-to Item Loose into close one (two ∷ more) body (s, s', u, is, item, ws, ws', others) =
+  let (rest, end, same, closing, loose, those) = items-to Item Loose into close two more u others in
+  ((s ++ (44 ∷ s')) ++ (two ++ rest), end,
+    is ∙ ap (λ l. one ++ (s ++ (44 ∷ (s' ++ l)))) same ∙ flat one s s' two rest end,
+    closing, into one item,
+    (s ++ (44 ∷ s'), rest, refl, (s, s', refl, ws, ws'), loose, those))
+  where
+    flat : (a b c d e f : List ℕ)
+      → a ++ (b ++ (44 ∷ (c ++ (d ++ (e ++ f))))) ≡ a ++ (((b ++ (44 ∷ c)) ++ (d ++ e)) ++ f)
+    flat a b c d e f = simp append_assoc
+
+group-to :
+  (Item Loose : List ℕ → Type 0) → Into Item Loose → (open' close : ℕ) (items : List (List ℕ)) (text : List ℕ)
+  → Group Item open' close items text → Between Loose open' close text
+group-to Item Loose into open' close [] text (space, rest, is, ws, body) =
+  (open' ∷ space, [ close ], ([], space, refl, tt, ws), ([], [], refl, tt, tt),
+    inl (is ∙ ap (λ l. open' ∷ (space ++ l)) body))
+group-to Item Loose into open' close (one ∷ more) text (space, rest, is, ws, body) =
+  let (rest', end, same, closing, loose, those) = items-to Item Loose into close one more rest body in
+  (open' ∷ space, end, ([], space, refl, tt, ws), closing,
+    inr (one, more, rest', is ∙ ap (λ l. open' ∷ (space ++ l)) same, loose, those))
+
+member-to : (Val Loose : List ℕ → Type 0) → Into Val Loose → Into (IsMember Val) (RfcMember Loose)
+member-to Val Loose into text (name, value, (s, s', is, string, ws, ws', val)) =
+  (name, s ++ (58 ∷ s'), value,
+    is ∙ ap (λ l. name ++ l) (sym (append_assoc s (58 ∷ s') value)),
+    string, (s, s', refl, ws, ws'), into value val)
+
+pub value-to : (depth : ℕ) → Into (Value depth) (RfcValue depth)
+value-to zero text is = is
+value-to (suc depth) text (inl is) = inl is
+value-to (suc depth) text (inr (inl (items, is))) =
+  inr (inl (group-to (Value depth) (RfcValue depth) (value-to depth) 91 93 items text is))
+value-to (suc depth) text (inr (inr (items, is))) =
+  inr (inr (group-to (IsMember (Value depth)) (RfcMember (RfcValue depth))
+    (member-to (Value depth) (RfcValue depth) (value-to depth)) 123 125 items text is))
+
+-- ---- Whole texts
+
+pub from-rfc : (depth : ℕ) (text : List ℕ) → RfcText depth text → JsonText depth text
+from-rfc depth text (w, value, w', is, ws, good, ws') =
+  let (a, piece, b, same, wa, val, wb) = value-from depth value good in
+  (piece,
+    (w ++ a, b ++ w', is ∙ ap (λ l. w ++ (l ++ w')) same ∙ flat w a piece b w',
+      every-append _ w a ws wa, val, every-append _ b w' wb ws'))
+  where
+    flat : (w a p b w' : List ℕ) → w ++ ((a ++ (p ++ b)) ++ w') ≡ (w ++ a) ++ (p ++ (b ++ w'))
+    flat w a p b w' = simp append_assoc
+
+pub to-rfc : (depth : ℕ) (text : List ℕ) → JsonText depth text → RfcText depth text
+to-rfc depth text (value, (w, w', is, ws, good, ws')) = (w, value, w', is, ws, value-to depth value good, ws')
