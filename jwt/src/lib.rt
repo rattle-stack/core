@@ -1,0 +1,706 @@
+//! Checks JSON Web Tokens (RFC 7519) that are signed with HS256 or Ed25519: the signature, the header, and
+//! the registered claims, with the advice of RFC 8725. The definitions are in `specs/Defs.antt`.
+//!
+//! The function that the caller picks decides the algorithm, and the header has to name it. The signature is
+//! checked first, over the bytes that came. Only then does anything read the JSON in the header or in the
+//! payload. `key_id` is the one exception, since it is for choosing the key.
+
+use stack_json::{Elements, Lookup, Members, Value, parse};
+
+ghost { from native.List use take };
+ghost { from std.List use map };
+ghost { from Rattle.stack_json.specs.Defs use ArrayText, ElementsLeft, MembersLeft, ObjectText, Says, StringText };
+ghost { from Rattle.stack_jws.specs.Defs use EdDSA, HS256, Lacks, token_of };
+ghost { from text.TextBytes use bytes };
+
+/// The longest header that is accepted, in bytes before base64url.
+pub const MAX_HEADER: usize = 1024;
+
+/// What the caller expects of a token.
+#[derive(Clone, Copy)]
+pub struct Policy<'a> {
+    /// The issuer that `iss` has to name. None accepts every issuer, and tokens without one.
+    pub issuer: Option<&'a [u8]>,
+    /// The audience that `aud` has to name, alone or in a list. None refuses every token with an `aud`, as
+    /// RFC 7519 section 4.1.3 demands of a recipient that has no name.
+    pub audience: Option<&'a [u8]>,
+    /// The media type that `typ` has to name, such as `JWT` or `at+jwt`.
+    pub typ: &'a [u8],
+    /// Whether a token without `typ` is refused.
+    pub typ_required: bool,
+    /// Whether a token without `exp` is refused.
+    pub expiry_required: bool,
+    /// The seconds by which the clocks may differ. It is added at both `exp` and `nbf`.
+    pub leeway: u64,
+}
+
+impl<'a> Policy<'a> {
+    /// The usual policy: the type is `JWT` if the token names one, `exp` is required, and there is no
+    /// leeway.
+    #[total]
+    pub fn new(issuer: Option<&'a [u8]>, audience: Option<&'a [u8]>) -> Policy<'a>
+        ensures issuer { result.issuer ≡ issuer }
+        ensures audience { result.audience ≡ audience }
+        ensures typ { (result.typ.now ≡ bytes "JWT") × (result.typ_required ≡ false) }
+        ensures expiry { (result.expiry_required ≡ true) × (result.leeway ≡ 0) }
+    {
+        Policy { issuer, audience, typ: b"JWT", typ_required: false, expiry_required: true, leeway: 0 }
+    }
+}
+
+/// What a right token says. The caller reads all other claims from the payload.
+#[derive(Clone, Copy)]
+pub struct Claims {
+    /// The number of bytes of the payload, which stand at the start of `out`.
+    pub length: usize,
+    /// `exp`, in seconds since 1970.
+    pub expires: Option<u64>,
+    /// `nbf`.
+    pub not_before: Option<u64>,
+    /// `iat`. Nothing compares it with the time.
+    pub issued_at: Option<u64>,
+}
+
+/// Why a token is refused. `specs.Because` says what each of them means.
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub enum Refusal {
+    /// There is no dot, or the text before the first is not base64url, or the header has more than 1024 bytes.
+    Malformed,
+    /// `out` is too short for the payload.
+    NoRoom,
+    /// The signature is not right for this key and algorithm, or the token is malformed after its first
+    /// dot, or the key for HS256 has less than 32 bytes.
+    Signature,
+    /// The header is not a JSON object whose names are all different.
+    Header,
+    /// `alg` is missing or names another algorithm.
+    Algorithm,
+    /// There is a `crit`.
+    Critical,
+    /// `typ` is not the one in the policy, or it is missing and the policy requires it.
+    Typ,
+    /// The payload is not a JSON object.
+    Payload,
+    /// A registered claim occurs twice or has the wrong type.
+    Claim,
+    /// There is no `exp`, and the policy requires it.
+    NoExpiry,
+    /// The time is not before `exp` and the leeway.
+    Expired,
+    /// The time and the leeway are before `nbf`.
+    TooEarly,
+    /// `iss` is missing or names another issuer.
+    Issuer,
+    /// `aud` is missing or does not name the audience of the policy. Or there is an `aud`, and the policy
+    /// has no audience.
+    Audience,
+}
+
+// ---- Members of an object
+
+/// Whether no member has the name.
+#[total]
+fn absent(object: Value<'_>, name: &[u8]) -> bool
+    ensures value {
+        (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → specs.Tells result (specs.Absent name.now members)
+    }
+{
+    match object.get(name) {
+        Lookup::Missing => true,
+        _ => false,
+    }
+}
+
+/// Whether one member and no other has the name, and its value is a string that says `wanted`.
+#[total]
+fn says(object: Value<'_>, name: &[u8], wanted: &[u8]) -> bool
+    ensures value {
+        (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → specs.Tells result (specs.Found name.now (λ value. Says value wanted.now) members)
+    }
+{
+    let Lookup::One(value) = object.get(name) else { return false; };
+    let Some(text) = value.string() else { return false; };
+    text.is(wanted)
+}
+
+/// Whether no member has the name, or only one and its value is a string.
+#[total]
+fn text_or_absent(object: Value<'_>, name: &[u8]) -> bool
+    ensures value {
+        (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → specs.Tells result (specs.Optional name.now StringText members)
+    }
+{
+    match object.get(name) {
+        Lookup::Missing => true,
+        Lookup::One(value) => value.string().is_some(),
+        _ => false,
+    }
+}
+
+/// The date of a claim, which may be absent. The outer None stands for a claim that occurs twice or is not a
+/// whole number below 2^64.
+#[total]
+fn date(object: Value<'_>, name: &[u8]) -> Option<Option<u64>>
+    ensures found {
+        (date : Option ℕ) → result ≡ Some date → (members : List (List ℕ))
+            → ObjectText 127 members object.text.now → specs.Date name.now members date
+    }
+    ensures refused {
+        result ≡ None → (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → (date : Option ℕ) → specs.Date name.now members date → ⊥
+    }
+{
+    match object.get(name) {
+        Lookup::Missing => Some(None),
+        Lookup::One(value) => {
+            let Some(date) = value.as_u64() else { return None; };
+            Some(Some(date))
+        }
+        _ => None,
+    }
+}
+
+// ---- The header
+
+/// Whether none of the members to come has the name.
+#[total]
+fn none_left(start: Members<'_>, name: &[u8]) -> bool
+    ensures value {
+        (members : List (List ℕ)) → MembersLeft members start.rest.now
+            → specs.Tells result (specs.Absent name.now members)
+    }
+{
+    let mut members = start;
+    while let Some((key, _value)) = members.next() {
+        if key.is(name) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether every member has a name that says something, and no two names say the same. This compares each name
+/// with all later ones, so it is for short texts.
+#[total]
+fn distinct(object: Value<'_>) -> bool
+    requires { length object.text.now ≤ 1024 }
+    ensures value {
+        (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → specs.Tells result (specs.Distinct members)
+    }
+    ensures object { result ≡ true → (members : List (List ℕ)) × ObjectText 127 members object.text.now }
+{
+    let Some(start) = object.members() else { return false; };
+    let mut members = start;
+    while let Some((key, _value)) = members.next() {
+        let mut name = [0u8; 1024];
+        let Some(size) = key.read(&mut name) else { return false; };
+        if !none_left(members, name.split_at(size).0) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether the text has a slash.
+#[total]
+fn has_slash(text: &[u8]) -> bool
+    ensures { result ≡ specs.has 47 text.now }
+{
+    let mut rest = text;
+    while let [byte, more @ ..] = rest {
+        if *byte == b'/' {
+            return true;
+        }
+        rest = more;
+    }
+    false
+}
+
+/// An ASCII capital as a small letter, and any other byte as it is.
+#[total]
+fn small(byte: u8) -> u8
+    ensures { result ≡ specs.small byte }
+{
+    if b'A' <= byte && byte <= b'Z' { byte + 32 } else { byte }
+}
+
+/// Whether two texts are the same when capitals count as small letters.
+#[total]
+fn same_letters(one: &[u8], other: &[u8]) -> bool
+    ensures value { specs.Tells result (map specs.small one.now ≡ map specs.small other.now) }
+{
+    let mut left = one;
+    let mut right = other;
+    while let [a, more_left @ ..] = left {
+        let [b, more_right @ ..] = right else { return false; };
+        if small(*a) != small(*b) {
+            return false;
+        }
+        left = more_left;
+        right = more_right;
+    }
+    right.len() == 0
+}
+
+/// Whether `short` with `application/` in front is the same as `long`.
+#[total]
+fn same_with_prefix(short: &[u8], long: &[u8]) -> bool
+    ensures value {
+        specs.Tells result (map specs.small (bytes "application/" ++ short.now) ≡ map specs.small long.now)
+    }
+{
+    if long.len() < 12 {
+        return false;
+    }
+    let (front, rest) = long.split_at(12);
+    if !same_letters(b"application/", front) {
+        return false;
+    }
+    same_letters(short, rest)
+}
+
+/// Whether two media types are the same.
+#[total]
+fn same_type(one: &[u8], other: &[u8]) -> bool
+    ensures value { specs.Tells result (specs.SameType one.now other.now) }
+{
+    if has_slash(one) {
+        if has_slash(other) {
+            return same_letters(one, other);
+        }
+        return same_with_prefix(other, one);
+    }
+    if has_slash(other) {
+        return same_with_prefix(one, other);
+    }
+    same_letters(one, other)
+}
+
+/// Whether `typ` is as the policy wants it.
+#[total]
+fn typ_right(object: Value<'_>, policy: &Policy<'_>) -> bool
+    requires { length object.text.now ≤ 1024 }
+    ensures value {
+        (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → specs.Tells result (specs.TypRight policy.now members)
+    }
+{
+    match object.get(b"typ") {
+        Lookup::Missing => !policy.typ_required,
+        Lookup::One(value) => {
+            let Some(text) = value.string() else { return false; };
+            let mut said = [0u8; 1024];
+            let Some(size) = text.read(&mut said) else { return false; };
+            same_type(said.split_at(size).0, policy.typ)
+        }
+        _ => false,
+    }
+}
+
+/// What is wrong with a header. None if nothing is.
+#[total]
+fn header_fault(header: &[u8], algorithm: &[u8], policy: &Policy<'_>) -> Option<Refusal>
+    requires { length header.now ≤ 1024 }
+    ensures right {
+        result ≡ None → (members : List (List ℕ)) × specs.ObjectOf header.now members
+            × specs.HeaderRight algorithm.now policy.now members
+    }
+    ensures wrong {
+        (why : types.Refusal) → result ≡ Some why → (now : ℕ) (payload : List ℕ)
+            → specs.Fault why algorithm.now policy.now now header.now payload
+    }
+{
+    let Some(object) = parse(header) else { return Some(Refusal::Header); };
+    if !distinct(object) {
+        return Some(Refusal::Header);
+    }
+    if !says(object, b"alg", algorithm) {
+        return Some(Refusal::Algorithm);
+    }
+    if !absent(object, b"crit") {
+        return Some(Refusal::Critical);
+    }
+    if !typ_right(object, policy) {
+        return Some(Refusal::Typ);
+    }
+    None
+}
+
+// ---- The claims
+
+/// Whether all elements to come are strings.
+#[total]
+fn all_strings(start: Elements<'_>) -> bool
+    ensures value {
+        (elements : List (List ℕ)) → ElementsLeft elements start.rest.now
+            → specs.Tells result (specs.Each StringText elements)
+    }
+{
+    let mut elements = start;
+    while let Some(element) = elements.next() {
+        if element.string().is_none() {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether one of the elements to come is a string that says `wanted`.
+#[total]
+fn some_says(start: Elements<'_>, wanted: &[u8]) -> bool
+    ensures value {
+        (elements : List (List ℕ)) → ElementsLeft elements start.rest.now
+            → specs.Tells result (specs.Any (λ one. Says one wanted.now) elements)
+    }
+{
+    let mut elements = start;
+    while let Some(element) = elements.next() {
+        if let Some(text) = element.string() {
+            if text.is(wanted) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Whether a value is a string or an array of strings.
+#[total]
+fn audiences(value: Value<'_>) -> bool
+    ensures value { specs.Tells result (specs.Audiences value.text.now) }
+{
+    if value.string().is_some() {
+        return true;
+    }
+    let Some(elements) = value.elements() else { return false; };
+    all_strings(elements)
+}
+
+/// Whether a value is a string that says `wanted`, or an array with such a string.
+#[total]
+fn is_for(value: Value<'_>, wanted: &[u8]) -> bool
+    ensures value { specs.Tells result (specs.IsFor wanted.now value.text.now) }
+{
+    if let Some(text) = value.string() {
+        return text.is(wanted);
+    }
+    let Some(elements) = value.elements() else { return false; };
+    some_says(elements, wanted)
+}
+
+/// Whether no member is named `aud`, or only one and its value is a string or an array of strings.
+#[total]
+fn audiences_or_absent(object: Value<'_>) -> bool
+    ensures value {
+        (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → specs.Tells result (specs.Optional (bytes "aud") specs.Audiences members)
+    }
+{
+    match object.get(b"aud") {
+        Lookup::Missing => true,
+        Lookup::One(value) => audiences(value),
+        _ => false,
+    }
+}
+
+/// Whether the issuer is the one in the policy.
+#[total]
+fn issuer_right(object: Value<'_>, wanted: Option<&[u8]>) -> bool
+    ensures value {
+        (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → specs.Tells result (specs.IssuerRight wanted members)
+    }
+{
+    match wanted {
+        None => true,
+        Some(issuer) => says(object, b"iss", issuer),
+    }
+}
+
+/// Whether the audience of the policy is one that the token is for.
+#[total]
+fn audience_right(object: Value<'_>, wanted: Option<&[u8]>) -> bool
+    ensures value {
+        (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → specs.Tells result (specs.AudienceRight wanted members)
+    }
+{
+    let Some(audience) = wanted else { return absent(object, b"aud"); };
+    let Lookup::One(value) = object.get(b"aud") else { return false; };
+    is_for(value, audience)
+}
+
+/// The dates in an object, if all registered claims have the right types and none occurs twice.
+#[total]
+fn typed(object: Value<'_>, length: usize) -> Option<Claims>
+    ensures found {
+        (claims : types.Claims) → result ≡ Some claims → (claims.length ≡ length)
+            × ((members : List (List ℕ)) → ObjectText 127 members object.text.now → specs.Typed members claims)
+    }
+    ensures refused {
+        result ≡ None → (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → (claims : types.Claims) → specs.Typed members claims → ⊥
+    }
+{
+    if !text_or_absent(object, b"iss") {
+        return None;
+    }
+    if !text_or_absent(object, b"sub") {
+        return None;
+    }
+    if !audiences_or_absent(object) {
+        return None;
+    }
+    if !text_or_absent(object, b"jti") {
+        return None;
+    }
+    let Some(expires) = date(object, b"exp") else { return None; };
+    let Some(not_before) = date(object, b"nbf") else { return None; };
+    let Some(issued_at) = date(object, b"iat") else { return None; };
+    Some(Claims { length, expires, not_before, issued_at })
+}
+
+/// Whether there is an expiry date, or none is required.
+#[total]
+fn has_expiry(policy: &Policy<'_>, expires: Option<u64>) -> bool
+    ensures value { specs.Tells result (specs.HasExpiry policy.now expires) }
+{
+    match expires {
+        Some(_) => true,
+        None => !policy.expiry_required,
+    }
+}
+
+/// Whether `now` is before the expiry date and the leeway. The sum may be 2^64 or more, so it is not computed.
+#[total]
+fn unexpired(policy: &Policy<'_>, now: u64, expires: Option<u64>) -> bool
+    ensures value { specs.Tells result (specs.Unexpired policy.now now expires) }
+{
+    match expires {
+        Some(date) => now < date || now - date < policy.leeway,
+        None => true,
+    }
+}
+
+/// Whether `now` and the leeway have reached the date from which the token counts.
+#[total]
+fn begun(policy: &Policy<'_>, now: u64, not_before: Option<u64>) -> bool
+    ensures value { specs.Tells result (specs.Begun policy.now now not_before) }
+{
+    match not_before {
+        Some(date) => date <= now || date - now <= policy.leeway,
+        None => true,
+    }
+}
+
+/// Read and check the claims in a payload.
+#[total]
+fn check_claims(payload: &[u8], policy: &Policy<'_>, now: u64) -> Result<Claims, Refusal>
+    ensures right {
+        (claims : types.Claims) → result ≡ Ok claims → (claims.length ≡ length payload.now)
+            × ((members : List (List ℕ)) × specs.ObjectOf payload.now members
+                × specs.ClaimsRight policy.now now members claims)
+    }
+    ensures wrong {
+        (why : types.Refusal) → result ≡ Err why → (algorithm header : List ℕ)
+            → specs.Fault why algorithm policy.now now header payload.now
+    }
+{
+    let Some(object) = parse(payload) else { return Err(Refusal::Payload); };
+    if object.members().is_none() {
+        return Err(Refusal::Payload);
+    }
+    let Some(claims) = typed(object, payload.len()) else { return Err(Refusal::Claim); };
+    if !has_expiry(policy, claims.expires) {
+        return Err(Refusal::NoExpiry);
+    }
+    if !unexpired(policy, now, claims.expires) {
+        return Err(Refusal::Expired);
+    }
+    if !begun(policy, now, claims.not_before) {
+        return Err(Refusal::TooEarly);
+    }
+    if !issuer_right(object, policy.issuer) {
+        return Err(Refusal::Issuer);
+    }
+    if !audience_right(object, policy.audience) {
+        return Err(Refusal::Audience);
+    }
+    Ok(claims)
+}
+
+/// Check the header and the payload of a token whose signature is right.
+#[total]
+fn check(header: &[u8], algorithm: &[u8], payload: &[u8], policy: &Policy<'_>, now: u64) -> Result<Claims, Refusal>
+    requires { length header.now ≤ 1024 }
+    ensures right {
+        (claims : types.Claims) → result ≡ Ok claims
+            → specs.Right algorithm.now policy.now now header.now payload.now claims
+    }
+    ensures wrong {
+        (why : types.Refusal) → result ≡ Err why
+            → specs.Fault why algorithm.now policy.now now header.now payload.now
+    }
+{
+    if let Some(why) = header_fault(header, algorithm, policy) {
+        return Err(why);
+    }
+    check_claims(payload, policy, now)
+}
+
+// ---- Tokens
+
+/// What is before the first dot. None if there is no dot.
+#[total]
+fn before_dot(token: &[u8]) -> Option<&[u8]>
+    ensures found {
+        (front : _) → result ≡ Some front
+            → ((rest : List ℕ) × (token.now ≡ front.now ++ (46 ∷ rest))) × Lacks 46 front.now
+    }
+    ensures missing { result ≡ None → Lacks 46 token.now }
+{
+    let mut end: usize = 0;
+    while end < token.len() {
+        if token[end] == b'.' {
+            return Some(token.split_at(end).0);
+        }
+        end += 1;
+    }
+    None
+}
+
+/// Write the header of a token at the start of `out`, and return its length.
+#[total]
+fn read_header(token: &[u8], out: &mut [u8]) -> Option<usize>
+    ensures size { length out.new ≡ length out.old }
+    ensures found {
+        (size : ℕ) → result ≡ Some size
+            → (size ≤ length out.old) × specs.HeaderOf token.now (take size out.new)
+    }
+    ensures refused {
+        result ≡ None → (header : List ℕ) → specs.HeaderOf token.now header → length out.old < length header
+    }
+{
+    let Some(front) = before_dot(token) else { return None; };
+    stack_jws::decode(front, out)
+}
+
+/// Whether the payload of the token is longer than `room`, as far as a token can be made out.
+#[total]
+fn too_long(token: &[u8], room: usize) -> bool
+    ensures value {
+        (header payload signature : List ℕ) → token.now ≡ token_of header payload signature
+            → specs.Tells result (room < length payload)
+    }
+{
+    match stack_jws::payload_len(token) {
+        Some(size) => size > room,
+        None => false,
+    }
+}
+
+/// Check a token that has to be signed with HS256. `now` is the time in seconds since 1970. If everything is
+/// right, the payload stands at the start of `out`, and the result has its length. An `out` as long as the
+/// token is always long enough.
+///
+/// A refusal can leave the payload in `out` too, if its signature is right and something else is not. So use
+/// `out` only after `Ok`.
+#[total]
+pub fn verify_hs256(
+    key: &[u8], token: &[u8], policy: &Policy<'_>, now: u64, out: &mut [u8],
+) -> Result<Claims, Refusal>
+    ensures size { length out.new ≡ length out.old }
+    ensures accepted {
+        (claims : types.Claims) → result ≡ Ok claims
+            → (claims.length ≤ length out.old)
+                × specs.AcceptedHS256 key.now token.now policy.now now (take claims.length out.new) claims
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → specs.BecauseHS256 why key.now token.now policy.now now (length out.old)
+    }
+    ensures complete {
+        (payload : List ℕ) (claims : types.Claims)
+            → specs.AcceptedHS256 key.now token.now policy.now now payload claims → length payload ≤ length out.old
+            → (result ≡ Ok claims) × (take (length payload) out.new ≡ payload)
+    }
+    ensures written {
+        specs.Written (λ header payload. HS256 key.now header payload token.now) out.old out.new
+    }
+{
+    let mut buffer = [0u8; 1024];
+    let Some(size) = read_header(token, &mut buffer) else { return Err(Refusal::Malformed); };
+    let header = buffer.split_at(size).0;
+    if too_long(token, out.len()) {
+        return Err(Refusal::NoRoom);
+    }
+    let Some(count) = stack_jws::verify_hs256(key, header, token, out) else { return Err(Refusal::Signature); };
+    check(header, b"HS256", out.split_at(count).0, policy, now)
+}
+
+/// Check a token that has to be signed with EdDSA and Ed25519. All else is as for `verify_hs256`.
+#[total]
+pub fn verify_ed25519(
+    public_key: &[u8; 32], token: &[u8], policy: &Policy<'_>, now: u64, out: &mut [u8],
+) -> Result<Claims, Refusal>
+    ensures size { length out.new ≡ length out.old }
+    ensures accepted {
+        (claims : types.Claims) → result ≡ Ok claims
+            → (claims.length ≤ length out.old)
+                × specs.AcceptedEdDSA public_key.now token.now policy.now now (take claims.length out.new) claims
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → specs.BecauseEdDSA why public_key.now token.now policy.now now (length out.old)
+    }
+    ensures complete {
+        (payload : List ℕ) (claims : types.Claims)
+            → specs.AcceptedEdDSA public_key.now token.now policy.now now payload claims
+            → length payload ≤ length out.old
+            → (result ≡ Ok claims) × (take (length payload) out.new ≡ payload)
+    }
+    ensures written {
+        specs.Written (λ header payload. EdDSA public_key.now header payload token.now) out.old out.new
+    }
+{
+    let mut buffer = [0u8; 1024];
+    let Some(size) = read_header(token, &mut buffer) else { return Err(Refusal::Malformed); };
+    let header = buffer.split_at(size).0;
+    if too_long(token, out.len()) {
+        return Err(Refusal::NoRoom);
+    }
+    let Some(count) = stack_jws::verify_ed25519(public_key, header, token, out) else {
+        return Err(Refusal::Signature);
+    };
+    check(header, b"EdDSA", out.split_at(count).0, policy, now)
+}
+
+/// Write the key id (`kid`) of a token at the start of `out`, as UTF-8, and return its length. This is for
+/// finding the key before the check, so it checks nothing: **whoever sent the token chose these bytes**. Use
+/// them only to pick one of the keys that you already trust, each of which has one algorithm. Do not put
+/// them into a path, a query or a URL.
+///
+/// None if the header has no `kid`, has it twice, or has one that is not a string, if the header cannot be
+/// read or has more than 1024 bytes, or if `out` is too short. Then `out` may be partly written.
+#[total]
+pub fn key_id(token: &[u8], out: &mut [u8]) -> Option<usize>
+    ensures size { length out.new ≡ length out.old }
+    ensures found {
+        (size : ℕ) → result ≡ Some size → (size ≤ length out.old) × specs.KeyId token.now (take size out.new)
+    }
+    ensures refused {
+        result ≡ None → (said : List ℕ) → specs.KeyId token.now said → length out.old < length said
+    }
+{
+    let mut buffer = [0u8; 1024];
+    let Some(size) = read_header(token, &mut buffer) else { return None; };
+    let Some(object) = parse(buffer.split_at(size).0) else { return None; };
+    let Lookup::One(value) = object.get(b"kid") else { return None; };
+    let Some(text) = value.string() else { return None; };
+    text.read(out)
+}

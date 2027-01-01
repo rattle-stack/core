@@ -40,6 +40,7 @@ TARGETS = {
     "inverse": ["numbers"],
     "json": [],
     "jws": ["ed25519", "hmac", "sha256"],
+    "jwt": ["hmac", "json", "jws"],
     "linear": ["math"],
     "math": [],
     "matrix": ["linear"],

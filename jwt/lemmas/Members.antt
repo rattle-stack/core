@@ -1,0 +1,324 @@
+-- What can be said of the members of an object when a lookup has given its answer.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.stack_json.specs.Defs use
+    Chars, Coded, Escaped, IsMember, IsNatural, Items, JsonOf, Member, ObjectText, Picks, Says, Saying, Sayings,
+    Several, StringText, Value, utf8
+from Rattle.stack_json.specs.Lemmas.Cursor use group-same, member-same, picks-same
+from Rattle.stack_json.specs.Lemmas.Sayings use says_same
+from Rattle.stack_json.specs.Lemmas.Values use json-scan, same-front
+from Rattle.stack_jwt.specs.Defs use Absent, Date, Distinct, Each, Found, ObjectOf, Optional, Tells
+from Rattle.stack_json.types use JsonString, Lookup, Missing, NotObject, One, Repeated
+from Rattle.stack_json.types use Value as ValueOf
+from native.List use length, length-append
+from std.Bool use Bool, false, not, true
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- One reading
+
+-- A text has one value.
+pub value-once : (text one other : List ℕ) → JsonOf 128 one text → JsonOf 128 other text → one ≡ other
+value-once text one other is that =
+  let (rest, cut, found, _) = json-scan 128 one text is in
+  let (rest', cut', found', _) = json-scan 128 other text that in
+  let same : rest ≡ rest' = cc only (sym found ∙ found') in
+  same-front one other rest' (ap (λ l. one ++ l) (sym same) ∙ sym cut ∙ cut')
+
+-- An object has one list of members.
+pub members-once :
+  (text : List ℕ) (one other : List (List ℕ)) → ObjectOf text one → ObjectOf text other → one ≡ other
+members-once text one other (value, is, object) (value', is', object') =
+  let same = value-once text value value' is is' in
+  group-same true 127 123 one other value' (subst (ObjectText 127 one) same object) object'
+
+-- ---- What the members of one name are
+
+pub not-both : (name : List ℕ) (members : List (List ℕ)) (Kind : List ℕ → Type 0)
+  → Absent name members → Found name Kind members → ⊥
+not-both name members Kind none' (value, one, _) =
+  absurd (cc only (picks-same name members [] [ value ] none' one))
+
+pub found-value : (name : List ℕ) (members : List (List ℕ)) (Kind : List ℕ → Type 0) (value : List ℕ)
+  → Picks name members [ value ] → Found name Kind members → Kind value
+found-value name members Kind value picks (value', picks', is) =
+  subst Kind (cc only (picks-same name members [ value' ] [ value ] picks' picks)) is
+
+pub several-absent : (name : List ℕ) (members values : List (List ℕ))
+  → Several values → Picks name members values → Absent name members → ⊥
+several-absent name members values (one, two, more, is) picks none' =
+  absurd (cc only (sym is ∙ picks-same name members values [] picks none'))
+
+pub several-found : (name : List ℕ) (members values : List (List ℕ)) (Kind : List ℕ → Type 0)
+  → Several values → Picks name members values → Found name Kind members → ⊥
+several-found name members values Kind (one, two, more, is) picks (value, picks', _) =
+  absurd (cc only (sym is ∙ picks-same name members values [ value ] picks picks'))
+
+-- One more member at the front.
+pub absent-miss :
+  (name member text value : List ℕ) (more : List (List ℕ)) → Member (Value 127) text value member
+  → (Says text name → ⊥) → Absent name more → Absent name (member ∷ more)
+absent-miss name member text value more is silent none' = (text, value, is, inr (silent, none'))
+
+pub absent-hit :
+  (name member text value : List ℕ) (more : List (List ℕ)) → Member (Value 127) text value member
+  → Says text name → Absent name (member ∷ more) → ⊥
+absent-hit name member text value more is said (text', value', is', inl (rest, _, same, _)) = absurd (cc only same)
+absent-hit name member text value more is said (text', value', is', inr (silent, _)) =
+  silent (subst (λ l. Says l name) (member-same 127 text text' value value' member is is').0 said)
+
+pub absent-later :
+  (name member : List ℕ) (more : List (List ℕ)) → Absent name (member ∷ more) → Absent name more
+absent-later name member more (text, value, is, inl (rest, _, same, _)) = absurd (cc only same)
+absent-later name member more (text, value, is, inr (_, none')) = none'
+
+-- The name of the first member says something, and no later member has that name.
+pub distinct-first :
+  (name member text value : List ℕ) (more : List (List ℕ)) → Member (Value 127) text value member
+  → Distinct (member ∷ more) → Says text name → Absent name more
+distinct-first name member text value more is ((text', value', name', is', said, none'), _) says =
+  let same = (member-same 127 text text' value value' member is is').0 in
+  subst (λ n. Absent n more) (says_same text' name' name said (subst (λ l. Says l name) same says)) none'
+
+pub distinct-says :
+  (member text value : List ℕ) (more : List (List ℕ)) → Member (Value 127) text value member
+  → Distinct (member ∷ more) → (name : List ℕ) × Says text name
+distinct-says member text value more is ((text', value', name', is', said, _), _) =
+  (name', subst (λ l. Says l name') (sym (member-same 127 text text' value value' member is is').0) said)
+
+-- ---- Whole numbers
+
+pub date-once : (name : List ℕ) (members : List (List ℕ)) (one other : Option ℕ)
+  → Date name members one → Date name members other → one ≡ other
+date-once name members none none _ _ = refl
+date-once name members none (some b) none' found = absurd (not-both name members _ none' found)
+date-once name members (some a) none found none' = absurd (not-both name members _ none' found)
+date-once name members (some a) (some b) (value, picks, ((_, is), _)) found =
+  let ((_, is'), _) = found-value name members (λ value. IsNatural value b × (b < 2 ^ 64)) value picks found in
+  ap some (is ∙ sym is')
+
+-- ---- What says something is a string
+
+pub coded-escaped : (code : ℕ) (text : List ℕ) → Coded code text → Escaped text
+coded-escaped code text (a, b, c, d, is, ha, hb, hc, hd, _) = inr (a, b, c, d, is, ha, hb, hc, hd)
+
+pub sayings-chars :
+  (pieces : List (List ℕ × List ℕ)) (text out : List ℕ) → Sayings pieces text out
+  → (chars : List (List ℕ)) × Chars chars text
+sayings-chars [] text out (is, _) = ([], is)
+sayings-chars ((piece, said) ∷ more) text out (rest, out', is, _, good, others) =
+  let (chars, all) = sayings-chars more rest out' others in
+  go good chars all
+  where
+    go : Saying piece said → (chars : List (List ℕ)) → Chars chars rest → (chars : List (List ℕ)) × Chars chars text
+    go (inl (plain, _)) chars all = (piece ∷ chars, (rest, is, inl plain, all))
+    go (inr (inl (letter, piece_is, short, _))) chars all =
+      (piece ∷ chars, (rest, is, inr (inl (letter, piece_is, short)), all))
+    go (inr (inr (inl (code, coded, _, _)))) chars all =
+      (piece ∷ chars, (rest, is, inr (coded-escaped code piece coded), all))
+    go (inr (inr (inr (high, low, one, two, piece_is, first, second, _, _, _, _, _)))) chars all =
+      (one ∷ two ∷ chars,
+        (two ++ rest, is ∙ ap (λ l. l ++ rest) piece_is ∙ append_assoc one two rest,
+          inr (coded-escaped high one first),
+          (rest, refl, inr (coded-escaped low two second), all)))
+
+pub says-string : (text said : List ℕ) → Says text said → StringText text
+says-string text said (pieces, rest, is, good) =
+  let (chars, all) = sayings-chars pieces rest said good in
+  (chars, rest, is, all)
+
+-- ---- Lengths
+
+length-utf8 : (code : ℕ) → length (utf8 code) ≤ 4
+length-utf8 code = grind
+
+length-coded : (code : ℕ) (piece : List ℕ) → Coded code piece → length piece ≡ 6
+length-coded code piece (a, b, c, d, is, _, _, _, _, _) = ap length is
+
+length-saying : (piece said : List ℕ) → Saying piece said → length said ≤ length piece
+length-saying piece said (inl (_, is)) = omega only (ap length is)
+length-saying piece said (inr (inl (letter, piece_is, _, is))) = omega only (ap length is, ap length piece_is)
+length-saying piece said (inr (inr (inl (code, coded, _, is)))) =
+  omega only (ap length is, length-utf8 code, length-coded code piece coded)
+length-saying piece said (inr (inr (inr (high, low, one, two, piece_is, first, second, _, _, _, _, is)))) =
+  omega only (ap length is, length-utf8 (65536 + ((high - 55296) * 1024 + (low - 56320))), ap length piece_is,
+    length-append one two, length-coded high one first)
+
+length-sayings : (pieces : List (List ℕ × List ℕ)) (text out : List ℕ) → Sayings pieces text out
+  → length out ≤ length text
+length-sayings [] text out (_, is) = omega only (ap length is)
+length-sayings ((piece, said) ∷ more) text out (rest, out', is, out_is, good, others) =
+  omega only (length-sayings more rest out' others, length-saying piece said good, ap length is, ap length out_is,
+    length-append piece rest, length-append said out')
+
+-- A string says no more bytes than it has.
+pub length-says : (text said : List ℕ) → Says text said → length said ≤ length text
+length-says text said (pieces, rest, is, good) = omega only (length-sayings pieces rest said good, ap length is)
+
+abbrev pub Short : (most : ℕ) → List (List ℕ) → Type 0
+Short most = Each (λ one. length one ≤ most)
+
+short-items : (Item : List ℕ → Type 0) (close most : ℕ) (items : List (List ℕ)) (text : List ℕ)
+  → Items Item close items text → length text ≤ most → Short most items
+short-items Item close most [] text _ _ = tt
+short-items Item close most (one ∷ []) text (space, is, _, _) fits =
+  (omega only (ap length is, length-append one (space ++ [ close ]), fits), tt)
+short-items Item close most (one ∷ (two ∷ more)) text (space, space', rest, is, _, _, _, others) fits =
+  let size : length text ≡ length one + (length space + (1 + (length space' + length rest))) =
+    omega only (ap length is, length-append one (space ++ (44 ∷ (space' ++ rest))),
+      length-append space (44 ∷ (space' ++ rest)), length-append space' rest) in
+  (omega only (size, fits), short-items Item close most (two ∷ more) rest others (omega only (size, fits)))
+
+pub short-members : (most : ℕ) (members : List (List ℕ)) (text : List ℕ) → ObjectText 127 members text
+  → length text ≤ most → Short most members
+short-members most members text (space, rest, is, _, items) fits =
+  short-items (IsMember (Value 127)) 125 most members rest items
+    (omega only (ap length is, length-append space rest, fits))
+
+pub length-member : (name value member : List ℕ) → Member (Value 127) name value member
+  → (length name ≤ length member) × (length value ≤ length member)
+length-member name value member (space, space', is, _, _, _, _) =
+  let size : length member ≡ length name + (length space + (1 + (length space' + length value))) =
+    omega only (ap length is, length-append name (space ++ (58 ∷ (space' ++ value))),
+      length-append space (58 ∷ (space' ++ value)), length-append space' value) in
+  (omega only size, omega only size)
+
+pub short-picked : (most : ℕ) (name : List ℕ) (members : List (List ℕ)) (values : List (List ℕ))
+  → Short most members → Picks name members values → Short most values
+short-picked most name [] values _ is = subst (Short most) (sym is) tt
+short-picked most name (member ∷ more) values (fits, rest_fit) (text, value, is, inl (rest, _, same, picks)) =
+  subst (Short most) (sym same)
+    (omega only (fits, (length-member text value member is).1), short-picked most name more rest rest_fit picks)
+short-picked most name (member ∷ more) values (_, rest_fit) (text, value, is, inr (_, picks)) =
+  short-picked most name more values rest_fit picks
+
+pub length-value : (value text : List ℕ) → JsonOf 128 value text → length value ≤ length text
+length-value value text (space, space', is, _, _, _) =
+  omega only (ap length is, length-append space (value ++ space'), length-append value space')
+
+-- ---- The answers of the code
+
+pub so : (answer : Bool) (It : Type 0) → answer ≡ true → Tells answer It → It
+so answer It is tells = subst (λ b. Tells b It) is tells
+
+pub not-so : (answer : Bool) (It : Type 0) → answer ≡ false → Tells answer It → It → ⊥
+not-so answer It is tells = subst (λ b. Tells b It) is tells
+
+pub say-so : (answer : Bool) (It : Type 0) → answer ≡ true → It → Tells answer It
+say-so answer It is it = subst (λ b. Tells b It) (sym is) it
+
+pub say-not : (answer : Bool) (It : Type 0) → answer ≡ false → (It → ⊥) → Tells answer It
+say-not answer It is it = subst (λ b. Tells b It) (sym is) it
+
+pub tells-iff : (answer : Bool) (One' Other : Type 0) → (One' → Other) → (Other → One') → Tells answer One' → Tells answer Other
+tells-iff true One' Other go back it = go it
+tells-iff false One' Other go back no' = λ it. no' (back it)
+
+-- From the two clauses that many functions of stack_json have.
+pub told : (answer : Bool) (It : Type 0) → (answer ≡ true → It) → (answer ≡ false → It → ⊥) → Tells answer It
+told true It so-it not-it = so-it refl
+told false It so-it not-it = not-it refl
+
+-- What a lookup says of the members that have the name.
+abbrev pub Answers : (name : List ℕ) (members : List (List ℕ)) → Lookup → Type 0
+Answers name members (One it) = Picks name members [ it.text.now ]
+Answers name members Missing = Picks name members []
+Answers name members Repeated = (values : List (List ℕ)) × Several values × Picks name members values
+Answers name members NotObject = ⊥
+
+pub answers :
+  (text name : List ℕ) (found : Lookup)
+  → ((it : ValueOf) → found ≡ One it → (items : List (List ℕ)) → ObjectText 127 items text
+      → Picks name items [ it.text.now ])
+  → (found ≡ Missing → (items : List (List ℕ)) → ObjectText 127 items text → Picks name items [])
+  → (found ≡ Repeated → (items : List (List ℕ)) → ObjectText 127 items text
+      → (values : List (List ℕ)) × Several values × Picks name items values)
+  → (found ≡ NotObject → (items : List (List ℕ)) → ObjectText 127 items text → ⊥)
+  → (items : List (List ℕ)) → ObjectText 127 items text → Answers name items found
+answers text name (One it) one missing repeated other items object = one it refl items object
+answers text name Missing one missing repeated other items object = missing refl items object
+answers text name Repeated one missing repeated other items object = repeated refl items object
+answers text name NotObject one missing repeated other items object = other refl items object
+
+pub repeated-found :
+  (name : List ℕ) (members : List (List ℕ)) (Kind : List ℕ → Type 0) → Answers name members Repeated
+  → Found name Kind members → ⊥
+repeated-found name members Kind (values, many, picks) = several-found name members values Kind many picks
+
+pub repeated-absent :
+  (name : List ℕ) (members : List (List ℕ)) → Answers name members Repeated → Absent name members → ⊥
+repeated-absent name members (values, many, picks) = several-absent name members values many picks
+
+-- The one value decides.
+pub one-found :
+  (name : List ℕ) (members : List (List ℕ)) (Kind : List ℕ → Type 0) (value : List ℕ) (answer : Bool)
+  → Picks name members [ value ] → Tells answer (Kind value) → Tells answer (Found name Kind members)
+one-found name members Kind value answer picks =
+  tells-iff answer (Kind value) (Found name Kind members) (λ it. (value, picks, it)) (found-value name members Kind value picks)
+
+pub one-optional :
+  (name : List ℕ) (members : List (List ℕ)) (Kind : List ℕ → Type 0) (value : List ℕ) (answer : Bool)
+  → Picks name members [ value ] → Tells answer (Kind value) → Tells answer (Optional name Kind members)
+one-optional name members Kind value answer picks =
+  tells-iff answer (Kind value) (Optional name Kind members) (λ it. inr (value, picks, it)) back
+  where
+    back : Optional name Kind members → Kind value
+    back (inl none') = absurd (not-both name members (λ _. Unit {0}) none' (value, picks, tt))
+    back (inr found) = found-value name members Kind value picks found
+
+-- ---- Objects, for the code
+
+pub object-fails :
+  (text value : List ℕ) (members : List (List ℕ)) (Wanted : List (List ℕ) → Type 0) → JsonOf 128 value text
+  → ObjectText 127 members value → (Wanted members → ⊥)
+  → (members : List (List ℕ)) × ObjectOf text members × (Wanted members → ⊥)
+object-fails text value members Wanted is object bad = (members, (value, is, object), bad)
+
+-- Every list of members is that of the value that was read.
+pub object-same :
+  (text value : List ℕ) (members : List (List ℕ)) → JsonOf 128 value text → ObjectOf text members
+  → ObjectText 127 members value
+object-same text value members is (value', is', object) =
+  subst (ObjectText 127 members) (value-once text value' value is' is) object
+
+-- Whether a value is a string, as `string().is_some()` tells it.
+abbrev pub full : {A : Type 0} → Option A → Bool
+full (some _) = true
+full none = false
+
+pub string-told :
+  (value : List ℕ) (found : Option JsonString)
+  → ((it : JsonString) → found ≡ some it → (it.text.now ≡ value) × StringText value)
+  → (found ≡ none → StringText value → ⊥) → Tells (full found) (StringText value)
+string-told value (some it) yes' no' = (yes' it refl).1
+string-told value none yes' no' = no' refl
+
+-- An option that is there, and one that is not.
+pub is-full : {A : Type 0} (found : Option A) → full found ≡ true → (it : A) × (found ≡ some it)
+is-full (some it) _ = (it, refl)
+is-full none is = absurd (cc only is)
+
+pub is-empty : {A : Type 0} (found : Option A) → full found ≡ false → found ≡ none
+is-empty (some it) is = absurd (cc only is)
+is-empty none _ = refl
+
+pub date-absent : (name : List ℕ) (members : List (List ℕ)) (value : List ℕ) (date : Option ℕ)
+  → Picks name members [ value ] → ((number : ℕ) → IsNatural value number → 2 ^ 64 ≤ number)
+  → Date name members date → ⊥
+date-absent name members value none picks large is = not-both name members (λ _. Unit {0}) is (value, picks, tt)
+date-absent name members value (some date) picks large is =
+  let (natural, small) = found-value name members (λ value. IsNatural value date × (date < 2 ^ 64)) value picks is in
+  absurd (omega only (small, large date natural))
+
+pub date-repeated : (name : List ℕ) (members : List (List ℕ)) (date : Option ℕ)
+  → Answers name members Repeated → Date name members date → ⊥
+date-repeated name members none twice is = repeated-absent name members twice is
+date-repeated name members (some date) twice is = repeated-found name members _ twice is
+
+-- With no `typ`, the policy decides.
+pub typ-missing : (required : Bool) (None' Found' : Type 0) → None' → (Found' → ⊥)
+  → Tells (not required) (((required ≡ false) × None') ⊎ Found')
+typ-missing false None' Found' none' other = inl (refl, none')
+typ-missing true None' Found' none' other = λ it. elim it [ inl (is, _) ↦ absurd (cc only is) | inr found ↦ other found ]

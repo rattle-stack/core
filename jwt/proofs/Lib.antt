@@ -1,0 +1,922 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, take_next
+from Rattle.stack_json.specs.Defs use ObjectText, Says, StringText
+from Rattle.stack_json.specs.Lemmas.Cursor use these-same
+from Rattle.stack_json.specs.Lemmas.Sayings use says_same
+from Rattle.stack_jws.specs.Defs use EdDSA, HS256, Lacks, encode
+from Rattle.stack_jws.specs.Lemmas.RoundTrip use encode-lacks
+from Rattle.stack_jws.specs.Lemmas.Tokens use first_cut, no_cut
+from Rattle.stack_jwt.crate.needs use
+    absent-returns-goal, all_strings-returns-goal, audience_right-returns-else-get-goal,
+    audience_right-returns-goal, audiences-returns-else-elements-goal, audiences_or_absent-returns-goal,
+    before_dot-loop-end-preserved-goal, before_dot-returns-clause-missing-goal,
+    before_dot-returns-then-token-eq46-clause-found-goal, check_claims-returns-clause-right-goal,
+    check_claims-returns-else-typed-clause-wrong-goal, check_claims-returns-then-is_none-clause-wrong-goal,
+    date-returns-clause-refused-goal, date-returns-else-as_u64-clause-refused-goal,
+    distinct-loop-members-init-goal, distinct-loop-members-preserved-goal, distinct-returns-else-read-goal,
+    distinct-returns-goal, distinct-returns-then-not-none_left-goal, header_fault-returns-clause-right-goal,
+    header_fault-returns-then-not-absent-clause-wrong-goal,
+    header_fault-returns-then-not-distinct-clause-wrong-goal,
+    header_fault-returns-then-not-says-clause-wrong-goal,
+    header_fault-returns-then-not-typ_right-clause-wrong-goal, is_for-returns-else-elements-goal,
+    key_id-returns-clause-refused-goal, key_id-returns-else-get-clause-refused-goal,
+    key_id-returns-else-parse-clause-refused-goal, key_id-returns-else-string-clause-refused-goal,
+    none_left-loop-members-preserved-goal, none_left-returns-goal, none_left-returns-then-is-goal,
+    read_header-returns-clause-refused-goal, read_header-returns-else-before_dot-clause-refused-goal,
+    says-returns-else-get-goal, says-returns-else-string-goal, says-returns-goal, some_says-returns-goal,
+    text_or_absent-returns-goal, typ_right-returns-else-read-goal, typ_right-returns-else-string-goal,
+    typ_right-returns-goal, verify_ed25519-returns-clause-accepted-goal,
+    verify_ed25519-returns-clause-complete-goal, verify_ed25519-returns-clause-refused-goal,
+    verify_ed25519-returns-clause-written-goal, verify_ed25519-returns-else-read_header-clause-complete-goal,
+    verify_ed25519-returns-else-verify_ed25519-clause-complete-goal,
+    verify_ed25519-returns-else-verify_ed25519-clause-refused-goal, verify_ed25519-split_at-requires-goal,
+    verify_hs256-returns-clause-accepted-goal, verify_hs256-returns-clause-complete-goal,
+    verify_hs256-returns-clause-refused-goal, verify_hs256-returns-clause-written-goal,
+    verify_hs256-returns-else-read_header-clause-complete-goal,
+    verify_hs256-returns-else-verify_hs256-clause-complete-goal,
+    verify_hs256-returns-else-verify_hs256-clause-refused-goal, verify_hs256-split_at-requires-goal
+from Rattle.stack_jwt.specs.Defs use
+    Absent, Accepted, AlgRight, Any, AudienceRight, Audiences, Because, Begun, ClaimsRight, Distinct, Each,
+    Fault, Found, HasExpiry, HeaderOf, IsFor, IssuerRight, ObjectOf, Optional, Right, SameType, Signing, Tells,
+    TypRight, Unexpired, Written
+from Rattle.stack_jwt.types use Algorithm, Claim, Critical, Header, Payload, Signature, Typ
+from Rattle.stack_jwt.specs.Lemmas.Rules use
+    Shaped, accepted-is, because-fault, complete-is, header-once, no-signature, shaped-EdDSA, shaped-HS256,
+    signed-header, written-is
+from Rattle.stack_jwt.specs.Lemmas.Members use
+    Answers, Short, absent-hit, absent-later, absent-miss, answers, date-absent, date-repeated, distinct-first,
+    distinct-says, found-value, full, is-empty, length-member, length-says, not-both, not-so, object-same,
+    one-found, one-optional, repeated-absent, repeated-found, says-string, say-not, say-so, short-members,
+    short-picked, so, string-told, tells-iff, told, typ-missing
+from native.List use
+    drop, get_elem?, length, length-replicate, length-take_of_le, replicate, take, take-append-drop,
+    take_of_length-le
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+pub ruleset default_tactic = (with_elements)
+
+-- What the value of `typ` has to be.
+abbrev IsTyp : (wanted value : List ℕ) → Type 0
+IsTyp wanted value = (said : List ℕ) × Says value said × SameType said wanted
+
+-- What `is_none` tells of an option.
+abbrev empty : {A : Type 0} → Option A → Bool
+empty (some _) = false
+empty none = true
+
+some-there : {A : Type 0} (found : Option A) → empty found ≡ false → (it : A) × (found ≡ some it)
+some-there (some it) _ = (it, refl)
+some-there none is = absurd (cc only is)
+
+none-there : {A : Type 0} (found : Option A) → empty found ≡ true → found ≡ none
+none-there (some it) is = absurd (cc only is)
+none-there none _ = refl
+
+-- The header that `read_header` found in its buffer of 1024 bytes.
+read-of :
+  (token buffer header : List ℕ) (size : ℕ) → length buffer ≡ length (replicate {A = ℕ} 1024 0)
+  → (size ≤ length (replicate {A = ℕ} 1024 0)) × HeaderOf token (take size buffer) → header ≡ take size buffer
+  → HeaderOf token header × (length header ≤ 1024)
+read-of token buffer header size same (fits, is) front =
+  (subst (HeaderOf token) (sym front) is,
+    omega only (ap length front, length-take_of_le size buffer (omega only (same, fits)), fits,
+      length-replicate {A = ℕ} 1024 0))
+
+-- ---- Members of an object
+
+pub absent-returns {𝓁} : absent-returns-goal {𝓁}
+absent-returns known members object =
+  let name : List ℕ = known.args.name.now in
+  let It : Type 0 = Absent name members in
+  let found : Answers name members known.get.result =
+    answers known.args.object.text.now name known.get.result known.get.ensures.one known.get.ensures.missing
+      known.get.ensures.repeated known.get.ensures.not_object members object in
+  elim known.match-get.branch
+    [ inl way ↦ say-so known.match-get.value It way.value-is (subst (Answers name members) way.in-Missing.is found)
+    | inr way ↦ say-not known.match-get.value It way.value-is (λ none'. elim way.in_default.is
+        [ inl one ↦
+            not-both name members (λ _. Unit {0}) none'
+              (one.field-0.text.now, subst (Answers name members) one.is found, tt)
+        | inr (inl twice) ↦ repeated-absent name members (subst (Answers name members) twice.is found) none'
+        | inr (inr other) ↦ subst (Answers name members) other.is found ]) ]
+
+pub says-returns-else-get {𝓁} : says-returns-else-get-goal {𝓁}
+says-returns-else-get known members object it =
+  let name : List ℕ = known.args.name.now in
+  let Kind : List ℕ → Type 0 = λ value. Says value known.args.wanted.now in
+  let found : Answers name members known.get-value.result =
+    answers known.args.object.text.now name known.get-value.result known.get-value.ensures.one known.get-value.ensures.missing
+      known.get-value.ensures.repeated known.get-value.ensures.not_object members object in
+  elim known.in_default.is
+    [ inl none' ↦ not-both name members Kind (subst (Answers name members) none'.is found) it
+    | inr (inl twice) ↦ repeated-found name members Kind (subst (Answers name members) twice.is found) it
+    | inr (inr other) ↦ subst (Answers name members) other.is found ]
+
+pub says-returns-else-string {𝓁} : says-returns-else-string-goal {𝓁}
+says-returns-else-string known members object it =
+  let value = known.in-One.field-0 in
+  let wanted : List ℕ = known.args.wanted.now in
+  let picks = known.get-value.ensures.one value known.in-One.is members object in
+  known.string-text.ensures.refused known.in-None.is
+    (says-string value.text.now wanted
+      (found-value known.args.name.now members (λ value. Says value wanted) value.text.now picks it))
+
+pub says-returns {𝓁} : says-returns-goal {𝓁}
+says-returns known members object =
+  let value = known.in-One.field-0 in
+  let text = known.in-Some.field-0 in
+  let wanted : List ℕ = known.args.wanted.now in
+  let same : text.text.now ≡ value.text.now = (known.string-text.ensures.found text known.in-Some.is).0 in
+  one-found known.args.name.now members (λ value. Says value wanted) value.text.now known.is.result
+    (known.get-value.ensures.one value known.in-One.is members object)
+    (subst (λ l. Tells known.is.result (Says l wanted)) same
+      (told known.is.result (Says text.text.now wanted) known.is.ensures.yes known.is.ensures.no))
+
+
+pub text_or_absent-returns {𝓁} : text_or_absent-returns-goal {𝓁}
+text_or_absent-returns known members object =
+  let name : List ℕ = known.args.name.now in
+  let It : Type 0 = Optional name StringText members in
+  let answer : Bool = known.match-get.value in
+  let found : Answers name members known.get.result =
+    answers known.args.object.text.now name known.get.result known.get.ensures.one known.get.ensures.missing
+      known.get.ensures.repeated known.get.ensures.not_object members object in
+  elim known.match-get.branch
+    [ inl way ↦ say-so answer It way.value-is (inl (subst (Answers name members) way.in-Missing.is found))
+    | inr (inl way) ↦
+        let value = way.in-One.field-0 in
+        let is : answer ≡ full way.string.result = way.value-is ∙ way.is_some.ensures.value in
+        subst (λ b. Tells b It) (sym is)
+          (one-optional name members StringText value.text.now (full way.string.result)
+            (subst (Answers name members) way.in-One.is found)
+            (string-told value.text.now way.string.result way.string.ensures.found way.string.ensures.refused))
+    | inr (inr way) ↦ say-not answer It way.value-is (λ it. elim way.in_default.is
+        [ inl twice ↦
+            let two = subst (Answers name members) twice.is found in
+            elim it
+              [ inl none' ↦ repeated-absent name members two none'
+              | inr one ↦ repeated-found name members StringText two one ]
+        | inr other ↦ subst (Answers name members) other.is found ]) ]
+
+pub date-returns-else-as_u64-clause-refused {𝓁} : date-returns-else-as_u64-clause-refused-goal {𝓁}
+date-returns-else-as_u64-clause-refused known _ members object date is =
+  let value = known.in-One.field-0 in
+  date-absent known.args.name.now members value.text.now date
+    (known.get.ensures.one value known.in-One.is members object)
+    (known.as_u64-date.ensures.refused known.in-None.is) is
+
+pub date-returns-clause-refused {𝓁} : date-returns-clause-refused-goal {𝓁}
+date-returns-clause-refused known none' members object date is =
+  let name : List ℕ = known.args.name.now in
+  let found : Answers name members known.get.result =
+    answers known.args.object.text.now name known.get.result known.get.ensures.one known.get.ensures.missing
+      known.get.ensures.repeated known.get.ensures.not_object members object in
+  elim known.match-get.branch
+    [ inl way ↦ absurd (cc only (none', way.value-is))
+    | inr (inl way) ↦ absurd (cc only (none', way.value-is))
+    | inr (inr way) ↦ elim way.in_default.is
+        [ inl twice ↦ date-repeated name members date (subst (Answers name members) twice.is found) is
+        | inr other ↦ subst (Answers name members) other.is found ] ]
+
+-- ---- The header
+
+pub none_left-returns-then-is {𝓁} : none_left-returns-then-is-goal {𝓁}
+none_left-returns-then-is known all start none' =
+  let name : List ℕ = known.args.name.now in
+  let (left, left_is, _, back) = known.loop-members.invariant all start in
+  let (key, value) = known.in-Some.field-0 in
+  let (one, more, same, member, _) = known.next.ensures.found key value known.in-Some.is left left_is in
+  absent-hit name one key.text.now value.text.now more member (known.is.ensures.yes known.if-is.is)
+    (subst (Absent name) same (back none'))
+
+pub none_left-loop-members-preserved {𝓁} : none_left-loop-members-preserved-goal {𝓁}
+none_left-loop-members-preserved known all start =
+  let name : List ℕ = known.args.name.now in
+  let (left, left_is, go, back) = known.loop-members.invariant all start in
+  let (key, value) = known.in-Some.field-0 in
+  let (one, more, same, member, rest) = known.next.ensures.found key value known.in-Some.is left left_is in
+  (more, rest,
+    (λ none'. go (subst (Absent name) (sym same)
+      (absent-miss name one key.text.now value.text.now more member (known.is.ensures.no known.if-is.is) none'))),
+    (λ none'. absent-later name one more (subst (Absent name) same (back none'))))
+
+pub none_left-returns {𝓁} : none_left-returns-goal {𝓁}
+none_left-returns known all start =
+  let (left, left_is, go, _) = known.loop-members.invariant all start in
+  let end : left ≡ [] =
+    these-same true 127 left [] known.loop-members.members.rest.now left_is (known.next.ensures.done known.in-None.is).0 in
+  go (subst (Absent known.args.name.now) (sym end) refl)
+
+pub distinct-loop-members-init {𝓁} : distinct-loop-members-init-goal {𝓁}
+distinct-loop-members-init known all object =
+  (all, known.members-start.ensures.found known.in-Some.field-0 known.in-Some.is all object,
+    short-members 1024 all known.args.object.text.now object known.requires, (λ it. it), (λ it. it))
+
+pub distinct-returns-else-read {𝓁} : distinct-returns-else-read-goal {𝓁}
+distinct-returns-else-read known all object it =
+  let (left, left_is, short, _, back) = known.loop-members.invariant all object in
+  let (key, value) = known.in-Some-next.field-0 in
+  let (one, more, same, member, _) = known.next.ensures.found key value known.in-Some-next.is left left_is in
+  let (name, said) = distinct-says one key.text.now value.text.now more member (subst Distinct same (back it)) in
+  omega only (known.read-size.ensures.refused known.in-None-read.is name said, length-replicate {A = ℕ} 1024 0,
+    length-says key.text.now name said, (length-member key.text.now value.text.now one member).0,
+    (subst (Short 1024) same short).0)
+
+pub distinct-returns-then-not-none_left {𝓁} : distinct-returns-then-not-none_left-goal {𝓁}
+distinct-returns-then-not-none_left known all object it =
+  let (left, left_is, _, _, back) = known.loop-members.invariant all object in
+  let (key, value) = known.in-Some-next.field-0 in
+  let (one, more, same, member, rest) = known.next.ensures.found key value known.in-Some-next.is left left_is in
+  let name : List ℕ = known.split_at.result.0.now in
+  let said : Says key.text.now name =
+    subst (Says key.text.now) (sym known.split_at.ensures.front)
+      (known.read-size.ensures.found known.in-Some-read.field-0 known.in-Some-read.is).1 in
+  not-so known.none_left.result (Absent name more) known.if-not-none_left.is (known.none_left.ensures.value more rest)
+    (distinct-first name one key.text.now value.text.now more member (subst Distinct same (back it)) said)
+
+pub distinct-loop-members-preserved {𝓁} : distinct-loop-members-preserved-goal {𝓁}
+distinct-loop-members-preserved known all object =
+  let (left, left_is, short, go, back) = known.loop-members.invariant all object in
+  let (key, value) = known.in-Some-next.field-0 in
+  let (one, more, same, member, rest) = known.next.ensures.found key value known.in-Some-next.is left left_is in
+  let name : List ℕ = known.split_at.result.0.now in
+  let said : Says key.text.now name =
+    subst (Says key.text.now) (sym known.split_at.ensures.front)
+      (known.read-size.ensures.found known.in-Some-read.field-0 known.in-Some-read.is).1 in
+  let alone : Absent name more =
+    so known.none_left.result (Absent name more) known.if-not-none_left.is (known.none_left.ensures.value more rest) in
+  (more, rest, (subst (Short 1024) same short).1,
+    (λ it. go (subst Distinct (sym same) ((key.text.now, value.text.now, name, member, said, alone), it))),
+    (λ it. (subst Distinct same (back it)).1))
+
+pub distinct-returns {𝓁} : distinct-returns-goal {𝓁}
+distinct-returns known all object =
+  let (left, left_is, _, go, _) = known.loop-members.invariant all object in
+  let end : left ≡ [] =
+    these-same true 127 left [] known.loop-members.members.rest.now left_is
+      (known.next.ensures.done known.in-None-next.is).0 in
+  go (subst Distinct (sym end) tt)
+
+-- ---- Arrays
+
+pub all_strings-returns {𝓁} : all_strings-returns-goal {𝓁}
+all_strings-returns known all start =
+  let (left, left_is, go, _) = known.loop-elements.invariant all start in
+  let end : left ≡ [] =
+    these-same false 127 left [] known.loop-elements.elements.rest.now left_is (known.next.ensures.done known.in-None.is).0 in
+  go (subst (Each StringText) (sym end) tt)
+
+pub some_says-returns {𝓁} : some_says-returns-goal {𝓁}
+some_says-returns known all start it =
+  let (left, left_is, _, back) = known.loop-elements.invariant all start in
+  let end : left ≡ [] =
+    these-same false 127 left [] known.loop-elements.elements.rest.now left_is (known.next.ensures.done known.in-None.is).0 in
+  subst (Any (λ one. Says one known.args.wanted.now)) end (back it)
+
+
+-- ---- `typ` and the whole header
+
+pub typ_right-returns-else-string {𝓁} : typ_right-returns-else-string-goal {𝓁}
+typ_right-returns-else-string known members object it =
+  let value = known.in-One.field-0 in
+  let wanted : List ℕ = known.args.policy.now.typ.now in
+  let picks = known.get.ensures.one value known.in-One.is members object in
+  elim it
+    [ inl missing ↦ not-both (bytes "typ") members (λ _. Unit {0}) missing.1 (value.text.now, picks, tt)
+    | inr found ↦
+        let (said, says, _) = found-value (bytes "typ") members (IsTyp wanted) value.text.now picks found in
+        known.string-text.ensures.refused known.in-None.is (says-string value.text.now said says) ]
+
+pub typ_right-returns-else-read {𝓁} : typ_right-returns-else-read-goal {𝓁}
+typ_right-returns-else-read known members object it =
+  let value = known.in-One.field-0 in
+  let text = known.in-Some.field-0 in
+  let wanted : List ℕ = known.args.policy.now.typ.now in
+  let same : text.text.now ≡ value.text.now = (known.string-text.ensures.found text known.in-Some.is).0 in
+  let picks = known.get.ensures.one value known.in-One.is members object in
+  let short =
+    (short-picked 1024 (bytes "typ") members [ value.text.now ]
+      (short-members 1024 members known.args.object.text.now object known.requires) picks).0 in
+  elim it
+    [ inl missing ↦ not-both (bytes "typ") members (λ _. Unit {0}) missing.1 (value.text.now, picks, tt)
+    | inr found ↦
+        let (said, says, _) = found-value (bytes "typ") members (IsTyp wanted) value.text.now picks found in
+        absurd (omega only (length-replicate {A = ℕ} 1024 0, short, length-says value.text.now said says,
+          known.read-size.ensures.refused known.in-None-read.is said (subst (λ l. Says l said) (sym same) says))) ]
+
+pub typ_right-returns {𝓁} : typ_right-returns-goal {𝓁}
+typ_right-returns known members object =
+  let name : List ℕ = bytes "typ" in
+  let wanted : List ℕ = known.args.policy.now.typ.now in
+  let It : Type 0 = TypRight known.args.policy.now members in
+  let answer : Bool = known.match-get.value in
+  let found : Answers name members known.get.result =
+    answers known.args.object.text.now name known.get.result known.get.ensures.one known.get.ensures.missing
+      known.get.ensures.repeated known.get.ensures.not_object members object in
+  elim known.match-get.branch
+    [ inl way ↦
+        let none' = subst (Answers name members) way.in-Missing.is found in
+        subst (λ b. Tells b It) (sym way.value-is)
+          (typ-missing known.args.policy.now.typ_required (Absent name members) (Found name (IsTyp wanted) members) none'
+            (not-both name members (IsTyp wanted) none'))
+    | inr (inl way) ↦
+        let value = way.in-One.field-0 in
+        let text = way.in-Some.field-0 in
+        let picks = subst (Answers name members) way.in-One.is found in
+        let same : text.text.now ≡ value.text.now = (way.string-text.ensures.found text way.in-Some.is).0 in
+        let said : List ℕ = way.split_at.result.0.now in
+        let says : Says value.text.now said =
+          subst (λ l. Says l said) same
+            (subst (Says text.text.now) (sym way.split_at.ensures.front)
+              (way.read-size.ensures.found way.in-Some-read.field-0 way.in-Some-read.is).1) in
+        subst (λ b. Tells b It) (sym way.value-is)
+          (tells-iff way.same_type.result (SameType said wanted) It
+            (λ it. inr (value.text.now, picks, (said, says, it)))
+            (λ it. elim it
+              [ inl missing ↦ absurd (not-both name members (λ _. Unit {0}) missing.1 (value.text.now, picks, tt))
+              | inr one ↦
+                  let (said', says', it') = found-value name members (IsTyp wanted) value.text.now picks one in
+                  subst (λ l. SameType l wanted) (says_same value.text.now said' said says' says) it' ])
+            way.same_type.ensures.value)
+    | inr (inr way) ↦ say-not answer It way.value-is (λ it. elim way.in_default.is
+        [ inl twice ↦
+            let two = subst (Answers name members) twice.is found in
+            elim it
+              [ inl missing ↦ repeated-absent name members two missing.1
+              | inr one ↦ repeated-found name members (IsTyp wanted) two one ]
+        | inr other ↦ subst (Answers name members) other.is found ]) ]
+
+pub header_fault-returns-then-not-distinct-clause-wrong {𝓁} : header_fault-returns-then-not-distinct-clause-wrong-goal {𝓁}
+header_fault-returns-then-not-distinct-clause-wrong known why is now payload =
+  let value = known.in-Some.field-0 in
+  let read = known.parse-object.ensures.parsed value known.in-Some.is in
+  let same : Header ≡ why = cc only is in
+  subst (λ w. Fault w known.args.algorithm.now known.args.policy.now now known.args.header.now payload) same
+    (λ members object.
+      not-so known.distinct.result (Distinct members) known.if-not-distinct.is
+        (known.distinct.ensures.value members (object-same known.args.header.now value.text.now members read object)))
+
+pub header_fault-returns-then-not-says-clause-wrong {𝓁} : header_fault-returns-then-not-says-clause-wrong-goal {𝓁}
+header_fault-returns-then-not-says-clause-wrong known why is now payload =
+  let value = known.in-Some.field-0 in
+  let read = known.parse-object.ensures.parsed value known.in-Some.is in
+  let (members, object) = known.distinct.ensures.object known.if-not-distinct.is in
+  let same : Algorithm ≡ why = cc only is in
+  subst (λ w. Fault w known.args.algorithm.now known.args.policy.now now known.args.header.now payload) same
+    (members, (value.text.now, read, object),
+      not-so known.says.result (AlgRight known.args.algorithm.now members) known.if-not-says.is (known.says.ensures.value members object))
+
+pub header_fault-returns-then-not-absent-clause-wrong {𝓁} : header_fault-returns-then-not-absent-clause-wrong-goal {𝓁}
+header_fault-returns-then-not-absent-clause-wrong known why is now payload =
+  let value = known.in-Some.field-0 in
+  let read = known.parse-object.ensures.parsed value known.in-Some.is in
+  let (members, object) = known.distinct.ensures.object known.if-not-distinct.is in
+  let same : Critical ≡ why = cc only is in
+  subst (λ w. Fault w known.args.algorithm.now known.args.policy.now now known.args.header.now payload) same
+    (members, (value.text.now, read, object),
+      not-so known.absent.result (Absent (bytes "crit") members) known.if-not-absent.is (known.absent.ensures.value members object))
+
+pub header_fault-returns-then-not-typ_right-clause-wrong {𝓁} : header_fault-returns-then-not-typ_right-clause-wrong-goal {𝓁}
+header_fault-returns-then-not-typ_right-clause-wrong known why is now payload =
+  let value = known.in-Some.field-0 in
+  let read = known.parse-object.ensures.parsed value known.in-Some.is in
+  let (members, object) = known.distinct.ensures.object known.if-not-distinct.is in
+  let same : Typ ≡ why = cc only is in
+  subst (λ w. Fault w known.args.algorithm.now known.args.policy.now now known.args.header.now payload) same
+    (members, (value.text.now, read, object),
+      not-so known.typ_right.result (TypRight known.args.policy.now members) known.if-not-typ_right.is (known.typ_right.ensures.value members object))
+
+pub header_fault-returns-clause-right {𝓁} : header_fault-returns-clause-right-goal {𝓁}
+header_fault-returns-clause-right known _ =
+  let value = known.in-Some.field-0 in
+  let read = known.parse-object.ensures.parsed value known.in-Some.is in
+  let (members, object) = known.distinct.ensures.object known.if-not-distinct.is in
+  (members, (value.text.now, read, object), record {
+    names = so known.distinct.result (Distinct members) known.if-not-distinct.is (known.distinct.ensures.value members object);
+    alg = so known.says.result (AlgRight known.args.algorithm.now members) known.if-not-says.is
+      (known.says.ensures.value members object);
+    crit = so known.absent.result (Absent (bytes "crit") members) known.if-not-absent.is
+      (known.absent.ensures.value members object);
+    typ = so known.typ_right.result (TypRight known.args.policy.now members) known.if-not-typ_right.is
+      (known.typ_right.ensures.value members object);
+  })
+
+
+-- ---- Audiences
+
+pub audiences-returns-else-elements {𝓁} : audiences-returns-else-elements-goal {𝓁}
+audiences-returns-else-elements known it =
+  let value : List ℕ = known.args.value.text.now in
+  elim it
+    [ inl string ↦
+        known.string.ensures.refused
+          (is-empty known.string.result (sym known.is_some.ensures.value ∙ known.if-is_some.is)) string
+    | inr array ↦ known.elements-elements.ensures.refused known.in-None.is array.0 array.1 ]
+
+pub is_for-returns-else-elements {𝓁} : is_for-returns-else-elements-goal {𝓁}
+is_for-returns-else-elements known it =
+  let value : List ℕ = known.args.value.text.now in
+  elim it
+    [ inl says ↦ known.string.ensures.refused known.in-None.is (says-string value known.args.wanted.now says)
+    | inr array ↦ known.elements-elements.ensures.refused known.in-None-elements.is array.0 array.1 ]
+
+pub audiences_or_absent-returns {𝓁} : audiences_or_absent-returns-goal {𝓁}
+audiences_or_absent-returns known members object =
+  let name : List ℕ = bytes "aud" in
+  let It : Type 0 = Optional name Audiences members in
+  let answer : Bool = known.match-get.value in
+  let found : Answers name members known.get.result =
+    answers known.args.object.text.now name known.get.result known.get.ensures.one known.get.ensures.missing
+      known.get.ensures.repeated known.get.ensures.not_object members object in
+  elim known.match-get.branch
+    [ inl way ↦ say-so answer It way.value-is (inl (subst (Answers name members) way.in-Missing.is found))
+    | inr (inl way) ↦
+        subst (λ b. Tells b It) (sym way.value-is)
+          (one-optional name members Audiences way.in-One.field-0.text.now way.audiences.result
+            (subst (Answers name members) way.in-One.is found) way.audiences.ensures.value)
+    | inr (inr way) ↦ say-not answer It way.value-is (λ it. elim way.in_default.is
+        [ inl twice ↦
+            let two = subst (Answers name members) twice.is found in
+            elim it
+              [ inl none' ↦ repeated-absent name members two none'
+              | inr one ↦ repeated-found name members Audiences two one ]
+        | inr other ↦ subst (Answers name members) other.is found ]) ]
+
+pub audience_right-returns-else-get {𝓁} : audience_right-returns-else-get-goal {𝓁}
+audience_right-returns-else-get known members object it =
+  let name : List ℕ = bytes "aud" in
+  let wanted : List ℕ = known.in-Some.field-0.now in
+  let found : Answers name members known.get-value.result =
+    answers known.args.object.text.now name known.get-value.result known.get-value.ensures.one known.get-value.ensures.missing
+      known.get-value.ensures.repeated known.get-value.ensures.not_object members object in
+  let it' : Found name (IsFor wanted) members = subst (λ w. AudienceRight w members) known.in-Some.is it in
+  elim known.in_default.is
+    [ inl none' ↦ not-both name members (IsFor wanted) (subst (Answers name members) none'.is found) it'
+    | inr (inl twice) ↦ repeated-found name members (IsFor wanted) (subst (Answers name members) twice.is found) it'
+    | inr (inr other) ↦ subst (Answers name members) other.is found ]
+
+pub audience_right-returns {𝓁} : audience_right-returns-goal {𝓁}
+audience_right-returns known members object =
+  let value = known.in-One.field-0 in
+  let wanted : List ℕ = known.in-Some.field-0.now in
+  subst (λ w. Tells known.is_for.result (AudienceRight w members)) (sym known.in-Some.is)
+    (one-found (bytes "aud") members (IsFor wanted) value.text.now known.is_for.result
+      (known.get-value.ensures.one value known.in-One.is members object) known.is_for.ensures.value)
+
+-- ---- The claims
+
+pub check_claims-returns-then-is_none-clause-wrong {𝓁} : check_claims-returns-then-is_none-clause-wrong-goal {𝓁}
+check_claims-returns-then-is_none-clause-wrong known why is algorithm header =
+  let value = known.in-Some.field-0 in
+  let read = known.parse-object.ensures.parsed value known.in-Some.is in
+  let same : Payload ≡ why = cc only is in
+  subst (λ w. Fault w algorithm known.args.policy.now known.args.now header known.args.payload.now) same
+    (λ members object.
+      known.members.ensures.refused
+        (none-there known.members.result (sym known.is_none.ensures.value ∙ known.if-is_none.is)) members
+        (object-same known.args.payload.now value.text.now members read object))
+
+pub check_claims-returns-else-typed-clause-wrong {𝓁} : check_claims-returns-else-typed-clause-wrong-goal {𝓁}
+check_claims-returns-else-typed-clause-wrong known why is algorithm header =
+  let value = known.in-Some.field-0 in
+  let read = known.parse-object.ensures.parsed value known.in-Some.is in
+  let (start, there) = some-there known.members.result (sym known.is_none.ensures.value ∙ known.if-is_none.is) in
+  let (members, object) = known.members.ensures.object start there in
+  let same : Claim ≡ why = cc only is in
+  subst (λ w. Fault w algorithm known.args.policy.now known.args.now header known.args.payload.now) same
+    (members, (value.text.now, read, object),
+      (λ it. known.typed-claims.ensures.refused known.in-None-typed.is members object it.0 it.1))
+
+pub check_claims-returns-clause-right {𝓁} : check_claims-returns-clause-right-goal {𝓁}
+check_claims-returns-clause-right known claims is =
+  let value = known.in-Some.field-0 in
+  let policy = known.args.policy.now in
+  let now : ℕ = known.args.now in
+  let read = known.parse-object.ensures.parsed value known.in-Some.is in
+  let (start, there) = some-there known.members.result (sym known.is_none.ensures.value ∙ known.if-is_none.is) in
+  let (members, object) = known.members.ensures.object start there in
+  let found = known.in-Some-typed.field-0 in
+  let (size, typed) = known.typed-claims.ensures.found found known.in-Some-typed.is in
+  let same : found ≡ claims = cc only is in
+  subst (λ c. (c.length ≡ length known.args.payload.now)
+      × ((members : List (List ℕ)) × ObjectOf known.args.payload.now members × ClaimsRight policy now members c)) same
+    (size ∙ known.len.ensures.value, (members, (value.text.now, read, object), record {
+      typed = typed members object;
+      has_expiry = so known.has_expiry.result (HasExpiry policy found.expires) known.if-not-has_expiry.is
+        known.has_expiry.ensures.value;
+      unexpired = so known.unexpired.result (Unexpired policy now found.expires) known.if-not-unexpired.is
+        known.unexpired.ensures.value;
+      begun = so known.begun.result (Begun policy now found.not_before) known.if-not-begun.is known.begun.ensures.value;
+      issuer = so known.issuer_right.result (IssuerRight policy.issuer members) known.if-not-issuer_right.is
+        (known.issuer_right.ensures.value members object);
+      audience = so known.audience_right.result (AudienceRight policy.audience members) known.if-not-audience_right.is
+        (known.audience_right.ensures.value members object);
+    }))
+
+-- ---- The header of a token
+
+pub before_dot-returns-then-token-eq46-clause-found {𝓁} : before_dot-returns-then-token-eq46-clause-found-goal {𝓁}
+before_dot-returns-then-token-eq46-clause-found known front is =
+  let text : List ℕ = known.args.token.now in
+  let i : ℕ = known.loop-end.end in
+  let same : take i text ≡ front.now = sym known.split_at.ensures.front ∙ cc only is in
+  let found : get_elem? text i ≡ some 46 = known.element-token.is ∙ ap some known.if-token-eq46.is in
+  ((drop (i + 1) text,
+      sym (take-append-drop i text) ∙ (λ j. same j ++ drop_next text i found j)),
+    subst (Lacks 46) same known.loop-end.invariant)
+
+lacks-end : (byte v : ℕ) (list : List ℕ) → Lacks byte list → (v ≡ byte → ⊥) → Lacks byte (list ++ [ v ])
+lacks-end byte v [] _ other = (other, tt)
+lacks-end byte v (x ∷ list) lacks other = (lacks.0, lacks-end byte v list lacks.1 other)
+
+pub before_dot-loop-end-preserved {𝓁} : before_dot-loop-end-preserved-goal {𝓁}
+before_dot-loop-end-preserved known =
+  let text : List ℕ = known.args.token.now in
+  let i : ℕ = known.loop-end.end in
+  subst (Lacks 46) (sym (ap (λ n. take n text) known.end.is ∙ take_next text i known.element-token.is))
+    (lacks-end 46 known.element-token.value (take i text) known.loop-end.invariant known.if-token-eq46.is)
+
+pub before_dot-returns-clause-missing {𝓁} : before_dot-returns-clause-missing-goal {𝓁}
+before_dot-returns-clause-missing known _ =
+  let text : List ℕ = known.args.token.now in
+  let all : length text ≤ known.loop-end.end = omega only (known.loop-end-test.is, known.len.ensures.value) in
+  subst (Lacks 46) (take_of_length-le text all) known.loop-end.invariant
+
+pub read_header-returns-else-before_dot-clause-refused {𝓁} : read_header-returns-else-before_dot-clause-refused-goal {𝓁}
+read_header-returns-else-before_dot-clause-refused known _ header (_, (rest, is)) =
+  absurd (no_cut 46 known.args.token.now (encode header) rest (known.before_dot-front.ensures.missing known.in-None.is) is)
+
+pub read_header-returns-clause-refused {𝓁} : read_header-returns-clause-refused-goal {𝓁}
+read_header-returns-clause-refused known none' header (fits, (rest, is)) =
+  let front = known.in-Some.field-0 in
+  let ((rest', cut), lacks) = known.before_dot-front.ensures.found front known.in-Some.is in
+  let same = (first_cut 46 front.now (encode header) rest' rest lacks (encode-lacks header) (sym cut ∙ is)).0 in
+  let cases : (length header ≤ length known.args.out.old) ⊎ (length known.args.out.old < length header) = omega in
+  elim cases
+    [ inl room ↦ absurd (cc only (none', (known.decode.ensures.complete header fits same room).0))
+    | inr more ↦ more ]
+
+
+-- ---- verify_hs256
+
+pub verify_hs256-returns-else-read_header-clause-complete {𝓁} : verify_hs256-returns-else-read_header-clause-complete-goal {𝓁}
+verify_hs256-returns-else-read_header-clause-complete known payload claims is _ =
+  let token : List ℕ = known.args.token.now in
+  let policy = known.args.policy.now in
+  let now : ℕ = known.args.now in
+  let Signed : Signing = λ header payload. HS256 known.args.key.now header payload token in
+  let shaped : Shaped Signed token = shaped-HS256 known.args.key.now token in
+  absurd (omega only (length-replicate {A = ℕ} 1024 0, is.short,
+    known.read_header-size.ensures.refused known.in-None.is is.header
+      (signed-header Signed token is.header payload shaped is.header_bytes is.signed)))
+
+pub verify_hs256-returns-else-verify_hs256-clause-refused {𝓁} : verify_hs256-returns-else-verify_hs256-clause-refused-goal {𝓁}
+verify_hs256-returns-else-verify_hs256-clause-refused known why is =
+  let token : List ℕ = known.args.token.now in
+  let policy = known.args.policy.now in
+  let now : ℕ = known.args.now in
+  let Signed : Signing = λ header payload. HS256 known.args.key.now header payload token in
+  let shaped : Shaped Signed token = shaped-HS256 known.args.key.now token in
+  let header : List ℕ = known.split_at-header.result.0.now in
+  let is_header : HeaderOf token header × (length header ≤ 1024) =
+    read-of token known.borrow-read_header.new header known.in-Some.field-0 known.read_header-size.ensures.size
+      (known.read_header-size.ensures.found known.in-Some.field-0 known.in-Some.is) known.split_at-header.ensures.front in
+  let same : Signature ≡ why = cc only is in
+  subst (λ w. Because w Signed (bytes "HS256") policy now token (length known.args.out.old)) same (
+    no-signature Signed token header (length known.args.out.old) shaped is_header.0
+      (λ payload signed room.
+        cc only (known.in-None-verify_hs256.is, (known.verify_hs256-count.ensures.complete payload signed room).0))
+      (λ h p s is more.
+        not-so known.too_long.result (known.len.result < length p) known.if-too_long.is
+          (known.too_long.ensures.value h p s is) (omega only (more, known.len.ensures.value))))
+
+pub verify_hs256-returns-else-verify_hs256-clause-complete {𝓁} : verify_hs256-returns-else-verify_hs256-clause-complete-goal {𝓁}
+verify_hs256-returns-else-verify_hs256-clause-complete known payload claims is _ =
+  let token : List ℕ = known.args.token.now in
+  let policy = known.args.policy.now in
+  let now : ℕ = known.args.now in
+  let Signed : Signing = λ header payload. HS256 known.args.key.now header payload token in
+  let shaped : Shaped Signed token = shaped-HS256 known.args.key.now token in
+  let header : List ℕ = known.split_at-header.result.0.now in
+  let is_header : HeaderOf token header × (length header ≤ 1024) =
+    read-of token known.borrow-read_header.new header known.in-Some.field-0 known.read_header-size.ensures.size
+      (known.read_header-size.ensures.found known.in-Some.field-0 known.in-Some.is) known.split_at-header.ensures.front in
+  absurd (
+    no-signature Signed token header (length known.args.out.old) shaped is_header.0
+      (λ payload signed room.
+        cc only (known.in-None-verify_hs256.is, (known.verify_hs256-count.ensures.complete payload signed room).0))
+      (λ h p s is more.
+        not-so known.too_long.result (known.len.result < length p) known.if-too_long.is
+          (known.too_long.ensures.value h p s is) (omega only (more, known.len.ensures.value)))
+      is.header payload is.header_bytes is.signed)
+
+pub verify_hs256-split_at-requires {𝓁} : verify_hs256-split_at-requires-goal {𝓁}
+verify_hs256-split_at-requires known =
+  let got = known.verify_hs256-count.ensures.accepted known.in-Some-verify_hs256.field-0 known.in-Some-verify_hs256.is in
+  omega only (got.0, known.verify_hs256-count.ensures.size)
+
+pub verify_hs256-returns-clause-accepted {𝓁} : verify_hs256-returns-clause-accepted-goal {𝓁}
+verify_hs256-returns-clause-accepted known claims is =
+  let token : List ℕ = known.args.token.now in
+  let policy = known.args.policy.now in
+  let now : ℕ = known.args.now in
+  let Signed : Signing = λ header payload. HS256 known.args.key.now header payload token in
+  let shaped : Shaped Signed token = shaped-HS256 known.args.key.now token in
+  let header : List ℕ = known.split_at-header.result.0.now in
+  let is_header : HeaderOf token header × (length header ≤ 1024) =
+    read-of token known.borrow-read_header.new header known.in-Some.field-0 known.read_header-size.ensures.size
+      (known.read_header-size.ensures.found known.in-Some.field-0 known.in-Some.is) known.split_at-header.ensures.front in
+  let count : ℕ = known.in-Some-verify_hs256.field-0 in
+  let new : List ℕ = known.borrow-verify_hs256.new in
+  let got = known.verify_hs256-count.ensures.accepted count known.in-Some-verify_hs256.is in
+  let room : count ≤ length new = omega only (got.0, known.verify_hs256-count.ensures.size) in
+  let front : known.split_at.result.0.now ≡ take count new = known.split_at.ensures.front in
+  let right : Right (bytes "HS256") policy now header (take count new) claims =
+    subst (λ p. Right (bytes "HS256") policy now header p claims) front (known.check.ensures.right claims is) in
+  let done = accepted-is Signed (bytes "HS256") policy now header new count claims is_header.0.0 is_header.1 room got.1 right in
+  (omega only (done.0, known.verify_hs256-count.ensures.size),
+    subst (λ l. Accepted Signed (bytes "HS256") policy now (take claims.length l) claims) (sym known.end-out) done.1)
+
+pub verify_hs256-returns-clause-refused {𝓁} : verify_hs256-returns-clause-refused-goal {𝓁}
+verify_hs256-returns-clause-refused known why is =
+  let token : List ℕ = known.args.token.now in
+  let policy = known.args.policy.now in
+  let now : ℕ = known.args.now in
+  let Signed : Signing = λ header payload. HS256 known.args.key.now header payload token in
+  let shaped : Shaped Signed token = shaped-HS256 known.args.key.now token in
+  let header : List ℕ = known.split_at-header.result.0.now in
+  let is_header : HeaderOf token header × (length header ≤ 1024) =
+    read-of token known.borrow-read_header.new header known.in-Some.field-0 known.read_header-size.ensures.size
+      (known.read_header-size.ensures.found known.in-Some.field-0 known.in-Some.is) known.split_at-header.ensures.front in
+  let count : ℕ = known.in-Some-verify_hs256.field-0 in
+  let new : List ℕ = known.borrow-verify_hs256.new in
+  let got = known.verify_hs256-count.ensures.accepted count known.in-Some-verify_hs256.is in
+  let room : count ≤ length new = omega only (got.0, known.verify_hs256-count.ensures.size) in
+  let front : known.split_at.result.0.now ≡ take count new = known.split_at.ensures.front in
+  because-fault why Signed (bytes "HS256") policy now token (length known.args.out.old) header (take count new) is_header.0.0
+    got.1 (subst (Fault why (bytes "HS256") policy now header) front (known.check.ensures.wrong why is))
+
+pub verify_hs256-returns-clause-complete {𝓁} : verify_hs256-returns-clause-complete-goal {𝓁}
+verify_hs256-returns-clause-complete known payload claims is _ =
+  let token : List ℕ = known.args.token.now in
+  let policy = known.args.policy.now in
+  let now : ℕ = known.args.now in
+  let Signed : Signing = λ header payload. HS256 known.args.key.now header payload token in
+  let shaped : Shaped Signed token = shaped-HS256 known.args.key.now token in
+  let header : List ℕ = known.split_at-header.result.0.now in
+  let is_header : HeaderOf token header × (length header ≤ 1024) =
+    read-of token known.borrow-read_header.new header known.in-Some.field-0 known.read_header-size.ensures.size
+      (known.read_header-size.ensures.found known.in-Some.field-0 known.in-Some.is) known.split_at-header.ensures.front in
+  let count : ℕ = known.in-Some-verify_hs256.field-0 in
+  let new : List ℕ = known.borrow-verify_hs256.new in
+  let got = known.verify_hs256-count.ensures.accepted count known.in-Some-verify_hs256.is in
+  let room : count ≤ length new = omega only (got.0, known.verify_hs256-count.ensures.size) in
+  let front : known.split_at.result.0.now ≡ take count new = known.split_at.ensures.front in
+  let done =
+    complete-is Signed (bytes "HS256") policy now token header new count known.check.result shaped is_header.0.0 room got.1
+      (λ c is. subst (λ p. Right (bytes "HS256") policy now header p c) front (known.check.ensures.right c is))
+      (λ w is. subst (Fault w (bytes "HS256") policy now header) front (known.check.ensures.wrong w is)) payload claims is in
+  (done.0, ap (take (length payload)) known.end-out ∙ done.1)
+
+pub verify_hs256-returns-clause-written {𝓁} : verify_hs256-returns-clause-written-goal {𝓁}
+verify_hs256-returns-clause-written known =
+  let token : List ℕ = known.args.token.now in
+  let policy = known.args.policy.now in
+  let now : ℕ = known.args.now in
+  let Signed : Signing = λ header payload. HS256 known.args.key.now header payload token in
+  let shaped : Shaped Signed token = shaped-HS256 known.args.key.now token in
+  let header : List ℕ = known.split_at-header.result.0.now in
+  let is_header : HeaderOf token header × (length header ≤ 1024) =
+    read-of token known.borrow-read_header.new header known.in-Some.field-0 known.read_header-size.ensures.size
+      (known.read_header-size.ensures.found known.in-Some.field-0 known.in-Some.is) known.split_at-header.ensures.front in
+  let count : ℕ = known.in-Some-verify_hs256.field-0 in
+  let new : List ℕ = known.borrow-verify_hs256.new in
+  let got = known.verify_hs256-count.ensures.accepted count known.in-Some-verify_hs256.is in
+  let room : count ≤ length new = omega only (got.0, known.verify_hs256-count.ensures.size) in
+  let front : known.split_at.result.0.now ≡ take count new = known.split_at.ensures.front in
+  subst (Written Signed known.args.out.old) (sym known.end-out)
+    (written-is Signed header known.args.out.old new count is_header.0.0 room got.1
+      (known.verify_hs256-count.ensures.rest count known.in-Some-verify_hs256.is))
+
+-- ---- verify_ed25519
+
+pub verify_ed25519-returns-else-read_header-clause-complete {𝓁} : verify_ed25519-returns-else-read_header-clause-complete-goal {𝓁}
+verify_ed25519-returns-else-read_header-clause-complete known payload claims is _ =
+  let token : List ℕ = known.args.token.now in
+  let policy = known.args.policy.now in
+  let now : ℕ = known.args.now in
+  let Signed : Signing = λ header payload. EdDSA known.args.public_key.now header payload token in
+  let shaped : Shaped Signed token = shaped-EdDSA known.args.public_key.now token in
+  absurd (omega only (length-replicate {A = ℕ} 1024 0, is.short,
+    known.read_header-size.ensures.refused known.in-None.is is.header
+      (signed-header Signed token is.header payload shaped is.header_bytes is.signed)))
+
+pub verify_ed25519-returns-else-verify_ed25519-clause-refused {𝓁} : verify_ed25519-returns-else-verify_ed25519-clause-refused-goal {𝓁}
+verify_ed25519-returns-else-verify_ed25519-clause-refused known why is =
+  let token : List ℕ = known.args.token.now in
+  let policy = known.args.policy.now in
+  let now : ℕ = known.args.now in
+  let Signed : Signing = λ header payload. EdDSA known.args.public_key.now header payload token in
+  let shaped : Shaped Signed token = shaped-EdDSA known.args.public_key.now token in
+  let header : List ℕ = known.split_at-header.result.0.now in
+  let is_header : HeaderOf token header × (length header ≤ 1024) =
+    read-of token known.borrow-read_header.new header known.in-Some.field-0 known.read_header-size.ensures.size
+      (known.read_header-size.ensures.found known.in-Some.field-0 known.in-Some.is) known.split_at-header.ensures.front in
+  let same : Signature ≡ why = cc only is in
+  subst (λ w. Because w Signed (bytes "EdDSA") policy now token (length known.args.out.old)) same (
+    no-signature Signed token header (length known.args.out.old) shaped is_header.0
+      (λ payload signed room.
+        cc only (known.in-None-verify_ed25519.is, (known.verify_ed25519-count.ensures.complete payload signed room).0))
+      (λ h p s is more.
+        not-so known.too_long.result (known.len.result < length p) known.if-too_long.is
+          (known.too_long.ensures.value h p s is) (omega only (more, known.len.ensures.value))))
+
+pub verify_ed25519-returns-else-verify_ed25519-clause-complete {𝓁} : verify_ed25519-returns-else-verify_ed25519-clause-complete-goal {𝓁}
+verify_ed25519-returns-else-verify_ed25519-clause-complete known payload claims is _ =
+  let token : List ℕ = known.args.token.now in
+  let policy = known.args.policy.now in
+  let now : ℕ = known.args.now in
+  let Signed : Signing = λ header payload. EdDSA known.args.public_key.now header payload token in
+  let shaped : Shaped Signed token = shaped-EdDSA known.args.public_key.now token in
+  let header : List ℕ = known.split_at-header.result.0.now in
+  let is_header : HeaderOf token header × (length header ≤ 1024) =
+    read-of token known.borrow-read_header.new header known.in-Some.field-0 known.read_header-size.ensures.size
+      (known.read_header-size.ensures.found known.in-Some.field-0 known.in-Some.is) known.split_at-header.ensures.front in
+  absurd (
+    no-signature Signed token header (length known.args.out.old) shaped is_header.0
+      (λ payload signed room.
+        cc only (known.in-None-verify_ed25519.is, (known.verify_ed25519-count.ensures.complete payload signed room).0))
+      (λ h p s is more.
+        not-so known.too_long.result (known.len.result < length p) known.if-too_long.is
+          (known.too_long.ensures.value h p s is) (omega only (more, known.len.ensures.value)))
+      is.header payload is.header_bytes is.signed)
+
+pub verify_ed25519-split_at-requires {𝓁} : verify_ed25519-split_at-requires-goal {𝓁}
+verify_ed25519-split_at-requires known =
+  let got = known.verify_ed25519-count.ensures.accepted known.in-Some-verify_ed25519.field-0 known.in-Some-verify_ed25519.is in
+  omega only (got.0, known.verify_ed25519-count.ensures.size)
+
+pub verify_ed25519-returns-clause-accepted {𝓁} : verify_ed25519-returns-clause-accepted-goal {𝓁}
+verify_ed25519-returns-clause-accepted known claims is =
+  let token : List ℕ = known.args.token.now in
+  let policy = known.args.policy.now in
+  let now : ℕ = known.args.now in
+  let Signed : Signing = λ header payload. EdDSA known.args.public_key.now header payload token in
+  let shaped : Shaped Signed token = shaped-EdDSA known.args.public_key.now token in
+  let header : List ℕ = known.split_at-header.result.0.now in
+  let is_header : HeaderOf token header × (length header ≤ 1024) =
+    read-of token known.borrow-read_header.new header known.in-Some.field-0 known.read_header-size.ensures.size
+      (known.read_header-size.ensures.found known.in-Some.field-0 known.in-Some.is) known.split_at-header.ensures.front in
+  let count : ℕ = known.in-Some-verify_ed25519.field-0 in
+  let new : List ℕ = known.borrow-verify_ed25519.new in
+  let got = known.verify_ed25519-count.ensures.accepted count known.in-Some-verify_ed25519.is in
+  let room : count ≤ length new = omega only (got.0, known.verify_ed25519-count.ensures.size) in
+  let front : known.split_at.result.0.now ≡ take count new = known.split_at.ensures.front in
+  let right : Right (bytes "EdDSA") policy now header (take count new) claims =
+    subst (λ p. Right (bytes "EdDSA") policy now header p claims) front (known.check.ensures.right claims is) in
+  let done = accepted-is Signed (bytes "EdDSA") policy now header new count claims is_header.0.0 is_header.1 room got.1 right in
+  (omega only (done.0, known.verify_ed25519-count.ensures.size),
+    subst (λ l. Accepted Signed (bytes "EdDSA") policy now (take claims.length l) claims) (sym known.end-out) done.1)
+
+pub verify_ed25519-returns-clause-refused {𝓁} : verify_ed25519-returns-clause-refused-goal {𝓁}
+verify_ed25519-returns-clause-refused known why is =
+  let token : List ℕ = known.args.token.now in
+  let policy = known.args.policy.now in
+  let now : ℕ = known.args.now in
+  let Signed : Signing = λ header payload. EdDSA known.args.public_key.now header payload token in
+  let shaped : Shaped Signed token = shaped-EdDSA known.args.public_key.now token in
+  let header : List ℕ = known.split_at-header.result.0.now in
+  let is_header : HeaderOf token header × (length header ≤ 1024) =
+    read-of token known.borrow-read_header.new header known.in-Some.field-0 known.read_header-size.ensures.size
+      (known.read_header-size.ensures.found known.in-Some.field-0 known.in-Some.is) known.split_at-header.ensures.front in
+  let count : ℕ = known.in-Some-verify_ed25519.field-0 in
+  let new : List ℕ = known.borrow-verify_ed25519.new in
+  let got = known.verify_ed25519-count.ensures.accepted count known.in-Some-verify_ed25519.is in
+  let room : count ≤ length new = omega only (got.0, known.verify_ed25519-count.ensures.size) in
+  let front : known.split_at.result.0.now ≡ take count new = known.split_at.ensures.front in
+  because-fault why Signed (bytes "EdDSA") policy now token (length known.args.out.old) header (take count new) is_header.0.0
+    got.1 (subst (Fault why (bytes "EdDSA") policy now header) front (known.check.ensures.wrong why is))
+
+pub verify_ed25519-returns-clause-complete {𝓁} : verify_ed25519-returns-clause-complete-goal {𝓁}
+verify_ed25519-returns-clause-complete known payload claims is _ =
+  let token : List ℕ = known.args.token.now in
+  let policy = known.args.policy.now in
+  let now : ℕ = known.args.now in
+  let Signed : Signing = λ header payload. EdDSA known.args.public_key.now header payload token in
+  let shaped : Shaped Signed token = shaped-EdDSA known.args.public_key.now token in
+  let header : List ℕ = known.split_at-header.result.0.now in
+  let is_header : HeaderOf token header × (length header ≤ 1024) =
+    read-of token known.borrow-read_header.new header known.in-Some.field-0 known.read_header-size.ensures.size
+      (known.read_header-size.ensures.found known.in-Some.field-0 known.in-Some.is) known.split_at-header.ensures.front in
+  let count : ℕ = known.in-Some-verify_ed25519.field-0 in
+  let new : List ℕ = known.borrow-verify_ed25519.new in
+  let got = known.verify_ed25519-count.ensures.accepted count known.in-Some-verify_ed25519.is in
+  let room : count ≤ length new = omega only (got.0, known.verify_ed25519-count.ensures.size) in
+  let front : known.split_at.result.0.now ≡ take count new = known.split_at.ensures.front in
+  let done =
+    complete-is Signed (bytes "EdDSA") policy now token header new count known.check.result shaped is_header.0.0 room got.1
+      (λ c is. subst (λ p. Right (bytes "EdDSA") policy now header p c) front (known.check.ensures.right c is))
+      (λ w is. subst (Fault w (bytes "EdDSA") policy now header) front (known.check.ensures.wrong w is)) payload claims is in
+  (done.0, ap (take (length payload)) known.end-out ∙ done.1)
+
+pub verify_ed25519-returns-clause-written {𝓁} : verify_ed25519-returns-clause-written-goal {𝓁}
+verify_ed25519-returns-clause-written known =
+  let token : List ℕ = known.args.token.now in
+  let policy = known.args.policy.now in
+  let now : ℕ = known.args.now in
+  let Signed : Signing = λ header payload. EdDSA known.args.public_key.now header payload token in
+  let shaped : Shaped Signed token = shaped-EdDSA known.args.public_key.now token in
+  let header : List ℕ = known.split_at-header.result.0.now in
+  let is_header : HeaderOf token header × (length header ≤ 1024) =
+    read-of token known.borrow-read_header.new header known.in-Some.field-0 known.read_header-size.ensures.size
+      (known.read_header-size.ensures.found known.in-Some.field-0 known.in-Some.is) known.split_at-header.ensures.front in
+  let count : ℕ = known.in-Some-verify_ed25519.field-0 in
+  let new : List ℕ = known.borrow-verify_ed25519.new in
+  let got = known.verify_ed25519-count.ensures.accepted count known.in-Some-verify_ed25519.is in
+  let room : count ≤ length new = omega only (got.0, known.verify_ed25519-count.ensures.size) in
+  let front : known.split_at.result.0.now ≡ take count new = known.split_at.ensures.front in
+  subst (Written Signed known.args.out.old) (sym known.end-out)
+    (written-is Signed header known.args.out.old new count is_header.0.0 room got.1
+      (known.verify_ed25519-count.ensures.rest count known.in-Some-verify_ed25519.is))
+
+-- ---- key_id
+
+pub key_id-returns-else-parse-clause-refused {𝓁} : key_id-returns-else-parse-clause-refused-goal {𝓁}
+key_id-returns-else-parse-clause-refused known _ said is =
+  let token : List ℕ = known.args.token.now in
+  let header : List ℕ = known.split_at.result.0.now in
+  let is_header : HeaderOf token header × (length header ≤ 1024) =
+    read-of token known.borrow-read_header.new header known.in-Some.field-0 known.read_header-size.ensures.size
+      (known.read_header-size.ensures.found known.in-Some.field-0 known.in-Some.is) known.split_at.ensures.front in
+  let (h, members, of_h, short, object', found) = is in
+  let object : ObjectOf header members = subst (λ h. ObjectOf h members) (header-once token h header of_h is_header.0) object' in
+  absurd (known.parse-object.ensures.refused known.in-None-parse.is (object.0, object.1))
+
+pub key_id-returns-else-get-clause-refused {𝓁} : key_id-returns-else-get-clause-refused-goal {𝓁}
+key_id-returns-else-get-clause-refused known _ said is =
+  let token : List ℕ = known.args.token.now in
+  let header : List ℕ = known.split_at.result.0.now in
+  let is_header : HeaderOf token header × (length header ≤ 1024) =
+    read-of token known.borrow-read_header.new header known.in-Some.field-0 known.read_header-size.ensures.size
+      (known.read_header-size.ensures.found known.in-Some.field-0 known.in-Some.is) known.split_at.ensures.front in
+  let (h, members, of_h, short, object', found) = is in
+  let object : ObjectOf header members = subst (λ h. ObjectOf h members) (header-once token h header of_h is_header.0) object' in
+  let whole = known.in-Some-parse.field-0 in
+  let read = known.parse-object.ensures.parsed whole known.in-Some-parse.is in
+  let object : ObjectText 127 members whole.text.now = object-same header whole.text.now members read object in
+  let name : List ℕ = bytes "kid" in
+  let Kind : List ℕ → Type 0 = λ value. Says value said in
+  let answer : Answers name members known.get-value.result =
+    answers whole.text.now name known.get-value.result known.get-value.ensures.one known.get-value.ensures.missing
+      known.get-value.ensures.repeated known.get-value.ensures.not_object members object in
+  absurd (elim known.in_default.is
+    [ inl none' ↦ not-both name members Kind (subst (Answers name members) none'.is answer) found
+    | inr (inl twice) ↦ repeated-found name members Kind (subst (Answers name members) twice.is answer) found
+    | inr (inr other) ↦ subst (Answers name members) other.is answer ])
+
+pub key_id-returns-else-string-clause-refused {𝓁} : key_id-returns-else-string-clause-refused-goal {𝓁}
+key_id-returns-else-string-clause-refused known _ said is =
+  let token : List ℕ = known.args.token.now in
+  let header : List ℕ = known.split_at.result.0.now in
+  let is_header : HeaderOf token header × (length header ≤ 1024) =
+    read-of token known.borrow-read_header.new header known.in-Some.field-0 known.read_header-size.ensures.size
+      (known.read_header-size.ensures.found known.in-Some.field-0 known.in-Some.is) known.split_at.ensures.front in
+  let (h, members, of_h, short, object', found) = is in
+  let object : ObjectOf header members = subst (λ h. ObjectOf h members) (header-once token h header of_h is_header.0) object' in
+  let whole = known.in-Some-parse.field-0 in
+  let read = known.parse-object.ensures.parsed whole known.in-Some-parse.is in
+  let object : ObjectText 127 members whole.text.now = object-same header whole.text.now members read object in
+  let name : List ℕ = bytes "kid" in
+  let Kind : List ℕ → Type 0 = λ value. Says value said in
+  let value = known.in-One.field-0 in
+  let says = found-value name members Kind value.text.now (known.get-value.ensures.one value known.in-One.is members object) found in
+  absurd (known.string-text.ensures.refused known.in-None-string.is (says-string value.text.now said says))
+
+pub key_id-returns-clause-refused {𝓁} : key_id-returns-clause-refused-goal {𝓁}
+key_id-returns-clause-refused known none' said is =
+  let token : List ℕ = known.args.token.now in
+  let header : List ℕ = known.split_at.result.0.now in
+  let is_header : HeaderOf token header × (length header ≤ 1024) =
+    read-of token known.borrow-read_header.new header known.in-Some.field-0 known.read_header-size.ensures.size
+      (known.read_header-size.ensures.found known.in-Some.field-0 known.in-Some.is) known.split_at.ensures.front in
+  let (h, members, of_h, short, object', found) = is in
+  let object : ObjectOf header members = subst (λ h. ObjectOf h members) (header-once token h header of_h is_header.0) object' in
+  let whole = known.in-Some-parse.field-0 in
+  let read = known.parse-object.ensures.parsed whole known.in-Some-parse.is in
+  let object : ObjectText 127 members whole.text.now = object-same header whole.text.now members read object in
+  let name : List ℕ = bytes "kid" in
+  let Kind : List ℕ → Type 0 = λ value. Says value said in
+  let value = known.in-One.field-0 in
+  let text = known.in-Some-string.field-0 in
+  let same : text.text.now ≡ value.text.now = (known.string-text.ensures.found text known.in-Some-string.is).0 in
+  let says = found-value name members Kind value.text.now (known.get-value.ensures.one value known.in-One.is members object) found in
+  known.read.ensures.refused none' said (subst (λ l. Says l said) (sym same) says)

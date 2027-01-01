@@ -1,0 +1,228 @@
+-- The rules for a whole token: a token can be right in one way only, and no reason for a refusal fits a
+-- token that is right.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.stack_hmac.specs.Defs use hmac
+from Rattle.stack_hmac.specs.Lemmas.Keys use all_bytes-hmac
+from Rattle.stack_jws.specs.Defs use Bytes, EdDSA, HS256, encode, signing_input, token_of
+from Rattle.stack_jws.specs.Lemmas.RoundTrip use encode-injective, encode-lacks
+from Rattle.stack_jws.specs.Lemmas.Tokens use first_cut, token-parts, token-unique
+from Rattle.stack_jwt.specs.Defs use
+    Accepted, AlgRight, Absent, AudienceRight, Because, Begun, Fails, FailsTyped, Fault, HasExpiry, HeaderOf,
+    IssuerRight, ObjectOf, Right, Signing, Typed, TypRight, Unexpired, Written
+from Rattle.stack_jwt.specs.Lemmas.Members use date-once, members-once
+from Rattle.stack_jwt.types use
+    Algorithm, Audience, Claim, Claims, Critical, Expired, Header, Issuer, Malformed, NoExpiry, NoRoom, Payload,
+    Policy, Refusal, Signature, TooEarly, Typ
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.List use drop, length, length-take_of_le, take, take-append-drop
+from std.List use List, ◌++◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- The parts of a token
+
+pub header-once : (token one other : List ℕ) → HeaderOf token one → HeaderOf token other → one ≡ other
+header-once token one other (fits, (rest, is)) (fits', (rest', is')) =
+  encode-injective one other fits fits'
+    (first_cut 46 (encode one) (encode other) rest rest' (encode-lacks one) (encode-lacks other) (sym is ∙ is')).0
+
+-- All that is used of a signature here: it makes the token a text of this header and payload.
+abbrev pub Shaped : (Signed : Signing) (token : List ℕ) → Type 0
+Shaped Signed token =
+  (header payload : List ℕ) → Signed header payload
+  → (signature : List ℕ) × Bytes payload × Bytes signature × (token ≡ token_of header payload signature)
+
+pub shaped-HS256 : (key token : List ℕ) → Shaped (λ header payload. HS256 key header payload token) token
+shaped-HS256 key token header payload (_, fits, is) =
+  (hmac key (signing_input header payload), fits, all_bytes-hmac key (signing_input header payload), is)
+
+pub shaped-EdDSA : (public_key token : List ℕ) → Shaped (λ header payload. EdDSA public_key header payload token) token
+shaped-EdDSA public_key token header payload (signature, some', fits, is, _) = (signature, fits, some'.1, is)
+
+pub signed-header :
+  (Signed : Signing) (token header payload : List ℕ) → Shaped Signed token → Bytes header → Signed header payload
+  → HeaderOf token header
+signed-header Signed token header payload shaped fits signed =
+  let (signature, _, _, is) = shaped header payload signed in
+  (fits, (_, is ∙ token-parts header payload signature))
+
+pub signed-once :
+  (Signed : Signing) (token h h' p p' : List ℕ) → Shaped Signed token → Bytes h → Bytes h' → Signed h p
+  → Signed h' p' → (h ≡ h') × (p ≡ p')
+signed-once Signed token h h' p p' shaped fits fits' signed signed' =
+  let (s, p_fits, s_fits, is) = shaped h p signed in
+  let (s', p_fits', s_fits', is') = shaped h' p' signed' in
+  let same = token-unique h p s h' p' s' fits p_fits s_fits fits' p_fits' s_fits' (sym is ∙ is') in
+  (same.0, same.1)
+
+-- ---- One set of claims
+
+pub typed-once :
+  (members : List (List ℕ)) (one other : Claims) → Typed members one → Typed members other
+  → (one.expires ≡ other.expires) × (one.not_before ≡ other.not_before) × (one.issued_at ≡ other.issued_at)
+typed-once members one other is that =
+  (date-once (bytes "exp") members one.expires other.expires is.exp that.exp,
+    date-once (bytes "nbf") members one.not_before other.not_before is.nbf that.nbf,
+    date-once (bytes "iat") members one.issued_at other.issued_at is.iat that.iat)
+
+pub right-once :
+  (algorithm : List ℕ) (policy : Policy) (now : ℕ) (header payload : List ℕ) (one other : Claims)
+  → Right algorithm policy now header payload one → Right algorithm policy now header payload other → one ≡ other
+right-once algorithm policy now header payload one other is that =
+  let same = members-once payload that.members is.members that.object is.object in
+  let dates =
+    typed-once is.members one other is.right.typed (subst (λ m. Typed m other) same that.right.typed) in
+  let size : one.length ≡ other.length = is.size ∙ sym that.size in
+  λ i. record {
+    length = size i; expires = dates.0 i; not_before = dates.1 i; issued_at = dates.2 i
+  }
+
+-- ---- Faults
+
+fails-not :
+  (text : List ℕ) (Wanted : List (List ℕ) → Type 0) (members : List (List ℕ)) → ObjectOf text members
+  → Wanted members → Fails text Wanted → ⊥
+fails-not text Wanted members object good (members', object', bad) =
+  bad (subst Wanted (members-once text members members' object object') good)
+
+fails-typed-not :
+  (text : List ℕ) (Wanted : Claims → Type 0) (members : List (List ℕ)) (claims : Claims) → ObjectOf text members
+  → Typed members claims
+  → ((other : Claims) → (claims.expires ≡ other.expires) → (claims.not_before ≡ other.not_before) → Wanted other)
+  → FailsTyped text Wanted → ⊥
+fails-typed-not text Wanted members claims object typed good (members', object', (claims', typed', bad)) =
+  let same = members-once text members' members object' object in
+  let dates = typed-once members claims claims' typed (subst (λ m. Typed m claims') same typed') in
+  bad (good claims' dates.0 dates.1)
+
+-- What is right has no fault.
+pub right-faultless :
+  (why : Refusal) (algorithm : List ℕ) (policy : Policy) (now : ℕ) (header payload : List ℕ) (claims : Claims)
+  → Right algorithm policy now header payload claims → Fault why algorithm policy now header payload → ⊥
+right-faultless Malformed algorithm policy now header payload claims is fault = fault
+right-faultless NoRoom algorithm policy now header payload claims is fault = fault
+right-faultless Signature algorithm policy now header payload claims is fault = fault
+right-faultless Header algorithm policy now header payload claims is fault =
+  fault is.header_members is.header_object is.header_right.names
+right-faultless Algorithm algorithm policy now header payload claims is fault =
+  fails-not header (AlgRight algorithm) is.header_members is.header_object is.header_right.alg fault
+right-faultless Critical algorithm policy now header payload claims is fault =
+  fails-not header (Absent (bytes "crit")) is.header_members is.header_object is.header_right.crit fault
+right-faultless Typ algorithm policy now header payload claims is fault =
+  fails-not header (TypRight policy) is.header_members is.header_object is.header_right.typ fault
+right-faultless Payload algorithm policy now header payload claims is fault = fault is.members is.object
+right-faultless Claim algorithm policy now header payload claims is fault =
+  fails-not payload (λ members. (claims : Claims) × Typed members claims) is.members is.object
+    (claims, is.right.typed) fault
+right-faultless NoExpiry algorithm policy now header payload claims is fault =
+  fails-typed-not payload (λ claims. HasExpiry policy claims.expires) is.members claims is.object is.right.typed
+    (λ other same _. subst (HasExpiry policy) same is.right.has_expiry) fault
+right-faultless Expired algorithm policy now header payload claims is fault =
+  fails-typed-not payload (λ claims. Unexpired policy now claims.expires) is.members claims is.object is.right.typed
+    (λ other same _. subst (Unexpired policy now) same is.right.unexpired) fault
+right-faultless TooEarly algorithm policy now header payload claims is fault =
+  fails-typed-not payload (λ claims. Begun policy now claims.not_before) is.members claims is.object is.right.typed
+    (λ other _ same. subst (Begun policy now) same is.right.begun) fault
+right-faultless Issuer algorithm policy now header payload claims is fault =
+  fails-not payload (IssuerRight policy.issuer) is.members is.object is.right.issuer fault
+right-faultless Audience algorithm policy now header payload claims is fault =
+  fails-not payload (AudienceRight policy.audience) is.members is.object is.right.audience fault
+
+-- A fault of a token whose signature is right is the reason for its refusal.
+pub because-fault :
+  (why : Refusal) (Signed : Signing) (algorithm : List ℕ) (policy : Policy) (now : ℕ) (token : List ℕ) (room : ℕ)
+  (header payload : List ℕ) → Bytes header → Signed header payload → Fault why algorithm policy now header payload
+  → Because why Signed algorithm policy now token room
+because-fault Malformed Signed algorithm policy now token room header payload fits signed fault = absurd fault
+because-fault NoRoom Signed algorithm policy now token room header payload fits signed fault = absurd fault
+because-fault Signature Signed algorithm policy now token room header payload fits signed fault = absurd fault
+because-fault Header Signed algorithm policy now token room header payload fits signed fault =
+  (header, payload, fits, signed, fault)
+because-fault Algorithm Signed algorithm policy now token room header payload fits signed fault =
+  (header, payload, fits, signed, fault)
+because-fault Critical Signed algorithm policy now token room header payload fits signed fault =
+  (header, payload, fits, signed, fault)
+because-fault Typ Signed algorithm policy now token room header payload fits signed fault =
+  (header, payload, fits, signed, fault)
+because-fault Payload Signed algorithm policy now token room header payload fits signed fault =
+  (header, payload, fits, signed, fault)
+because-fault Claim Signed algorithm policy now token room header payload fits signed fault =
+  (header, payload, fits, signed, fault)
+because-fault NoExpiry Signed algorithm policy now token room header payload fits signed fault =
+  (header, payload, fits, signed, fault)
+because-fault Expired Signed algorithm policy now token room header payload fits signed fault =
+  (header, payload, fits, signed, fault)
+because-fault TooEarly Signed algorithm policy now token room header payload fits signed fault =
+  (header, payload, fits, signed, fault)
+because-fault Issuer Signed algorithm policy now token room header payload fits signed fault =
+  (header, payload, fits, signed, fault)
+because-fault Audience Signed algorithm policy now token room header payload fits signed fault =
+  (header, payload, fits, signed, fault)
+
+-- ---- What the last steps of the code give
+
+-- If the check of the signature failed for the header that was read, and there is room for every payload,
+-- then no header and payload of this token have a right signature.
+pub no-signature :
+  (Signed : Signing) (token header : List ℕ) (room : ℕ) → Shaped Signed token → HeaderOf token header
+  → ((payload : List ℕ) → Signed header payload → length payload ≤ room → ⊥)
+  → ((h p s : List ℕ) → token ≡ token_of h p s → room < length p → ⊥)
+  → (h p : List ℕ) → Bytes h → Signed h p → ⊥
+no-signature Signed token header room shaped is failed fits h p good signed =
+  let (s, _, _, parts) = shaped h p signed in
+  let same = header-once token h header (signed-header Signed token h p shaped good signed) is in
+  let cases : (room < length p) ⊎ (length p ≤ room) = omega in
+  elim cases
+    [ inl more ↦ fits h p s parts more
+    | inr less ↦ failed p (subst (λ h. Signed h p) same signed) less ]
+
+-- The check of the claims has one answer for a right token.
+pub answer-right :
+  (algorithm : List ℕ) (policy : Policy) (now : ℕ) (header payload : List ℕ) (result : Result Claims Refusal)
+  → ((claims : Claims) → result ≡ Ok claims → Right algorithm policy now header payload claims)
+  → ((why : Refusal) → result ≡ Err why → Fault why algorithm policy now header payload)
+  → (claims : Claims) → Right algorithm policy now header payload claims → result ≡ Ok claims
+answer-right algorithm policy now header payload (Ok found) good bad claims is =
+  ap Ok (right-once algorithm policy now header payload found claims (good found refl) is)
+answer-right algorithm policy now header payload (Err why) good bad claims is =
+  absurd (right-faultless why algorithm policy now header payload claims is (bad why refl))
+
+pub accepted-is :
+  (Signed : Signing) (algorithm : List ℕ) (policy : Policy) (now : ℕ) (header new : List ℕ) (count : ℕ)
+  (claims : Claims) → Bytes header → length header ≤ 1024 → count ≤ length new → Signed header (take count new)
+  → Right algorithm policy now header (take count new) claims
+  → (claims.length ≤ length new) × Accepted Signed algorithm policy now (take claims.length new) claims
+accepted-is Signed algorithm policy now header new count claims fits short room signed is =
+  let size : claims.length ≡ count = is.size ∙ length-take_of_le count new room in
+  let same : take count new ≡ take claims.length new = ap (λ n. take n new) (sym size) in
+  (omega only (size, room), record {
+    header = header; header_bytes = fits; short = short; signed = subst (Signed header) same signed;
+    right = subst (λ p. Right algorithm policy now header p claims) same is
+  })
+
+pub complete-is :
+  (Signed : Signing) (algorithm : List ℕ) (policy : Policy) (now : ℕ) (token header new : List ℕ) (count : ℕ)
+  (result : Result Claims Refusal) → Shaped Signed token → Bytes header → count ≤ length new
+  → Signed header (take count new)
+  → ((claims : Claims) → result ≡ Ok claims → Right algorithm policy now header (take count new) claims)
+  → ((why : Refusal) → result ≡ Err why → Fault why algorithm policy now header (take count new))
+  → (payload : List ℕ) (claims : Claims) → Accepted Signed algorithm policy now payload claims
+  → (result ≡ Ok claims) × (take (length payload) new ≡ payload)
+complete-is Signed algorithm policy now token header new count result shaped fits room signed good bad payload claims is =
+  let same = signed-once Signed token is.header header payload (take count new) shaped is.header_bytes fits is.signed signed in
+  let right : Right algorithm policy now header (take count new) claims =
+    subst (λ h. Right algorithm policy now h (take count new) claims) same.0
+      (subst (λ p. Right algorithm policy now is.header p claims) same.1 is.right) in
+  let size : length payload ≡ count = ap length same.1 ∙ length-take_of_le count new room in
+  (answer-right algorithm policy now header (take count new) result good bad claims right,
+    ap (λ n. take n new) size ∙ sym same.1)
+
+pub written-is :
+  (Signed : Signing) (header old new : List ℕ) (count : ℕ) → Bytes header → count ≤ length new
+  → Signed header (take count new) → drop count new ≡ drop count old → Written Signed old new
+written-is Signed header old new count fits room signed rest =
+  inr (header, take count new, fits, signed,
+    sym (take-append-drop count new)
+      ∙ ap (λ l. take count new ++ l) (rest ∙ ap (λ n. drop n old) (sym (length-take_of_le count new room))))

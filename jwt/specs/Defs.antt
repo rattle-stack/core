@@ -1,0 +1,293 @@
+-- What a right JSON Web Token is: RFC 7519, with the advice of RFC 8725, for tokens that are signed with
+-- HS256 or Ed25519. A byte is a natural number below 256, and a text is the list of its bytes.
+--
+-- The signatures are those of stack_jws, and JSON is that of stack_json. From there come `JsonOf`,
+-- `ObjectText`, `ArrayText`, `StringText`, `Says`, `Picks` and `IsNatural`.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.stack_json.specs.Defs use
+    ArrayText, IsNatural, JsonOf, Member, ObjectText, Picks, Says, StringText, Value
+from Rattle.stack_jws.specs.Defs use Bytes, EdDSA, HS256, encode, token_of
+from Rattle.stack_jwt.types use
+    Algorithm, Audience, Claim, Claims, Critical, Expired, Header, Issuer, Malformed, NoExpiry, NoRoom, Payload,
+    Policy, Refusal, Signature, TooEarly, Typ
+from RattleOwnership.References use RefValue
+from native.Bool use eqb, leb
+from native.List use drop, length
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- Members of a JSON object
+
+-- The text is a JSON text whose value is an object, and its members have these texts.
+abbrev pub ObjectOf : (text : List ℕ) (members : List (List ℕ)) → Type 0
+ObjectOf text members = (value : List ℕ) × JsonOf 128 value text × ObjectText 127 members value
+
+-- No member has the name.
+abbrev pub Absent : (name : List ℕ) (members : List (List ℕ)) → Type 0
+Absent name members = Picks name members []
+
+-- One member and no other has the name, and its value is of this kind.
+abbrev pub Found : (name : List ℕ) (Kind : List ℕ → Type 0) (members : List (List ℕ)) → Type 0
+Found name Kind members = (value : List ℕ) × Picks name members [ value ] × Kind value
+
+abbrev pub Optional : (name : List ℕ) (Kind : List ℕ → Type 0) (members : List (List ℕ)) → Type 0
+Optional name Kind members = Absent name members ⊎ Found name Kind members
+
+-- Every member has a name that says something, and no two names say the same. Names are compared after their
+-- escapes are resolved. RFC 7515 section 4: "The Header Parameter names within the JOSE Header MUST be unique".
+abbrev pub Distinct : (members : List (List ℕ)) → Type 0
+Distinct [] = Unit {0}
+Distinct (member ∷ more) =
+  ((text : List ℕ) × (value : List ℕ) × (name : List ℕ)
+    × Member (Value 127) text value member × Says text name × Absent name more)
+  × Distinct more
+
+abbrev pub Each : (Kind : List ℕ → Type 0) → List (List ℕ) → Type 0
+Each Kind [] = Unit {0}
+Each Kind (one ∷ more) = Kind one × Each Kind more
+
+abbrev pub Any : (Kind : List ℕ → Type 0) → List (List ℕ) → Type 0
+Any Kind [] = ⊥
+Any Kind (one ∷ more) = Kind one ⊎ Any Kind more
+
+-- ---- The header
+
+-- RFC 7515 section 4.1.9: "A recipient using the media type value MUST treat it as if "application/" were
+-- prepended to any "typ" value not containing a '/'." The slash is 47.
+abbrev pub has : (byte : ℕ) → List ℕ → Bool
+has byte [] = false
+has byte (first ∷ rest) = eqb first byte || has byte rest
+
+abbrev pub whole_type : List ℕ → List ℕ
+whole_type text = cond (has 47 text) text (bytes "application/" ++ text)
+
+-- Media type names are not case-sensitive (RFC 2045 section 5.1), and only ASCII letters have a case here.
+abbrev pub small : ℕ → ℕ
+small byte = cond (leb 65 byte && leb byte 90) (byte + 32) byte
+
+abbrev pub SameType : (one other : List ℕ) → Type 0
+SameType one other = map small (whole_type one) ≡ map small (whole_type other)
+
+-- The `typ` that the policy names, or none at all if the policy allows that.
+abbrev pub TypRight : Policy → (members : List (List ℕ)) → Type 0
+TypRight policy members =
+  ((policy.typ_required ≡ false) × Absent (bytes "typ") members)
+  ⊎ Found (bytes "typ") (λ value. (said : List ℕ) × Says value said × SameType said policy.typ.now) members
+
+abbrev pub AlgRight : (algorithm : List ℕ) (members : List (List ℕ)) → Type 0
+AlgRight algorithm = Found (bytes "alg") (λ value. Says value algorithm)
+
+pub record HeaderRight (algorithm : List ℕ) (policy : Policy) (members : List (List ℕ)) : Type 0 where
+  pub names : Distinct members
+  -- RFC 8725 section 3.1: "The library MUST ensure that the "alg" or "enc" header specifies the same
+  -- algorithm that is used for the cryptographic operation."
+  pub alg : AlgRight algorithm members
+  -- RFC 7515 section 4.1.11: if an extension listed in `crit` is not understood, the JWS is invalid. This
+  -- library understands none, and the list must not be empty.
+  pub crit : Absent (bytes "crit") members
+  pub typ : TypRight policy members
+
+-- ---- The claims, RFC 7519 section 4.1
+
+-- "a single case-sensitive string", or "an array of case-sensitive strings"
+abbrev pub Audiences : List ℕ → Type 0
+Audiences value =
+  StringText value ⊎ ((elements : List (List ℕ)) × ArrayText 127 elements value × Each StringText elements)
+
+-- A claim that is a NumericDate: seconds since 1970. This library takes whole numbers below 2^64 that are
+-- written with digits alone.
+abbrev pub Date : (name : List ℕ) (members : List (List ℕ)) → Option ℕ → Type 0
+Date name members none = Absent name members
+Date name members (some date) =
+  Found name (λ value. IsNatural value date × (date < 2 ^ 64)) members
+
+-- The seven registered claims have the types that the RFC gives them, each occurs at most once, and the
+-- dates are these.
+pub record Typed (members : List (List ℕ)) (claims : Claims) : Type 0 where
+  pub iss : Optional (bytes "iss") StringText members
+  pub sub : Optional (bytes "sub") StringText members
+  pub aud : Optional (bytes "aud") Audiences members
+  pub jti : Optional (bytes "jti") StringText members
+  pub exp : Date (bytes "exp") members claims.expires
+  pub nbf : Date (bytes "nbf") members claims.not_before
+  pub iat : Date (bytes "iat") members claims.issued_at
+
+abbrev pub HasExpiry : Policy → (expires : Option ℕ) → Type 0
+HasExpiry policy none = policy.expiry_required ≡ false
+HasExpiry policy (some date) = Unit {0}
+
+-- "the current date/time MUST be before the expiration date/time", with "some small leeway"
+abbrev pub Unexpired : Policy → (now : ℕ) (expires : Option ℕ) → Type 0
+Unexpired policy now none = Unit {0}
+Unexpired policy now (some date) = now < date + policy.leeway
+
+-- "the current date/time MUST be after or equal to the not-before date/time"
+abbrev pub Begun : Policy → (now : ℕ) (not_before : Option ℕ) → Type 0
+Begun policy now none = Unit {0}
+Begun policy now (some date) = date ≤ now + policy.leeway
+
+-- The issuer that the policy names, compared byte by byte.
+abbrev pub IssuerRight : (wanted : Option (RefValue (List ℕ))) (members : List (List ℕ)) → Type 0
+IssuerRight none members = Unit {0}
+IssuerRight (some wanted) members = Found (bytes "iss") (λ value. Says value wanted.now) members
+
+-- The value is this string, or an array with this string in it.
+abbrev pub IsFor : (wanted value : List ℕ) → Type 0
+IsFor wanted value =
+  Says value wanted
+  ⊎ ((elements : List (List ℕ)) × ArrayText 127 elements value × Any (λ one. Says one wanted) elements)
+
+-- "If the principal processing the claim does not identify itself with a value in the "aud" claim when this
+-- claim is present, then the JWT MUST be rejected." So without an audience in the policy, only tokens
+-- without `aud` are right. With one, RFC 8725 section 3.9 asks that the claim is there.
+abbrev pub AudienceRight : (wanted : Option (RefValue (List ℕ))) (members : List (List ℕ)) → Type 0
+AudienceRight none members = Absent (bytes "aud") members
+AudienceRight (some wanted) members = Found (bytes "aud") (IsFor wanted.now) members
+
+pub record ClaimsRight (policy : Policy) (now : ℕ) (members : List (List ℕ)) (claims : Claims) : Type 0 where
+  pub typed : Typed members claims
+  pub has_expiry : HasExpiry policy claims.expires
+  pub unexpired : Unexpired policy now claims.expires
+  pub begun : Begun policy now claims.not_before
+  pub issuer : IssuerRight policy.issuer members
+  pub audience : AudienceRight policy.audience members
+
+-- ---- Tokens
+
+-- What it means that a token has this header and payload and a right signature, for one key.
+abbrev pub Signing : Type 1
+Signing = (header payload : List ℕ) → Type 0
+
+-- The header and the payload of a right token, when its signature is left aside.
+pub record Right (algorithm : List ℕ) (policy : Policy) (now : ℕ) (header payload : List ℕ) (claims : Claims)
+    : Type 0 where
+  pub header_members : List (List ℕ)
+  pub header_object : ObjectOf header header_members
+  pub header_right : HeaderRight algorithm policy header_members
+  pub members : List (List ℕ)
+  pub object : ObjectOf payload members
+  pub right : ClaimsRight policy now members claims
+  pub size : claims.length ≡ length payload
+
+-- The header has at most 1024 bytes. That is a limit of this library.
+pub record Accepted (Signed : Signing) (algorithm : List ℕ) (policy : Policy) (now : ℕ) (payload : List ℕ)
+    (claims : Claims) : Type 0 where
+  pub header : List ℕ
+  pub header_bytes : Bytes header
+  pub short : length header ≤ 1024
+  pub signed : Signed header payload
+  pub right : Right algorithm policy now header payload claims
+
+-- The token is right under HS256 with this key, for this policy at this time, and these are its payload and
+-- its claims.
+abbrev pub AcceptedHS256 :
+  (key token : List ℕ) (policy : Policy) (now : ℕ) (payload : List ℕ) (claims : Claims) → Type 0
+AcceptedHS256 key token = Accepted (λ header payload. HS256 key header payload token) (bytes "HS256")
+
+-- The same for EdDSA with Ed25519 and this public key.
+abbrev pub AcceptedEdDSA :
+  (public_key token : List ℕ) (policy : Policy) (now : ℕ) (payload : List ℕ) (claims : Claims) → Type 0
+AcceptedEdDSA public_key token = Accepted (λ header payload. EdDSA public_key header payload token) (bytes "EdDSA")
+
+-- ---- Why a token is refused
+
+-- The token starts with the text of this header and a dot, which is 46.
+abbrev pub HeaderOf : (token header : List ℕ) → Type 0
+HeaderOf token header = Bytes header × ((rest : List ℕ) × (token ≡ encode header ++ (46 ∷ rest)))
+
+-- The text is an object, and its members are not so.
+abbrev pub Fails : (text : List ℕ) (Wanted : List (List ℕ) → Type 0) → Type 0
+Fails text Wanted = (members : List (List ℕ)) × ObjectOf text members × (Wanted members → ⊥)
+
+-- The text is an object whose registered claims have the right types, and the claims are not so.
+abbrev pub FailsTyped : (text : List ℕ) (Wanted : Claims → Type 0) → Type 0
+FailsTyped text Wanted =
+  (members : List (List ℕ)) × ObjectOf text members
+  × ((claims : Claims) × Typed members claims × (Wanted claims → ⊥))
+
+-- What is wrong with the header or the payload of a token whose signature is right.
+abbrev pub Fault :
+  Refusal → (algorithm : List ℕ) → Policy → (now : ℕ) (header payload : List ℕ) → Type 0
+Fault Malformed algorithm policy now header payload = ⊥
+Fault NoRoom algorithm policy now header payload = ⊥
+Fault Signature algorithm policy now header payload = ⊥
+Fault Header algorithm policy now header payload =
+  (members : List (List ℕ)) → ObjectOf header members → Distinct members → ⊥
+Fault Algorithm algorithm policy now header payload = Fails header (AlgRight algorithm)
+Fault Critical algorithm policy now header payload = Fails header (Absent (bytes "crit"))
+Fault Typ algorithm policy now header payload = Fails header (TypRight policy)
+Fault Payload algorithm policy now header payload = (members : List (List ℕ)) → ObjectOf payload members → ⊥
+Fault Claim algorithm policy now header payload =
+  Fails payload (λ members. (claims : Claims) × Typed members claims)
+Fault NoExpiry algorithm policy now header payload = FailsTyped payload (λ claims. HasExpiry policy claims.expires)
+Fault Expired algorithm policy now header payload = FailsTyped payload (λ claims. Unexpired policy now claims.expires)
+Fault TooEarly algorithm policy now header payload = FailsTyped payload (λ claims. Begun policy now claims.not_before)
+Fault Issuer algorithm policy now header payload = Fails payload (IssuerRight policy.issuer)
+Fault Audience algorithm policy now header payload = Fails payload (AudienceRight policy.audience)
+
+-- The signature is right, and this is wrong with what it signs.
+abbrev pub Flawed : (Signed : Signing) → Refusal → (algorithm : List ℕ) → Policy → (now : ℕ) → Type 0
+Flawed Signed why algorithm policy now =
+  (header : List ℕ) × (payload : List ℕ) × Bytes header × Signed header payload
+  × Fault why algorithm policy now header payload
+
+-- What each refusal says. Only the first three go to a token whose signature is wrong or was not checked.
+abbrev pub Because :
+  Refusal → (Signed : Signing) (algorithm : List ℕ) → Policy → (now : ℕ) (token : List ℕ) (room : ℕ) → Type 0
+Because Malformed Signed algorithm policy now token room =
+  (header : List ℕ) → HeaderOf token header → 1024 < length header
+Because NoRoom Signed algorithm policy now token room =
+  (header payload signature : List ℕ) → token ≡ token_of header payload signature → room < length payload
+Because Signature Signed algorithm policy now token room =
+  (header payload : List ℕ) → Bytes header → Signed header payload → ⊥
+Because Header Signed algorithm policy now token room = Flawed Signed Header algorithm policy now
+Because Algorithm Signed algorithm policy now token room = Flawed Signed Algorithm algorithm policy now
+Because Critical Signed algorithm policy now token room = Flawed Signed Critical algorithm policy now
+Because Typ Signed algorithm policy now token room = Flawed Signed Typ algorithm policy now
+Because Payload Signed algorithm policy now token room = Flawed Signed Payload algorithm policy now
+Because Claim Signed algorithm policy now token room = Flawed Signed Claim algorithm policy now
+Because NoExpiry Signed algorithm policy now token room = Flawed Signed NoExpiry algorithm policy now
+Because Expired Signed algorithm policy now token room = Flawed Signed Expired algorithm policy now
+Because TooEarly Signed algorithm policy now token room = Flawed Signed TooEarly algorithm policy now
+Because Issuer Signed algorithm policy now token room = Flawed Signed Issuer algorithm policy now
+Because Audience Signed algorithm policy now token room = Flawed Signed Audience algorithm policy now
+
+abbrev pub BecauseHS256 :
+  Refusal → (key token : List ℕ) → Policy → (now room : ℕ) → Type 0
+BecauseHS256 why key token policy now =
+  Because why (λ header payload. HS256 key header payload token) (bytes "HS256") policy now token
+
+abbrev pub BecauseEdDSA :
+  Refusal → (public_key token : List ℕ) → Policy → (now room : ℕ) → Type 0
+BecauseEdDSA why public_key token policy now =
+  Because why (λ header payload. EdDSA public_key header payload token) (bytes "EdDSA") policy now token
+
+-- ---- What happens to the caller's buffer
+
+-- It is as before, or a payload whose signature is right was written at its start, and the rest is as before.
+abbrev pub Written : (Signed : Signing) (old new : List ℕ) → Type 0
+Written Signed old new =
+  (new ≡ old)
+  ⊎ ((header : List ℕ) × (payload : List ℕ) × Bytes header × Signed header payload
+      × (new ≡ payload ++ drop (length payload) old))
+
+-- ---- The key id, before the check
+
+-- The header of the token, of at most 1024 bytes, is an object with one `kid`, which says this. The
+-- signature plays no part.
+abbrev pub KeyId : (token said : List ℕ) → Type 0
+KeyId token said =
+  (header : List ℕ) × (members : List (List ℕ)) × HeaderOf token header × (length header ≤ 1024)
+  × ObjectOf header members × Found (bytes "kid") (λ value. Says value said) members
+
+-- ---- For the code's own functions
+
+-- The answer true means that it is so, and false that it is not.
+abbrev pub Tells : Bool → (It : Type 0) → Type 0
+Tells true It = It
+Tells false It = It → ⊥

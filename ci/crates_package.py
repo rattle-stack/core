@@ -64,6 +64,7 @@ ABOUT = {
     "inverse": "Modular inverses for 32- and 64-bit numbers, proved correct, complete and unique",
     "json": "A strict JSON reader that copies nothing: it accepts exactly the texts of RFC 8259, up to 128 levels",
     "jws": "Signed tokens in the compact form of RFC 7515, the outer layer of JSON Web Tokens, with HS256 and Ed25519",
+    "jwt": "JSON Web Tokens signed with HS256 or Ed25519: the signature, the header and the registered claims",
     "linear": "2D and 3D binary32 vectors: dot, cross, squared norm and normalize",
     "math": "Reciprocal square root for binary32 and binary64",
     "matrix": "2x2 binary32 matrices: apply, multiply, transpose and determinant",

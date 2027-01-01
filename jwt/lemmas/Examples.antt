@@ -1,0 +1,275 @@
+-- The definitions at work: on the token of RFC 7519 section 3.1, and on a few smaller things that can be read
+-- here. The checker computes each of them.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
+from Rattle.stack_json.specs.Defs use Every, IsNatural, Member, ObjectText, Picks, Says, StringText, Value, is_space
+from Rattle.stack_json.specs.Lemmas.Pieces use string-sound
+from Rattle.stack_json.specs.Lemmas.Sayings use content-says, says-content
+from Rattle.stack_json.specs.Lemmas.Values use value-sound
+use Rattle.stack_json.specs.Scan as scan
+from Rattle.stack_jws.specs.Defs use Bytes, HS256
+from Rattle.stack_jws.specs.Lemmas.Examples use a1-header, a1-key, a1-payload, a1-right, a1-token
+from Rattle.stack_jwt.specs.Defs use AcceptedHS256, Date, ObjectOf, SameType, Signing, Unexpired
+from Rattle.stack_jwt.specs.Lemmas.Members use date-once, members-once
+from Rattle.stack_jwt.specs.Lemmas.Rules use shaped-HS256, signed-once
+from Rattle.stack_jwt.types use Claims, Policy
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- Media types
+
+pub jwt-is : SameType (bytes "application/jwt") (bytes "JWT")
+jwt-is = refl
+
+pub other-is-not : SameType (bytes "at+jwt") (bytes "JWT") → ⊥
+other-is-not is = cc only is
+
+-- ---- Objects of which all is known
+
+same-list : List ℕ → List ℕ → Bool
+same-list [] [] = true
+same-list [] (_ ∷ _) = false
+same-list (_ ∷ _) [] = false
+same-list (a ∷ one) (b ∷ other) = eqb a b && same-list one other
+
+same-is : (one other : List ℕ) → same-list one other ≡ true → one ≡ other
+unfolding same-list
+same-is [] [] _ = refl
+same-is [] (_ ∷ _) is = absurd (cc only is)
+same-is (_ ∷ _) [] is = absurd (cc only is)
+same-is (a ∷ one) (b ∷ other) is =
+  let first : a ≡ b = grind only is in
+  let rest : one ≡ other = same-is one other (grind only is) in
+  λ i. first i ∷ rest i
+
+same-itself : (one : List ℕ) → same-list one one ≡ true
+unfolding same-list
+same-itself [] = refl
+same-itself (a ∷ one) = grind only (same-itself one)
+
+-- The text of a name, the text of its value, and what the name says.
+record Row : Type 0 where
+  key : List ℕ
+  value : List ℕ
+  name : List ℕ
+
+abbrev text-of : Row → List ℕ
+text-of row = row.key ++ (58 ∷ row.value)
+
+abbrev texts : List Row → List (List ℕ)
+texts [] = []
+texts (row ∷ rows) = text-of row ∷ texts rows
+
+abbrev Reads : List Row → Type 0
+Reads [] = Unit {0}
+Reads (row ∷ rows) =
+  ((scan.string row.key ≡ some []) × (scan.value 127 row.value ≡ some []) × (scan.content row.key ≡ some row.name))
+  × Reads rows
+
+-- The values whose names say `name`.
+abbrev named : (name : List ℕ) → List Row → List (List ℕ)
+named name [] = []
+named name (row ∷ rows) = cond (same-list row.name name) (row.value ∷ named name rows) (named name rows)
+
+string-is : (text : List ℕ) → scan.string text ≡ some [] → StringText text
+string-is text is =
+  let (piece, cut, good) = string-sound text [] is in
+  subst StringText (sym (cut ∙ append-nil piece)) good
+
+value-is : (text : List ℕ) → scan.value 127 text ≡ some [] → Value 127 text
+value-is text is =
+  let (piece, cut, good) = value-sound 127 text [] is in
+  subst (Value 127) (sym (cut ∙ append-nil piece)) good
+
+member-is : (row : Row) → scan.string row.key ≡ some [] → scan.value 127 row.value ≡ some []
+  → Member (Value 127) row.key row.value (text-of row)
+member-is row key value = ([], [], refl, string-is row.key key, tt, tt, value-is row.value value)
+
+picks-named : (name : List ℕ) (rows : List Row) → Reads rows → Picks name (texts rows) (named name rows)
+picks-named name [] _ = refl
+picks-named name (row ∷ rows) ((key, value, said), more) = go (same-list row.name name) refl (picks-named name rows more)
+  where
+    go : (same : Bool) → same-list row.name name ≡ same → Picks name (texts rows) (named name rows)
+      → Picks name (text-of row ∷ texts rows) (cond same (row.value ∷ named name rows) (named name rows))
+    go true is later =
+      (row.key, row.value, member-is row key value,
+        inl (named name rows,
+          content-says row.key name (string-is row.key key) (said ∙ ap some (same-is row.name name is)),
+          refl, later))
+    go false is later =
+      (row.key, row.value, member-is row key value,
+        inr ((λ says.
+          let same : row.name ≡ name = cc only (sym said ∙ says-content row.key name says) in
+          absurd (cc only (sym is ∙ ap (same-list row.name) (sym same) ∙ same-itself row.name))),
+          later))
+
+-- ---- RFC 7519 section 3.1, whose token is that of RFC 7515 appendix A.1
+
+abbrev typ-row : Row
+typ-row = record {
+  key = bytes "\"typ\""; value = bytes "\"JWT\""; name = bytes "typ"
+}
+
+abbrev alg-row : Row
+alg-row = record {
+  key = bytes "\"alg\""; value = bytes "\"HS256\""; name = bytes "alg"
+}
+
+abbrev iss-row : Row
+iss-row = record {
+  key = bytes "\"iss\""; value = bytes "\"joe\""; name = bytes "iss"
+}
+
+abbrev exp-row : Row
+exp-row = record {
+  key = bytes "\"exp\""; value = bytes "1300819380"; name = bytes "exp"
+}
+
+abbrev root-row : Row
+root-row = record {
+  key = bytes "\"http://example.com/is_root\""; value = bytes "true"; name = bytes "http://example.com/is_root"
+}
+
+abbrev header-rows : List Row
+header-rows = typ-row ∷ alg-row ∷ []
+
+abbrev claim-rows : List Row
+claim-rows = iss-row ∷ exp-row ∷ root-row ∷ []
+
+-- A line break and a space.
+abbrev break : List ℕ
+break = 13 ∷ 10 ∷ 32 ∷ []
+
+small : List ℕ → Bool
+small [] = true
+small (byte ∷ rest) = ltb byte 256 && small rest
+
+fits : (list : List ℕ) → small list ≡ true → Bytes list
+unfolding small
+fits [] _ = tt
+fits (byte ∷ rest) all = (grind only all, fits rest (grind only all))
+
+header-fits : Bytes a1-header
+unfolding small
+header-fits = fits a1-header refl
+
+header-reads : Reads header-rows
+header-reads = ((refl, refl, refl), ((refl, refl, refl), tt))
+
+claims-read : Reads claim-rows
+claims-read = ((refl, refl, refl), ((refl, refl, refl), ((refl, refl, refl), tt)))
+
+picked : (name : List ℕ) (rows : List Row) → Reads rows → {values : List (List ℕ)} → named name rows ≡ values
+  → Picks name (texts rows) values
+picked name rows reads same = subst (Picks name (texts rows)) same (picks-named name rows reads)
+
+is-member : (row : Row) → scan.string row.key ≡ some [] → scan.value 127 row.value ≡ some []
+  → (name : List ℕ) × (value : List ℕ) × Member (Value 127) name value (text-of row)
+is-member row key value = (row.key, row.value, member-is row key value)
+
+spaces : Every is_space break
+spaces = (refl, (refl, (refl, tt)))
+
+header-object : ObjectOf a1-header (texts header-rows)
+header-object =
+  (a1-header, ([], [], refl, tt, value-deeper-object, tt), object)
+  where
+    object : ObjectText 127 (texts header-rows) a1-header
+    object =
+      ([], _, refl, tt,
+        ([], break, text-of alg-row ++ (125 ∷ []), refl, is-member typ-row refl refl, tt, spaces,
+          ([], refl, is-member alg-row refl refl, tt)))
+    value-deeper-object : Value 128 a1-header
+    value-deeper-object = inr (inr (texts header-rows, object))
+
+claims-object : ObjectOf a1-payload (texts claim-rows)
+claims-object =
+  (a1-payload, ([], [], refl, tt, whole, tt), object)
+  where
+    object : ObjectText 127 (texts claim-rows) a1-payload
+    object =
+      ([], _, refl, tt,
+        ([], break, text-of exp-row ++ (44 ∷ (break ++ (text-of root-row ++ (125 ∷ [])))), refl,
+          is-member iss-row refl refl, tt, spaces,
+          ([], break, text-of root-row ++ (125 ∷ []), refl, is-member exp-row refl refl, tt, spaces,
+            ([], refl, is-member root-row refl refl, tt))))
+    whole : Value 128 a1-payload
+    whole = inr (inr (texts claim-rows, object))
+
+says-is : (text said : List ℕ) → scan.string text ≡ some [] → scan.content text ≡ some said → Says text said
+says-is text said string content = content-says text said (string-is text string) content
+
+-- The policy that names the issuer joe and asks for nothing else but `exp`, at the last second at which the
+-- token is right.
+abbrev pub joe : Policy
+joe = record {
+  issuer = some (record { now = bytes "joe" }); audience = none; typ = record { now = bytes "JWT" };
+  typ_required = false; expiry_required = true; leeway = 0
+}
+
+abbrev pub joe-claims : Claims
+joe-claims = record { length = 70; expires = some 1300819380; not_before = none; issued_at = none }
+
+exp-is : IsNatural (bytes "1300819380") 1300819380
+exp-is =
+  (inr (omega, omega, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, tt)))))))))), refl)
+
+pub a1-accepted : AcceptedHS256 a1-key a1-token joe 1300819379 a1-payload joe-claims
+unfolding same-list
+a1-accepted = record {
+  header = a1-header; header_bytes = header-fits; short = omega; signed = a1-right;
+  right = record {
+    header_members = texts header-rows; header_object = header-object;
+    header_right = record {
+      names =
+        ((_, _, bytes "typ", member-is typ-row refl refl, says-is _ _ refl refl, picked (bytes "typ") (alg-row ∷ []) header-reads.1 refl),
+          ((_, _, bytes "alg", member-is alg-row refl refl, says-is _ _ refl refl, refl), tt));
+      alg = (bytes "\"HS256\"", picked (bytes "alg") header-rows header-reads refl, says-is _ _ refl refl);
+      crit = picked (bytes "crit") header-rows header-reads refl;
+      typ = inr (bytes "\"JWT\"", picked (bytes "typ") header-rows header-reads refl,
+        (bytes "JWT", says-is _ _ refl refl, refl));
+    };
+    members = texts claim-rows; object = claims-object;
+    right = record {
+      typed = record {
+        iss = inr (bytes "\"joe\"", picked (bytes "iss") claim-rows claims-read refl, string-is _ refl);
+        sub = inl (picked (bytes "sub") claim-rows claims-read refl);
+        aud = inl (picked (bytes "aud") claim-rows claims-read refl);
+        jti = inl (picked (bytes "jti") claim-rows claims-read refl);
+        exp = (bytes "1300819380", picked (bytes "exp") claim-rows claims-read refl, (exp-is, omega));
+        nbf = picked (bytes "nbf") claim-rows claims-read refl;
+        iat = picked (bytes "iat") claim-rows claims-read refl;
+      };
+      has_expiry = tt; unexpired = omega; begun = tt;
+      issuer = (bytes "\"joe\"", picked (bytes "iss") claim-rows claims-read refl, says-is _ _ refl refl);
+      audience = picked (bytes "aud") claim-rows claims-read refl;
+    };
+    size = refl;
+  };
+}
+
+-- One second later it is right for nobody who keeps to this policy, whatever the payload and claims are said
+-- to be.
+pub a1-expired : (payload : List ℕ) (claims : Claims) → AcceptedHS256 a1-key a1-token joe 1300819380 payload claims → ⊥
+unfolding same-list
+a1-expired payload claims is =
+  let signed : Signing = λ header payload. HS256 a1-key header payload a1-token in
+  let same =
+    signed-once signed a1-token is.header a1-header payload a1-payload (shaped-HS256 a1-key a1-token) is.header_bytes
+      header-fits is.signed a1-right in
+  let claims-members : List (List ℕ) = is.right.members in
+  let members-are : claims-members ≡ texts claim-rows =
+    members-once a1-payload claims-members (texts claim-rows)
+      (subst (λ p. ObjectOf p claims-members) same.1 is.right.object) claims-object in
+  let date : claims.expires ≡ some 1300819380 =
+    date-once (bytes "exp") (texts claim-rows) claims.expires (some 1300819380)
+      (subst (λ m. Date (bytes "exp") m claims.expires) members-are is.right.right.typed.exp)
+      (bytes "1300819380", picked (bytes "exp") claim-rows claims-read refl, (exp-is, omega)) in
+  let late : 1300819380 < 1300819380 + 0 = subst (Unexpired joe 1300819380) date is.right.right.unexpired in
+  absurd (omega only late)

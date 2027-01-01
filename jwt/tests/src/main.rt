@@ -1,0 +1,109 @@
+//! Use stack_jwt from another crate. The exit code is the number of the first failing case, and zero when
+//! every case passes.
+#![total]
+
+mod cases;
+
+use stack_jwt::{Claims, Policy, Refusal, key_id, verify_ed25519, verify_hs256};
+
+ghost { from native.List use take };
+ghost { use Rattle.stack_jwt.types as jwt };
+
+/// Check a token for an issuer and an audience. What comes back was accepted, and it has an expiry that is
+/// still to come. Proved from the contracts.
+fn live(key: &[u8], token: &[u8], issuer: &[u8], audience: &[u8], now: u64, out: &mut [u8]) -> Option<Claims>
+    ensures live {
+        (claims : jwt.Claims) → result ≡ Some claims
+            → (date : ℕ) × (claims.expires ≡ Some date) × (now < date)
+    }
+{
+    let policy = Policy::new(Some(issuer), Some(audience));
+    match verify_hs256(key, token, &policy, now, out) {
+        Ok(claims) => Some(claims),
+        Err(_) => None,
+    }
+}
+
+/// A policy from plain values. An empty issuer or audience stands for none.
+fn policy<'a>(
+    issuer: &'a [u8], audience: &'a [u8], typ: &'a [u8], typ_required: bool, expiry_required: bool, leeway: u64,
+) -> Policy<'a> {
+    let issuer = if issuer.len() == 0 { None } else { Some(issuer) };
+    let audience = if audience.len() == 0 { None } else { Some(audience) };
+    Policy { issuer, audience, typ, typ_required, expiry_required, leeway }
+}
+
+/// Whether `out` holds these bytes and then only the filler 165.
+fn holds(out: &[u8], expected: &[u8]) -> bool {
+    if out.len() < expected.len() {
+        return false;
+    }
+    let (front, rest) = out.split_at(expected.len());
+    let mut good = front == expected;
+    for &byte in rest {
+        good = good & (byte == 165);
+    }
+    good
+}
+
+fn same_date(one: Option<u64>, other: Option<u64>) -> bool {
+    match (one, other) {
+        (Some(one), Some(other)) => one == other,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn same(found: Result<Claims, Refusal>, expected: Result<Claims, Refusal>) -> bool {
+    match (found, expected) {
+        (Ok(one), Ok(other)) => {
+            one.length == other.length
+                && same_date(one.expires, other.expires)
+                && same_date(one.not_before, other.not_before)
+                && same_date(one.issued_at, other.issued_at)
+        }
+        (Err(one), Err(other)) => one == other,
+        _ => false,
+    }
+}
+
+/// The outcome is this one, and `out` holds the payload if its signature is right. With a byte too little
+/// room, the outcome is `NoRoom` and nothing is written.
+fn reads_hs256(
+    key: &[u8], token: &[u8], policy: &Policy<'_>, now: u64, expected: Result<Claims, Refusal>, payload: &[u8],
+) -> bool {
+    let mut buffer = [165u8; 400];
+    if payload.len() > 0 && payload.len() <= 400 {
+        let short = verify_hs256(key, token, policy, now, buffer.split_at_mut(payload.len() - 1).0);
+        if !same(short, Err(Refusal::NoRoom)) || !holds(&buffer, b"") {
+            return false;
+        }
+    }
+    let found = verify_hs256(key, token, policy, now, &mut buffer);
+    same(found, expected) && holds(&buffer, payload)
+}
+
+fn reads_ed25519(
+    key: &[u8; 32], token: &[u8], policy: &Policy<'_>, now: u64, expected: Result<Claims, Refusal>, payload: &[u8],
+) -> bool {
+    let mut buffer = [165u8; 400];
+    let found = verify_ed25519(key, token, policy, now, &mut buffer);
+    same(found, expected) && holds(&buffer, payload)
+}
+
+/// The key id is this one, or there is none.
+fn finds_key(token: &[u8], there: bool, expected: &[u8]) -> bool {
+    let mut buffer = [0u8; 20];
+    match key_id(token, &mut buffer) {
+        Some(size) => there && size <= 20 && buffer.split_at(size).0 == expected,
+        None => !there,
+    }
+}
+
+fn main() -> u8 {
+    let mut out = [0u8; 10];
+    if live(b"", b"", b"joe", b"api", 0, &mut out).is_some() {
+        return 255;
+    }
+    cases::run()
+}
