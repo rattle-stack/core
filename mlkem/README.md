@@ -87,6 +87,8 @@ No branch, index, shift amount, division or remainder in the source depends on a
 - The reduction modulo q and Compress multiply by 41285357 and shift by 37. The proof shows that this is the
   quotient by q for every number of 32 bits. A division here was the KyberSlash flaw of other
   implementations.
+- ByteEncode finds the coefficient for each byte with a multiplication and a shift. Those numbers are public. It is
+  done so that the compiled library has no division at all, which the test below can check.
 - The noise is computed from its bits, with no table.
 - SampleNTT branches, on the public matrix only.
 - Decapsulation compares the whole ciphertext with `stack_tagcmp`, which has no early exit, and selects the key

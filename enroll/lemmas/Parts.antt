@@ -1,0 +1,224 @@
+-- An attestation object and the data in it, cut into their parts. Each text has only one reading.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.stack_enroll.specs.Defs use ObjectRight, none_head, size_head
+from Rattle.stack_passkey.specs.Defs use KeyRight, cose_of, ed25519_head, p256_head, p256_middle
+from Rattle.stack_passkey.specs.Lemmas.Bytes use back-same, front-same, p256-parts
+from Rattle.stack_passkey.types use Ed25519, P256, PublicKey
+from native.Bool use eqb, ltb
+from native.List use drop, get_elem?, get_or, length, length-append, length-drop, length-take_of_le, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub first_of : List ℕ → ℕ
+first_of [] = 0
+first_of (first ∷ _) = first
+
+-- ---- The byte string
+
+-- What follows the head of a byte string.
+body : List ℕ → List ℕ
+body [] = []
+body (kind ∷ rest) = cond (eqb kind 88) (drop 1 rest) (drop 2 rest)
+
+body-is : (size : ℕ) (inner : List ℕ) → body (size_head size ++ inner) ≡ inner
+unfolding body
+body-is size inner = go (ltb size 256)
+  where
+    go : (small : Bool) → body (cond small (88 ∷ size ∷ []) (89 ∷ size / 256 ∷ size % 256 ∷ []) ++ inner) ≡ inner
+    go true = refl
+    go false = refl
+
+pub string-once :
+  (one other : List ℕ) → size_head (length one) ++ one ≡ size_head (length other) ++ other → one ≡ other
+string-once one other same = sym (body-is (length one) one) ∙ ap body same ∙ body-is (length other) other
+
+-- The head, for a length on each side of 256.
+pub head-short : (size : ℕ) → size < 256 → size_head size ≡ 88 ∷ size ∷ []
+head-short size small =
+  let test : ltb size 256 ≡ true = grind only small in
+  ap (λ b. cond b (88 ∷ size ∷ []) (89 ∷ size / 256 ∷ size % 256 ∷ [])) test
+
+pub head-long :
+  (size high low : ℕ) → low < 256 → high * 256 + low ≡ size → 256 ≤ size → size_head size ≡ 89 ∷ high ∷ low ∷ []
+head-long size high low small is large =
+  let test : ltb size 256 ≡ false = grind only large in
+  let first : size / 256 ≡ high = omega only (small, is) in
+  let second : size % 256 ≡ low = omega only (small, is) in
+  ap (λ b. cond b (88 ∷ size ∷ []) (89 ∷ size / 256 ∷ size % 256 ∷ [])) test
+    ∙ (λ i. 89 ∷ first i ∷ second i ∷ [])
+
+-- A text by its first items.
+pub two-items :
+  (text : List ℕ) (a b : ℕ) → get_elem? text 0 ≡ some a → get_elem? text 1 ≡ some b → text ≡ a ∷ b ∷ drop 2 text
+two-items [] a b is _ = absurd (cc only is)
+two-items (x ∷ []) a b _ is = absurd (cc only is)
+two-items (x ∷ y ∷ rest) a b is is' =
+  let first : x ≡ a = cc only is in
+  let second : y ≡ b = cc only is' in
+  λ i. first i ∷ second i ∷ rest
+
+pub three-items :
+  (text : List ℕ) (a b c : ℕ) → get_elem? text 0 ≡ some a → get_elem? text 1 ≡ some b → get_elem? text 2 ≡ some c
+  → text ≡ a ∷ b ∷ c ∷ drop 3 text
+three-items [] a b c is _ _ = absurd (cc only is)
+three-items (x ∷ []) a b c _ is _ = absurd (cc only is)
+three-items (x ∷ y ∷ []) a b c _ _ is = absurd (cc only is)
+three-items (x ∷ y ∷ z ∷ rest) a b c is is' is'' =
+  let first : x ≡ a = cc only is in
+  let second : y ≡ b = cc only is' in
+  let third : z ≡ c = cc only is'' in
+  λ i. first i ∷ second i ∷ third i ∷ rest
+
+pub item-is : (text : List ℕ) (i item : ℕ) → get_elem? text i ≡ some item → item ≡ get_or text i 0
+item-is [] zero item is = absurd (cc only is)
+item-is [] (suc i) item is = absurd (cc only is)
+item-is (x ∷ text) zero item is = cc only is
+item-is (x ∷ text) (suc i) item is = item-is text i item is
+
+-- A text that is a byte string, from its first items.
+pub string-short :
+  (text : List ℕ) (b : ℕ) → get_elem? text 0 ≡ some 88 → get_elem? text 1 ≡ some b → b ≡ length (drop 2 text)
+  → b < 256 → text ≡ size_head (length (drop 2 text)) ++ drop 2 text
+string-short text b first second size small =
+  let head : size_head (length (drop 2 text)) ≡ 88 ∷ length (drop 2 text) ∷ [] =
+    head-short (length (drop 2 text)) (omega only (size, small)) in
+  two-items text 88 b first second ∙ (λ i. 88 ∷ size i ∷ drop 2 text) ∙ ap (λ l. l ++ drop 2 text) (sym head)
+
+pub string-long :
+  (text : List ℕ) (b c : ℕ) → get_elem? text 0 ≡ some 89 → get_elem? text 1 ≡ some b → get_elem? text 2 ≡ some c
+  → b * 256 + c ≡ length (drop 3 text) → c < 256 → 256 ≤ length (drop 3 text)
+  → text ≡ size_head (length (drop 3 text)) ++ drop 3 text
+string-long text b c first second third size small large =
+  three-items text 89 b c first second third
+    ∙ ap (λ l. l ++ drop 3 text) (sym (head-long (length (drop 3 text)) b c small size large))
+
+-- What the first items of a byte string are. `a`, `b` and `c` are those items.
+abbrev pub Shape : (text : List ℕ) → Type 0
+Shape text =
+  (26 ≤ length text)
+  × (((get_elem? text 0 ≡ some 88) × (get_elem? text 1 ≡ some (length (drop 2 text))))
+    ⊎ ((get_elem? text 0 ≡ some 89) × (256 ≤ length (drop 3 text))
+      × ((b c : ℕ) → get_elem? text 1 ≡ some b → get_elem? text 2 ≡ some c → b * 256 + c ≡ length (drop 3 text))))
+
+pub string-shape :
+  (text inner : List ℕ) → 24 ≤ length inner → text ≡ size_head (length inner) ++ inner → Shape text
+string-shape text inner size is =
+  let cases : (length inner < 256) ⊎ (256 ≤ length inner) = omega in
+  elim cases
+    [ inl small ↦
+        subst Shape (sym (is ∙ ap (λ l. l ++ inner) (head-short (length inner) small)))
+          (omega only size, inl (refl, refl))
+    | inr large ↦
+        let high : ℕ = length inner / 256 in
+        let low : ℕ = length inner % 256 in
+        let whole : high * 256 + low ≡ length inner = omega in
+        let small : low < 256 = omega in
+        subst Shape (sym (is ∙ ap (λ l. l ++ inner) (head-long (length inner) high low small whole large)))
+          (omega only size,
+            inr (refl, large, λ b c first second.
+              let one : high ≡ b = cc only first in
+              let other : low ≡ c = cc only second in
+              omega only (one, other, whole))) ]
+
+-- What follows the head of an attestation object.
+pub after-head : (object rest : List ℕ) → object ≡ none_head ++ rest → drop 28 object ≡ rest
+after-head object rest is = ap (drop 28) is
+
+pub its-head : (object rest : List ℕ) → object ≡ none_head ++ rest → take 28 object ≡ none_head
+its-head object rest is = ap (take 28) is
+
+-- An attestation object has one text of authenticator data.
+pub object-once : (object one other : List ℕ) → ObjectRight object one → ObjectRight object other → one ≡ other
+object-once object one other (_, _, is) (_, _, is') =
+  string-once one other
+    (sym (after-head object (size_head (length one) ++ one) is)
+      ∙ after-head object (size_head (length other) ++ other) is')
+
+-- ---- The key
+
+pub key_length : PublicKey → ℕ
+key_length (P256 _) = 77
+key_length (Ed25519 _) = 42
+
+pub key-least : (key : PublicKey) → 42 ≤ key_length key
+unfolding key_length
+key-least (P256 _) = omega
+key-least (Ed25519 _) = omega
+
+pub cose-length : (key : PublicKey) → KeyRight key → length (cose_of key) ≡ key_length key
+unfolding key_length
+cose-length (P256 key) (size, _) =
+  let x : List ℕ = take 32 key in
+  let y : List ℕ = drop 32 key in
+  omega only (length-append p256_head (x ++ (p256_middle ++ y)), length-append x (p256_middle ++ y),
+    length-append p256_middle y, length-take_of_le 32 key (omega only size), length-drop 32 key, size)
+cose-length (Ed25519 key) size = omega only (length-append ed25519_head key, size)
+
+-- The key at the start of a text, when its length is known.
+pub key-front :
+  (text rest : List ℕ) (key : PublicKey) → KeyRight key → text ≡ cose_of key ++ rest
+  → (take (key_length key) text ≡ cose_of key) × (drop (key_length key) text ≡ rest)
+key-front text rest key good is =
+  let size : key_length key ≡ length (cose_of key) = sym (cose-length key good) in
+  (ap (take (key_length key)) is ∙ front-same (cose_of key) rest (key_length key) size,
+    ap (drop (key_length key)) is ∙ back-same (cose_of key) rest (key_length key) size)
+
+-- The first byte of a key tells its length, and the text has at least that.
+pub key-first :
+  (text rest : List ℕ) (key : PublicKey) (first : ℕ) → KeyRight key → text ≡ cose_of key ++ rest
+  → get_elem? text 0 ≡ some first
+  → (key_length key ≤ length text)
+    × (((first ≡ 165) × (key_length key ≡ 77)) ⊎ ((first ≡ 164) × (key_length key ≡ 42)))
+unfolding key_length
+key-first text rest key first good is there =
+  (omega only (ap length is, length-append (cose_of key) rest, cose-length key good), go key is)
+  where
+    go : (key : PublicKey) → text ≡ cose_of key ++ rest
+      → ((first ≡ 165) × (key_length key ≡ 77)) ⊎ ((first ≡ 164) × (key_length key ≡ 42))
+    go (P256 key) is = let same : some first ≡ some 165 = sym there ∙ ap (λ l. get_elem? l 0) is in inl (cc only same, refl)
+    go (Ed25519 key) is = let same : some first ≡ some 164 = sym there ∙ ap (λ l. get_elem? l 0) is in inr (cc only same, refl)
+
+-- So the length that the code takes is right.
+pub key-taken :
+  (first size long : ℕ) → ((first ≡ 165) × (long ≡ 77)) ⊎ ((first ≡ 164) × (long ≡ 42))
+  → ((first ≡ 165) × (size ≡ 77)) ⊎ ((first ≡ 165 → ⊥) × (size ≡ 42)) → size ≡ long
+key-taken first size long (inl (_, is)) (inl (_, is')) = is' ∙ sym is
+key-taken first size long (inl (is, _)) (inr (not', _)) = absurd (not' is)
+key-taken first size long (inr (is, _)) (inl (is', _)) = absurd (omega only (is, is'))
+key-taken first size long (inr (_, is)) (inr (_, is')) = is' ∙ sym is
+
+pub cose-once : (one other : PublicKey) → KeyRight one → KeyRight other → cose_of one ≡ cose_of other → one ≡ other
+unfolding first_of
+cose-once (P256 one) (P256 other) (size, _) (size', _) same =
+  ap P256 (sym (p256-parts (cose_of (P256 one)) one size refl) ∙ p256-parts (cose_of (P256 one)) other size' same)
+cose-once (Ed25519 one) (Ed25519 other) _ _ same = ap (λ l. Ed25519 (drop 10 l)) same
+cose-once (P256 one) (Ed25519 other) _ _ same =
+  let clash : 165 ≡ 164 = ap first_of same in absurd (omega only clash)
+cose-once (Ed25519 one) (P256 other) _ _ same =
+  let clash : 164 ≡ 165 = ap first_of same in absurd (omega only clash)
+
+same-kind :
+  (one other : PublicKey) (rest rest' : List ℕ) → cose_of one ++ rest ≡ cose_of other ++ rest'
+  → key_length one ≡ key_length other
+unfolding first_of key_length
+same-kind (P256 one) (P256 other) _ _ _ = refl
+same-kind (Ed25519 one) (Ed25519 other) _ _ _ = refl
+same-kind (P256 one) (Ed25519 other) _ _ same =
+  let clash : 165 ≡ 164 = ap first_of same in absurd (omega only clash)
+same-kind (Ed25519 one) (P256 other) _ _ same =
+  let clash : 164 ≡ 165 = ap first_of same in absurd (omega only clash)
+
+-- A text starts with at most one key.
+pub key-once :
+  (text rest rest' : List ℕ) (one other : PublicKey) → KeyRight one → KeyRight other
+  → text ≡ cose_of one ++ rest → text ≡ cose_of other ++ rest' → (one ≡ other) × (rest ≡ rest')
+key-once text rest rest' one other good good' is is' =
+  let size = same-kind one other rest rest' (sym is ∙ is') in
+  let first = key-front text rest one good is in
+  let second = key-front text rest' other good' is' in
+  (cose-once one other good good' (sym first.0 ∙ ap (λ n. take n text) size ∙ second.0),
+    sym first.1 ∙ ap (λ n. drop n text) size ∙ second.1)

@@ -243,6 +243,34 @@ fn decompress(f: &mut [u16; 256], d: u32)
     }
 }
 
+/// The coefficient in which byte p of an encoding starts: 8 * p / d. Both numbers are public. It is written without
+/// a division so that no division instruction is left in this library: see `timing/`.
+#[total]
+fn entry(p: usize, d: usize) -> usize
+    requires width { Width d × 4 ≤ d }
+    requires low { p < 32 * d }
+    ensures value { result ≡ 8 * p / d }
+{
+    if d == 4 {
+        2 * p
+    } else if d == 10 {
+        (4 * p * 52_429) >> 18
+    } else {
+        (2 * p * 43_691) >> 17
+    }
+}
+
+/// The bit of that coefficient at which the byte starts: 8 * p mod d.
+#[total]
+fn offset(p: usize, d: usize) -> usize
+    requires width { Width d × 4 ≤ d }
+    requires low { p < 32 * d }
+    ensures value { result ≡ 8 * p % d }
+    ensures small { result < 12 }
+{
+    8 * p - d * entry(p, d)
+}
+
 /// Algorithm 5, ByteEncode, for d = 4, 10 or 12. The 32 * d bytes go to `out` from place `start` on. Each
 /// byte lies in at most two coefficients.
 #[total]
@@ -254,10 +282,11 @@ fn encode(f: &[u16; 256], d: usize, out: &mut [u8], start: usize)
 {
     let mut p: usize = 0;
     while p < 32 * d {
-        let a = 8 * p / d;
+        let a = entry(p, d);
+        let r = offset(p, d);
         let next = if a + 1 < 256 { f[a + 1] } else { 0 };
         let two = f[a] as u32 + ((next as u32) << d);
-        out[start + p] = ((two >> (8 * p % d)) & 0xff) as u8;
+        out[start + p] = ((two >> r) & 0xff) as u8;
         p += 1;
     }
 }

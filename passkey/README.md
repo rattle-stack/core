@@ -17,7 +17,7 @@ nothing can panic. Signatures come from [`stack_p256`](../p256) and [`stack_ed25
   no collisions in practice, are assumptions.
 - **`verify` covers steps 8 to 18 and 20 to 22. The other steps are [left to you](#what-is-left-to-you)**, and a
   login is not safe without them.
-- Registration is not here. `decode_cose_key` reads a key and does not check where it came from.
+- Registration is in [`stack_enroll`](../enroll). `decode_cose_key` reads a key and does not check where it came from.
 - RS256 (RSA), ES384, ES512 and Ed448 are not here.
 
 ## Use

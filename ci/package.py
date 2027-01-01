@@ -32,6 +32,7 @@ TARGETS = {
     "checksum": [],
     "crc": [],
     "ed25519": ["sha512"],
+    "enroll": ["json", "jws", "jwt", "p256", "passkey", "sha256"],
     "frames": ["binary"],
     "hex": [],
     "hkdf": ["hmac", "sha256"],

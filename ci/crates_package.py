@@ -56,6 +56,7 @@ ABOUT = {
     "checksum": "Adler-32, Fletcher-16 and the Internet checksum, each equal to its definition, in one piece or several",
     "crc": "CRC-32 (bitwise and nibble table) and CRC-16/CCITT-FALSE, each equal to its bit-by-bit definition",
     "ed25519": "Ed25519 public keys, signatures and verification, proved equal to the procedure of RFC 8032",
+    "enroll": "Check the registration of a passkey on a server, with the attestation format none, by the WebAuthn standard",
     "frames": "Frames with a two-byte length prefix: write a header, read a frame that may be incomplete",
     "hex": "Hexadecimal text to bytes and back, with the round trip proved",
     "hkdf": "HKDF-SHA-256 of RFC 5869, extract and expand",

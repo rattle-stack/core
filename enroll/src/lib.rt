@@ -1,0 +1,527 @@
+//! Checks the registration of a passkey on the server: "Registering a New Credential", section 7.1 of Web
+//! Authentication Level 3, for keys on P-256 (ES256) and Ed25519 (EdDSA), without attestation. The definitions
+//! are in `specs/Defs.antt`, with the numbers of the steps. `stack_passkey` checks the logins that follow.
+
+use stack_json::{Kind, Lookup, Value, parse};
+use stack_passkey::{Policy, PublicKey, decode_cose_key};
+use stack_sha256::sha256;
+
+ghost { use Rattle.stack_passkey.types as passkey };
+ghost { from RattleOwnership.References use RefValue };
+ghost { from native.List use drop, take };
+ghost { from Rattle.stack_json.specs.Defs use ObjectText, Says };
+ghost { from Rattle.stack_jwt.specs.Defs use Absent, Found, Optional, Tells };
+ghost { from Rattle.stack_passkey.specs.Defs use BackupRight, CrossRight, CrossValue, KeyRight, PresentRight };
+ghost { from Rattle.stack_passkey.specs.Defs use RpIdRight, TopRight, VerifiedRight, cose_of, unmarked };
+
+/// The most bytes of a challenge. The standard asks for at least 16.
+pub const MAX_CHALLENGE: usize = 768;
+
+/// The most bytes of a credential id, by the standard.
+pub const MAX_CREDENTIAL_ID: usize = 1023;
+
+/// The algorithms that the server offered for the new key, in `pubKeyCredParams`.
+#[derive(Clone, Copy)]
+pub struct Algorithms {
+    /// ES256 on P-256, which has the number -7.
+    pub es256: bool,
+    /// EdDSA with Ed25519, which has the number -8.
+    pub ed25519: bool,
+}
+
+impl Algorithms {
+    /// Both of them.
+    #[total]
+    pub fn all() -> Algorithms
+        ensures es256 { result.es256 ≡ true }
+        ensures ed25519 { result.ed25519 ≡ true }
+    {
+        Algorithms { es256: true, ed25519: true }
+    }
+}
+
+/// What a registration says of the new credential. The server has to store all of it but the AAGUID.
+#[derive(Clone, Copy)]
+pub struct Registration<'a> {
+    /// The public key, as `stack_passkey::verify` takes it.
+    pub key: PublicKey,
+    /// The credential id. It lies in the attestation object and has at most 1023 bytes.
+    pub credential_id: &'a [u8],
+    /// The AAGUID, which names the model of the authenticator. Nothing proves that it is true, and it is often
+    /// zero.
+    pub aaguid: [u8; 16],
+    /// The first sign count.
+    pub sign_count: u32,
+    /// Whether the authenticator verified the user.
+    pub user_verified: bool,
+    /// Whether the key can be backed up, as passkeys that are synced between devices can. This never
+    /// changes for a credential.
+    pub backup_eligible: bool,
+    /// Whether the key is backed up now.
+    pub backed_up: bool,
+}
+
+/// Why a registration is refused. `specs.Because` says what each of them means.
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub enum Refusal {
+    /// The challenge has more than 768 bytes.
+    TooLong,
+    /// The client data is not a JSON object.
+    ClientData,
+    /// `type` is not `webauthn.create`, or is missing, or occurs twice.
+    WrongType,
+    /// `challenge` is another one, or is missing, or occurs twice.
+    Challenge,
+    /// `origin` is another one, or is missing, or occurs twice.
+    Origin,
+    /// `crossOrigin` is true and the policy has no top origin. Or it is no boolean, or occurs twice.
+    CrossOrigin,
+    /// `topOrigin` is not the one in the policy, or the policy has none. Or it is no string, or occurs twice.
+    TopOrigin,
+    /// The attestation object names another format than `none`. Ask the browser for the attestation `none`.
+    Format,
+    /// The attestation object is not the canonical form of one with the format `none`, or is longer than that
+    /// form with 65535 bytes of authenticator data.
+    AttestationObject,
+    /// The authenticator data has no attested credential data, or ends before the end of the credential id.
+    AuthenticatorData,
+    /// The credential id has more than 1023 bytes.
+    CredentialId,
+    /// What follows the credential id is not a key that `stack_passkey` can read: a key for another algorithm,
+    /// or in another form, or one on P-256 that is not a point of the curve.
+    PublicKey,
+    /// Something follows the key and the flag for extensions is not set, or nothing does and it is set.
+    Extensions,
+    /// The key is for an algorithm that the server does not allow.
+    Algorithm,
+    /// The hash of the RP ID is another one.
+    RpId,
+    /// The user was not present.
+    NotPresent,
+    /// The user was not verified, and the policy requires it.
+    NotVerified,
+    /// The key is said to be backed up and not to be eligible for that.
+    BackupState,
+}
+
+// ---- Members of the client data. These functions are the same as in stack_passkey, where they are private.
+
+/// Whether no member has the name.
+#[total]
+fn absent(object: Value<'_>, name: &[u8]) -> bool
+    ensures value {
+        (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → Tells result (Absent name.now members)
+    }
+{
+    match object.get(name) {
+        Lookup::Missing => true,
+        _ => false,
+    }
+}
+
+/// Whether a value is a string that says `wanted`.
+#[total]
+fn is_text(value: Value<'_>, wanted: &[u8]) -> bool
+    ensures value { Tells result (Says value.text.now wanted.now) }
+{
+    let Some(text) = value.string() else { return false; };
+    text.is(wanted)
+}
+
+/// Whether one member and no other has the name, and its value is a string that says `wanted`.
+#[total]
+fn says(object: Value<'_>, name: &[u8], wanted: &[u8]) -> bool
+    ensures value {
+        (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → Tells result (Found name.now (λ value. Says value wanted.now) members)
+    }
+{
+    let Lookup::One(value) = object.get(name) else { return false; };
+    is_text(value, wanted)
+}
+
+/// Whether a value is `false`, or `true` where that is allowed.
+#[total]
+fn cross_value(value: Value<'_>, top: Option<&[u8]>) -> bool
+    ensures value { Tells result (CrossValue top value.text.now) }
+{
+    match value.kind() {
+        Kind::False => true,
+        Kind::True => top.is_some(),
+        _ => false,
+    }
+}
+
+/// Whether `crossOrigin` is as the policy wants it.
+#[total]
+fn cross_right(object: Value<'_>, top: Option<&[u8]>) -> bool
+    ensures value {
+        (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → Tells result (CrossRight top members)
+    }
+{
+    match object.get(b"crossOrigin") {
+        Lookup::Missing => true,
+        Lookup::One(value) => cross_value(value, top),
+        _ => false,
+    }
+}
+
+/// Whether no member has the name, or only one and its value is a string that says `wanted`.
+#[total]
+fn says_or_absent(object: Value<'_>, name: &[u8], wanted: &[u8]) -> bool
+    ensures value {
+        (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → Tells result (Optional name.now (λ value. Says value wanted.now) members)
+    }
+{
+    match object.get(name) {
+        Lookup::Missing => true,
+        Lookup::One(value) => is_text(value, wanted),
+        _ => false,
+    }
+}
+
+/// Whether `topOrigin` is as the policy wants it.
+#[total]
+fn top_right(object: Value<'_>, top: Option<&[u8]>) -> bool
+    ensures value {
+        (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → Tells result (TopRight top members)
+    }
+{
+    match top {
+        None => absent(object, b"topOrigin"),
+        Some(origin) => says_or_absent(object, b"topOrigin", origin),
+    }
+}
+
+/// The text without a byte order mark at its start.
+#[total]
+fn unmarked(text: &[u8]) -> &[u8]
+    ensures value { result.now ≡ unmarked text.now }
+{
+    let [a, b, c, rest @ ..] = text else { return text; };
+    if *a == 0xef && *b == 0xbb && *c == 0xbf { rest } else { text }
+}
+
+/// What is wrong with the client data. None if nothing is. `challenge` is in base64url.
+#[total]
+fn client_fault(policy: &Policy<'_>, challenge: &[u8], client_data: &[u8]) -> Option<Refusal>
+    ensures right { result ≡ None → specs.ClientRight policy.now challenge.now client_data.now }
+    ensures wrong {
+        (why : types.Refusal) → result ≡ Some why
+            → specs.ClientFault why policy.now challenge.now client_data.now
+    }
+{
+    let Some(object) = parse(unmarked(client_data)) else { return Some(Refusal::ClientData); };
+    if object.members().is_none() {
+        return Some(Refusal::ClientData);
+    }
+    if !says(object, b"type", b"webauthn.create") {
+        return Some(Refusal::WrongType);
+    }
+    if !says(object, b"challenge", challenge) {
+        return Some(Refusal::Challenge);
+    }
+    if !says(object, b"origin", policy.origin) {
+        return Some(Refusal::Origin);
+    }
+    if !cross_right(object, policy.top_origin) {
+        return Some(Refusal::CrossOrigin);
+    }
+    if !top_right(object, policy.top_origin) {
+        return Some(Refusal::TopOrigin);
+    }
+    None
+}
+
+/// Whether two lists of public bytes are equal.
+#[total]
+fn same(one: &[u8], other: &[u8]) -> bool
+    ensures value { Tells result (one.now ≡ other.now) }
+{
+    one == other
+}
+
+// ---- The attestation object
+
+/// The bytes after the head of a CBOR byte string of 24 to 65535 bytes, if they are all of it.
+#[total]
+fn byte_string(text: &[u8]) -> Option<&[u8]>
+    ensures found {
+        (inner : RefValue (List ℕ)) → result ≡ Some inner
+            → (24 ≤ length inner.now) × (length inner.now < 65536)
+                × (text.now ≡ specs.size_head (length inner.now) ++ inner.now)
+    }
+    ensures missing {
+        result ≡ None → (inner : List ℕ) → 24 ≤ length inner → length inner < 65536
+            → text.now ≡ specs.size_head (length inner) ++ inner → ⊥
+    }
+{
+    if text.len() < 26 {
+        return None;
+    }
+    if text[0] == 0x58 {
+        let inner = text.split_at(2).1;
+        if text[1] as usize != inner.len() {
+            return None;
+        }
+        return Some(inner);
+    }
+    if text[0] != 0x59 {
+        return None;
+    }
+    let inner = text.split_at(3).1;
+    if inner.len() < 256 {
+        return None;
+    }
+    if text[1] as usize * 256 + text[2] as usize != inner.len() {
+        return None;
+    }
+    Some(inner)
+}
+
+/// The authenticator data in an attestation object of the format `none`.
+#[total]
+fn read_object(object: &[u8]) -> Result<&[u8], Refusal>
+    ensures found {
+        (inner : RefValue (List ℕ)) → result ≡ Ok inner → specs.ObjectRight object.now inner.now
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → ((why ≡ types.Format) × specs.OtherFormat object.now)
+                ⊎ ((why ≡ types.AttestationObject)
+                    × ((inner : List ℕ) → specs.ObjectRight object.now inner → ⊥))
+    }
+{
+    if object.len() < 28 {
+        return Err(Refusal::AttestationObject);
+    }
+    let (head, rest) = object.split_at(28);
+    if !same(head, b"\xa3\x63fmt\x64none\x67attStmt\xa0\x68authData") {
+        let (start, more) = object.split_at(5);
+        if same(start, b"\xa3\x63fmt") && !same(more.split_at(5).0, b"\x64none") {
+            return Err(Refusal::Format);
+        }
+        return Err(Refusal::AttestationObject);
+    }
+    match byte_string(rest) {
+        Some(inner) => Ok(inner),
+        None => Err(Refusal::AttestationObject),
+    }
+}
+
+// ---- The authenticator data
+
+/// The length that the authenticator data gives for the credential id.
+#[total]
+fn id_size(auth_data: &[u8]) -> usize
+    requires { 55 ≤ length auth_data.now }
+    ensures value { result ≡ specs.id_size auth_data.now }
+    ensures small { result < 65536 }
+{
+    auth_data[53] as usize * 256 + auth_data[54] as usize
+}
+
+/// Whether the authenticator data has attested credential data, as far as the end of the credential id.
+#[total]
+fn attested(auth_data: &[u8]) -> bool
+    ensures value { Tells result (specs.AttestedRight auth_data.now) }
+{
+    if auth_data.len() < 55 {
+        return false;
+    }
+    auth_data[32] / 64 % 2 == 1 && 55 + id_size(auth_data) <= auth_data.len()
+}
+
+/// The public key at the start of a text, and what follows it.
+#[total]
+fn read_key(text: &[u8]) -> Option<(PublicKey, &[u8])>
+    ensures found {
+        (key : passkey.PublicKey) (rest : RefValue (List ℕ)) → result ≡ Some (key, rest)
+            → (text.now ≡ cose_of key ++ rest.now) × KeyRight key
+    }
+    ensures missing {
+        result ≡ None → (key : passkey.PublicKey) (rest : List ℕ) → text.now ≡ cose_of key ++ rest
+            → KeyRight key → ⊥
+    }
+{
+    if text.len() < 42 {
+        return None;
+    }
+    // The first byte tells the two kinds apart, and each has one length.
+    let size: usize = if text[0] == 0xa5 { 77 } else { 42 };
+    if text.len() < size {
+        return None;
+    }
+    let (front, rest) = text.split_at(size);
+    match decode_cose_key(front) {
+        Some(key) => Some((key, rest)),
+        None => None,
+    }
+}
+
+/// Whether there is something after the key exactly if the flag for extensions says so.
+#[total]
+fn rest_right(auth_data: &[u8], rest: &[u8]) -> bool
+    requires { 55 ≤ length auth_data.now }
+    ensures value { Tells result (specs.RestRight auth_data.now rest.now) }
+{
+    if auth_data[32] / 128 % 2 == 1 { rest.len() > 0 } else { rest.len() == 0 }
+}
+
+/// Whether the server allows the algorithm of a key.
+#[total]
+fn allowed(algorithms: Algorithms, key: &PublicKey) -> bool
+    ensures value { Tells result (specs.Allowed algorithms key.now) }
+{
+    match key {
+        PublicKey::P256(_) => algorithms.es256,
+        PublicKey::Ed25519(_) => algorithms.ed25519,
+    }
+}
+
+/// What the authenticator data says, with a key that was read from it.
+#[total]
+fn registration<'a>(auth_data: &'a [u8], key: PublicKey) -> Registration<'a>
+    requires { specs.AttestedRight auth_data.now }
+    ensures value { result ≡ specs.registration_of auth_data.now key }
+{
+    let flags = auth_data[32];
+    let mut aaguid = [0u8; 16];
+    aaguid.copy_from_slice(auth_data.split_at(37).1.split_at(16).0);
+    Registration {
+        key,
+        credential_id: auth_data.split_at(55).1.split_at(id_size(auth_data)).0,
+        aaguid,
+        sign_count: auth_data[33] as u32 * 16777216 + auth_data[34] as u32 * 65536 + auth_data[35] as u32 * 256
+            + auth_data[36] as u32,
+        user_verified: flags / 4 % 2 == 1,
+        backup_eligible: flags / 8 % 2 == 1,
+        backed_up: flags / 16 % 2 == 1,
+    }
+}
+
+/// What is wrong with the hash and the flags. None if nothing is.
+#[total]
+fn flags_fault(policy: &Policy<'_>, auth_data: &[u8]) -> Option<Refusal>
+    requires { 55 ≤ length auth_data.now }
+    ensures right {
+        result ≡ None
+            → RpIdRight policy.now.rp_id.now auth_data.now × PresentRight auth_data.now
+                × VerifiedRight policy.now.user_verification auth_data.now × BackupRight auth_data.now
+    }
+    ensures wrong {
+        (why : types.Refusal) → result ≡ Some why → (algorithms : types.Algorithms)
+            → specs.DataFault why policy.now algorithms auth_data.now
+    }
+{
+    let flags = auth_data[32];
+    if !same(auth_data.split_at(32).0, &sha256(policy.rp_id)) {
+        return Some(Refusal::RpId);
+    }
+    if flags % 2 != 1 {
+        return Some(Refusal::NotPresent);
+    }
+    if policy.user_verification && flags / 4 % 2 != 1 {
+        return Some(Refusal::NotVerified);
+    }
+    if flags / 16 % 2 == 1 && flags / 8 % 2 != 1 {
+        return Some(Refusal::BackupState);
+    }
+    None
+}
+
+/// What the authenticator data says, or what is wrong with it.
+#[total]
+fn check_authenticator<'a>(
+    policy: &Policy<'_>, algorithms: Algorithms, auth_data: &'a [u8],
+) -> Result<Registration<'a>, Refusal>
+    ensures right {
+        (found : types.Registration) → result ≡ Ok found
+            → specs.AuthenticatorRight policy.now algorithms auth_data.now found
+    }
+    ensures wrong {
+        (why : types.Refusal) → result ≡ Err why → specs.DataFault why policy.now algorithms auth_data.now
+    }
+{
+    if !attested(auth_data) {
+        return Err(Refusal::AuthenticatorData);
+    }
+    let size = id_size(auth_data);
+    if size > MAX_CREDENTIAL_ID {
+        return Err(Refusal::CredentialId);
+    }
+    let Some((key, rest)) = read_key(auth_data.split_at(55 + size).1) else { return Err(Refusal::PublicKey); };
+    if !rest_right(auth_data, rest) {
+        return Err(Refusal::Extensions);
+    }
+    if !allowed(algorithms, &key) {
+        return Err(Refusal::Algorithm);
+    }
+    if let Some(why) = flags_fault(policy, auth_data) {
+        return Err(why);
+    }
+    Ok(registration(auth_data, key))
+}
+
+// ---- The whole registration
+
+/// The code of `verify`, which adds the clause `complete`.
+#[total]
+fn judge<'a>(
+    policy: &Policy<'_>, algorithms: Algorithms, challenge: &[u8], client_data: &[u8], attestation_object: &'a [u8],
+) -> Result<Registration<'a>, Refusal>
+    ensures accepted {
+        (found : types.Registration) → result ≡ Ok found
+            → specs.Accepted policy.now algorithms challenge.now client_data.now attestation_object.now found
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → specs.Because why policy.now algorithms challenge.now client_data.now attestation_object.now
+    }
+{
+    let mut buffer = [0u8; 1024];
+    let Some(size) = stack_jws::encode(challenge, &mut buffer) else { return Err(Refusal::TooLong); };
+    if let Some(why) = client_fault(policy, buffer.split_at(size).0, client_data) {
+        return Err(why);
+    }
+    let auth_data = match read_object(attestation_object) {
+        Ok(auth_data) => auth_data,
+        Err(why) => return Err(why),
+    };
+    check_authenticator(policy, algorithms, auth_data)
+}
+
+/// Check the registration of a new passkey, which the standard calls a registration ceremony.
+///
+/// - `policy` is the one that `stack_passkey::verify` takes for the logins.
+/// - `algorithms` are those that the server offered.
+/// - `challenge` is what this server sent for this registration: random bytes, used once. They come before
+///   base64url.
+/// - The other two are `clientDataJSON` and `attestationObject` of the response, as bytes.
+///
+/// After `Ok` the server has to see that no user has this credential id yet, and then store the registration.
+#[total]
+pub fn verify<'a>(
+    policy: &Policy<'_>, algorithms: Algorithms, challenge: &[u8], client_data: &[u8], attestation_object: &'a [u8],
+) -> Result<Registration<'a>, Refusal>
+    ensures accepted {
+        (found : types.Registration) → result ≡ Ok found
+            → specs.Accepted policy.now algorithms challenge.now client_data.now attestation_object.now found
+    }
+    ensures complete {
+        (found : types.Registration)
+            → specs.Accepted policy.now algorithms challenge.now client_data.now attestation_object.now found
+            → result ≡ Ok found
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → specs.Because why policy.now algorithms challenge.now client_data.now attestation_object.now
+    }
+{
+    judge(policy, algorithms, challenge, client_data, attestation_object)
+}

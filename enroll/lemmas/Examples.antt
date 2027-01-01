@@ -1,0 +1,218 @@
+-- The definitions at work on the registration of section 16.2 of the standard. The checker computes all of it,
+-- with the hash and the equation of the curve, so the definitions accept an official vector.
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.stack_enroll.specs.Defs use Accepted, AuthenticatorRight, ClientRight, ObjectRight, registration_of
+from Rattle.stack_enroll.specs.Lemmas.Vector use
+    aaguid, auth_data, challenge, client_data, credential_id, key, object
+from Rattle.stack_enroll.types use Algorithms
+from Rattle.stack_json.specs.Defs use Member, ObjectText, Picks, Says, StringText, Value
+from Rattle.stack_json.specs.Lemmas.Pieces use string-sound
+from Rattle.stack_json.specs.Lemmas.Sayings use content-says, says-content
+from Rattle.stack_json.specs.Lemmas.Values use value-sound
+use Rattle.stack_json.specs.Scan as scan
+from Rattle.stack_p256.specs.Defs use b, fadd, fmul, is_public_key, number, number_from, on_curve, valid_key
+from Rattle.stack_passkey.specs.Lemmas.Examples use example
+from Rattle.stack_passkey.types use P256
+from Rattle.stack_sha256.specs.Defs use
+    Ch, H0, K, Maj, T1, T2, add_words, compress, hash_padded, next_word, round, sha256, with_next, word_at, Σ0,
+    Σ1, σ0, σ1
+from native.Bool use eqb
+from native.List use replicate, take
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- Objects without white space, of which all is known. This part is the same as in stack_passkey, where it is
+-- private.
+
+same-list : List ℕ → List ℕ → Bool
+same-list [] [] = true
+same-list [] (_ ∷ _) = false
+same-list (_ ∷ _) [] = false
+same-list (a ∷ one) (b ∷ other) = eqb a b && same-list one other
+
+same-is : (one other : List ℕ) → same-list one other ≡ true → one ≡ other
+unfolding same-list
+same-is [] [] _ = refl
+same-is [] (_ ∷ _) is = absurd (cc only is)
+same-is (_ ∷ _) [] is = absurd (cc only is)
+same-is (a ∷ one) (b ∷ other) is =
+  let first : a ≡ b = grind only is in
+  let rest : one ≡ other = same-is one other (grind only is) in
+  λ i. first i ∷ rest i
+
+same-itself : (one : List ℕ) → same-list one one ≡ true
+unfolding same-list
+same-itself [] = refl
+same-itself (a ∷ one) = grind only (same-itself one)
+
+-- The text of a name, the text of its value, and what the name says.
+record Row : Type 0 where
+  name_text : List ℕ
+  value : List ℕ
+  name : List ℕ
+
+abbrev text-of : Row → List ℕ
+text-of row = row.name_text ++ (58 ∷ row.value)
+
+abbrev texts : List Row → List (List ℕ)
+texts [] = []
+texts (row ∷ rows) = text-of row ∷ texts rows
+
+abbrev joined : List Row → List ℕ
+joined [] = 125 ∷ []
+joined (row ∷ []) = text-of row ++ (125 ∷ [])
+joined (row ∷ (next ∷ rows)) = text-of row ++ (44 ∷ joined (next ∷ rows))
+
+abbrev Reads : List Row → Type 0
+Reads [] = Unit {0}
+Reads (row ∷ rows) =
+  ((scan.string row.name_text ≡ some []) × (scan.value 127 row.value ≡ some [])
+    × (scan.content row.name_text ≡ some row.name))
+  × Reads rows
+
+-- The values whose names say `name`.
+abbrev named : (name : List ℕ) → List Row → List (List ℕ)
+named name [] = []
+named name (row ∷ rows) = cond (same-list row.name name) (row.value ∷ named name rows) (named name rows)
+
+string-is : (text : List ℕ) → scan.string text ≡ some [] → StringText text
+string-is text is =
+  let (piece, cut, good) = string-sound text [] is in
+  subst StringText (sym (cut ∙ append-nil piece)) good
+
+value-is : (text : List ℕ) → scan.value 127 text ≡ some [] → Value 127 text
+value-is text is =
+  let (piece, cut, good) = value-sound 127 text [] is in
+  subst (Value 127) (sym (cut ∙ append-nil piece)) good
+
+member-is : (row : Row) → scan.string row.name_text ≡ some [] → scan.value 127 row.value ≡ some []
+  → Member (Value 127) row.name_text row.value (text-of row)
+member-is row name value = ([], [], refl, string-is row.name_text name, tt, tt, value-is row.value value)
+
+says-is : (text said : List ℕ) → scan.string text ≡ some [] → scan.content text ≡ some said → Says text said
+says-is text said string content = content-says text said (string-is text string) content
+
+picks-named : (name : List ℕ) (rows : List Row) → Reads rows → Picks name (texts rows) (named name rows)
+picks-named name [] _ = refl
+picks-named name (row ∷ rows) ((name_is, value, said), more) =
+  go (same-list row.name name) refl (picks-named name rows more)
+  where
+    go : (same : Bool) → same-list row.name name ≡ same → Picks name (texts rows) (named name rows)
+      → Picks name (text-of row ∷ texts rows) (cond same (row.value ∷ named name rows) (named name rows))
+    go true is later =
+      (row.name_text, row.value, member-is row name_is value,
+        inl (named name rows, says-is row.name_text name name_is (said ∙ ap some (same-is row.name name is)), refl,
+          later))
+    go false is later =
+      (row.name_text, row.value, member-is row name_is value,
+        inr ((λ says.
+          let same : row.name ≡ name = cc only (sym said ∙ says-content row.name_text name says) in
+          absurd (cc only (sym is ∙ ap (same-list row.name) (sym same) ∙ same-itself row.name))),
+          later))
+
+picked : (name : List ℕ) (rows : List Row) → Reads rows → {values : List (List ℕ)} → named name rows ≡ values
+  → Picks name (texts rows) values
+picked name rows reads same = subst (Picks name (texts rows)) same (picks-named name rows reads)
+
+-- ---- The client data
+
+abbrev type-row : Row
+type-row = record { name_text = bytes "\"type\""; value = bytes "\"webauthn.create\""; name = bytes "type" }
+
+abbrev challenge-row : Row
+challenge-row = record {
+  name_text = bytes "\"challenge\""; value = bytes "\"AMMPt4UxxGTStncdq417YDwBFi8vpIa-pw8oOuVW4TA\"";
+  name = bytes "challenge"
+}
+
+abbrev origin-row : Row
+origin-row = record {
+  name_text = bytes "\"origin\""; value = bytes "\"https://example.org\""; name = bytes "origin"
+}
+
+abbrev cross-row : Row
+cross-row = record { name_text = bytes "\"crossOrigin\""; value = bytes "false"; name = bytes "crossOrigin" }
+
+abbrev extra-row : Row
+extra-row = record {
+  name_text = bytes "\"extraData\"";
+  value =
+    bytes "\"clientDataJSON may be extended with additional fields in the future, such as this: BkQeDjdcTBrXBiAwJTLE5Q\"";
+  name = bytes "extraData"
+}
+
+abbrev rows : List Row
+rows = type-row ∷ challenge-row ∷ origin-row ∷ cross-row ∷ extra-row ∷ []
+
+reads : Reads rows
+reads = ((refl, refl, refl), ((refl, refl, refl), ((refl, refl, refl), ((refl, refl, refl), ((refl, refl, refl), tt)))))
+
+object-is : ObjectText 127 (texts rows) client_data
+object-is =
+  ([], joined rows, refl, tt,
+    ([], [], joined (challenge-row ∷ origin-row ∷ cross-row ∷ extra-row ∷ []), refl, member type-row refl refl, tt, tt,
+      ([], [], joined (origin-row ∷ cross-row ∷ extra-row ∷ []), refl, member challenge-row refl refl, tt, tt,
+        ([], [], joined (cross-row ∷ extra-row ∷ []), refl, member origin-row refl refl, tt, tt,
+          ([], [], joined (extra-row ∷ []), refl, member cross-row refl refl, tt, tt,
+            ([], refl, member extra-row refl refl, tt))))))
+  where
+    member : (row : Row) → scan.string row.name_text ≡ some [] → scan.value 127 row.value ≡ some []
+      → (name : List ℕ) × (value : List ℕ) × Member (Value 127) name value (text-of row)
+    member row name value = (row.name_text, row.value, member-is row name value)
+
+-- `example` has the RP ID and the origin that the standard names for all its examples.
+client-right : ClientRight example (bytes "AMMPt4UxxGTStncdq417YDwBFi8vpIa-pw8oOuVW4TA") client_data
+unfolding same-list
+client-right = record {
+  members = texts rows;
+  object = (client_data, ([], [], refl, tt, inr (inr (texts rows, object-is)), tt), object-is);
+  type_right = (type-row.value, picked (bytes "type") rows reads refl, says-is _ _ refl refl);
+  challenge = (challenge-row.value, picked (bytes "challenge") rows reads refl, says-is _ _ refl refl);
+  origin = (origin-row.value, picked (bytes "origin") rows reads refl, says-is _ _ refl refl);
+  cross_origin = inr (cross-row.value, picked (bytes "crossOrigin") rows reads refl, refl);
+  top_origin = picked (bytes "topOrigin") rows reads refl
+}
+
+-- ---- The attestation object
+
+object-right : ObjectRight object auth_data
+object-right = (omega, omega, refl)
+
+rp_id-is : take 32 auth_data ≡ sha256 (bytes "example.org")
+unfolding Ch H0 K Maj T1 T2 add_words compress hash_padded next_word round sha256 with_next word_at Σ0 Σ1 σ0 σ1 replicate
+rp_id-is = refl
+
+key-valid : valid_key key ≡ true
+unfolding valid_key is_public_key on_curve b fadd fmul number number_from
+key-valid = refl
+
+abbrev pub both : Algorithms
+both = record { es256 = true; ed25519 = true }
+
+authenticator-right : AuthenticatorRight example both auth_data (registration_of auth_data (P256 key))
+authenticator-right = record {
+  form = (omega, refl, omega); id = omega; rest = []; key = (refl, (refl, key-valid)); extensions = inl (refl, refl);
+  algorithm = refl; rp_id = rp_id-is; present = refl; verified = λ is. absurd (cc only is);
+  backup = λ is. absurd (cc only is); says = refl
+}
+
+-- ---- The whole registration
+
+pub vector-accepted : Accepted example both challenge client_data object (registration_of auth_data (P256 key))
+vector-accepted = record {
+  fits = omega; client = subst (λ t. ClientRight example t client_data) refl client-right; auth_data = auth_data;
+  attestation = object-right; authenticator = authenticator-right
+}
+
+-- And this is what it says: a key that is backed up, and a user who was not verified.
+pub vector-registration :
+  registration_of auth_data (P256 key) ≡ record {
+    key = P256 key; credential_id = record { now = credential_id }; aaguid = aaguid; sign_count = 0;
+    user_verified = false; backup_eligible = true; backed_up = true
+  }
+vector-registration = refl

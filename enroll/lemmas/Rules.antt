@@ -1,0 +1,248 @@
+-- No reason for a refusal fits a right registration, and a right registration has one reading.
+
+from Prim.Native.Nat use ℕ, ◌≤◌
+from Rattle.stack_enroll.specs.Defs use
+    Accepted, Allowed, AuthenticatorRight, Because, ClientFault, ClientRight, DataFault, ObjectRight, OtherFormat,
+    RestRight, TypeRight, id_size, key_part, registration_of
+from Rattle.stack_enroll.specs.Lemmas.Parts use key-once, object-once
+from Rattle.stack_enroll.types use
+    Algorithm, Algorithms, AttestationObject, AuthenticatorData, BackupState, Challenge, ClientData, CredentialId,
+    CrossOrigin, Extensions, Format, NotPresent, NotVerified, Origin, PublicKey, Refusal, Registration, RpId,
+    TooLong, TopOrigin, WrongType
+from Rattle.stack_jws.specs.Defs use encode
+from Rattle.stack_jwt.specs.Defs use Fails, ObjectOf
+from Rattle.stack_jwt.specs.Lemmas.Members use members-once
+from Rattle.stack_passkey.specs.Defs use ChallengeRight, CrossRight, KeyRight, OriginRight, TopRight, unmarked
+from Rattle.stack_passkey.types use Policy
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.List use drop, length, length-take, take
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- One reading
+
+-- The authenticator data says one thing.
+pub says-once :
+  (policy : Policy) (algorithms : Algorithms) (auth_data : List ℕ) (one other : Registration)
+  → AuthenticatorRight policy algorithms auth_data one → AuthenticatorRight policy algorithms auth_data other
+  → one ≡ other
+says-once policy algorithms auth_data one other is is' =
+  let (same, _) =
+    key-once (key_part auth_data) is.rest is'.rest one.key other.key is.key.1 is'.key.1 is.key.0 is'.key.0 in
+  is.says ∙ ap (registration_of auth_data) same ∙ sym is'.says
+
+-- So does a registration.
+pub accepted-once :
+  (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ) (one other : Registration)
+  → Accepted policy algorithms challenge client_data object one
+  → Accepted policy algorithms challenge client_data object other → one ≡ other
+accepted-once policy algorithms challenge client_data object one other is is' =
+  let same : is.auth_data ≡ is'.auth_data = object-once object is.auth_data is'.auth_data is.attestation is'.attestation in
+  says-once policy algorithms is'.auth_data one other
+    (subst (λ d. AuthenticatorRight policy algorithms d one) same is.authenticator) is'.authenticator
+
+-- The key of a right registration is one that the check of a login in stack_passkey can use: it has its length,
+-- and on P-256 it is a point of the curve.
+pub accepted-key :
+  (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ) (found : Registration)
+  → Accepted policy algorithms challenge client_data object found → KeyRight found.key
+accepted-key policy algorithms challenge client_data object found is = is.authenticator.key.1
+
+-- And its credential id has at most 1023 bytes.
+pub accepted-id :
+  (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ) (found : Registration)
+  → Accepted policy algorithms challenge client_data object found → length found.credential_id.now ≤ 1023
+accepted-id policy algorithms challenge client_data object found is =
+  let size : ℕ = id_size is.auth_data in
+  let rest : List ℕ = drop 55 is.auth_data in
+  let same : length found.credential_id.now ≡ length (take size rest) =
+    ap (λ r. length r.credential_id.now) is.authenticator.says in
+  omega only (same, length-take size rest, is.authenticator.id)
+
+-- ---- No false reasons
+
+fails-not :
+  (text : List ℕ) (Wanted : List (List ℕ) → Type 0) (members : List (List ℕ)) → ObjectOf text members
+  → Wanted members → Fails text Wanted → ⊥
+fails-not text Wanted members object good (members', object', bad) =
+  bad (subst Wanted (members-once text members members' object object') good)
+
+pub client-faultless :
+  (why : Refusal) (policy : Policy) (text client_data : List ℕ) → ClientRight policy text client_data
+  → ClientFault why policy text client_data → ⊥
+client-faultless TooLong policy text client_data is fault = fault
+client-faultless ClientData policy text client_data is fault = fault is.members is.object
+client-faultless WrongType policy text client_data is fault =
+  fails-not (unmarked client_data) TypeRight is.members is.object is.type_right fault
+client-faultless Challenge policy text client_data is fault =
+  fails-not (unmarked client_data) (ChallengeRight text) is.members is.object is.challenge fault
+client-faultless Origin policy text client_data is fault =
+  fails-not (unmarked client_data) (OriginRight policy.origin.now) is.members is.object is.origin fault
+client-faultless CrossOrigin policy text client_data is fault =
+  fails-not (unmarked client_data) (CrossRight policy.top_origin) is.members is.object is.cross_origin fault
+client-faultless TopOrigin policy text client_data is fault =
+  fails-not (unmarked client_data) (TopRight policy.top_origin) is.members is.object is.top_origin fault
+client-faultless Format policy text client_data is fault = fault
+client-faultless AttestationObject policy text client_data is fault = fault
+client-faultless AuthenticatorData policy text client_data is fault = fault
+client-faultless CredentialId policy text client_data is fault = fault
+client-faultless PublicKey policy text client_data is fault = fault
+client-faultless Extensions policy text client_data is fault = fault
+client-faultless Algorithm policy text client_data is fault = fault
+client-faultless RpId policy text client_data is fault = fault
+client-faultless NotPresent policy text client_data is fault = fault
+client-faultless NotVerified policy text client_data is fault = fault
+client-faultless BackupState policy text client_data is fault = fault
+
+pub data-faultless :
+  (why : Refusal) (policy : Policy) (algorithms : Algorithms) (auth_data : List ℕ) (found : Registration)
+  → AuthenticatorRight policy algorithms auth_data found → DataFault why policy algorithms auth_data → ⊥
+data-faultless TooLong policy algorithms auth_data found is fault = fault
+data-faultless ClientData policy algorithms auth_data found is fault = fault
+data-faultless WrongType policy algorithms auth_data found is fault = fault
+data-faultless Challenge policy algorithms auth_data found is fault = fault
+data-faultless Origin policy algorithms auth_data found is fault = fault
+data-faultless CrossOrigin policy algorithms auth_data found is fault = fault
+data-faultless TopOrigin policy algorithms auth_data found is fault = fault
+data-faultless Format policy algorithms auth_data found is fault = fault
+data-faultless AttestationObject policy algorithms auth_data found is fault = fault
+data-faultless AuthenticatorData policy algorithms auth_data found is fault = fault is.form
+data-faultless CredentialId policy algorithms auth_data found is fault = fault is.id
+data-faultless PublicKey policy algorithms auth_data found is fault = fault found.key is.rest is.key
+data-faultless Extensions policy algorithms auth_data found is fault =
+  let (key, rest, read, bad) = fault in
+  let same = key-once (key_part auth_data) is.rest rest found.key key is.key.1 read.1 is.key.0 read.0 in
+  bad (subst (RestRight auth_data) same.1 is.extensions)
+data-faultless Algorithm policy algorithms auth_data found is fault =
+  let (key, rest, read, bad) = fault in
+  let same = key-once (key_part auth_data) is.rest rest found.key key is.key.1 read.1 is.key.0 read.0 in
+  bad (subst (Allowed algorithms) same.0 is.algorithm)
+data-faultless RpId policy algorithms auth_data found is fault = fault is.rp_id
+data-faultless NotPresent policy algorithms auth_data found is fault = fault is.present
+data-faultless NotVerified policy algorithms auth_data found is fault = fault is.verified
+data-faultless BackupState policy algorithms auth_data found is fault = fault is.backup
+
+-- The right object names the format "none".
+pub not-other : (object auth_data : List ℕ) → ObjectRight object auth_data → OtherFormat object → ⊥
+not-other object auth_data (_, _, is) (_, other) = other (ap (λ l. take 5 (drop 5 l)) is)
+
+data-not :
+  (why : Refusal) (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ)
+  (found : Registration) → Accepted policy algorithms challenge client_data object found
+  → ((auth_data : List ℕ) × ObjectRight object auth_data × DataFault why policy algorithms auth_data) → ⊥
+data-not why policy algorithms challenge client_data object found is (auth_data, right, fault) =
+  let same : auth_data ≡ is.auth_data = object-once object auth_data is.auth_data right is.attestation in
+  data-faultless why policy algorithms is.auth_data found is.authenticator
+    (subst (DataFault why policy algorithms) same fault)
+
+-- A refusal is never for a right registration.
+pub accepted-faultless :
+  (why : Refusal) (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ)
+  (found : Registration) → Accepted policy algorithms challenge client_data object found
+  → Because why policy algorithms challenge client_data object → ⊥
+accepted-faultless TooLong policy algorithms challenge client_data object found is because = because is.fits
+accepted-faultless ClientData policy algorithms challenge client_data object found is because =
+  client-faultless ClientData policy (encode challenge) client_data is.client because
+accepted-faultless WrongType policy algorithms challenge client_data object found is because =
+  client-faultless WrongType policy (encode challenge) client_data is.client because
+accepted-faultless Challenge policy algorithms challenge client_data object found is because =
+  client-faultless Challenge policy (encode challenge) client_data is.client because
+accepted-faultless Origin policy algorithms challenge client_data object found is because =
+  client-faultless Origin policy (encode challenge) client_data is.client because
+accepted-faultless CrossOrigin policy algorithms challenge client_data object found is because =
+  client-faultless CrossOrigin policy (encode challenge) client_data is.client because
+accepted-faultless TopOrigin policy algorithms challenge client_data object found is because =
+  client-faultless TopOrigin policy (encode challenge) client_data is.client because
+accepted-faultless Format policy algorithms challenge client_data object found is because = not-other object is.auth_data is.attestation because
+accepted-faultless AttestationObject policy algorithms challenge client_data object found is because = because is.auth_data is.attestation
+accepted-faultless AuthenticatorData policy algorithms challenge client_data object found is because =
+  data-not AuthenticatorData policy algorithms challenge client_data object found is because
+accepted-faultless CredentialId policy algorithms challenge client_data object found is because =
+  data-not CredentialId policy algorithms challenge client_data object found is because
+accepted-faultless PublicKey policy algorithms challenge client_data object found is because =
+  data-not PublicKey policy algorithms challenge client_data object found is because
+accepted-faultless Extensions policy algorithms challenge client_data object found is because =
+  data-not Extensions policy algorithms challenge client_data object found is because
+accepted-faultless Algorithm policy algorithms challenge client_data object found is because =
+  data-not Algorithm policy algorithms challenge client_data object found is because
+accepted-faultless RpId policy algorithms challenge client_data object found is because =
+  data-not RpId policy algorithms challenge client_data object found is because
+accepted-faultless NotPresent policy algorithms challenge client_data object found is because =
+  data-not NotPresent policy algorithms challenge client_data object found is because
+accepted-faultless NotVerified policy algorithms challenge client_data object found is because =
+  data-not NotVerified policy algorithms challenge client_data object found is because
+accepted-faultless BackupState policy algorithms challenge client_data object found is because =
+  data-not BackupState policy algorithms challenge client_data object found is because
+
+-- ---- From the parts to the whole
+
+-- A fault of the client data is a reason for a refusal.
+pub client-because :
+  (why : Refusal) (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ)
+  → ClientFault why policy (encode challenge) client_data → Because why policy algorithms challenge client_data object
+client-because TooLong policy algorithms challenge client_data object fault = absurd fault
+client-because ClientData policy algorithms challenge client_data object fault = fault
+client-because WrongType policy algorithms challenge client_data object fault = fault
+client-because Challenge policy algorithms challenge client_data object fault = fault
+client-because Origin policy algorithms challenge client_data object fault = fault
+client-because CrossOrigin policy algorithms challenge client_data object fault = fault
+client-because TopOrigin policy algorithms challenge client_data object fault = fault
+client-because Format policy algorithms challenge client_data object fault = absurd fault
+client-because AttestationObject policy algorithms challenge client_data object fault = absurd fault
+client-because AuthenticatorData policy algorithms challenge client_data object fault = absurd fault
+client-because CredentialId policy algorithms challenge client_data object fault = absurd fault
+client-because PublicKey policy algorithms challenge client_data object fault = absurd fault
+client-because Extensions policy algorithms challenge client_data object fault = absurd fault
+client-because Algorithm policy algorithms challenge client_data object fault = absurd fault
+client-because RpId policy algorithms challenge client_data object fault = absurd fault
+client-because NotPresent policy algorithms challenge client_data object fault = absurd fault
+client-because NotVerified policy algorithms challenge client_data object fault = absurd fault
+client-because BackupState policy algorithms challenge client_data object fault = absurd fault
+
+-- So is an attestation object that is not right.
+pub object-because :
+  (why : Refusal) (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ)
+  → ((why ≡ Format) × OtherFormat object)
+    ⊎ ((why ≡ AttestationObject) × ((auth_data : List ℕ) → ObjectRight object auth_data → ⊥))
+  → Because why policy algorithms challenge client_data object
+object-because why policy algorithms challenge client_data object (inl (is, other)) =
+  subst (λ w. Because w policy algorithms challenge client_data object) (sym is) other
+object-because why policy algorithms challenge client_data object (inr (is, none')) =
+  subst (λ w. Because w policy algorithms challenge client_data object) (sym is) none'
+
+-- So is a fault of the authenticator data in a right attestation object.
+pub data-because :
+  (why : Refusal) (policy : Policy) (algorithms : Algorithms) (challenge client_data object auth_data : List ℕ)
+  → ObjectRight object auth_data → DataFault why policy algorithms auth_data
+  → Because why policy algorithms challenge client_data object
+data-because TooLong policy algorithms challenge client_data object auth_data right fault = absurd fault
+data-because ClientData policy algorithms challenge client_data object auth_data right fault = absurd fault
+data-because WrongType policy algorithms challenge client_data object auth_data right fault = absurd fault
+data-because Challenge policy algorithms challenge client_data object auth_data right fault = absurd fault
+data-because Origin policy algorithms challenge client_data object auth_data right fault = absurd fault
+data-because CrossOrigin policy algorithms challenge client_data object auth_data right fault = absurd fault
+data-because TopOrigin policy algorithms challenge client_data object auth_data right fault = absurd fault
+data-because Format policy algorithms challenge client_data object auth_data right fault = absurd fault
+data-because AttestationObject policy algorithms challenge client_data object auth_data right fault = absurd fault
+data-because AuthenticatorData policy algorithms challenge client_data object auth_data right fault = (auth_data, right, fault)
+data-because CredentialId policy algorithms challenge client_data object auth_data right fault = (auth_data, right, fault)
+data-because PublicKey policy algorithms challenge client_data object auth_data right fault = (auth_data, right, fault)
+data-because Extensions policy algorithms challenge client_data object auth_data right fault = (auth_data, right, fault)
+data-because Algorithm policy algorithms challenge client_data object auth_data right fault = (auth_data, right, fault)
+data-because RpId policy algorithms challenge client_data object auth_data right fault = (auth_data, right, fault)
+data-because NotPresent policy algorithms challenge client_data object auth_data right fault = (auth_data, right, fault)
+data-because NotVerified policy algorithms challenge client_data object auth_data right fault = (auth_data, right, fault)
+data-because BackupState policy algorithms challenge client_data object auth_data right fault = (auth_data, right, fault)
+
+-- If every `Ok` is right and every refusal has a true reason, then a right registration gets its `Ok`.
+pub answer-right :
+  (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ)
+  (result : Result Registration Refusal)
+  → ((found : Registration) → result ≡ Ok found → Accepted policy algorithms challenge client_data object found)
+  → ((why : Refusal) → result ≡ Err why → Because why policy algorithms challenge client_data object)
+  → (found : Registration) → Accepted policy algorithms challenge client_data object found → result ≡ Ok found
+answer-right policy algorithms challenge client_data object (Ok other) good bad found is =
+  ap Ok (accepted-once policy algorithms challenge client_data object other found (good other refl) is)
+answer-right policy algorithms challenge client_data object (Err why) good bad found is =
+  absurd (accepted-faultless why policy algorithms challenge client_data object found is (bad why refl))

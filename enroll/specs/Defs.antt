@@ -1,0 +1,220 @@
+-- What a right registration of a passkey is: "Registering a New Credential", section 7.1 of Web Authentication
+-- Level 3, W3C Recommendation of 25 August 2026 (https://www.w3.org/TR/webauthn-3/). Step numbers and section
+-- numbers are those of that document. A byte is a natural number below 256, and a text is the list of its
+-- bytes.
+--
+-- What a registration has in common with a login comes from stack_passkey: the members of the client data other
+-- than `type`, the flags, the sign count and the form of a public key.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.stack_enroll.types use
+    Algorithm, Algorithms, AttestationObject, AuthenticatorData, BackupState, Challenge, ClientData, CredentialId,
+    CrossOrigin, Extensions, Format, NotPresent, NotVerified, Origin, PublicKey, Refusal, Registration, RpId,
+    TooLong, TopOrigin, WrongType
+from Rattle.stack_json.specs.Defs use Says
+from Rattle.stack_jws.specs.Defs use encode
+from Rattle.stack_jwt.specs.Defs use Fails, Found, ObjectOf
+from Rattle.stack_passkey.specs.Defs use
+    BackupRight, ChallengeRight, CrossRight, KeyRight, OriginRight, PresentRight, RpIdRight, TopRight,
+    VerifiedRight, cose_of, flag, sign_count, unmarked
+from Rattle.stack_passkey.types use Ed25519, P256, Policy
+from Rattle.stack_passkey.types use PublicKey as Key
+from native.Bool use ltb
+from native.List use drop, get_or, length, take
+from std.Bool use cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- The client data, steps 5 to 11
+
+-- Step 7: "Verify that the value of C.type is webauthn.create."
+abbrev pub TypeRight : (members : List (List ℕ)) → Type 0
+TypeRight = Found (bytes "type") (λ value. Says value (bytes "webauthn.create"))
+
+-- Steps 5 to 11. Steps 8 to 11 say the same as steps 11 to 14 of a login, where stack_passkey quotes them: the
+-- challenge in base64url, the one origin that is expected, and a frame only if the policy names a top origin.
+pub record ClientRight (policy : Policy) (challenge_text client_data : List ℕ) : Type 0 where
+  pub members : List (List ℕ)
+  pub object : ObjectOf (unmarked client_data) members
+  pub type_right : TypeRight members
+  pub challenge : ChallengeRight challenge_text members
+  pub origin : OriginRight policy.origin.now members
+  pub cross_origin : CrossRight policy.top_origin members
+  pub top_origin : TopRight policy.top_origin members
+
+-- ---- The attestation object, steps 13 and 21 to 24
+
+-- Section 6.5.4 makes it a CBOR map of `fmt`, `attStmt` and `authData`, and section 2.4 asks for "the CTAP2
+-- canonical CBOR encoding form", which puts the shorter names first. Section 8.7 gives the format "none" the
+-- empty map as its statement. So only the authenticator data is free:
+--   A3                     a map of 3 pairs
+--   63 66 6D 74            "fmt"
+--   64 6E 6F 6E 65         "none"
+--   67 61 74 74 53 74 6D 74     "attStmt"
+--   A0                     a map of no pairs
+--   68 61 75 74 68 44 61 74 61  "authData"
+--   58 n or 59 n n         a byte string of n bytes, and then these bytes
+abbrev pub fmt_head : List ℕ
+fmt_head = 163 ∷ 99 ∷ 102 ∷ 109 ∷ 116 ∷ []
+
+abbrev pub none_text : List ℕ
+none_text = 100 ∷ 110 ∷ 111 ∷ 110 ∷ 101 ∷ []
+
+abbrev pub none_head : List ℕ
+none_head =
+  fmt_head ++ (none_text
+    ++ (103 ∷ 97 ∷ 116 ∷ 116 ∷ 83 ∷ 116 ∷ 109 ∷ 116 ∷ 160 ∷ 104 ∷ 97 ∷ 117 ∷ 116 ∷ 104 ∷ 68 ∷ 97 ∷ 116 ∷ 97 ∷ []))
+
+-- The head of a byte string of 24 to 65535 bytes, RFC 8949 section 3: the shortest one.
+abbrev pub size_head : ℕ → List ℕ
+size_head size = cond (ltb size 256) (88 ∷ size ∷ []) (89 ∷ size / 256 ∷ size % 256 ∷ [])
+
+-- The attestation object of the format "none" with this authenticator data. Fewer than 24 bytes have another
+-- head, and no right authenticator data is so short. The upper limit is one of this library.
+abbrev pub ObjectRight : (object auth_data : List ℕ) → Type 0
+ObjectRight object auth_data =
+  (24 ≤ length auth_data) × (length auth_data < 65536)
+  × (object ≡ none_head ++ (size_head (length auth_data) ++ auth_data))
+
+-- The object starts as it should and names another format than "none".
+abbrev pub OtherFormat : (object : List ℕ) → Type 0
+OtherFormat object = (take 5 object ≡ fmt_head) × (take 5 (drop 5 object) ≡ none_text → ⊥)
+
+-- ---- The authenticator data, sections 6.1 and 6.5.1: 32 bytes of rpIdHash, one of flags, four of signCount, 16
+-- of aaguid, two of credentialIdLength, then credentialId and credentialPublicKey, and then the extensions
+
+abbrev pub aaguid_of : (auth_data : List ℕ) → List ℕ
+aaguid_of auth_data = take 16 (drop 37 auth_data)
+
+-- "Byte length L of credentialId, 16-bit unsigned big-endian integer."
+abbrev pub id_size : (auth_data : List ℕ) → ℕ
+id_size auth_data = get_or auth_data 53 0 * 256 + get_or auth_data 54 0
+
+abbrev pub id_of : (auth_data : List ℕ) → List ℕ
+id_of auth_data = take (id_size auth_data) (drop 55 auth_data)
+
+abbrev pub data_start : (auth_data : List ℕ) → ℕ
+data_start auth_data = 55 + id_size auth_data
+
+-- What follows the credential id.
+abbrev pub key_part : (auth_data : List ℕ) → List ℕ
+key_part auth_data = drop (data_start auth_data) auth_data
+
+-- "For attestation signatures, the authenticator MUST set the AT flag and include the attestedCredentialData."
+-- It is there as far as the end of the credential id.
+abbrev pub AttestedRight : (auth_data : List ℕ) → Type 0
+AttestedRight auth_data =
+  (55 ≤ length auth_data) × (flag 6 auth_data ≡ true) × (data_start auth_data ≤ length auth_data)
+
+-- Step 25: "Verify that the credentialId is ≤ 1023 bytes."
+abbrev pub IdRight : (auth_data : List ℕ) → Type 0
+IdRight auth_data = id_size auth_data ≤ 1023
+
+-- "The credential public key encoded in COSE_Key format". `rest` is what follows the key.
+abbrev pub KeyRead : (auth_data : List ℕ) (key : Key) (rest : List ℕ) → Type 0
+KeyRead auth_data key rest = (key_part auth_data ≡ cose_of key ++ rest) × KeyRight key
+
+-- "If the authenticator does not include any extension data, it MUST set the ED flag to zero, and to one if
+-- extension data is included." What follows the key is the extension data. It is not looked at, so it may be
+-- anything.
+abbrev pub RestRight : (auth_data rest : List ℕ) → Type 0
+RestRight auth_data rest =
+  ((flag 7 auth_data ≡ false) × (rest ≡ [])) ⊎ ((flag 7 auth_data ≡ true) × (0 < length rest))
+
+-- Step 20: "Verify that the "alg" parameter in the credential public key in authData matches the alg attribute
+-- of one of the items in pkOptions.pubKeyCredParams."
+abbrev pub Allowed : Algorithms → Key → Type 0
+Allowed algorithms (P256 _) = algorithms.es256 ≡ true
+Allowed algorithms (Ed25519 _) = algorithms.ed25519 ≡ true
+
+-- What a server stores, step 27.
+abbrev pub registration_of : (auth_data : List ℕ) (key : Key) → Registration
+registration_of auth_data key = record {
+  key = key;
+  credential_id = record { now = id_of auth_data };
+  aaguid = aaguid_of auth_data;
+  sign_count = sign_count auth_data;
+  user_verified = flag 2 auth_data;
+  backup_eligible = flag 3 auth_data;
+  backed_up = flag 4 auth_data
+}
+
+-- Steps 14 to 17, 20 and 25. Steps 14 to 17 say the same as steps 15 to 18 of a login: the hash of the RP ID,
+-- UP, UV if the policy requires it, and no BS without BE. Step 15 leaves out UP "If options.mediation is
+-- [...] set to conditional". That is not here, so UP is always required.
+pub record AuthenticatorRight (policy : Policy) (algorithms : Algorithms) (auth_data : List ℕ)
+    (registration : Registration) : Type 0 where
+  pub form : AttestedRight auth_data
+  pub id : IdRight auth_data
+  pub rest : List ℕ
+  pub key : KeyRead auth_data registration.key rest
+  pub extensions : RestRight auth_data rest
+  pub algorithm : Allowed algorithms registration.key
+  pub rp_id : RpIdRight policy.rp_id.now auth_data
+  pub present : PresentRight auth_data
+  pub verified : VerifiedRight policy.user_verification auth_data
+  pub backup : BackupRight auth_data
+  pub says : registration ≡ registration_of auth_data registration.key
+
+-- ---- The whole registration
+
+-- The registration is right, and this is what it says. 768 bytes of challenge are a limit of this library.
+pub record Accepted (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ)
+    (registration : Registration) : Type 0 where
+  pub fits : length challenge ≤ 768
+  pub client : ClientRight policy (encode challenge) client_data
+  pub auth_data : List ℕ
+  pub attestation : ObjectRight object auth_data
+  pub authenticator : AuthenticatorRight policy algorithms auth_data registration
+
+-- ---- Why a registration is refused
+
+-- What is wrong with the client data.
+abbrev pub ClientFault : Refusal → Policy → (challenge_text client_data : List ℕ) → Type 0
+ClientFault ClientData policy text client_data =
+  (members : List (List ℕ)) → ObjectOf (unmarked client_data) members → ⊥
+ClientFault WrongType policy text client_data = Fails (unmarked client_data) TypeRight
+ClientFault Challenge policy text client_data = Fails (unmarked client_data) (ChallengeRight text)
+ClientFault Origin policy text client_data = Fails (unmarked client_data) (OriginRight policy.origin.now)
+ClientFault CrossOrigin policy text client_data = Fails (unmarked client_data) (CrossRight policy.top_origin)
+ClientFault TopOrigin policy text client_data = Fails (unmarked client_data) (TopRight policy.top_origin)
+ClientFault _ policy text client_data = ⊥
+
+-- What is wrong with the authenticator data.
+abbrev pub DataFault : Refusal → Policy → Algorithms → (auth_data : List ℕ) → Type 0
+DataFault AuthenticatorData policy algorithms auth_data = AttestedRight auth_data → ⊥
+DataFault CredentialId policy algorithms auth_data = IdRight auth_data → ⊥
+DataFault PublicKey policy algorithms auth_data = (key : Key) (rest : List ℕ) → KeyRead auth_data key rest → ⊥
+DataFault Extensions policy algorithms auth_data =
+  (key : Key) × (rest : List ℕ) × KeyRead auth_data key rest × (RestRight auth_data rest → ⊥)
+DataFault Algorithm policy algorithms auth_data =
+  (key : Key) × (rest : List ℕ) × KeyRead auth_data key rest × (Allowed algorithms key → ⊥)
+DataFault RpId policy algorithms auth_data = RpIdRight policy.rp_id.now auth_data → ⊥
+DataFault NotPresent policy algorithms auth_data = PresentRight auth_data → ⊥
+DataFault NotVerified policy algorithms auth_data = VerifiedRight policy.user_verification auth_data → ⊥
+DataFault BackupState policy algorithms auth_data = BackupRight auth_data → ⊥
+DataFault _ policy algorithms auth_data = ⊥
+
+-- What each refusal says. The last line is for the refusals of DataFault: the attestation object is right, and
+-- its authenticator data is not.
+abbrev pub Because : Refusal → Policy → Algorithms → (challenge client_data object : List ℕ) → Type 0
+Because TooLong policy algorithms challenge client_data object = length challenge ≤ 768 → ⊥
+Because ClientData policy algorithms challenge client_data object =
+  ClientFault ClientData policy (encode challenge) client_data
+Because WrongType policy algorithms challenge client_data object =
+  ClientFault WrongType policy (encode challenge) client_data
+Because Challenge policy algorithms challenge client_data object =
+  ClientFault Challenge policy (encode challenge) client_data
+Because Origin policy algorithms challenge client_data object =
+  ClientFault Origin policy (encode challenge) client_data
+Because CrossOrigin policy algorithms challenge client_data object =
+  ClientFault CrossOrigin policy (encode challenge) client_data
+Because TopOrigin policy algorithms challenge client_data object =
+  ClientFault TopOrigin policy (encode challenge) client_data
+Because Format policy algorithms challenge client_data object = OtherFormat object
+Because AttestationObject policy algorithms challenge client_data object =
+  (auth_data : List ℕ) → ObjectRight object auth_data → ⊥
+Because why policy algorithms challenge client_data object =
+  (auth_data : List ℕ) × ObjectRight object auth_data × DataFault why policy algorithms auth_data

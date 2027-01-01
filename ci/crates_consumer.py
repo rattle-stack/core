@@ -74,6 +74,7 @@ TESTS = [
     ("passkey/tests", "passkey_vectors", "passkey"),
     ("mlkem/tests", "mlkem_vectors", "mlkem"),
     ("xwing/tests", "xwing_vectors", "xwing"),
+    ("enroll/tests", "enroll_vectors", "enroll"),
 ]
 FOLDERS = ("src", "specs", "lemmas", "proofs")
 MODULE = """bazel_dep(name = "rattle")
