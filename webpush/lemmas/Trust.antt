@@ -1,0 +1,515 @@
+-- What `vapid` writes is what `check` trusts, for every secret, endpoint, subject and time. Nothing is left to the caller:
+-- that the signature is accepted comes from stack_p256sign, and that the claims are read back is proved here against the
+-- grammar of stack_json.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_json.specs.Defs use
+    Chars, Every, IsNatural, Member, NumberText, ObjectText, Picks, Says, Saying, Sayings, StringText, Unescaped, Value, is_digit
+from Rattle.stack_json.specs.Defs use decimal as read_decimal
+from Rattle.stack_json.specs.Lemmas.Pieces use string-sound
+from Rattle.stack_json.specs.Lemmas.Sayings use content-says, says-content
+use Rattle.stack_json.specs.Scan as scan
+from Rattle.stack_jws.specs.Defs use Bytes, SomeBytes, signing_input
+from Rattle.stack_jwt.specs.Defs use KidRight, NotNested, ObjectOf, Right, Typed, ClaimsRight, HeaderRight
+from Rattle.stack_jwt.specs.Lemmas.Members use not-both
+from Rattle.stack_jwt.types use Claims
+from Rattle.stack_p256ct.specs.Defs use octets
+from Rattle.stack_p256ct.specs.Lemmas.Octets use octets-length
+from Rattle.stack_p256.specs.Defs use in_range, number, point_mul, G, verify
+from Rattle.stack_p256sign.specs.Defs use attempt, public_key, s_part, search, sign, sign_digest, start_key, start_value, x_mod_n
+from Rattle.stack_p256sign.specs.Lemmas.Accepted use accepted, key-point, one-candidate
+from Rattle.stack_p256sign.specs.Lemmas.Loop use search-signs
+from Rattle.stack_sha256.specs.Defs use sha256
+from Rattle.stack_webpush.specs.Defs use
+    KeyFits, Trusted, authorization, claims_of, day, decimal, decimal_in, expiry_right, jwt_header, origin_of, origin_right, plain,
+    plain_byte, point, push_policy, subject_part, subject_right, value_of, value_with
+from Rattle.stack_webpush.specs.Lemmas.Decimals use in-small, in-tens, tenth
+from Rattle.stack_webpush.specs.Lemmas.Texts use some-same
+from Rattle.stack_webpush.specs.Lemmas.Tokens use header-bytes, origin-plain, value-says
+from Rattle.stack_webpush.types use Sender
+from RattleOwnership.References use RefValue
+from native.Bool use eqb
+from native.List use length, length-append, take
+from native.Nat use mod-lt
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, append_assoc, map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- Bytes
+
+bytes-both : (one other : List ℕ) → Bytes one → Bytes other → Bytes (one ++ other)
+bytes-both [] other _ second = second
+bytes-both (b ∷ one) other first second = (first.0, bytes-both one other first.1 second)
+
+octets-bytes : (count x : ℕ) → Bytes (octets count x)
+unfolding octets
+octets-bytes zero x = tt
+octets-bytes (suc count) x = bytes-both (octets count (x / 256)) (x % 256 ∷ []) (octets-bytes count (x / 256)) (mod-lt x omega, tt)
+
+pair-bytes : (x y : ℕ) → SomeBytes 64 (octets 32 x ++ octets 32 y)
+pair-bytes x y =
+  ( omega only (length-append (octets 32 x) (octets 32 y), octets-length 32 x, octets-length 32 y)
+  , bytes-both (octets 32 x) (octets 32 y) (octets-bytes 32 x) (octets-bytes 32 y) )
+
+key-bytes : (secret key : List ℕ) → public_key secret ≡ some key → SomeBytes 64 key
+key-bytes secret key is = let (x, y, _, _, same) = key-point secret key is in subst (SomeBytes 64) same (pair-bytes x y)
+
+attempt-bytes : (d e k : ℕ) (signature : List ℕ) → attempt d e k ≡ some signature → SomeBytes 64 signature
+unfolding attempt
+attempt-bytes d e k signature is = pick (in_range k) (eqb r 0 || eqb s 0) is
+  where
+    r : ℕ
+    r = x_mod_n (point_mul 256 k G)
+    s : ℕ
+    s = s_part d e k r
+    pick : (a b : Bool) → cond a (cond b none (some (octets 32 r ++ octets 32 s))) none ≡ some signature → SomeBytes 64 signature
+    pick false b is = absurd (cc only is)
+    pick true true is = absurd (cc only is)
+    pick true false is = subst (SomeBytes 64) (some-same is) (pair-bytes r s)
+
+signature-bytes : (secret message signature : List ℕ) → sign secret message ≡ some signature → SomeBytes 64 signature
+unfolding sign sign_digest
+signature-bytes secret message signature is = pick (in_range d) is
+  where
+    d : ℕ
+    d = number secret
+    e : ℕ
+    e = number (take 32 (sha256 message))
+    pick : (a : Bool) → cond a (search 8 d e (start_key d e) (start_value d e)) none ≡ some signature → SomeBytes 64 signature
+    pick false is = absurd (cc only is)
+    pick true is =
+      let (k, found) = one-candidate d e (start_key d e) (start_value d e) signature
+        (search-signs 8 d e (start_key d e) (start_value d e) signature is) in
+      attempt-bytes d e k signature found
+
+-- ---- Decimal numbers, as the reader reads them
+
+read-more : (seen : ℕ) (front : List ℕ) (b : ℕ) → read_decimal seen (front ++ (b ∷ [])) ≡ read_decimal seen front * 10 + (b - 48)
+read-more seen [] b = refl
+read-more seen (x ∷ front) b = read-more (seen * 10 + (x - 48)) front b
+
+digit-more : (front : List ℕ) (b : ℕ) → Every is_digit front → is_digit b ≡ true → Every is_digit (front ++ (b ∷ []))
+digit-more [] b _ is = (is, tt)
+digit-more (x ∷ front) b all is = (all.0, digit-more front b all.1 is)
+
+-- The digits of a number that is not 0: the first is none, and they give the number.
+abbrev Spelled : (text : List ℕ) (n : ℕ) → Type 0
+Spelled text n =
+  (b : ℕ) × (rest : List ℕ) × (text ≡ b ∷ rest) × (49 ≤ b) × (b ≤ 57) × Every is_digit rest × (read_decimal 0 text ≡ n)
+
+spelled : (count n : ℕ) → 1 ≤ n → n < 10 ^ count → Spelled (decimal_in count n) n
+spelled zero n some' small = absurd (omega only (some', small))
+spelled (suc count) n some' small =
+  let cases : (n < 10) ⊎ (10 ≤ n) = omega in
+  elim cases
+    [ inl one ↦
+        let is = in-small count n one in
+        (48 + n, [], is, omega only some', omega only one, tt, ap (read_decimal 0) is ∙ omega)
+    | inr more ↦
+        let is = in-tens count n more in
+        let (b, rest, front, low, high, all, value) = spelled count (n / 10) (omega only more) (tenth count n small) in
+        let last : is_digit (48 + n % 10) ≡ true = grind in
+        ( b, rest ++ ((48 + n % 10) ∷ []), is ∙ ap (λ l. l ++ ((48 + n % 10) ∷ [])) front, low, high, digit-more rest (48 + n % 10) all last
+        , ap (read_decimal 0) is ∙ read-more 0 (decimal_in count (n / 10)) (48 + n % 10)
+            ∙ ap (λ v. v * 10 + (48 + n % 10 - 48)) value ∙ omega ) ]
+
+natural : (n : ℕ) → 1 ≤ n → n < 10 ^ 15 → IsNatural (decimal n) n
+natural n some' small =
+  let (b, rest, is, low, high, all, value) = spelled 15 n some' small in
+  (subst Rattle.stack_json.specs.Defs.Int (sym is) (inr (low, high, all)), sym value)
+
+number-value : (text : List ℕ) (n : ℕ) → IsNatural text n → Value 127 text
+number-value text n is =
+  inl (inr (inr (inr (inl ([], text, [], [], sym (append-nil text), inl refl, is.0, tt, tt)))))
+
+-- ---- Strings that need no escape
+
+quoted : List ℕ → List ℕ
+quoted text = 34 ∷ (text ++ (34 ∷ []))
+
+alone : List ℕ → List (List ℕ)
+alone [] = []
+alone (b ∷ rest) = (b ∷ []) ∷ alone rest
+
+alone-twice : List ℕ → List (List ℕ × List ℕ)
+alone-twice [] = []
+alone-twice (b ∷ rest) = (b ∷ [], b ∷ []) ∷ alone-twice rest
+
+as-it-is : (b : ℕ) → plain_byte b ≡ true → Unescaped (b ∷ [])
+as-it-is b is = inl (b, refl, grind only (is), grind only (is), grind only (is))
+
+chars-plain : (text : List ℕ) → plain text ≡ true → Chars (alone text) (text ++ (34 ∷ []))
+unfolding alone
+chars-plain [] _ = refl
+chars-plain (b ∷ rest) is =
+  let here : plain_byte b ≡ true = grind only (is) in
+  let more : plain rest ≡ true = grind only (is) in
+  (rest ++ (34 ∷ []), refl, inl (as-it-is b here), chars-plain rest more)
+
+sayings-plain : (text : List ℕ) → plain text ≡ true → Sayings (alone-twice text) (text ++ (34 ∷ [])) text
+unfolding alone-twice
+sayings-plain [] _ = (refl, refl)
+sayings-plain (b ∷ rest) is =
+  let here : plain_byte b ≡ true = grind only (is) in
+  let more : plain rest ≡ true = grind only (is) in
+  (rest ++ (34 ∷ []), rest, refl, refl, inl (as-it-is b here, refl), sayings-plain rest more)
+
+quoted-is : (text : List ℕ) → plain text ≡ true → StringText (quoted text)
+unfolding quoted
+quoted-is text is = (alone text, text ++ (34 ∷ []), refl, chars-plain text is)
+
+quoted-says : (text : List ℕ) → plain text ≡ true → Says (quoted text) text
+unfolding quoted
+quoted-says text is = (alone-twice text, text ++ (34 ∷ []), refl, sayings-plain text is)
+
+string-value : (text : List ℕ) → StringText text → Value 127 text
+string-value text is = inl (inr (inr (inr (inr is))))
+
+-- ---- Members
+
+same-list : List ℕ → List ℕ → Bool
+same-list [] [] = true
+same-list [] (_ ∷ _) = false
+same-list (_ ∷ _) [] = false
+same-list (a ∷ one) (b ∷ other) = eqb a b && same-list one other
+
+same-is : (one other : List ℕ) → same-list one other ≡ true → one ≡ other
+unfolding same-list
+same-is [] [] _ = refl
+same-is [] (_ ∷ _) is = absurd (cc only is)
+same-is (_ ∷ _) [] is = absurd (cc only is)
+same-is (a ∷ one) (b ∷ other) is =
+  let first : a ≡ b = grind only is in
+  let rest : one ≡ other = same-is one other (grind only is) in
+  λ i. first i ∷ rest i
+
+same-itself : (one : List ℕ) → same-list one one ≡ true
+unfolding same-list
+same-itself [] = refl
+same-itself (a ∷ one) = grind only (same-itself one)
+
+-- The text of a name, the text of its value, and what the name says.
+record Row : Type 0 where
+  key : List ℕ
+  value : List ℕ
+  name : List ℕ
+
+abbrev text-of : Row → List ℕ
+text-of row = row.key ++ (58 ∷ row.value)
+
+abbrev texts : List Row → List (List ℕ)
+texts [] = []
+texts (row ∷ rows) = text-of row ∷ texts rows
+
+abbrev Reads : List Row → Type 0
+Reads [] = Unit {0}
+Reads (row ∷ rows) =
+  ((scan.string row.key ≡ some []) × Value 127 row.value × (scan.content row.key ≡ some row.name)) × Reads rows
+
+abbrev named : (name : List ℕ) → List Row → List (List ℕ)
+named name [] = []
+named name (row ∷ rows) = cond (same-list row.name name) (row.value ∷ named name rows) (named name rows)
+
+string-is : (text : List ℕ) → scan.string text ≡ some [] → StringText text
+string-is text is = let (piece, cut, good) = string-sound text [] is in subst StringText (sym (cut ∙ append-nil piece)) good
+
+member-is : (row : Row) → scan.string row.key ≡ some [] → Value 127 row.value → Member (Value 127) row.key row.value (text-of row)
+member-is row key value = ([], [], refl, string-is row.key key, tt, tt, value)
+
+is-member : (row : Row) → scan.string row.key ≡ some [] → Value 127 row.value
+  → (name : List ℕ) × (value : List ℕ) × Member (Value 127) name value (text-of row)
+is-member row key value = (row.key, row.value, member-is row key value)
+
+picks-named : (name : List ℕ) (rows : List Row) → Reads rows → Picks name (texts rows) (named name rows)
+picks-named name [] _ = refl
+picks-named name (row ∷ rows) ((key, value, said), more) = go (same-list row.name name) refl (picks-named name rows more)
+  where
+    go : (same : Bool) → same-list row.name name ≡ same → Picks name (texts rows) (named name rows)
+      → Picks name (text-of row ∷ texts rows) (cond same (row.value ∷ named name rows) (named name rows))
+    go true is later =
+      (row.key, row.value, member-is row key value,
+        inl (named name rows, content-says row.key name (string-is row.key key) (said ∙ ap some (same-is row.name name is)), refl, later))
+    go false is later =
+      (row.key, row.value, member-is row key value,
+        inr ((λ says.
+          let same : row.name ≡ name = cc only (sym said ∙ says-content row.key name says) in
+          absurd (cc only (sym is ∙ ap (same-list row.name) (sym same) ∙ same-itself row.name))), later))
+
+picked : (name : List ℕ) (rows : List Row) → Reads rows → {values : List (List ℕ)} → named name rows ≡ values
+  → Picks name (texts rows) values
+picked name rows reads same = subst (Picks name (texts rows)) same (picks-named name rows reads)
+
+says-is : (text said : List ℕ) → scan.string text ≡ some [] → scan.content text ≡ some said → Says text said
+says-is text said string content = content-says text said (string-is text string) content
+
+closed-value : (text : List ℕ) → scan.string text ≡ some [] → Value 127 text
+closed-value text is = string-value text (string-is text is)
+
+-- ---- The header
+
+abbrev typ-row : Row
+typ-row = record { key = bytes "\"typ\""; value = bytes "\"JWT\""; name = bytes "typ" }
+
+abbrev alg-row : Row
+alg-row = record { key = bytes "\"alg\""; value = bytes "\"ES256\""; name = bytes "alg" }
+
+abbrev header-rows : List Row
+header-rows = typ-row ∷ alg-row ∷ []
+
+header-reads : Reads header-rows
+header-reads = ((refl, closed-value _ refl, refl), ((refl, closed-value _ refl, refl), tt))
+
+header-object : ObjectOf jwt_header (texts header-rows)
+header-object = (jwt_header, ([], [], refl, tt, inr (inr (texts header-rows, object)), tt), object)
+  where
+    object : ObjectText 127 (texts header-rows) jwt_header
+    object =
+      ([], _, refl, tt,
+        ([], [], text-of alg-row ++ (125 ∷ []), refl, is-member typ-row refl (closed-value _ refl), tt, tt,
+          ([], refl, is-member alg-row refl (closed-value _ refl), tt)))
+
+header-good : (audience : RefValue (List ℕ)) → HeaderRight (bytes "ES256") (push_policy audience) (texts header-rows)
+unfolding same-list KidRight NotNested
+header-good audience = record {
+  names =
+    ((_, _, bytes "typ", member-is typ-row refl (closed-value _ refl), says-is _ _ refl refl,
+        picked (bytes "typ") (alg-row ∷ []) header-reads.1 refl),
+      ((_, _, bytes "alg", member-is alg-row refl (closed-value _ refl), says-is _ _ refl refl, refl), tt));
+  alg = (bytes "\"ES256\"", picked (bytes "alg") header-rows header-reads refl, says-is _ _ refl refl);
+  crit = picked (bytes "crit") header-rows header-reads refl;
+  typ = inr (bytes "\"JWT\"", picked (bytes "typ") header-rows header-reads refl, (bytes "JWT", says-is _ _ refl refl, refl));
+  cty = not-both (bytes "cty") (texts header-rows) _ (picked (bytes "cty") header-rows header-reads refl);
+  kid = inl (picked (bytes "kid") header-rows header-reads refl);
+}
+
+-- ---- The claims
+
+abbrev aud-row : List ℕ → Row
+aud-row audience = record { key = bytes "\"aud\""; value = quoted audience; name = bytes "aud" }
+
+abbrev exp-row : ℕ → Row
+exp-row expires = record { key = bytes "\"exp\""; value = decimal expires; name = bytes "exp" }
+
+abbrev sub-row : List ℕ → Row
+sub-row subject = record { key = bytes "\"sub\""; value = quoted subject; name = bytes "sub" }
+
+abbrev sub-rows : List ℕ → List Row
+sub-rows [] = []
+sub-rows (b ∷ rest) = sub-row (b ∷ rest) ∷ []
+
+abbrev claim-rows : (audience : List ℕ) (expires : ℕ) (subject : List ℕ) → List Row
+claim-rows audience expires subject = aud-row audience ∷ exp-row expires ∷ sub-rows subject
+
+subject-plain : (subject : List ℕ) → subject_right subject ≡ true → plain subject ≡ true
+subject-plain [] _ = refl
+subject-plain (b ∷ rest) is = last _ (plain (b ∷ rest)) is
+  where
+    last : (one other : Bool) → (one && other) ≡ true → other ≡ true
+    last true other is = is
+    last false other is = absurd (cc only is)
+
+claims-read : (audience : List ℕ) (expires : ℕ) (subject : List ℕ) → plain audience ≡ true → IsNatural (decimal expires) expires
+  → plain subject ≡ true → Reads (claim-rows audience expires subject)
+claims-read audience expires [] one two three =
+  ((refl, string-value _ (quoted-is audience one), refl), ((refl, number-value _ expires two, refl), tt))
+claims-read audience expires (b ∷ rest) one two three =
+  ((refl, string-value _ (quoted-is audience one), refl), ((refl, number-value _ expires two, refl),
+    ((refl, string-value _ (quoted-is (b ∷ rest) three), refl), tt)))
+
+-- What follows the brace.
+abbrev behind : (audience : List ℕ) (expires : ℕ) (subject : List ℕ) → List ℕ
+behind audience expires subject =
+  bytes "\"aud\":\"" ++ (audience ++ (bytes "\",\"exp\":" ++ (decimal expires ++ subject_part subject)))
+
+claims-text : (audience : List ℕ) (expires : ℕ) (subject : List ℕ) → claims_of audience expires subject ≡ 123 ∷ behind audience expires subject
+unfolding claims_of
+claims-text audience expires subject = refl
+
+abbrev aud-text : (audience more : List ℕ) → bytes "\"aud\":\"" ++ (audience ++ (34 ∷ more)) ≡ text-of (aud-row audience) ++ more
+unfolding quoted
+aud-text audience more = ap (λ l. bytes "\"aud\":\"" ++ l) (sym (append_assoc audience (34 ∷ []) more))
+
+claims-object : (audience : List ℕ) (expires : ℕ) (subject : List ℕ) → plain audience ≡ true → IsNatural (decimal expires) expires
+  → plain subject ≡ true → ObjectOf (claims_of audience expires subject) (texts (claim-rows audience expires subject))
+claims-object audience expires subject one two three =
+  let object = object-of subject three in
+  let text = claims_of audience expires subject in
+  (text, ([], [], sym (append-nil text), tt, inr (inr (texts (claim-rows audience expires subject), object)), tt), object)
+  where
+    aud-good : Value 127 (quoted audience)
+    aud-good = string-value _ (quoted-is audience one)
+    exp-good : Value 127 (decimal expires)
+    exp-good = number-value _ expires two
+    object-of : (subject : List ℕ) → plain subject ≡ true
+      → ObjectText 127 (texts (claim-rows audience expires subject)) (claims_of audience expires subject)
+    object-of [] _ =
+      ([], behind audience expires [], claims-text audience expires [], tt,
+        ([], [], text-of (exp-row expires) ++ (125 ∷ []), aud-text audience (bytes ",\"exp\":" ++ (decimal expires ++ (125 ∷ []))),
+          is-member (aud-row audience) refl aud-good, tt, tt,
+          ([], refl, is-member (exp-row expires) refl exp-good, tt)))
+    object-of (b ∷ rest) good =
+      let end : List ℕ = text-of (sub-row (b ∷ rest)) ++ (125 ∷ []) in
+      let end-is : subject_part (b ∷ rest) ≡ 44 ∷ end = unfold quoted in
+        append_assoc (bytes ",\"sub\":\"") (b ∷ rest) (bytes "\"}")
+          ∙ ap (λ l. bytes ",\"sub\":\"" ++ l) (sym (append_assoc (b ∷ rest) (34 ∷ []) (125 ∷ []))) in
+      ([], behind audience expires (b ∷ rest), claims-text audience expires (b ∷ rest), tt,
+        ([], [], text-of (exp-row expires) ++ (44 ∷ end),
+          aud-text audience (bytes ",\"exp\":" ++ (decimal expires ++ subject_part (b ∷ rest)))
+            ∙ ap (λ l. text-of (aud-row audience) ++ (bytes ",\"exp\":" ++ (decimal expires ++ l))) end-is,
+          is-member (aud-row audience) refl aud-good, tt, tt,
+          ([], [], end, refl, is-member (exp-row expires) refl exp-good, tt, tt,
+            ([], refl, is-member (sub-row (b ∷ rest)) refl (string-value _ (quoted-is (b ∷ rest) good)), tt))))
+
+abbrev claims-found : (length' expires : ℕ) → Claims
+claims-found length' expires = record { length = length'; expires = some expires; not_before = none; issued_at = none }
+
+claims-typed : (audience : List ℕ) (expires : ℕ) (subject : List ℕ) (size : ℕ) → plain audience ≡ true
+  → IsNatural (decimal expires) expires → expires < 2 ^ 64 → plain subject ≡ true
+  → Typed (texts (claim-rows audience expires subject)) (claims-found size expires)
+unfolding same-list
+claims-typed audience expires [] size one two small three =
+  let rows = claim-rows audience expires [] in
+  let reads = claims-read audience expires [] one two three in
+  record {
+    iss = inl (picked (bytes "iss") rows reads refl);
+    sub = inl (picked (bytes "sub") rows reads refl);
+    aud = inr (quoted audience, picked (bytes "aud") rows reads refl, inl (quoted-is audience one));
+    jti = inl (picked (bytes "jti") rows reads refl);
+    exp = (decimal expires, picked (bytes "exp") rows reads refl, (two, small));
+    nbf = picked (bytes "nbf") rows reads refl;
+    iat = picked (bytes "iat") rows reads refl;
+  }
+claims-typed audience expires (b ∷ rest) size one two small three =
+  let rows = claim-rows audience expires (b ∷ rest) in
+  let reads = claims-read audience expires (b ∷ rest) one two three in
+  record {
+    iss = inl (picked (bytes "iss") rows reads refl);
+    sub = inr (quoted (b ∷ rest), picked (bytes "sub") rows reads refl, quoted-is (b ∷ rest) three);
+    aud = inr (quoted audience, picked (bytes "aud") rows reads refl, inl (quoted-is audience one));
+    jti = inl (picked (bytes "jti") rows reads refl);
+    exp = (decimal expires, picked (bytes "exp") rows reads refl, (two, small));
+    nbf = picked (bytes "nbf") rows reads refl;
+    iat = picked (bytes "iat") rows reads refl;
+  }
+
+aud-picked : (audience : List ℕ) (expires : ℕ) (subject : List ℕ) → plain audience ≡ true → IsNatural (decimal expires) expires
+  → plain subject ≡ true → Picks (bytes "aud") (texts (claim-rows audience expires subject)) (quoted audience ∷ [])
+unfolding same-list
+aud-picked audience expires [] one two three =
+  picked (bytes "aud") (claim-rows audience expires []) (claims-read audience expires [] one two three) refl
+aud-picked audience expires (b ∷ rest) one two three =
+  picked (bytes "aud") (claim-rows audience expires (b ∷ rest)) (claims-read audience expires (b ∷ rest) one two three) refl
+
+-- The reader finds the claims that were written, at every time before they expire.
+pub claims-right : (audience : RefValue (List ℕ)) (expires then : ℕ) (subject : List ℕ) → plain audience.now ≡ true
+  → plain subject ≡ true → then < expires → expires < 10 ^ 15
+  → Right (bytes "ES256") (push_policy audience) then jwt_header (claims_of audience.now expires subject)
+      (claims-found (length (claims_of audience.now expires subject)) expires)
+claims-right audience expires then subject one three before small =
+  let two = natural expires (omega only before) small in
+  let text = claims_of audience.now expires subject in
+  record {
+    header_members = texts header-rows; header_object = header-object; header_right = header-good audience;
+    members = texts (claim-rows audience.now expires subject);
+    object = claims-object audience.now expires subject one two three;
+    right = record {
+      typed = claims-typed audience.now expires subject (length text) one two (omega only small) three;
+      has_expiry = tt; unexpired = omega only before; begun = tt; issuer = tt;
+      audience = (quoted audience.now, aud-picked audience.now expires subject one two three, inl (quoted-says audience.now one));
+    };
+    size = refl
+  }
+
+plain-bytes : (text : List ℕ) → plain text ≡ true → Bytes text
+plain-bytes [] _ = tt
+plain-bytes (b ∷ rest) is =
+  let here : plain_byte b ≡ true = grind only (is) in
+  let more : plain rest ≡ true = grind only (is) in
+  (grind only (here), plain-bytes rest more)
+
+decimal-bytes : (count n : ℕ) → Bytes (decimal_in count n)
+decimal-bytes zero n = tt
+decimal-bytes (suc count) n =
+  let cases : (n < 10) ⊎ (10 ≤ n) = omega in
+  elim cases
+    [ inl one ↦ subst Bytes (sym (in-small count n one)) (omega only one, tt)
+    | inr more ↦ subst Bytes (sym (in-tens count n more))
+        (bytes-both (decimal_in count (n / 10)) ((48 + n % 10) ∷ []) (decimal-bytes count (n / 10)) (omega, tt)) ]
+
+claims-bytes : (audience : List ℕ) (expires : ℕ) (subject : List ℕ) → plain audience ≡ true → plain subject ≡ true
+  → Bytes (claims_of audience expires subject)
+unfolding claims_of
+claims-bytes audience expires subject one three =
+  bytes-both (bytes "{\"aud\":\"") _ (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, tt))))))))
+    (bytes-both audience _ (plain-bytes audience one)
+      (bytes-both (bytes "\",\"exp\":") _ (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, tt))))))))
+        (bytes-both (decimal expires) (subject_part subject) (decimal-bytes 15 expires) (end subject three))))
+  where
+    end : (subject : List ℕ) → plain subject ≡ true → Bytes (subject_part subject)
+    end [] _ = (omega, tt)
+    end (b ∷ rest) good =
+      bytes-both (bytes ",\"sub\":\"" ++ (b ∷ rest)) (bytes "\"}")
+        (bytes-both (bytes ",\"sub\":\"") (b ∷ rest) (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, tt))))))))
+          (plain-bytes (b ∷ rest) good))
+        (omega, (omega, tt))
+
+-- ---- The whole field
+
+-- What `vapid` made at the time `now`, `check` trusts at each time `then` from `now` on until it expires, for the origin of the
+-- endpoint, and for no other key than that of the secret. It has no condition but those that `vapid` checks itself.
+pub made-trusted :
+  (secret endpoint subject value : List ℕ) (audience : RefValue (List ℕ)) (now then expires : ℕ)
+  → audience.now ≡ origin_of endpoint → origin_right endpoint ≡ true → subject_right subject ≡ true
+  → expiry_right now expires ≡ true → now ≤ then → then < expires
+  → authorization secret (claims_of (origin_of endpoint) expires subject) ≡ some value
+  → (key : List ℕ) × (public_key secret ≡ some key)
+    × ((wanted : Option (RefValue (List ℕ))) → KeyFits wanted (point key)
+      → Trusted value audience wanted then (claims_of (origin_of endpoint) expires subject)
+          (record { key = point key; length = length (claims_of (origin_of endpoint) expires subject); expires = expires }))
+unfolding authorization
+made-trusted secret endpoint subject value audience now then expires audience-is origin-good subject-good expiry-good later before made =
+  pick (public_key secret) (sign secret (signing_input jwt_header text)) refl refl made
+  where
+    text : List ℕ
+    text = claims_of (origin_of endpoint) expires subject
+    audience-plain : plain (origin_of endpoint) ≡ true
+    audience-plain = origin-plain endpoint origin-good
+    small : expires < 10 ^ 15
+    small = let limit : expires ≤ 999999999999999 = grind only (expiry-good) in omega only limit
+    soon : expires ≤ then + day
+    soon = let limit : expires ≤ now + day = grind only (expiry-good) in omega only (limit, later)
+    right : Right (bytes "ES256") (push_policy audience) then jwt_header text (claims-found (length text) expires)
+    right = subst (λ a. Right (bytes "ES256") (push_policy audience) then jwt_header (claims_of a expires subject)
+        (claims-found (length (claims_of a expires subject)) expires)) audience-is
+      (claims-right audience expires then subject (ap plain audience-is ∙ audience-plain) (subject-plain subject subject-good) before small)
+    pick : (own signature : Option (List ℕ)) → public_key secret ≡ own → sign secret (signing_input jwt_header text) ≡ signature
+      → value_with own signature text ≡ some value
+      → (key : List ℕ) × (public_key secret ≡ some key)
+        × ((wanted : Option (RefValue (List ℕ))) → KeyFits wanted (point key)
+          → Trusted value audience wanted then text (record { key = point key; length = length text; expires = expires }))
+    pick none signature _ _ is = absurd (cc only is)
+    pick (some key) none _ _ is = absurd (cc only is)
+    pick (some key) (some signature) key-is signature-is is =
+      let value-is : value_of key text signature ≡ value = some-same is in
+      let key-good = key-bytes secret key key-is in
+      let signature-good = signature-bytes secret (signing_input jwt_header text) signature signature-is in
+      (key, key-is, λ wanted fits.
+        record {
+          token = Rattle.stack_jws.specs.Defs.token_of jwt_header text signature;
+          claims = claims-found (length text) expires;
+          credentials = subst (λ v. Rattle.stack_webpush.specs.Defs.Credentials v
+            (Rattle.stack_jws.specs.Defs.token_of jwt_header text signature) (point key)) value-is (value-says key text signature key-good);
+          fits = fits;
+          accepted = unfold point in record {
+            header = jwt_header; header_bytes = header-bytes; short = omega;
+            signed = (signature, signature-good, claims-bytes (origin_of endpoint) expires subject audience-plain
+                (subject-plain subject subject-good), refl,
+              accepted secret (signing_input jwt_header text) key signature key-is signature-is);
+            right = right
+          };
+          expires_is = refl;
+          soon = soon
+        })

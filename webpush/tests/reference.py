@@ -279,7 +279,7 @@ def vapid(secret, endpoint, subject, now, expires):
         wrong.add("Audience")
     if subject and not SUBJECT.fullmatch(subject):
         wrong.add("Subject")
-    if not now < expires <= now + DAY or expires >= 10**15:
+    if not now < expires <= now + DAY or expires >= 10**11:
         wrong.add("Expiry")
     if public_of(secret) is None:
         wrong.add("Secret")
@@ -457,8 +457,9 @@ def vapid_cases():
     yield "An expiry that is now.", (ONE, PUSH, b"", TIME, TIME, 300), "Expiry"
     yield "An expiry before now.", (ONE, PUSH, b"", TIME, TIME - 1, 300), "Expiry"
     yield "One second.", (TWO, PUSH, b"", 0, 1, 300), None
-    yield "The highest expiry.", (TWO, PUSH, b"", 10**15 - 2, 10**15 - 1, 300), None
-    yield "An expiry above it.", (TWO, PUSH, b"", 10**15 - 1, 10**15, 300), "Expiry"
+    yield "The highest expiry.", (TWO, PUSH, b"", 10**11 - 2, 10**11 - 1, 300), None
+    yield "An expiry above it.", (TWO, PUSH, b"", 10**11 - 1, 10**11, 300), "Expiry"
+    yield "Times in milliseconds.", (TWO, PUSH, b"", 1800000000000, 1800043200000, 300), "Expiry"
     yield "The time and the expiry at the end of their type.", (TWO, PUSH, b"", 2**64 - 2, 2**64 - 1, 300), "Expiry"
     yield "A port and a query.", (ONE, b"https://push.example.net:8443?a=b", b"https://example.com/contact", 5, 6, 400), None
     yield "No https.", (ONE, b"http://push.example.net/", mail, 5, 6, 400), "Audience"

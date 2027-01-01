@@ -10,7 +10,7 @@ that it breaks. The prover refused 158 and accepted 13.
 There is also a [second round](round-2.md) on the newer libraries, a [third](round-3.md) on
 libraries that were not released yet, a [fourth](round-4.md) on HTTP signatures, a
 [fifth](round-5.md) on signed COSE messages and body digests, a [sixth](round-6.md) on the check for bots,
-and a [seventh](round-7.md) on the signer for P-256.
+a [seventh](round-7.md) on the signer for P-256, and an [eighth](round-8.md) on Web Push.
 
 None of the 13 is a bug in the released code. Three showed a contract that said too little and four a
 limit that did not need to exist. Those seven are fixed. The other six change something that a contract

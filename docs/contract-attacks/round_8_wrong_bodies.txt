@@ -1,0 +1,448 @@
+# @ library | function | name | what it does wrong | the clause that it breaks | an input that breaks it
+@ webpush | body_len | no_delimiter | the delimiter is forgotten | value | 5 bytes of text
+if text > MAX_TEXT || padding > MAX_TEXT - text { return None; }
+Some(102 + text + padding)
+@ webpush | body_len | no_padding | the padding is not counted | value | 5 bytes of text and 7 of padding
+if text > MAX_TEXT || padding > MAX_TEXT - text { return None; }
+Some(103 + text)
+@ webpush | body_len | one_less | the largest text is refused | refused | 3993 bytes of text
+if text >= MAX_TEXT || padding >= MAX_TEXT - text { return None; }
+Some(103 + text + padding)
+@ webpush | body_len | one_more | 4097 bytes are allowed | value | 3994 bytes of text
+if text > MAX_TEXT + 1 || padding > MAX_TEXT + 1 - text { return None; }
+Some(103 + text + padding)
+@ webpush | body_len | wraps | the sum wraps around, so a huge padding looks small | value | 5 bytes of text and a padding of 2^64 - 1
+let sum = text.wrapping_add(padding);
+if sum > MAX_TEXT { return None; }
+Some(103 + sum)
+@ webpush | seal | no_padding | the padding is left out, so the length of the text shows | sealed | 5 bytes of text and 3 of padding
+seal(to, fresh, text, 0, out)
+@ webpush | seal | keys_swapped | the sender's key comes first in the key info | sealed | an ordinary message
+let Some(size) = body_len(text.len(), padding) else { return Err(Refusal::Long); };
+if size > out.len() { return Err(Refusal::Room); }
+let Some(own) = public_key(&fresh.secret) else { return Err(Refusal::Secret); };
+let Some(ecdh_secret) = shared_secret(&fresh.secret, to.public_key) else { return Err(Refusal::Key); };
+let as_public = point(&own);
+let keys = message_keys(&ecdh_secret, to.auth_secret, &fresh.salt, &as_public, to.public_key);
+write_body(out, &keys, &fresh.salt, &as_public, text, padding);
+Ok(size)
+@ webpush | seal | no_auth | the keys are made without `auth`, so it protects nothing | sealed | an ordinary message
+let Some(size) = body_len(text.len(), padding) else { return Err(Refusal::Long); };
+if size > out.len() { return Err(Refusal::Room); }
+let Some(own) = public_key(&fresh.secret) else { return Err(Refusal::Secret); };
+let Some(ecdh_secret) = shared_secret(&fresh.secret, to.public_key) else { return Err(Refusal::Key); };
+let as_public = point(&own);
+let keys = message_keys(&ecdh_secret, &[0; 16], &fresh.salt, to.public_key, &as_public);
+write_body(out, &keys, &fresh.salt, &as_public, text, padding);
+Ok(size)
+@ webpush | seal | salt_unused | the keys are made with a salt of zeros, and the real one is only written | sealed | an ordinary message
+let Some(size) = body_len(text.len(), padding) else { return Err(Refusal::Long); };
+if size > out.len() { return Err(Refusal::Room); }
+let Some(own) = public_key(&fresh.secret) else { return Err(Refusal::Secret); };
+let Some(ecdh_secret) = shared_secret(&fresh.secret, to.public_key) else { return Err(Refusal::Key); };
+let as_public = point(&own);
+let keys = message_keys(&ecdh_secret, to.auth_secret, &[0; 16], to.public_key, &as_public);
+write_body(out, &keys, &fresh.salt, &as_public, text, padding);
+Ok(size)
+@ webpush | seal | receiver_named | the keyid is the receiver's key | sealed | an ordinary message
+let Some(size) = body_len(text.len(), padding) else { return Err(Refusal::Long); };
+if size > out.len() { return Err(Refusal::Room); }
+let Some(own) = public_key(&fresh.secret) else { return Err(Refusal::Secret); };
+let Some(ecdh_secret) = shared_secret(&fresh.secret, to.public_key) else { return Err(Refusal::Key); };
+let as_public = point(&own);
+let keys = message_keys(&ecdh_secret, to.auth_secret, &fresh.salt, to.public_key, &as_public);
+write_body(out, &keys, &fresh.salt, to.public_key, text, padding);
+Ok(size)
+@ webpush | seal | nonce_from_salt | the nonce is the start of the salt | sealed | an ordinary message
+let Some(size) = body_len(text.len(), padding) else { return Err(Refusal::Long); };
+if size > out.len() { return Err(Refusal::Room); }
+let Some(own) = public_key(&fresh.secret) else { return Err(Refusal::Secret); };
+let Some(ecdh_secret) = shared_secret(&fresh.secret, to.public_key) else { return Err(Refusal::Key); };
+let as_public = point(&own);
+let made = message_keys(&ecdh_secret, to.auth_secret, &fresh.salt, to.public_key, &as_public);
+let s = &fresh.salt;
+let keys = Keys { key: made.key, nonce: [s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8], s[9], s[10], s[11]] };
+write_body(out, &keys, &fresh.salt, &as_public, text, padding);
+Ok(size)
+@ webpush | seal | not_last | the delimiter is 1, which says that another record follows | sealed | an ordinary message
+let length = text.len();
+let sent = seal(to, fresh, text, padding, out);
+if let Ok(size) = sent {
+    if 86 + length < out.len() { out[86 + length] = out[86 + length] ^ 3; }
+}
+sent
+@ webpush | seal | small_rs | the record size is 18 | sealed | an ordinary message
+let sent = seal(to, fresh, text, padding, out);
+if let Ok(size) = sent {
+    if out.len() > 19 { out[18] = 0; out[19] = 18; }
+}
+sent
+@ webpush | seal | secret_behind | the sender's secret stands behind the body | sealed | an ordinary message with room behind it
+let secret = fresh.secret;
+let sent = seal(to, fresh, text, padding, out);
+if let Ok(size) = sent {
+    if size + 32 <= out.len() { put(out, size, &secret); }
+}
+sent
+@ webpush | seal | wiped | the whole buffer is cleared on a refusal | refused | a buffer of 50 bytes
+let sent = seal(to, fresh, text, padding, out);
+if sent.is_err() { wipe(out); }
+sent
+@ webpush | seal | any_form | a key that does not begin with 4 is taken as if it did | sealed | a key that begins with 6
+let mut key = *to.public_key;
+key[0] = 4;
+let fixed = Subscription { public_key: &key, auth_secret: to.auth_secret };
+seal(&fixed, fresh, text, padding, out)
+@ webpush | seal | says_room | a text that is too long is reported as `Room`, although the buffer is large enough for any body | none | 4000 bytes of text and 4096 of room
+if text.len() > MAX_TEXT || padding > MAX_TEXT - text.len() {
+    if out.len() <= 4096 { return Err(Refusal::Room); }
+}
+seal(to, fresh, text, padding, out)
+@ webpush | seal | says_key | the secret 0 is reported as `Key` | none | the secret 0
+match seal(to, fresh, text, padding, out) {
+    Err(Refusal::Secret) => Err(Refusal::Key),
+    other => other,
+}
+@ webpush | open | keeps_padding | the delimiter and the padding are given out as text | opened | a message with padding
+match open(secret, auth_secret, body, out) {
+    Ok(size) => if body.len() >= 102 { Ok(body.len() - 102) } else { Ok(size) },
+    Err(why) => Err(why),
+}
+@ webpush | open | forged_empty | a body with a wrong tag gives the empty text, and no refusal | opened | one bit of the tag changed
+match open(secret, auth_secret, body, out) {
+    Err(Refusal::Sealed) => Ok(0),
+    other => other,
+}
+@ webpush | open | leaves_ciphertext | on a refusal the encrypted bytes stay in the buffer | refused | one bit of the tag changed
+wipe(out);
+let Some(it) = parse(body) else { return Err(Refusal::Header); };
+if it.sealed.len() > out.len() { return Err(Refusal::Room); }
+let Some(own) = public_key(secret) else { return Err(Refusal::Secret); };
+let Some(ecdh_secret) = shared_secret(secret, &it.as_public) else { return Err(Refusal::Key); };
+let keys = message_keys(&ecdh_secret, auth_secret, it.salt, &point(&own), &it.as_public);
+{
+    let (plain, _) = out.split_at_mut(it.sealed.len());
+    plain.copy_from_slice(it.sealed);
+    if let Some(size) = unprotect(plain, &keys, &it.tag) { return Ok(size); }
+}
+let (plain, _) = out.split_at_mut(it.sealed.len());
+plain.copy_from_slice(it.sealed);
+Err(Refusal::Sealed)
+@ webpush | open | not_cleared | what was in the buffer behind the record stays there | opened | a buffer with other bytes in it
+let Some(it) = parse(body) else { wipe(out); return Err(Refusal::Header); };
+if it.sealed.len() > out.len() { wipe(out); return Err(Refusal::Room); }
+let Some(own) = public_key(secret) else { wipe(out); return Err(Refusal::Secret); };
+let Some(ecdh_secret) = shared_secret(secret, &it.as_public) else { wipe(out); return Err(Refusal::Key); };
+let keys = message_keys(&ecdh_secret, auth_secret, it.salt, &point(&own), &it.as_public);
+let (plain, _) = out.split_at_mut(it.sealed.len());
+plain.copy_from_slice(it.sealed);
+let Some(size) = unprotect(plain, &keys, &it.tag) else { return Err(Refusal::Sealed); };
+Ok(size)
+@ webpush | open | only_4096 | another record size than 4096 is refused | refused | a body with the record size 25
+if body.len() > 20 {
+    if body[18] != 16 || body[19] != 0 { wipe(out); return Err(Refusal::Header); }
+}
+open(secret, auth_secret, body, out)
+@ webpush | open | larger_room | a buffer as long as the body is demanded | refused | a buffer of 9 bytes, which is enough
+if out.len() < body.len() { wipe(out); return Err(Refusal::Room); }
+open(secret, auth_secret, body, out)
+@ webpush | open | tells_header | a wrong tag is reported as `Header` | refused | one bit of the tag changed
+match open(secret, auth_secret, body, out) {
+    Err(Refusal::Sealed) => Err(Refusal::Header),
+    other => other,
+}
+@ webpush | open | tells_nothing | every refusal but `Room` is reported as `Sealed` | none | a body of 20 bytes
+match open(secret, auth_secret, body, out) {
+    Err(Refusal::Header) => Err(Refusal::Sealed),
+    Err(Refusal::Secret) => Err(Refusal::Sealed),
+    Err(Refusal::Key) => Err(Refusal::Sealed),
+    other => other,
+}
+@ webpush | origin | whole | the path stays in the origin | found | https://push.example.net/p
+match origin(url) { None => None, Some(_) => Some(url) }
+@ webpush | origin | no_port | the port is cut off | found | https://a:8443/
+let Some(found) = origin(url) else { return None; };
+let host = skip(url, 8);
+Some(front(found, 8 + until(b':', host)))
+@ webpush | origin | default_port | the port 443 is kept, so two texts stand for one origin | found | https://a:443/
+if same(url, b"https://a:443/") { return Some(front(url, 13)); }
+origin(url)
+@ webpush | origin | no_numbers | an address in numbers is refused | refused | https://10.0.0.1/
+if 48 <= byte_at(url, 8) && byte_at(url, 8) <= 57 { return None; }
+origin(url)
+@ webpush | origin | user | what stands before an @ is skipped | found | https://push.example.net@evil.example/
+let at = until(b'@', url);
+if at < url.len() && 8 <= at { return Some(front(url, at)); }
+origin(url)
+@ webpush | vapid | whole_endpoint | the audience is the whole endpoint, which shows a secret URL | signed | an endpoint with a path
+let Some(audience) = origin(endpoint) else { return Err(Refusal::Audience); };
+if !is_subject(subject) { return Err(Refusal::Subject); }
+if !is_expiry(now, expires) { return Err(Refusal::Expiry); }
+let mut claims = [0u8; 1024];
+let Some(size) = write_claims(&mut claims, endpoint, expires, subject) else { return Err(Refusal::Long); };
+let mut input = [0u8; 1403];
+let end = write_input(&mut input, claims.split_at(size).0);
+let input = input.split_at(end).0;
+if end + 186 > out.len() { return Err(Refusal::Room); }
+let Some(key) = public_key(secret) else { return Err(Refusal::Secret); };
+let Some(signature) = sign(secret, input) else { return Err(Refusal::Secret); };
+write_value(out, input, &signature, &point(&key));
+Ok(end + 186)
+@ webpush | vapid | no_limit | the expiry may be more than 24 hours away | signed | an expiry after 24 hours and one second
+let Some(audience) = origin(endpoint) else { return Err(Refusal::Audience); };
+if !is_subject(subject) { return Err(Refusal::Subject); }
+if expires <= now || expires > 999999999999999 { return Err(Refusal::Expiry); }
+let mut claims = [0u8; 1024];
+let Some(size) = write_claims(&mut claims, audience, expires, subject) else { return Err(Refusal::Long); };
+let mut input = [0u8; 1403];
+let end = write_input(&mut input, claims.split_at(size).0);
+let input = input.split_at(end).0;
+if end + 186 > out.len() { return Err(Refusal::Room); }
+let Some(key) = public_key(secret) else { return Err(Refusal::Secret); };
+let Some(signature) = sign(secret, input) else { return Err(Refusal::Secret); };
+write_value(out, input, &signature, &point(&key));
+Ok(end + 186)
+@ webpush | vapid | subtracts | the time is not below the expiry, and the difference wraps to a small number for `now` itself | signed | an expiry that is now
+let Some(audience) = origin(endpoint) else { return Err(Refusal::Audience); };
+if !is_subject(subject) { return Err(Refusal::Subject); }
+if expires.wrapping_sub(now) > 86400 || expires > 999999999999999 { return Err(Refusal::Expiry); }
+let mut claims = [0u8; 1024];
+let Some(size) = write_claims(&mut claims, audience, expires, subject) else { return Err(Refusal::Long); };
+let mut input = [0u8; 1403];
+let end = write_input(&mut input, claims.split_at(size).0);
+let input = input.split_at(end).0;
+if end + 186 > out.len() { return Err(Refusal::Room); }
+let Some(key) = public_key(secret) else { return Err(Refusal::Secret); };
+let Some(signature) = sign(secret, input) else { return Err(Refusal::Secret); };
+write_value(out, input, &signature, &point(&key));
+Ok(end + 186)
+@ webpush | vapid | milliseconds | `exp` is in milliseconds | signed | an ordinary token
+let Some(audience) = origin(endpoint) else { return Err(Refusal::Audience); };
+if !is_subject(subject) { return Err(Refusal::Subject); }
+if !is_expiry(now, expires) { return Err(Refusal::Expiry); }
+let mut claims = [0u8; 1024];
+let Some(size) = write_claims(&mut claims, audience, expires.saturating_mul(1000).min(999999999999999), subject) else { return Err(Refusal::Long); };
+let mut input = [0u8; 1403];
+let end = write_input(&mut input, claims.split_at(size).0);
+let input = input.split_at(end).0;
+if end + 186 > out.len() { return Err(Refusal::Room); }
+let Some(key) = public_key(secret) else { return Err(Refusal::Secret); };
+let Some(signature) = sign(secret, input) else { return Err(Refusal::Secret); };
+write_value(out, input, &signature, &point(&key));
+Ok(end + 186)
+@ webpush | vapid | no_subject | the subject is left out | signed | an ordinary token
+let Some(audience) = origin(endpoint) else { return Err(Refusal::Audience); };
+if !is_subject(subject) { return Err(Refusal::Subject); }
+if !is_expiry(now, expires) { return Err(Refusal::Expiry); }
+let mut claims = [0u8; 1024];
+let Some(size) = write_claims(&mut claims, audience, expires, b"") else { return Err(Refusal::Long); };
+let mut input = [0u8; 1403];
+let end = write_input(&mut input, claims.split_at(size).0);
+let input = input.split_at(end).0;
+if end + 186 > out.len() { return Err(Refusal::Room); }
+let Some(key) = public_key(secret) else { return Err(Refusal::Secret); };
+let Some(signature) = sign(secret, input) else { return Err(Refusal::Secret); };
+write_value(out, input, &signature, &point(&key));
+Ok(end + 186)
+@ webpush | vapid | any_subject | the subject is not checked, so a quote in it adds a claim of its own | signed | the subject mailto:a","aud":"https://b
+let Some(audience) = origin(endpoint) else { return Err(Refusal::Audience); };
+if !is_expiry(now, expires) { return Err(Refusal::Expiry); }
+let mut claims = [0u8; 1024];
+let Some(size) = write_claims(&mut claims, audience, expires, subject) else { return Err(Refusal::Long); };
+let mut input = [0u8; 1403];
+let end = write_input(&mut input, claims.split_at(size).0);
+let input = input.split_at(end).0;
+if end + 186 > out.len() { return Err(Refusal::Room); }
+let Some(key) = public_key(secret) else { return Err(Refusal::Secret); };
+let Some(signature) = sign(secret, input) else { return Err(Refusal::Secret); };
+write_value(out, input, &signature, &point(&key));
+Ok(end + 186)
+@ webpush | vapid | other_key | `k` is the key with x and y and without the byte 4 in front, which is replaced by 2 | signed | an ordinary token
+let Some(audience) = origin(endpoint) else { return Err(Refusal::Audience); };
+if !is_subject(subject) { return Err(Refusal::Subject); }
+if !is_expiry(now, expires) { return Err(Refusal::Expiry); }
+let mut claims = [0u8; 1024];
+let Some(size) = write_claims(&mut claims, audience, expires, subject) else { return Err(Refusal::Long); };
+let mut input = [0u8; 1403];
+let end = write_input(&mut input, claims.split_at(size).0);
+let input = input.split_at(end).0;
+if end + 186 > out.len() { return Err(Refusal::Room); }
+let Some(key) = public_key(secret) else { return Err(Refusal::Secret); };
+let Some(signature) = sign(secret, input) else { return Err(Refusal::Secret); };
+let mut shown = point(&key);
+shown[0] = 2;
+write_value(out, input, &signature, &shown);
+Ok(end + 186)
+@ webpush | vapid | other_signer | the token is signed with another secret than that of `k` | signed | an ordinary token
+let Some(audience) = origin(endpoint) else { return Err(Refusal::Audience); };
+if !is_subject(subject) { return Err(Refusal::Subject); }
+if !is_expiry(now, expires) { return Err(Refusal::Expiry); }
+let mut claims = [0u8; 1024];
+let Some(size) = write_claims(&mut claims, audience, expires, subject) else { return Err(Refusal::Long); };
+let mut input = [0u8; 1403];
+let end = write_input(&mut input, claims.split_at(size).0);
+let input = input.split_at(end).0;
+if end + 186 > out.len() { return Err(Refusal::Room); }
+let Some(key) = public_key(secret) else { return Err(Refusal::Secret); };
+let Some(signature) = sign(&[7; 32], input) else { return Err(Refusal::Secret); };
+write_value(out, input, &signature, &point(&key));
+Ok(end + 186)
+@ webpush | vapid | cleared | the buffer is cleared on a refusal | refused | a buffer of 100 bytes
+let made = vapid(secret, endpoint, subject, now, expires, out);
+if made.is_err() { wipe(out); }
+made
+@ webpush | vapid | says_expiry | the expiry is checked before the subject | none | a wrong subject and a wrong expiry
+if !is_expiry(now, expires) { return Err(Refusal::Expiry); }
+vapid(secret, endpoint, subject, now, expires, out)
+@ webpush | check | no_owner | the key of the subscription is forgotten | trusted | a token of another site
+check(authorization, audience, None, now, out)
+@ webpush | check | tolerant | a token is taken one minute after its end | trusted | a token that ended 30 seconds ago
+wipe(out);
+let Some(said) = read(authorization) else { return Err(Refusal::Header); };
+if !is_wanted(subscription_key, &said.key) {
+    return Err(Refusal::Key);
+}
+let mut key = [0u8; 64];
+key.copy_from_slice(&said.key[1..65]);
+let policy = Policy {
+    issuer: None, audience: Some(audience), typ: b"JWT", typ_required: false, expiry_required: true, leeway: 60,
+};
+match verify_es256(&key, said.token, &policy, now, out) {
+    Err(why) => {
+        wipe(out);
+        match why {
+            stack_jwt::Refusal::NoRoom => Err(Refusal::Room),
+            _ => Err(Refusal::Token(why)),
+        }
+    }
+    Ok(claims) => {
+        let Some(expires) = claims.expires else {
+            wipe(out);
+            return Err(Refusal::Expiry);
+        };
+        if expires.saturating_sub(now) > 86400 {
+            wipe(out);
+            return Err(Refusal::Expiry);
+        }
+        wipe(out.split_at_mut(claims.length).1);
+        Ok(Sender { key: said.key, length: claims.length, expires })
+    }
+}
+@ webpush | check | no_day | the 24 hours are not checked | trusted | a token for 48 hours
+wipe(out);
+let Some(said) = read(authorization) else { return Err(Refusal::Header); };
+if !is_wanted(subscription_key, &said.key) {
+    return Err(Refusal::Key);
+}
+let mut key = [0u8; 64];
+key.copy_from_slice(&said.key[1..65]);
+let policy = Policy {
+    issuer: None, audience: Some(audience), typ: b"JWT", typ_required: false, expiry_required: true, leeway: 0,
+};
+match verify_es256(&key, said.token, &policy, now, out) {
+    Err(why) => {
+        wipe(out);
+        match why {
+            stack_jwt::Refusal::NoRoom => Err(Refusal::Room),
+            _ => Err(Refusal::Token(why)),
+        }
+    }
+    Ok(claims) => {
+        let Some(expires) = claims.expires else {
+            wipe(out);
+            return Err(Refusal::Expiry);
+        };
+        if expires.saturating_sub(now) > 864000000 {
+            wipe(out);
+            return Err(Refusal::Expiry);
+        }
+        wipe(out.split_at_mut(claims.length).1);
+        Ok(Sender { key: said.key, length: claims.length, expires })
+    }
+}
+@ webpush | check | no_expiry | a token without `exp` is taken | trusted | a token without `exp`
+wipe(out);
+let Some(said) = read(authorization) else { return Err(Refusal::Header); };
+if !is_wanted(subscription_key, &said.key) {
+    return Err(Refusal::Key);
+}
+let mut key = [0u8; 64];
+key.copy_from_slice(&said.key[1..65]);
+let policy = Policy {
+    issuer: None, audience: Some(audience), typ: b"JWT", typ_required: false, expiry_required: false, leeway: 0,
+};
+match verify_es256(&key, said.token, &policy, now, out) {
+    Err(why) => {
+        wipe(out);
+        match why {
+            stack_jwt::Refusal::NoRoom => Err(Refusal::Room),
+            _ => Err(Refusal::Token(why)),
+        }
+    }
+    Ok(claims) => {
+        let expires = match claims.expires { Some(time) => time, None => now };
+        if expires.saturating_sub(now) > 86400 {
+            wipe(out);
+            return Err(Refusal::Expiry);
+        }
+        wipe(out.split_at_mut(claims.length).1);
+        Ok(Sender { key: said.key, length: claims.length, expires })
+    }
+}
+@ webpush | check | no_port | a token for the same host without the port is taken too | trusted | the audience https://push.example.net:8443
+let found = check(authorization, audience, subscription_key, now, out);
+if found.is_ok() || audience.len() < 8 { return found; }
+let host = 8 + until(b':', skip(audience, 8));
+check(authorization, front(audience, host), subscription_key, now, out)
+@ webpush | check | first_field | what follows a second scheme is cut off, so a proxy that reads the last one sees another sender | trusted | a field with `, t=x` behind it
+if authorization.len() > 5 {
+    let size = authorization.len() - 5;
+    let found = check(front(authorization, size), audience, subscription_key, now, out);
+    if found.is_ok() { return found; }
+}
+check(authorization, audience, subscription_key, now, out)
+@ webpush | check | no_zeros | what was behind the claims stays in the buffer | trusted | an ordinary field
+wipe(out);
+let Some(said) = read(authorization) else { return Err(Refusal::Header); };
+if !is_wanted(subscription_key, &said.key) {
+    return Err(Refusal::Key);
+}
+let mut key = [0u8; 64];
+key.copy_from_slice(&said.key[1..65]);
+let policy = Policy {
+    issuer: None, audience: Some(audience), typ: b"JWT", typ_required: false, expiry_required: true, leeway: 0,
+};
+match verify_es256(&key, said.token, &policy, now, out) {
+    Err(why) => {
+        wipe(out);
+        match why {
+            stack_jwt::Refusal::NoRoom => Err(Refusal::Room),
+            _ => Err(Refusal::Token(why)),
+        }
+    }
+    Ok(claims) => {
+        let Some(expires) = claims.expires else {
+            wipe(out);
+            return Err(Refusal::Expiry);
+        };
+        if expires.saturating_sub(now) > 86400 {
+            wipe(out);
+            return Err(Refusal::Expiry);
+        }
+        if claims.length < out.len() { out[claims.length] = 125; }
+        Ok(Sender { key: said.key, length: claims.length, expires })
+    }
+}
+@ webpush | check | key_wrong | the key that comes back is the one of the subscription, or zeros if there is none | trusted | an ordinary field and no key
+match check(authorization, audience, subscription_key, now, out) {
+    Err(why) => Err(why),
+    Ok(it) => Ok(Sender { key: match subscription_key { Some(key) => *key, None => [0; 65] }, length: it.length, expires: it.expires }),
+}
+@ webpush | check | small_room | a buffer that is shorter than the token is refused, although the claims would fit | none | a buffer of 120 bytes for 98 bytes of claims
+if let Some(said) = read(authorization) {
+    if is_wanted(subscription_key, &said.key) && out.len() < said.token.len() { wipe(out); return Err(Refusal::Room); }
+}
+check(authorization, audience, subscription_key, now, out)
+@ webpush | check | twice | everything is done twice | none
+let _first = check(authorization, audience, subscription_key, now, out);
+check(authorization, audience, subscription_key, now, out)

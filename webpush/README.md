@@ -21,7 +21,11 @@ It follows RFC 8291 (message encryption for Web Push), RFC 8188 with one record 
 - **The endpoint URL comes from the browser, so it comes from a stranger.** Your server will send a request to it. Before
   that, compare its host with a list of the push services that you know. If you take others, resolve the name, refuse private, loopback and
   link-local addresses, connect to the address that you checked, and do not follow redirects. `origin` does none
-  of this: `https://localhost` and `https://10.0.0.1` are right origins.
+  of this: `https://localhost` and `https://10.0.0.1` are right origins. So are `https://127.1` and `https://2130706433`, with
+  which an HTTP client goes to 127.0.0.1. So do not search the host for `127.` or `10.`.
+- **Refuse an endpoint with a byte below 33 or above 126.** `origin` and `vapid` look at nothing behind the host. If your program writes
+  the request line itself, a line end in the path lets a stranger add header fields to your request.
+- **Times are seconds since 1970, not milliseconds.** `vapid` refuses an expiry above 99999999999, which catches the usual mistake.
 - **One key pair signs the tokens, and does nothing else.** RFC 8292 demands that it is not one that encrypts
   messages, so it must never be a `Fresh` secret. Do not use it for logins or other tokens either. Keep it:
   the subscriptions are tied to it, and with a new key browsers have to subscribe again.
@@ -55,7 +59,7 @@ Then send a `POST` to the endpoint, over HTTPS:
 ```text
 Authorization: the first `length` bytes of `field`
 Content-Encoding: aes128gcm
-TTL: how many seconds the push service keeps the message
+TTL: how many seconds the push service keeps the message. Without it the answer is an error 400
 ```
 
 and the first `size` bytes of `body`. [`examples/push_message`](../examples/push_message) is a whole program.
@@ -65,7 +69,7 @@ and the first `size` bytes of `body`. [`examples/push_message`](../examples/push
 | `body_len(text, padding) -> Option<usize>` | `103 + text + padding`, or `None` if that is above 4096 |
 | `seal(to, fresh, text, padding, out) -> Result<usize, Refusal>` | `Ok(size)`: the first `size` bytes of `out` are `specs.sealed` of the input, and the rest is as it was. `Err`: `out` is as it was |
 | `open(secret, auth_secret, body, out) -> Result<usize, Refusal>` | `Ok(size)`: `specs.opened` of the body is a text of `size` bytes, and `out` is that text and then zeros. `Err`: `out` is zeros |
-| `origin(url) -> Option<&[u8]>` | The scheme, host and port of an `https` URL in the form that a browser writes, or `None` exactly if it is not in that form |
+| `origin(url) -> Option<&[u8]>` | The scheme, host and port of an `https` URL in the form described below, or `None` exactly if it is not in that form |
 | `vapid(secret, endpoint, subject, now, expires, out) -> Result<usize, Refusal>` | `Ok(size)`: the first `size` bytes of `out` are `specs.authorization` for the origin of the endpoint, the expiry and the subject, and the rest is as it was. The expiry is after `now` and at most 24 hours after it. `Err`: `out` is as it was |
 | `check(authorization, audience, subscription_key, now, out) -> Result<Sender, Refusal>` | `Ok(sender)`: `specs.Trusted` holds, which says that the field has one token and one key, the signature is right for that key, the token names this audience, and it expires within 24 hours. `out` is the claims and then zeros. `Err`: `out` is zeros |
 
@@ -90,8 +94,9 @@ first one.
   again: push services can then remember that they checked it. Do not send it to another origin.
 - **24 hours are the limit**, counted from `now`. If your clock is ahead of the push service's, a token with
   the full day is too long for it. 12 hours leave room.
-- **The subject** is how the push service reaches you: `mailto:` or `https:`. It may be empty, and then there is no `sub`. RFC 8292
-  says that it may be there, so that they can reach you about a problem. A quote, a backslash, a space, a control character
+- **The subject** is how the push service reaches you: `mailto:` or `https:`. **Always give one.** RFC 8292 lets
+  it be empty, and then there is no `sub`, but the documentation of Mozilla's and Apple's push services asks for it. Write a whole address:
+  `vapid` also takes `mailto:` with nothing behind it, and a push service may refuse that. A quote, a backslash, a space, a control character
   or a byte above ASCII is refused and not escaped.
 - The claims have at most 1024 bytes, and the field at most 1589.
 
@@ -109,25 +114,28 @@ first one.
 ## Where this is strict
 
 - **The endpoint has to be in the normal form:** `https://`, small letters, digits, `-`, `_` and `.` in the host, and a port only if it is not 443. It may
-  have no user name and no IPv6 address. Browsers give it in this form, with names in other scripts as punycode.
+  have no user name and no IPv6 address. Browsers give it in this form, with names in other scripts as punycode. Only hosts of numbers
+  differ: a browser writes `https://127.0.0.1` for `https://127.1`, and both are taken here.
 - **The field may have no quotes.** RFC 9110 lets a parameter stand in quotes, and this is refused as `Header`. So is a
   field with two of `t` or `k`, or with a space around `=`. The order, capital letters in names, and unknown parameters do not matter.
 - **`open` takes one record**, which ends with the delimiter 2 and zeros. RFC 8291 lets a receiver ignore the record
   size, and this one refuses a record that is longer than its size, and a size below 18. A `keyid` that is not 65 bytes long is refused.
-- `seal` always writes the record size 4096.
+- `seal` always writes the record size 4096. `open` also takes a record that is exactly as long as its size, as RFC 8188 does.
+- Mozilla's documentation says that some connections take only 2744 bytes and not 4096. Keep messages short.
 
 ## What is proved, and what is not
 
 - `open-seal` in [`Lemmas.Messages`](lemmas/Messages.antt): for every text, `opened` gives back what `sealed` made, if the
   subscription has the public key of the receiver's secret and the same `auth`. It has no other condition.
-- `made-trusted` in [`Lemmas.Tokens`](lemmas/Tokens.antt): a field from `vapid` is one that `check` trusts, **with two conditions in its type that are
-  not proved here**: that the signature check accepts this signature, and that the JSON reader of `stack_jwt` finds these claims in
-  the text. The tests run both for every field that they make.
+- `made-trusted` in [`Lemmas.Trust`](lemmas/Trust.antt): a field from `vapid` is one that `check` trusts, at every time from `now` until
+  it expires, for its origin and for its key. It has no other condition.
 - `origin-plain`: an origin that `origin` gives has no byte that JSON would escape. `value-says`: the field holds the one token and the one key that
   went into it.
 - [`Lemmas.Borders`](lemmas/Borders.antt) has the values that a wrong definition would get wrong: the order of the two keys, the zero bytes of
   the info strings, the delimiter and the padding, the sizes 3993 and 4096, the day, the origin, and subjects that
   would break the JSON.
+- [`Lemmas.Every`](lemmas/Every.antt) says for every input what `Borders` says for single ones: that each text has a body, which bytes a host may
+  have, which times are right, and what a trusted sender has.
 - [`Lemmas.Examples`](lemmas/Examples.antt): the prover computes the example of RFC 8291 from its shared secret to the
   last byte of the body. The two steps on the curve before it are run by the tests, and not computed by the prover.
   [`Lemmas.Tokens`](lemmas/Tokens.antt) computes the field of RFC 8292 from its key, claims and signature.

@@ -1,0 +1,110 @@
+-- What the definitions say for every input, and a few more single points, where the lemmas of Borders left room: a wrong definition
+-- with code that agrees passed them. Each lemma here refuses at least one.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.stack_jwt.specs.Defs use Unexpired
+from Rattle.stack_p256dh.specs.Defs use shared_secret
+from Rattle.stack_p256sign.specs.Defs use public_key
+from Rattle.stack_webpush.specs.Defs use
+    KeyFits, Trusted, body_of, expiry_right, host_byte, one_record, origin_right, plain_byte, point, push_policy, sealed, subject_right, until
+from Rattle.stack_webpush.types use Sender
+from RattleOwnership.References use RefValue
+from native.List use get_or, length, replicate
+from std.Bool use false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use refl, subst, ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- The message
+
+-- Every text has a body, the empty one too, if the secret and the key are right.
+pub sealed-each : (as_private salt ua_public auth_secret text own ecdh_secret : List ℕ) (padding : ℕ)
+  → public_key as_private ≡ some own → shared_secret as_private ua_public ≡ some ecdh_secret
+  → sealed as_private salt ua_public auth_secret text padding
+    ≡ some (body_of ecdh_secret auth_secret salt ua_public (point own) text padding)
+unfolding sealed
+sealed-each as_private salt ua_public auth_secret text own ecdh_secret padding own-is shared-is = rw (own-is, shared-is) refl
+
+abbrev sized : (rs : List ℕ) → List ℕ
+sized rs = replicate 16 9 ++ (rs ++ (65 ∷ replicate 95 9))
+
+-- All four bytes of the record size count.
+pub record-rs-second : one_record (sized (0 ∷ 1 ∷ 0 ∷ 0 ∷ [])) ≡ true
+unfolding one_record replicate
+record-rs-second = refl
+
+pub record-rs-first : one_record (sized (1 ∷ 0 ∷ 0 ∷ 0 ∷ [])) ≡ true
+unfolding one_record replicate
+record-rs-first = refl
+
+-- ---- The address
+
+-- These bytes stand in a name, and no others. So there is no percent sign, no @ and no capital letter.
+pub host-byte-says : (b : ℕ) → host_byte b ≡ true
+  → ((97 ≤ b) × (b ≤ 122)) ⊎ (((48 ≤ b) × (b ≤ 57)) ⊎ ((b ≡ 45) ⊎ (b ≡ 95)))
+host-byte-says b is = grind
+
+pub host-byte-each : (b : ℕ) → ((97 ≤ b) × (b ≤ 122)) ⊎ (((48 ≤ b) × (b ≤ 57)) ⊎ ((b ≡ 45) ⊎ (b ≡ 95))) → host_byte b ≡ true
+host-byte-each b is = grind
+
+pub origin-two-dots : origin_right (bytes "https://push..example/") ≡ false
+unfolding origin_right
+origin-two-dots = refl
+
+pub origin-dot-end : origin_right (bytes "https://push.example./") ≡ false
+unfolding origin_right
+origin-dot-end = refl
+
+pub origin-dot-first : origin_right (bytes "https://.example/") ≡ false
+unfolding origin_right
+origin-dot-first = refl
+
+pub origin-port-last : origin_right (bytes "https://a:65535/") ≡ true
+unfolding origin_right
+origin-port-last = refl
+
+-- A reader that keeps 16 bits would take 65979 for 443.
+pub origin-port-more : origin_right (bytes "https://a:65536/") ≡ false
+unfolding origin_right
+origin-port-more = refl
+
+pub origin-port-zero : origin_right (bytes "https://a:0443/") ≡ false
+unfolding origin_right
+origin-port-zero = refl
+
+pub origin-port-empty : origin_right (bytes "https://a:/") ≡ false
+unfolding origin_right
+origin-port-empty = refl
+
+-- ---- The claims
+
+pub expiry-each : (now expires : ℕ) → now < expires → expires ≤ now + 86400 → expires ≤ 99999999999
+  → expiry_right now expires ≡ true
+expiry-each now expires after' soon small = grind
+
+pub subject-mailto : subject_right (bytes "mailto:push@example.com") ≡ true
+subject-mailto = refl
+
+pub plain-says : (b : ℕ) → plain_byte b ≡ true → (33 ≤ b) × (b ≤ 126) × (b ≢ 34) × (b ≢ 92)
+plain-says b is = (grind, grind, grind, grind)
+
+-- ---- The check
+
+-- A sender that is trusted: the token has not expired, it does so within 24 hours, no quote is in the field, and the key has the
+-- uncompressed form and is the one of the subscription, all of it.
+pub trusted-says : (header : List ℕ) (audience : RefValue (List ℕ)) (wanted : Option (RefValue (List ℕ))) (now : ℕ) (payload : List ℕ)
+  (sender : Sender) → Trusted header audience wanted now payload sender
+  → (now < sender.expires) × (sender.expires ≤ now + 86400) × (until 34 header ≡ length header)
+    × (length sender.key ≡ 65) × (get_or sender.key 0 0 ≡ 4)
+    × ((key : RefValue (List ℕ)) → wanted ≡ some key → sender.key ≡ key.now)
+trusted-says header audience wanted now payload sender it =
+  let time : Unexpired (push_policy audience) now (some sender.expires) =
+    subst (Unexpired (push_policy audience) now) it.expires_is it.accepted.right.right.unexpired in
+  ( omega only time
+  , it.soon
+  , grind only (it.credentials.unquoted_is)
+  , it.credentials.key_bytes.0
+  , it.credentials.form
+  , λ key is. subst (λ w. KeyFits w sender.key) is it.fits )
