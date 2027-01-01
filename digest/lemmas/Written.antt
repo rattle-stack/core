@@ -1,0 +1,152 @@
+-- The field that `write` makes is right for its body.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.stack_base64.specs.Defs use Bytes, char, decode, encode, valid
+from Rattle.stack_base64.specs.Lemmas.RoundTrip use decode-encode, valid-encode
+from Rattle.stack_digest.specs.Defs use
+    Agrees, Fits, all_right, code_of, given, given256, given512, header_text, member_right, member_text, members, push,
+    split, wrapped
+from Rattle.stack_digest.types use Algorithms, Both, OnlySha256, OnlySha512
+from Rattle.stack_sha256.specs.Defs use sha256
+from Rattle.stack_sha256.specs.Lemmas.Blocks use AllBytes as AllBytes256, all_bytes-sha256
+from Rattle.stack_sha512.specs.Defs use sha512
+from Rattle.stack_sha512.specs.Lemmas.Blocks use AllBytes as AllBytes512, all_bytes-sha512
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, drop, eqb, false, length, refl, take, true, ℕ, ⊤, ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use elements, get_or, length-append, lengths, take_left
+from std.Path use ap, subst, sym, ◌∙◌
+from text.TextBytes use bytes
+
+-- ---- No comma in a member
+
+abbrev Lacks : List ℕ → Type 0
+Lacks [] = ⊤
+Lacks (b ∷ rest) = (eqb b 44 ≡ false) × Lacks rest
+
+char-lacks : (v : ℕ) → eqb (char v) 44 ≡ false
+char-lacks v = grind
+
+encode-lacks : (digest : List ℕ) → Lacks (encode digest ++ [ 58 ])
+encode-lacks [] = (refl, tt)
+encode-lacks (a ∷ []) =
+  (char-lacks (a / 4), (char-lacks (a % 4 * 16), (refl, (refl, (refl, tt)))))
+encode-lacks (a ∷ b ∷ []) =
+  (char-lacks (a / 4), (char-lacks (a % 4 * 16 + b / 16), (char-lacks (b % 16 * 4), (refl, (refl, tt)))))
+encode-lacks (a ∷ b ∷ c ∷ rest) =
+  (char-lacks (a / 4), (char-lacks (a % 4 * 16 + b / 16), (char-lacks (b % 16 * 4 + c / 64),
+    (char-lacks (c % 64), encode-lacks rest))))
+
+lacks-append : (one other : List ℕ) → Lacks one → Lacks other → Lacks (one ++ other)
+lacks-append [] other _ more = more
+lacks-append (_ ∷ one) other (here, later) more = (here, lacks-append one other later more)
+
+lacks-256 : (digest : List ℕ) → Lacks (member_text (bytes "sha-256") digest)
+lacks-256 digest =
+  lacks-append (bytes "sha-256=:") (encode digest ++ [ 58 ])
+    (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, tt))))))))) (encode-lacks digest)
+
+lacks-512 : (digest : List ℕ) → Lacks (member_text (bytes "sha-512") digest)
+lacks-512 digest =
+  lacks-append (bytes "sha-512=:") (encode digest ++ [ 58 ])
+    (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, tt))))))))) (encode-lacks digest)
+
+lacks-whole : (text : List ℕ) → Lacks text → split 44 text ≡ [ text ]
+lacks-whole [] _ = refl
+lacks-whole (b ∷ rest) (here, later) =
+  ap (λ is. cond is ([] ∷ split 44 rest) (push b (split 44 rest))) here ∙ ap (push b) (lacks-whole rest later)
+
+lacks-cut :
+  (text rest : List ℕ) → Lacks text → split 44 (text ++ (44 ∷ rest)) ≡ text ∷ split 44 rest
+lacks-cut [] rest _ = refl
+lacks-cut (b ∷ text) rest (here, later) =
+  ap (λ is. cond is ([] ∷ split 44 (text ++ (44 ∷ rest))) (push b (split 44 (text ++ (44 ∷ rest))))) here
+    ∙ ap (push b) (lacks-cut text rest later)
+
+-- ---- What one member says
+
+code-is : (code : List ℕ) → take (length (61 ∷ 58 ∷ (code ++ [ 58 ])) - 3) (code ++ [ 58 ]) ≡ code
+code-is code =
+  let size : length (61 ∷ 58 ∷ (code ++ [ 58 ])) - 3 ≡ length code = omega (length-append code [ 58 ]) in
+  ap (λ n. take n (code ++ [ 58 ])) size ∙ take_left code [ 58 ]
+
+code-wrapped : (code : List ℕ) → wrapped (61 ∷ 58 ∷ (code ++ [ 58 ])) ≡ true
+code-wrapped code = grind (elements, lengths)
+
+bytes256 : (list : List ℕ) → AllBytes256 list → Bytes list
+bytes256 [] _ = tt
+bytes256 (_ ∷ rest) (small, more) = (small, bytes256 rest more)
+
+bytes512 : (list : List ℕ) → AllBytes512 list → Bytes list
+bytes512 [] _ = tt
+bytes512 (_ ∷ rest) (small, more) = (small, bytes512 rest more)
+
+right-256 : (digest : List ℕ) → Bytes digest → member_right (member_text (bytes "sha-256") digest) ≡ true
+right-256 digest small =
+  let one : wrapped (61 ∷ 58 ∷ (encode digest ++ [ 58 ])) ≡ true = code-wrapped (encode digest) in
+  let other : valid (take (length (61 ∷ 58 ∷ (encode digest ++ [ 58 ])) - 3) (encode digest ++ [ 58 ])) ≡ true =
+    ap valid (code-is (encode digest)) ∙ valid-encode digest small in
+  λ i. one i && other i
+
+right-512 : (digest : List ℕ) → Bytes digest → member_right (member_text (bytes "sha-512") digest) ≡ true
+right-512 digest small =
+  let one : wrapped (61 ∷ 58 ∷ (encode digest ++ [ 58 ])) ≡ true = code-wrapped (encode digest) in
+  let other : valid (take (length (61 ∷ 58 ∷ (encode digest ++ [ 58 ])) - 3) (encode digest ++ [ 58 ])) ≡ true =
+    ap valid (code-is (encode digest)) ∙ valid-encode digest small in
+  λ i. one i && other i
+
+reads : (digest : List ℕ) → Bytes digest
+  → decode (take (length (61 ∷ 58 ∷ (encode digest ++ [ 58 ])) - 3) (encode digest ++ [ 58 ])) ≡ digest
+reads digest small = ap decode (code-is (encode digest)) ∙ decode-encode digest small
+
+-- ---- The whole field
+
+-- A text that starts with an s is not blank.
+full : (rest : List ℕ) → members (115 ∷ rest) ≡ split 44 (115 ∷ rest)
+full rest =
+  let long : eqb (suc (length rest)) 0 ≡ false = grind in
+  ap (λ is. cond is [] (split 44 (115 ∷ rest))) long
+
+small256 : (body : List ℕ) → Bytes (sha256 body)
+small256 body = bytes256 (sha256 body) (all_bytes-sha256 body)
+
+small512 : (body : List ℕ) → Bytes (sha512 body)
+small512 body = bytes512 (sha512 body) (all_bytes-sha512 body)
+
+-- A field whose members are these fits this body.
+fits-members :
+  (header body : List ℕ) (list : List (List ℕ)) → members header ≡ list → all_right list ≡ true
+  → 1 ≤ length (given (bytes "sha-256") list) + length (given (bytes "sha-512") list)
+  → Agrees (given (bytes "sha-256") list) (sha256 body) → Agrees (given (bytes "sha-512") list) (sha512 body)
+  → Fits header body
+fits-members header body list is a b c d =
+  record {
+    formed = ap all_right is ∙ a;
+    enough = subst (λ l. 1 ≤ length (given (bytes "sha-256") l) + length (given (bytes "sha-512") l)) (sym is) b;
+    right256 = subst (λ l. Agrees (given (bytes "sha-256") l) (sha256 body)) (sym is) c;
+    right512 = subst (λ l. Agrees (given (bytes "sha-512") l) (sha512 body)) (sym is) d;
+  }
+
+and-true : (one other : Bool) → one ≡ true → other ≡ true → (one && other) ≡ true
+and-true one other a b = λ i. a i && b i
+
+pub written-fits : (algorithms : Algorithms) (body : List ℕ) → Fits (header_text algorithms body) body
+written-fits OnlySha256 body =
+  let text : List ℕ = member_text (bytes "sha-256") (sha256 body) in
+  fits-members text body [ text ] (full (drop 1 text) ∙ lacks-whole text (lacks-256 (sha256 body)))
+    (and-true (member_right text) true (right-256 (sha256 body) (small256 body)) refl) omega
+    (reads (sha256 body) (small256 body)) tt
+written-fits OnlySha512 body =
+  let text : List ℕ = member_text (bytes "sha-512") (sha512 body) in
+  fits-members text body [ text ] (full (drop 1 text) ∙ lacks-whole text (lacks-512 (sha512 body)))
+    (and-true (member_right text) true (right-512 (sha512 body) (small512 body)) refl) omega
+    tt (reads (sha512 body) (small512 body))
+written-fits Both body =
+  let one : List ℕ = member_text (bytes "sha-256") (sha256 body) in
+  let other : List ℕ = member_text (bytes "sha-512") (sha512 body) in
+  let text : List ℕ = one ++ (44 ∷ 32 ∷ other) in
+  fits-members text body (one ∷ (32 ∷ other) ∷ [])
+    (full (drop 1 text) ∙ lacks-cut one (32 ∷ other) (lacks-256 (sha256 body))
+      ∙ ap (λ l. one ∷ l) (lacks-whole (32 ∷ other) (refl, lacks-512 (sha512 body))))
+    (and-true (member_right one) (all_right [ 32 ∷ other ]) (right-256 (sha256 body) (small256 body))
+      (and-true (member_right (32 ∷ other)) true (right-512 (sha512 body) (small512 body)) refl))
+    omega (reads (sha256 body) (small256 body)) (reads (sha512 body) (small512 body))

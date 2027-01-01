@@ -66,6 +66,7 @@ targets=(
     //hkdf512:stack_hkdf512
     //httpsig:stack_httpsig
     //cose:stack_cose
+    //digest:stack_digest
     //examples/roundtrip:roundtrip //examples/frame:frame //examples/cursor:cursor
     //examples/stream:stream //examples/compressed_receiver:compressed_receiver
     //examples/sealed:sealed //examples/minisign:minisign_verify //examples/age:age_decrypt
@@ -77,7 +78,7 @@ targets=(
 )
 executables=(
     //ascii/tests:ascii_vectors //math/tests:rsqrt_vectors //binary/tests:binary_vectors //linear/tests:linear_vectors
-    //binary/tests/writer:writer_vectors //examples/stream/tests:stream_cases //examples/sealed/tests:sealed_cases //text/tests:text_vectors
+    //binary/tests/writer:writer_vectors //examples/stream/tests:stream_cases //examples/sealed/tests:sealed_cases //examples/signed_request:signed_request //text/tests:text_vectors
     //queue/tests:queue_vectors //matrix/tests:matrix_vectors //frames/tests:frame_vectors
     //rle/tests:rle_vectors //text/tests/utf8:utf8_vectors
     //spans/tests:spans_vectors
@@ -136,6 +137,7 @@ executables=(
     //hkdf512/tests:hkdf512_vectors
     //httpsig/tests:httpsig_vectors
     //cose/tests:cose_vectors
+    //digest/tests:digest_vectors
 )
 
 case "${1:-full}" in

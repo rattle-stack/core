@@ -1,0 +1,228 @@
+-- What a wrong definition would not pass: names, edges, bytes and reasons, one by one. Where no proof is given but
+-- `refl`, the checker computes both sides.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.stack_digest.specs.Defs use
+    Agrees, BecauseHeader, Fits, Readable, all_right, given256, given512, header_text, member_right, members, sizes
+from Rattle.stack_digest.specs.Lemmas.Rules use fits-readable
+from Rattle.stack_digest.types use
+    Both, Malformed, Mismatch, Missing, OnlySha256, OnlySha512, Refusal, Repeated, Size
+from Rattle.stack_sha256.specs.Defs use sha256
+from Rattle.stack_sha512.specs.Defs use sha512
+from RattleGenerated.Prelude use
+    Bool, List, [], false, inl, inr, length, refl, true, ℕ, ◌++◌, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, subst, sym, ◌∙◌
+from text.TextBytes use bytes
+
+-- ---- Which digests count, for every field and body
+
+-- One wrong digest is enough for a refusal, whatever the other one is.
+pub wrong-256 :
+  (header body one : List ℕ) → given256 header ≡ [ one ] → one ≢ sha256 body → Fits header body → ⊥
+wrong-256 header body one is other fits = other (subst (λ l. Agrees l (sha256 body)) is fits.right256)
+
+pub wrong-512 :
+  (header body one : List ℕ) → given512 header ≡ [ one ] → one ≢ sha512 body → Fits header body → ⊥
+wrong-512 header body one is other fits = other (subst (λ l. Agrees l (sha512 body)) is fits.right512)
+
+-- A name that occurs twice is never right, also if both digests are.
+pub twice-256 : (header body : List ℕ) → 2 ≤ length (given256 header) → Fits header body → ⊥
+twice-256 header body two fits = absurd (omega only (two, (fits-readable header body fits).once256))
+
+pub twice-512 : (header body : List ℕ) → 2 ≤ length (given512 header) → Fits header body → ⊥
+twice-512 header body two fits = absurd (omega only (two, (fits-readable header body fits).once512))
+
+pub two-equal : (digest : List ℕ) → Agrees (digest ∷ digest ∷ []) digest → ⊥
+two-equal digest is = is
+
+-- Without one of the two names, nothing fits.
+pub neither : (header body : List ℕ) → given256 header ≡ [] → given512 header ≡ [] → Fits header body → ⊥
+neither header body a b fits = absurd (omega only (ap length a, ap length b, fits.enough))
+
+-- So nothing fits an empty field, or one with only spaces.
+pub empty-field : (body : List ℕ) → Fits [] body → ⊥
+empty-field body = neither [] body refl refl
+
+pub blank-field : (body : List ℕ) → Fits (bytes "  ") body → ⊥
+blank-field body = neither (bytes "  ") body refl refl
+
+-- Nor one of the "Deprecated" algorithms of section 7.2. These are the values of appendix D.
+pub md5-field : (body : List ℕ) → Fits (bytes "md5=:Sd/dVLAcvNLSq16eXua5uQ==:") body → ⊥
+md5-field body = neither (bytes "md5=:Sd/dVLAcvNLSq16eXua5uQ==:") body refl refl
+
+pub sha-field : (body : List ℕ) → Fits (bytes "sha=:07CavjDP4u3/TungoUHJO/Wzr4c=:") body → ⊥
+sha-field body = neither (bytes "sha=:07CavjDP4u3/TungoUHJO/Wzr4c=:") body refl refl
+
+pub checksum-field : (body : List ℕ) → Fits (bytes "unixsum=:GQU=:, unixcksum=:7zsHAA==:, adler=:OZkGFw==:, crc32c=:Q3lHIA==:") body → ⊥
+checksum-field body =
+  neither (bytes "unixsum=:GQU=:, unixcksum=:7zsHAA==:, adler=:OZkGFw==:, crc32c=:Q3lHIA==:") body refl refl
+
+-- ---- Names
+
+-- Each name gives its own digest, in any order. AA== is one zero byte and AQ== is a one.
+pub own-names : given256 (bytes "sha-512=:AQ==:, sha-256=:AA==:") ≡ [ [ 0 ] ]
+own-names = refl
+
+pub own-names-512 : given512 (bytes "sha-512=:AQ==:, sha-256=:AA==:") ≡ [ [ 1 ] ]
+own-names-512 = refl
+
+-- Names that are almost right.
+pub near-names : given256 (bytes "sha-25=:AA==:, sha-2566=:AA==:, sha256=:AA==:, sha_256=:AA==:") ≡ []
+near-names = refl
+
+pub capital-name : member_right (bytes "SHA-256=:AA==:") ≡ false
+capital-name = refl
+
+-- SF 3.1.2: what a name can have, and how it can start.
+pub all-in-name : member_right (bytes "*az09_-.*=:AA==:") ≡ true
+all-in-name = refl
+
+pub digit-first : member_right (bytes "1a=:AA==:") ≡ false
+digit-first = refl
+
+pub no-name : member_right (bytes "=:AA==:") ≡ false
+no-name = refl
+
+-- ---- The form
+
+pub empty-bytes : member_right (bytes "a=::") ≡ true
+empty-bytes = refl
+
+pub one-colon : member_right (bytes "a=:") ≡ false
+one-colon = refl
+
+pub not-closed : member_right (bytes "a=:AA==") ≡ false
+not-closed = refl
+
+pub no-equals : member_right (bytes "a:AA==:") ≡ false
+no-equals = refl
+
+-- Each of the three bytes around the text has to be there, when all else is right.
+pub other-end : member_right (bytes "a=:AA==;") ≡ false
+other-end = refl
+
+pub other-start : member_right (bytes "a::AA==:") ≡ false
+other-start = refl
+
+pub other-second : member_right (bytes "a==AA==:") ≡ false
+other-second = refl
+
+pub no-value : member_right (bytes "a") ≡ false
+no-value = refl
+
+pub text-value : member_right (bytes "a=\"AA==\"") ≡ false
+text-value = refl
+
+pub no-padding : member_right (bytes "a=:AA:") ≡ false
+no-padding = refl
+
+pub too-much-padding : member_right (bytes "a=:AA===:") ≡ false
+too-much-padding = refl
+
+-- AB== also stands for one zero byte in a loose reader.
+pub spare-bits : member_right (bytes "a=:AB==:") ≡ false
+spare-bits = refl
+
+pub other-alphabet : member_right (bytes "a=:_-==:") ≡ false
+other-alphabet = refl
+
+pub with-parameter : member_right (bytes "a=:AA==:;b=1") ≡ false
+with-parameter = refl
+
+pub space-behind : member_right (bytes "a=:AA==: ") ≡ false
+space-behind = refl
+
+pub space-inside : member_right (bytes "a= :AA==:") ≡ false
+space-inside = refl
+
+-- A tab, which is 9.
+pub tab-before : member_right (9 ∷ bytes "a=:AA==:") ≡ false
+tab-before = refl
+
+-- Spaces behind a comma have no effect, and there can be none.
+pub with-spaces : all_right (members (bytes "  a=:AA==:,b=:AA==:,  c=:AA==:")) ≡ true
+with-spaces = refl
+
+pub three-members : length (members (bytes "  a=:AA==:,b=:AA==:,  c=:AA==:")) ≡ 3
+three-members = refl
+
+-- SF 4.2.2: "there is a trailing comma; fail parsing". Nor can a comma come first, or two together.
+pub comma-last : all_right (members (bytes "a=:AA==:,")) ≡ false
+comma-last = refl
+
+pub comma-first : all_right (members (bytes ",a=:AA==:")) ≡ false
+comma-first = refl
+
+pub comma-twice : all_right (members (bytes "a=:AA==:,,b=:AA==:")) ≡ false
+comma-twice = refl
+
+-- One bad member spoils the field, whatever its name is.
+pub one-bad : all_right (members (bytes "a=:AA==:, b")) ≡ false
+one-bad = refl
+
+-- ---- Lengths
+
+pub size-32 : (one : List ℕ) → length one ≡ 32 → sizes 32 [ one ] ≡ true
+size-32 one is = grind only is
+
+pub other-size : (size : ℕ) (one : List ℕ) → length one ≢ size → sizes size [ one ] ≡ false
+other-size size one is = grind only is
+
+-- The sizes of the two algorithms, for every field that can be read.
+pub read-sizes :
+  (header one : List ℕ) → Readable header → (given256 header ≡ [ one ] → length one ≡ 32)
+  × (given512 header ≡ [ one ] → length one ≡ 64)
+read-sizes header one right =
+  ( (λ is. go 32 (sym (ap (sizes 32) is) ∙ right.size256))
+  , (λ is. go 64 (sym (ap (sizes 64) is) ∙ right.size512)) )
+  where
+    go : (size : ℕ) → sizes size [ one ] ≡ true → length one ≡ size
+    go size is = grind only is
+
+-- ---- Writing
+
+-- With both, the sha-256 comes first, then a comma and a space. Examples has each of the two in full.
+pub both-text :
+  (body : List ℕ)
+  → header_text Both body ≡ header_text OnlySha256 body ++ (bytes ", " ++ header_text OnlySha512 body)
+both-text body = refl
+
+-- ---- Reasons. Each of these fields has one thing wrong, and only that reason fits it.
+
+pub only-missing : (why : Refusal) → BecauseHeader why (bytes "md5=:AA==:") → why ≡ Missing
+only-missing Missing _ = refl
+only-missing Malformed is = absurd (cc only is)
+only-missing Repeated (inl two) = absurd (omega only two)
+only-missing Repeated (inr two) = absurd (omega only two)
+only-missing Size (inl is) = absurd (cc only is)
+only-missing Size (inr is) = absurd (cc only is)
+only-missing Mismatch is = absurd is
+
+-- AA== has the wrong size for both, so the reason is not that one name occurs twice, and not that none is there.
+pub only-size : (why : Refusal) → BecauseHeader why (bytes "sha-256=:AA==:, sha-512=:AA==:") → why ≡ Size
+only-size Size _ = refl
+only-size Malformed is = absurd (cc only is)
+only-size Repeated (inl two) = absurd (omega only two)
+only-size Repeated (inr two) = absurd (omega only two)
+only-size Missing (is, _) = absurd (omega only (ap length is))
+only-size Mismatch is = absurd is
+
+abbrev zeros : List ℕ
+zeros = bytes "sha-256=:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=:"
+
+pub only-repeated : (why : Refusal) → BecauseHeader why (zeros ++ (44 ∷ zeros)) → why ≡ Repeated
+only-repeated Repeated _ = refl
+only-repeated Malformed is = absurd (cc only is)
+only-repeated Size (inl is) = absurd (cc only is)
+only-repeated Size (inr is) = absurd (cc only is)
+only-repeated Missing (is, _) = absurd (omega only (ap length is))
+only-repeated Mismatch is = absurd is
+
+pub only-malformed : (why : Refusal) → BecauseHeader why (zeros ++ bytes ", x") → why ≡ Malformed
+only-malformed Malformed _ = refl
+only-malformed Repeated (inl two) = absurd (omega only two)
+only-malformed Repeated (inr two) = absurd (omega only two)
+only-malformed Size (inl is) = absurd (cc only is)
+only-malformed Size (inr is) = absurd (cc only is)
+only-malformed Missing (is, _) = absurd (omega only (ap length is))
+only-malformed Mismatch is = absurd is

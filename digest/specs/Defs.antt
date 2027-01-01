@@ -1,0 +1,230 @@
+-- The fields Content-Digest and Repr-Digest (RFC 9530), on lists of natural numbers. Bytes and ASCII codes are both ℕ
+-- here. Unless it says something else, a quote is from RFC 9530. "SF" is RFC 8941, Structured Fields.
+-- The README says where this is stricter than the two.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.stack_base64.specs.Defs use decode, encode, valid
+from Rattle.stack_digest.types use
+    Algorithms, Both, Checker, Digests, Malformed, Mismatch, Missing, OnlySha256, OnlySha512, Refusal, Repeated, Size
+from Rattle.stack_sha256.specs.Defs use sha256
+from Rattle.stack_sha256.specs.Stream use Represents as Represents256
+from Rattle.stack_sha256.types use Sha256
+from Rattle.stack_sha512.specs.Defs use sha512
+from Rattle.stack_sha512.specs.Stream use Represents as Represents512
+from Rattle.stack_sha512.types use Sha512
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, take, true, ℕ, ⊤, ◌&&◌, ◌++◌, ◌+◌, ◌-◌,
+    ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.List use get_or
+from text.TextBytes use bytes
+
+-- ---- The members of the field
+
+abbrev pub push : (b : ℕ) → List (List ℕ) → List (List ℕ)
+push b [] = [ [ b ] ]
+push b (part ∷ more) = (b ∷ part) ∷ more
+
+-- The parts between the separators. There is always one more part than there are separators. No quote can hide a comma
+-- here: a member with a quote is never right.
+abbrev pub split : (separator : ℕ) → List ℕ → List (List ℕ)
+split separator [] = [ [] ]
+split separator (b ∷ rest) = cond (eqb b separator) ([] ∷ split separator rest) (push b (split separator rest))
+
+-- The place of the first separator, or the length.
+abbrev pub end : (separator : ℕ) → List ℕ → ℕ
+end separator [] = 0
+end separator (b ∷ rest) = cond (eqb b separator) 0 (suc (end separator rest))
+
+-- Without the spaces in front.
+abbrev pub trim : List ℕ → List ℕ
+trim [] = []
+trim (b ∷ rest) = cond (eqb b 32) (trim rest) (b ∷ rest)
+
+-- SF 3.2: the members of a dictionary, with a comma (44) between two of them. "an empty Dictionary is represented by
+-- omitting the entire field", so an empty text, or one with only spaces, has no members.
+abbrev pub members : (header : List ℕ) → List (List ℕ)
+members header = cond (eqb (length (trim header)) 0) [] (split 44 header)
+
+abbrev pub letter : ℕ → Bool
+letter b = leb 97 b && leb b 122
+
+-- SF 3.1.2: key = ( lcalpha / "*" ) *( lcalpha / DIGIT / "_" / "-" / "." / "*" )
+abbrev pub key_byte : ℕ → Bool
+key_byte b = letter b || (leb 48 b && leb b 57) || eqb b 95 || eqb b 45 || eqb b 46 || eqb b 42
+
+-- SF 4.2.3.3: the key at the start of a text goes as far as its characters do.
+abbrev pub key_size : List ℕ → ℕ
+key_size [] = 0
+key_size (b ∷ rest) = cond (key_byte b) (suc (key_size rest)) 0
+
+-- The name of a member, and what follows it.
+abbrev pub name_of : (member : List ℕ) → List ℕ
+name_of member = take (key_size (trim member)) (trim member)
+
+abbrev pub value_of : (member : List ℕ) → List ℕ
+value_of member = drop (key_size (trim member)) (trim member)
+
+abbrev pub starts_key : List ℕ → Bool
+starts_key [] = false
+starts_key (b ∷ rest) = letter b || eqb b 42
+
+-- SF 3.3.5: a byte sequence is the base64 text of some bytes between two colons (58). Here it is between `=:` and `:`.
+abbrev pub code_of : (member : List ℕ) → List ℕ
+code_of member = take (length (value_of member) - 3) (drop 2 (value_of member))
+
+abbrev pub wrapped : (value : List ℕ) → Bool
+wrapped value =
+  leb 3 (length value) && eqb (get_or value 0 0) 61 && eqb (get_or value 1 0) 58
+  && eqb (get_or value (length value - 1) 0) 58
+
+-- "key conveys the hashing algorithm", and "value is a Byte Sequence". `valid` is RFC 4648 with its padding.
+abbrev pub member_right : (member : List ℕ) → Bool
+member_right member = starts_key (name_of member) && wrapped (value_of member) && valid (code_of member)
+
+abbrev pub all_right : List (List ℕ) → Bool
+all_right [] = true
+all_right (member ∷ more) = member_right member && all_right more
+
+-- ---- The digests that the field gives
+
+abbrev pub same : (one other : List ℕ) → Bool
+same [] [] = true
+same [] (_ ∷ _) = false
+same (_ ∷ _) [] = false
+same (a ∷ one) (b ∷ other) = eqb a b && same one other
+
+-- The bytes that each member of this name has. A name that nobody asks for has no effect.
+abbrev pub given : (name : List ℕ) → List (List ℕ) → List (List ℕ)
+given name [] = []
+given name (member ∷ more) = cond (same (name_of member) name) (decode (code_of member) ∷ given name more) (given name more)
+
+-- The two names with the status "Active" in the registry of section 7.2. No other name is ever looked at, so "md5",
+-- "sha" and the other "Deprecated" ones are never enough.
+abbrev pub given256 : (header : List ℕ) → List (List ℕ)
+given256 header = given (bytes "sha-256") (members header)
+
+abbrev pub given512 : (header : List ℕ) → List (List ℕ)
+given512 header = given (bytes "sha-512") (members header)
+
+-- None is given, or there is one and it is this digest. Two are never right, also if they are equal.
+abbrev pub Agrees : (found : List (List ℕ)) (digest : List ℕ) → Type 0
+Agrees [] digest = ⊤
+Agrees (one ∷ []) digest = one ≡ digest
+Agrees (_ ∷ _ ∷ _) digest = ⊥
+
+-- ---- What is right
+
+-- The field says that the body has these digests, and it has: every member has the right form, there is a sha-256 or a
+-- sha-512, and whichever is there is the digest of the body.
+pub record Fits (header body : List ℕ) : Type 0 where
+  pub formed : all_right (members header) ≡ true
+  pub enough : 1 ≤ length (given256 header) + length (given512 header)
+  pub right256 : Agrees (given256 header) (sha256 body)
+  pub right512 : Agrees (given512 header) (sha512 body)
+
+abbrev pub sizes : (size : ℕ) → List (List ℕ) → Bool
+sizes size [] = true
+sizes size (one ∷ more) = eqb (length one) size && sizes size more
+
+-- All of that which can be seen without the body.
+pub record Readable (header : List ℕ) : Type 0 where
+  pub formed : all_right (members header) ≡ true
+  pub enough : 1 ≤ length (given256 header) + length (given512 header)
+  pub once256 : length (given256 header) ≤ 1
+  pub once512 : length (given512 header) ≤ 1
+  pub size256 : sizes 32 (given256 header) ≡ true
+  pub size512 : sizes 64 (given512 header) ≡ true
+
+abbrev pub shown : Option (List ℕ) → List (List ℕ)
+shown None = []
+shown (Some digest) = [ digest ]
+
+-- These are the digests in the field.
+abbrev pub Says : (header : List ℕ) → Digests → Type 0
+Says header digests = (given256 header ≡ shown digests.sha256) × (given512 header ≡ shown digests.sha512)
+
+-- ---- What each refusal says
+
+abbrev pub BecauseMembers : Refusal → List (List ℕ) → Type 0
+BecauseMembers Malformed list = all_right list ≡ false
+BecauseMembers Repeated list =
+  (2 ≤ length (given (bytes "sha-256") list)) ⊎ (2 ≤ length (given (bytes "sha-512") list))
+BecauseMembers Size list =
+  (sizes 32 (given (bytes "sha-256") list) ≡ false) ⊎ (sizes 64 (given (bytes "sha-512") list) ≡ false)
+BecauseMembers Missing list = (given (bytes "sha-256") list ≡ []) × (given (bytes "sha-512") list ≡ [])
+BecauseMembers Mismatch list = ⊥
+
+abbrev pub BecauseHeader : Refusal → (header : List ℕ) → Type 0
+BecauseHeader why header = BecauseMembers why (members header)
+
+-- The one digest that is given is another one.
+abbrev pub Differs : (found : List (List ℕ)) (digest : List ℕ) → Type 0
+Differs found digest = (one : List ℕ) × (found ≡ [ one ]) × (one ≢ digest)
+
+abbrev pub Because : Refusal → (header body : List ℕ) → Type 0
+Because Mismatch header body = Differs (given256 header) (sha256 body) ⊎ Differs (given512 header) (sha512 body)
+Because why header body = BecauseHeader why header
+
+-- ---- What the code has found when it has read some of the members
+
+-- These members have the right form, and the two names have these digests and no other.
+pub record Taken (list : List (List ℕ)) (digests : Digests) : Type 0 where
+  pub formed : all_right list ≡ true
+  pub is256 : given (bytes "sha-256") list ≡ shown digests.sha256
+  pub is512 : given (bytes "sha-512") list ≡ shown digests.sha512
+  pub size256 : sizes 32 (given (bytes "sha-256") list) ≡ true
+  pub size512 : sizes 64 (given (bytes "sha-512") list) ≡ true
+
+-- One more member turns `old` into `next`.
+pub record Takes (old : Digests) (member : List ℕ) (next : Digests) : Type 0 where
+  pub formed : member_right member ≡ true
+  pub is256 : shown next.sha256 ≡ shown old.sha256 ++ given (bytes "sha-256") [ member ]
+  pub is512 : shown next.sha512 ≡ shown old.sha512 ++ given (bytes "sha-512") [ member ]
+  pub size256 : sizes 32 (given (bytes "sha-256") [ member ]) ≡ true
+  pub size512 : sizes 64 (given (bytes "sha-512") [ member ]) ≡ true
+
+-- What is wrong with one more member after those that gave `old`.
+abbrev pub BecauseMember : Refusal → (old : Digests) (member : List ℕ) → Type 0
+BecauseMember Malformed old member = member_right member ≡ false
+BecauseMember Repeated old member =
+  (2 ≤ length (shown old.sha256 ++ given (bytes "sha-256") [ member ]))
+  ⊎ (2 ≤ length (shown old.sha512 ++ given (bytes "sha-512") [ member ]))
+BecauseMember Size old member =
+  (sizes 32 (given (bytes "sha-256") [ member ]) ≡ false) ⊎ (sizes 64 (given (bytes "sha-512") [ member ]) ≡ false)
+BecauseMember Missing old member = ⊥
+BecauseMember Mismatch old member = ⊥
+
+-- ---- A body in pieces
+
+-- A hasher has seen these bytes, if its digest is needed.
+abbrev pub Feeds256 : (wanted : Option (List ℕ)) → Sha256 → (seen : List ℕ) → Type 0
+Feeds256 None hasher seen = ⊤
+Feeds256 (Some _) hasher seen = Represents256 hasher seen
+
+abbrev pub Feeds512 : (wanted : Option (List ℕ)) → Sha512 → (seen : List ℕ) → Type 0
+Feeds512 None hasher seen = ⊤
+Feeds512 (Some _) hasher seen = Represents512 hasher seen
+
+-- `Checks checker header seen`: the checker was made for this field and has been fed exactly the bytes `seen`.
+pub record Checks (checker : Checker) (header seen : List ℕ) : Type 0 where
+  pub readable : Readable header
+  pub says : Says header checker.digests
+  pub feeds256 : Feeds256 checker.digests.sha256 checker.sha256 seen
+  pub feeds512 : Feeds512 checker.digests.sha512 checker.sha512 seen
+
+-- ---- The field that `write` makes
+
+-- SF 4.1.2 and 4.1.8: the key, "=", and the base64 text between two colons.
+abbrev pub member_text : (name digest : List ℕ) → List ℕ
+member_text name digest = name ++ (61 ∷ 58 ∷ (encode digest ++ [ 58 ]))
+
+-- SF 4.1.2: between two members there is a comma and a space.
+abbrev pub header_text : Algorithms → (body : List ℕ) → List ℕ
+header_text OnlySha256 body = member_text (bytes "sha-256") (sha256 body)
+header_text OnlySha512 body = member_text (bytes "sha-512") (sha512 body)
+header_text Both body =
+  member_text (bytes "sha-256") (sha256 body) ++ (44 ∷ 32 ∷ member_text (bytes "sha-512") (sha512 body))
+
+-- A buffer after this text was written at its start.
+abbrev pub over : (text buffer : List ℕ) → List ℕ
+over text buffer = text ++ drop (length text) buffer

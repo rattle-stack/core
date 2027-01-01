@@ -1,0 +1,242 @@
+-- Facts about members, refusals and right fields.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.stack_base64.specs.Defs use decode
+from Rattle.stack_digest.specs.Defs use
+    Agrees, Because, BecauseHeader, BecauseMember, BecauseMembers, Differs, Fits, Readable, Says, Taken, Takes, all_right,
+    code_of, given, given256, given512, member_right, members, name_of, same, shown, sizes
+from Rattle.stack_digest.specs.Lemmas.Parts use given-append, right-append, same-eq, sizes-append
+from Rattle.stack_digest.types use Digests, Malformed, Mismatch, Missing, Refusal, Repeated, Size
+from Rattle.stack_sha256.specs.Defs use sha256
+from Rattle.stack_sha256.specs.Lemmas.Blocks use length-sha256
+from Rattle.stack_sha512.specs.Defs use sha512
+from Rattle.stack_sha512.specs.Lemmas.Blocks use length-sha512
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, inl, inr, length, refl, true, ℕ, ◌&&◌, ◌++◌, ◌+◌,
+    ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.List use length-append
+from std.List use append-nil
+from std.Path use ap, subst, sym, ◌∙◌
+from text.TextBytes use bytes
+
+pub err-same : {A : Type 0} {one other : Refusal} → ◌≡◌ {A = Result A Refusal} (Err one) (Err other) → one ≡ other
+err-same is = cc only is
+
+pub ok-same : {A : Type 0} {one other : A} → ◌≡◌ {A = Result A Refusal} (Ok one) (Ok other) → one ≡ other
+ok-same is = cc only is
+
+pub err-ok : {A : Type 0} {one : A} {other : Refusal} → ◌≡◌ {A = Result A Refusal} (Err other) (Ok one) → ⊥
+err-ok is = absurd (cc only is)
+
+pub ok-or : {A : Type 0} (r : Result A Refusal) → ((x : A) × (r ≡ Ok x)) ⊎ ((why : Refusal) × (r ≡ Err why))
+ok-or (Ok x) = inl (x, refl)
+ok-or (Err why) = inr (why, refl)
+
+and-true : (one other : Bool) → one ≡ true → other ≡ true → (one && other) ≡ true
+and-true one other a b = λ i. a i && b i
+
+and-false : (one other : Bool) → other ≡ false → (one && other) ≡ false
+and-false true other is = is
+and-false false other _ = refl
+
+first-false : (one other : Bool) → one ≡ false → (one && other) ≡ false
+first-false one other is = ap (λ b. b && other) is
+
+never : {b : Bool} → b ≡ true → b ≡ false → ⊥
+never yes' no' = absurd (cc only (yes', no'))
+
+-- ---- One member
+
+given-one :
+  (name member : List ℕ) → same (name_of member) name ≡ true → given name [ member ] ≡ [ decode (code_of member) ]
+given-one name member is = ap (λ b. cond b [ decode (code_of member) ] []) is
+
+given-other : (name member : List ℕ) → same (name_of member) name ≡ false → given name [ member ] ≡ []
+given-other name member is = ap (λ b. cond b [ decode (code_of member) ] []) is
+
+right-size : (size : ℕ) (one : List ℕ) → length one ≡ size → sizes size [ one ] ≡ true
+right-size size one is = grind only is
+
+-- A member with the name sha-256, when none was found before.
+pub takes-256 :
+  (old : Digests) (member name code digest : List ℕ) → member_right member ≡ true → name ≡ name_of member
+  → code ≡ code_of member → same name (bytes "sha-256") ≡ true → old.sha256 ≡ None → digest ≡ decode code
+  → length digest ≡ 32 → Takes old member (record { sha256 = Some digest; sha512 = old.sha512; })
+takes-256 old member name code digest right name-is code-is named none' is size =
+  let here : given (bytes "sha-256") [ member ] ≡ [ digest ] =
+    given-one (bytes "sha-256") member (subst (λ n. same n (bytes "sha-256") ≡ true) name-is named)
+      ∙ ap (λ d. [ d ]) (sym (is ∙ ap decode code-is)) in
+  let other : given (bytes "sha-512") [ member ] ≡ [] =
+    given-other (bytes "sha-512") member
+      (ap (λ n. same n (bytes "sha-512")) (sym name-is ∙ same-eq name (bytes "sha-256") named)) in
+  record {
+    formed = right;
+    is256 = sym (ap (λ o. shown o ++ given (bytes "sha-256") [ member ]) none' ∙ here);
+    is512 = sym (ap (λ l. shown old.sha512 ++ l) other ∙ append-nil (shown old.sha512));
+    size256 = ap (sizes 32) here ∙ right-size 32 digest size;
+    size512 = ap (sizes 64) other;
+  }
+
+pub takes-512 :
+  (old : Digests) (member name code digest : List ℕ) → member_right member ≡ true → name ≡ name_of member
+  → code ≡ code_of member → same name (bytes "sha-512") ≡ true → old.sha512 ≡ None → digest ≡ decode code
+  → length digest ≡ 64 → Takes old member (record { sha256 = old.sha256; sha512 = Some digest; })
+takes-512 old member name code digest right name-is code-is named none' is size =
+  let here : given (bytes "sha-512") [ member ] ≡ [ digest ] =
+    given-one (bytes "sha-512") member (subst (λ n. same n (bytes "sha-512") ≡ true) name-is named)
+      ∙ ap (λ d. [ d ]) (sym (is ∙ ap decode code-is)) in
+  let other : given (bytes "sha-256") [ member ] ≡ [] =
+    given-other (bytes "sha-256") member
+      (ap (λ n. same n (bytes "sha-256")) (sym name-is ∙ same-eq name (bytes "sha-512") named)) in
+  record {
+    formed = right;
+    is256 = sym (ap (λ l. shown old.sha256 ++ l) other ∙ append-nil (shown old.sha256));
+    is512 = sym (ap (λ o. shown o ++ given (bytes "sha-512") [ member ]) none' ∙ here);
+    size256 = ap (sizes 32) other;
+    size512 = ap (sizes 64) here ∙ right-size 64 digest size;
+  }
+
+pub is-none : {A : Type 0} (found : Option A) → elim found [ Some _ ↦ true | None ↦ false ] ≡ false → found ≡ None
+is-none None _ = refl
+is-none (Some _) no' = absurd (cc only no')
+
+-- ---- One member after the others
+
+pub taken-more :
+  (before : List (List ℕ)) (old next : Digests) (member : List ℕ) → Taken before old → Takes old member next
+  → Taken (before ++ [ member ]) next
+taken-more before old next member was more =
+  let one : given (bytes "sha-256") (before ++ [ member ]) ≡ given (bytes "sha-256") before ++ given (bytes "sha-256") [ member ] =
+    given-append (bytes "sha-256") before [ member ] in
+  let other : given (bytes "sha-512") (before ++ [ member ]) ≡ given (bytes "sha-512") before ++ given (bytes "sha-512") [ member ] =
+    given-append (bytes "sha-512") before [ member ] in
+  record {
+    formed = right-append before [ member ]
+      ∙ and-true (all_right before) (all_right [ member ]) was.formed
+          (and-true (member_right member) true more.formed refl);
+    is256 = one ∙ ap (λ l. l ++ given (bytes "sha-256") [ member ]) was.is256 ∙ sym more.is256;
+    is512 = other ∙ ap (λ l. l ++ given (bytes "sha-512") [ member ]) was.is512 ∙ sym more.is512;
+    size256 = ap (sizes 32) one ∙ sizes-append 32 (given (bytes "sha-256") before) (given (bytes "sha-256") [ member ])
+      ∙ and-true (sizes 32 (given (bytes "sha-256") before)) (sizes 32 (given (bytes "sha-256") [ member ]))
+          was.size256 more.size256;
+    size512 = ap (sizes 64) other ∙ sizes-append 64 (given (bytes "sha-512") before) (given (bytes "sha-512") [ member ])
+      ∙ and-true (sizes 64 (given (bytes "sha-512") before)) (sizes 64 (given (bytes "sha-512") [ member ]))
+          was.size512 more.size512;
+  }
+
+-- All the digests of one name: those before this member, its own, and those after it.
+three :
+  (name : List ℕ) (before after : List (List ℕ)) (member : List ℕ)
+  → given name (before ++ (member ∷ after)) ≡ given name before ++ (given name [ member ] ++ given name after)
+three name before after member =
+  given-append name before (member ∷ after) ∙ ap (λ l. given name before ++ l) (given-append name [ member ] after)
+
+twice :
+  (name : List ℕ) (before after : List (List ℕ)) (member : List ℕ) (found : Option (List ℕ))
+  → given name before ≡ shown found → 2 ≤ length (shown found ++ given name [ member ])
+  → 2 ≤ length (given name (before ++ (member ∷ after)))
+twice name before after member found is two =
+  let a = given name before in
+  let b = given name [ member ] in
+  let c = given name after in
+  let two' : 2 ≤ length (a ++ b) = subst (λ l. 2 ≤ length (l ++ b)) (sym is) two in
+  omega only
+    (two', length-append a b, ap length (three name before after member), length-append a (b ++ c), length-append b c)
+
+wrong-size :
+  (size : ℕ) (name : List ℕ) (before after : List (List ℕ)) (member : List ℕ)
+  → sizes size (given name [ member ]) ≡ false → sizes size (given name (before ++ (member ∷ after))) ≡ false
+wrong-size size name before after member wrong =
+  let a = given name before in
+  let b = given name [ member ] in
+  let c = given name after in
+  ap (sizes size) (three name before after member) ∙ sizes-append size a (b ++ c)
+    ∙ and-false (sizes size a) (sizes size (b ++ c))
+        (sizes-append size b c ∙ first-false (sizes size b) (sizes size c) wrong)
+
+-- What is wrong with one member is wrong with the whole field.
+pub because-more :
+  (why : Refusal) (before after : List (List ℕ)) (old : Digests) (member : List ℕ) → Taken before old
+  → BecauseMember why old member → BecauseMembers why (before ++ (member ∷ after)) × (why ≢ Mismatch)
+because-more Malformed before after old member was wrong =
+  ( right-append before (member ∷ after)
+      ∙ and-false (all_right before) (all_right (member ∷ after))
+          (first-false (member_right member) (all_right after) wrong)
+  , λ is. absurd (cc only is) )
+because-more Repeated before after old member was (inl wrong) =
+  (inl (twice (bytes "sha-256") before after member old.sha256 was.is256 wrong), λ is. absurd (cc only is))
+because-more Repeated before after old member was (inr wrong) =
+  (inr (twice (bytes "sha-512") before after member old.sha512 was.is512 wrong), λ is. absurd (cc only is))
+because-more Size before after old member was (inl wrong) =
+  (inl (wrong-size 32 (bytes "sha-256") before after member wrong), λ is. absurd (cc only is))
+because-more Size before after old member was (inr wrong) =
+  (inr (wrong-size 64 (bytes "sha-512") before after member wrong), λ is. absurd (cc only is))
+because-more Missing before after old member was wrong = absurd wrong
+because-more Mismatch before after old member was wrong = absurd wrong
+
+-- ---- No reason for a refusal fits what is right
+
+pub header-faultless : (why : Refusal) (header : List ℕ) → BecauseHeader why header → Readable header → ⊥
+header-faultless Malformed header wrong right = never right.formed wrong
+header-faultless Repeated header (inl wrong) right = absurd (omega only (wrong, right.once256))
+header-faultless Repeated header (inr wrong) right = absurd (omega only (wrong, right.once512))
+header-faultless Size header (inl wrong) right = never right.size256 wrong
+header-faultless Size header (inr wrong) right = never right.size512 wrong
+header-faultless Missing header wrong right =
+  absurd (omega only (ap length wrong.0, ap length wrong.1, right.enough))
+header-faultless Mismatch header wrong right = wrong
+
+agrees-once : (found : List (List ℕ)) (digest : List ℕ) → Agrees found digest → length found ≤ 1
+agrees-once [] digest _ = omega
+agrees-once (one ∷ []) digest _ = omega
+agrees-once (_ ∷ _ ∷ _) digest no' = absurd no'
+
+agrees-size :
+  (size : ℕ) (found : List (List ℕ)) (digest : List ℕ) → length digest ≡ size → Agrees found digest
+  → sizes size found ≡ true
+agrees-size size [] digest _ _ = refl
+agrees-size size (one ∷ []) digest long is =
+  let all : length one ≡ size = ap length is ∙ long in
+  grind only all
+agrees-size size (_ ∷ _ ∷ _) digest _ no' = absurd no'
+
+-- A field that fits some body can be read.
+pub fits-readable : (header body : List ℕ) → Fits header body → Readable header
+fits-readable header body fits =
+  record {
+    formed = fits.formed;
+    enough = fits.enough;
+    once256 = agrees-once (given256 header) (sha256 body) fits.right256;
+    once512 = agrees-once (given512 header) (sha512 body) fits.right512;
+    size256 = agrees-size 32 (given256 header) (sha256 body) (length-sha256 body) fits.right256;
+    size512 = agrees-size 64 (given512 header) (sha512 body) (length-sha512 body) fits.right512;
+  }
+
+differs-not : (found : List (List ℕ)) (digest : List ℕ) → Differs found digest → Agrees found digest → ⊥
+differs-not found digest (one, is, other) fits = other (subst (λ l. Agrees l digest) is fits)
+
+pub faultless :
+  (why : Refusal) (header body : List ℕ) → Because why header body → Fits header body → ⊥
+faultless Mismatch header body (inl wrong) fits = differs-not (given256 header) (sha256 body) wrong fits.right256
+faultless Mismatch header body (inr wrong) fits = differs-not (given512 header) (sha512 body) wrong fits.right512
+faultless Malformed header body wrong fits = header-faultless Malformed header wrong (fits-readable header body fits)
+faultless Repeated header body wrong fits = header-faultless Repeated header wrong (fits-readable header body fits)
+faultless Size header body wrong fits = header-faultless Size header wrong (fits-readable header body fits)
+faultless Missing header body wrong fits = header-faultless Missing header wrong (fits-readable header body fits)
+
+-- If a field fits two bodies, they have the same digest, of SHA-256 or of SHA-512.
+pub one-digest :
+  (header one other : List ℕ) → Fits header one → Fits header other
+  → (sha256 one ≡ sha256 other) ⊎ (sha512 one ≡ sha512 other)
+one-digest header one other a b =
+  go (given256 header) (given512 header) a.enough a.right256 b.right256 a.right512 b.right512
+  where
+    go : (found more : List (List ℕ)) → 1 ≤ length found + length more
+      → Agrees found (sha256 one) → Agrees found (sha256 other)
+      → Agrees more (sha512 one) → Agrees more (sha512 other)
+      → (sha256 one ≡ sha256 other) ⊎ (sha512 one ≡ sha512 other)
+    go (_ ∷ []) more _ p q _ _ = inl (sym p ∙ q)
+    go (_ ∷ _ ∷ _) more _ p _ _ _ = absurd p
+    go [] (_ ∷ []) _ _ _ p q = inr (sym p ∙ q)
+    go [] (_ ∷ _ ∷ _) _ _ _ p _ = absurd p
+    go [] [] none' _ _ _ _ = absurd (omega only none')

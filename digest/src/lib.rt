@@ -1,0 +1,496 @@
+//! Checks and writes the HTTP fields `Content-Digest` and `Repr-Digest` (RFC 9530) with SHA-256 and SHA-512. The
+//! definitions are in `specs/Defs.antt`.
+//!
+//! Both fields have the same form. They differ in the bytes that are hashed, and those come from the caller.
+
+use stack_base64::{decode, decoded_len, encode};
+use stack_sha256::{Sha256, sha256};
+use stack_sha512::{Sha512, sha512};
+
+ghost { from native.List use drop, get_or, take };
+ghost { from Rattle.stack_base64.specs.Defs use decode as decoded, encode as encoded, valid };
+ghost { from Rattle.stack_sha256.specs.Defs use sha256 as hash256 };
+ghost { from Rattle.stack_sha512.specs.Defs use sha512 as hash512 };
+ghost { from RattleOwnership.References use RefValue };
+ghost { from text.TextBytes use bytes };
+
+/// The length of the longest field that `write` makes, which is the one with both digests.
+pub const LONGEST: usize = 154;
+
+/// The digests that a field gives. A field that was read has at least one of them.
+#[derive(Clone, Copy)]
+pub struct Digests {
+    pub sha256: Option<[u8; 32]>,
+    pub sha512: Option<[u8; 64]>,
+}
+
+/// Why a field is refused. `specs.Because` says what each of them means.
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub enum Refusal {
+    /// A member is no name with a byte sequence, such as `sha-256=:...:`. This counts for every member, also for one
+    /// with a name that has no effect.
+    Malformed,
+    /// There is more than one `sha-256`, or more than one `sha-512`.
+    Repeated,
+    /// A `sha-256` does not have 32 bytes, or a `sha-512` does not have 64.
+    Size,
+    /// There is neither a `sha-256` nor a `sha-512`.
+    Missing,
+    /// A digest is not the one of the body. If there are two, one wrong digest is enough.
+    Mismatch,
+}
+
+/// Which digests `write` writes.
+#[derive(Clone, Copy)]
+pub enum Algorithms {
+    OnlySha256,
+    OnlySha512,
+    Both,
+}
+
+// ---- Bytes and texts
+
+#[total]
+fn letter(b: u8) -> bool
+    ensures { result ≡ specs.letter b }
+{
+    b'a' <= b && b <= b'z'
+}
+
+/// Whether a byte can be in a name.
+#[total]
+fn key_byte(b: u8) -> bool
+    ensures { result ≡ specs.key_byte b }
+{
+    letter(b) || (b'0' <= b && b <= b'9') || b == b'_' || b == b'-' || b == b'.' || b == b'*'
+}
+
+/// Whether two texts are equal. Nothing here is secret, so it may stop early.
+#[total]
+fn equal(one: &[u8], other: &[u8]) -> bool
+    ensures yes { result ≡ true → one.now ≡ other.now }
+    ensures no { result ≡ false → one.now ≡ other.now → ⊥ }
+{
+    one == other
+}
+
+/// The same, as the definitions say it.
+#[total]
+fn same(one: &[u8], other: &[u8]) -> bool
+    ensures { result ≡ specs.same one.now other.now }
+{
+    equal(one, other)
+}
+
+/// The byte at a place, or 0 after the end.
+#[total]
+fn byte_at(text: &[u8], i: usize) -> u8
+    ensures { result ≡ get_or text.now i 0 }
+{
+    if i < text.len() { text[i] } else { 0 }
+}
+
+/// The length of the name at the start of a text.
+#[total]
+fn key_size(text: &[u8]) -> usize
+    ensures value { result ≡ specs.key_size text.now }
+    ensures bound { result ≤ length text.now }
+{
+    let mut i: usize = 0;
+    let mut rest = text;
+    while let [b, more @ ..] = rest {
+        if !key_byte(*b) {
+            return i;
+        }
+        i += 1;
+        rest = more;
+    }
+    i
+}
+
+/// A text without the spaces in front.
+#[total]
+fn trim(text: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.trim text.now }
+{
+    let mut rest = text;
+    while let [b, more @ ..] = rest {
+        if *b != b' ' {
+            return rest;
+        }
+        rest = more;
+    }
+    rest
+}
+
+/// The place of the first comma, or the length.
+#[total]
+fn comma(text: &[u8]) -> usize
+    ensures value { result ≡ specs.end 44 text.now }
+    ensures bound { result ≤ length text.now }
+{
+    let mut i: usize = 0;
+    let mut rest = text;
+    while let [b, more @ ..] = rest {
+        if *b == b',' {
+            return i;
+        }
+        i += 1;
+        rest = more;
+    }
+    i
+}
+
+/// The first member, and what follows its comma. None if it is the only one.
+#[total]
+fn next_member(text: &[u8]) -> (&[u8], Option<&[u8]>)
+    ensures more {
+        (rest : RefValue (List ℕ)) → result.1 ≡ Some rest
+            → (specs.split 44 text.now ≡ result.0.now ∷ specs.split 44 rest.now) × (length rest.now < length text.now)
+    }
+    ensures last { result.1 ≡ None → specs.split 44 text.now ≡ [ result.0.now ] }
+{
+    let at = comma(text);
+    if at == text.len() {
+        return (text, None);
+    }
+    (text.split_at(at).0, Some(text.split_at(at + 1).1))
+}
+
+// ---- Reading
+
+#[total]
+fn starts_key(name: &[u8]) -> bool
+    ensures { result ≡ specs.starts_key name.now }
+{
+    let [b, _rest @ ..] = name else { return false; };
+    letter(*b) || *b == b'*'
+}
+
+/// Whether a value is some text between `=:` and `:`.
+#[total]
+fn is_wrapped(value: &[u8]) -> bool
+    ensures { result ≡ specs.wrapped value.now }
+{
+    if value.len() < 3 {
+        return false;
+    }
+    byte_at(value, 0) == b'=' && byte_at(value, 1) == b':' && byte_at(value, value.len() - 1) == b':'
+}
+
+/// The name of a member, and its base64 text.
+#[total]
+fn open_member(member: &[u8]) -> Option<(&[u8], &[u8])>
+    ensures found {
+        (name code : RefValue (List ℕ)) → result ≡ Some (name, code)
+            → (specs.member_right member.now ≡ true) × (name.now ≡ specs.name_of member.now)
+                × (code.now ≡ specs.code_of member.now)
+    }
+    ensures refused { result ≡ None → specs.member_right member.now ≡ false }
+{
+    let text = trim(member);
+    let (name, value) = text.split_at(key_size(text));
+    if !starts_key(name) {
+        return None;
+    }
+    if !is_wrapped(value) {
+        return None;
+    }
+    let code = value.split_at(2).1.split_at(value.len() - 3).0;
+    if !decoded_len(code).1 {
+        return None;
+    }
+    Some((name, code))
+}
+
+/// The 32 bytes that a right base64 text stands for, if there are so many.
+#[total]
+fn read_32(code: &[u8]) -> Option<[u8; 32]>
+    requires { valid code.now ≡ true }
+    ensures found { (digest : List ℕ) → result ≡ Some digest → digest ≡ decoded code.now }
+    ensures refused { result ≡ None → length (decoded code.now) ≢ 32 }
+{
+    if decoded_len(code).0 != 32 {
+        return None;
+    }
+    let mut digest = [0u8; 32];
+    decode(code, &mut digest);
+    Some(digest)
+}
+
+/// The same for 64 bytes.
+#[total]
+fn read_64(code: &[u8]) -> Option<[u8; 64]>
+    requires { valid code.now ≡ true }
+    ensures found { (digest : List ℕ) → result ≡ Some digest → digest ≡ decoded code.now }
+    ensures refused { result ≡ None → length (decoded code.now) ≢ 64 }
+{
+    if decoded_len(code).0 != 64 {
+        return None;
+    }
+    let mut digest = [0u8; 64];
+    decode(code, &mut digest);
+    Some(digest)
+}
+
+/// Take in one more member.
+#[total]
+fn take_member(found: Digests, member: &[u8]) -> Result<Digests, Refusal>
+    ensures accepted {
+        (next : types.Digests) → result ≡ Ok next → specs.Takes found member.now next
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why → specs.BecauseMember why found member.now
+    }
+{
+    let Some((name, code)) = open_member(member) else { return Err(Refusal::Malformed); };
+    if same(name, b"sha-256") {
+        if found.sha256.is_some() {
+            return Err(Refusal::Repeated);
+        }
+        let Some(digest) = read_32(code) else { return Err(Refusal::Size); };
+        return Ok(Digests { sha256: Some(digest), sha512: found.sha512 });
+    }
+    if same(name, b"sha-512") {
+        if found.sha512.is_some() {
+            return Err(Refusal::Repeated);
+        }
+        let Some(digest) = read_64(code) else { return Err(Refusal::Size); };
+        return Ok(Digests { sha256: found.sha256, sha512: Some(digest) });
+    }
+    Ok(found)
+}
+
+/// Read all members of a field that is not blank.
+#[total]
+fn read_members(header: &[u8]) -> Result<Digests, Refusal>
+    ensures accepted {
+        (digests : types.Digests) → result ≡ Ok digests → specs.Taken (specs.split 44 header.now) digests
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → specs.BecauseMembers why (specs.split 44 header.now) × (why ≢ types.Mismatch)
+    }
+{
+    let mut found = Digests { sha256: None, sha512: None };
+    let mut rest = header;
+    'members: loop {
+        let (member, more) = next_member(rest);
+        found = take_member(found, member)?;
+        let Some(next) = more else { return Ok(found); };
+        rest = next;
+    }
+}
+
+/// The code of `read`, which adds the clause `complete`.
+#[total]
+fn judge(header: &[u8]) -> Result<Digests, Refusal>
+    ensures accepted {
+        (digests : types.Digests) → result ≡ Ok digests
+            → specs.Readable header.now × specs.Says header.now digests
+    }
+    ensures refused { (why : types.Refusal) → result ≡ Err why → specs.BecauseHeader why header.now }
+{
+    if trim(header).len() == 0 {
+        return Err(Refusal::Missing);
+    }
+    let digests = read_members(header)?;
+    if digests.sha256.is_none() && digests.sha512.is_none() {
+        return Err(Refusal::Missing);
+    }
+    Ok(digests)
+}
+
+/// Read the digests of a field. `header` is the value of `Content-Digest` or `Repr-Digest`. If a message has more than
+/// one header of the same name, join their values with `, `.
+///
+/// **Nothing is compared with a body here.** Use `check` or `Checker` for that.
+#[total]
+pub fn read(header: &[u8]) -> Result<Digests, Refusal>
+    ensures accepted {
+        (digests : types.Digests) → result ≡ Ok digests
+            → specs.Readable header.now × specs.Says header.now digests
+    }
+    ensures complete { specs.Readable header.now → (digests : types.Digests) × (result ≡ Ok digests) }
+    ensures refused { (why : types.Refusal) → result ≡ Err why → specs.BecauseHeader why header.now }
+{
+    judge(header)
+}
+
+// ---- Checking
+
+/// Compares a body that comes in pieces with the digests of a field. It allocates nothing.
+///
+/// `specs.Checks checker header seen` says that the checker was made for this header and has been fed exactly the bytes
+/// `seen`. Only the hashes that the field needs are computed.
+#[derive(Clone, Copy)]
+pub struct Checker {
+    digests: Digests,
+    sha256: Sha256,
+    sha512: Sha512,
+}
+
+impl Checker {
+    /// A checker for this field that has seen no bytes. `header` is as for `read`.
+    #[total]
+    pub fn new(header: &[u8]) -> Result<Checker, Refusal>
+        ensures accepted {
+            (checker : types.Checker) → result ≡ Ok checker → specs.Checks checker header.now []
+        }
+        ensures complete { specs.Readable header.now → (checker : types.Checker) × (result ≡ Ok checker) }
+        ensures refused { (why : types.Refusal) → result ≡ Err why → specs.BecauseHeader why header.now }
+    {
+        let digests = read(header)?;
+        Ok(Checker { digests, sha256: Sha256::new(), sha512: Sha512::new() })
+    }
+
+    /// Feed the next bytes of the body. There is no limit on how it is cut.
+    #[total]
+    pub fn update(&mut self, bytes: &[u8])
+        ensures appended {
+            (header seen : List ℕ) → specs.Checks self.old header seen
+                → specs.Checks self.new header (seen ++ bytes.now)
+        }
+    {
+        if self.digests.sha256.is_some() {
+            self.sha256.update(bytes);
+        }
+        if self.digests.sha512.is_some() {
+            self.sha512.update(bytes);
+        }
+    }
+
+    /// Whether the bytes fed so far are the body that the field is for. If they are, returns its digests. **Use no part
+    /// of the body before this answer.**
+    ///
+    /// The contract holds for fewer than 2^125 bytes, which is the limit of SHA-512.
+    #[total]
+    pub fn finish(self) -> Result<Digests, Refusal>
+        ensures accepted {
+            (header seen : List ℕ) (digests : types.Digests) → specs.Checks self header seen
+                → length seen < 2 ^ 125 → result ≡ Ok digests
+                → specs.Fits header seen × specs.Says header digests
+        }
+        ensures complete {
+            (header seen : List ℕ) → specs.Checks self header seen → length seen < 2 ^ 125
+                → specs.Fits header seen → (digests : types.Digests) × (result ≡ Ok digests)
+        }
+        ensures refused {
+            (header seen : List ℕ) (why : types.Refusal) → specs.Checks self header seen
+                → length seen < 2 ^ 125 → result ≡ Err why
+                → (why ≡ types.Mismatch) × specs.Because why header seen
+        }
+    {
+        if let Some(digest) = self.digests.sha256 {
+            if !equal(&digest, &self.sha256.finish()) {
+                return Err(Refusal::Mismatch);
+            }
+        }
+        if let Some(digest) = self.digests.sha512 {
+            if !equal(&digest, &self.sha512.finish()) {
+                return Err(Refusal::Mismatch);
+            }
+        }
+        Ok(self.digests)
+    }
+}
+
+/// Check that a body fits a field `Content-Digest` or `Repr-Digest`. If it does, returns the digests of the field, so you
+/// can see which ones there were.
+///
+/// - `header` is the value of the field. If a message has more than one of the same name, join their values with `, `.
+/// - `body` has the bytes that the field is about. For `Content-Digest` they are the content of the message as it came,
+///   without the chunks of a transfer coding, and before a `Content-Encoding` is undone.
+///
+/// Anyone can write a digest. Only a signature over the field says who did. See the README.
+#[total]
+pub fn check(header: &[u8], body: &[u8]) -> Result<Digests, Refusal>
+    ensures accepted {
+        (digests : types.Digests) → result ≡ Ok digests
+            → specs.Fits header.now body.now × specs.Says header.now digests
+    }
+    ensures complete { specs.Fits header.now body.now → (digests : types.Digests) × (result ≡ Ok digests) }
+    ensures refused { (why : types.Refusal) → result ≡ Err why → specs.Because why header.now body.now }
+{
+    let mut checker = Checker::new(header)?;
+    checker.update(body);
+    checker.finish()
+}
+
+// ---- Writing
+
+/// The member with the SHA-256 digest of a body.
+#[total]
+fn member_256(body: &[u8]) -> [u8; 54]
+    ensures { result ≡ specs.member_text (bytes "sha-256") (hash256 body.now) }
+{
+    let mut text = *b"sha-256=:............................................:";
+    encode(&sha256(body), text.split_at_mut(9).1.split_at_mut(44).0);
+    text
+}
+
+/// The member with the SHA-512 digest of a body.
+#[total]
+fn member_512(body: &[u8]) -> [u8; 98]
+    ensures { result ≡ specs.member_text (bytes "sha-512") (hash512 body.now) }
+{
+    let mut text = *b"sha-512=:........................................................................................:";
+    encode(&sha512(body), text.split_at_mut(9).1.split_at_mut(88).0);
+    text
+}
+
+/// Both members, with a comma and a space between them.
+#[total]
+fn both_members(body: &[u8]) -> [u8; 154]
+    ensures { result ≡ specs.header_text types.Both body.now }
+{
+    let mut text = *b"sha-256=:............................................:, sha-512=:\
+        ........................................................................................:";
+    encode(&sha256(body), text.split_at_mut(9).1.split_at_mut(44).0);
+    encode(&sha512(body), text.split_at_mut(65).1.split_at_mut(88).0);
+    text
+}
+
+/// Write a text at the start of a buffer. None if it is too short.
+#[total]
+fn put(out: &mut [u8], text: &[u8]) -> Option<usize>
+    ensures written {
+        (n : ℕ) → result ≡ Some n
+            → (n ≡ length text.now) × (n ≤ length out.old) × (out.new ≡ specs.over text.now out.old)
+    }
+    ensures short { result ≡ None → (length out.old < length text.now) × (out.new ≡ out.old) }
+{
+    if text.len() > out.len() {
+        return None;
+    }
+    out[..text.len()].copy_from_slice(text);
+    Some(text.len())
+}
+
+/// Write the value of the field for a body at the start of `out`, and return its length. That is 54 bytes with SHA-256,
+/// 98 with SHA-512, and 154 with both. If `out` is shorter, returns None and leaves `out` as it was.
+///
+/// The clause `right` says that the text passes `check` with this body.
+#[total]
+pub fn write(body: &[u8], algorithms: Algorithms, out: &mut [u8]) -> Option<usize>
+    ensures written {
+        (n : ℕ) → result ≡ Some n
+            → (n ≡ length (specs.header_text algorithms body.now)) × (n ≤ length out.old)
+                × (out.new ≡ specs.over (specs.header_text algorithms body.now) out.old)
+    }
+    ensures short {
+        result ≡ None
+            → (length out.old < length (specs.header_text algorithms body.now)) × (out.new ≡ out.old)
+    }
+    ensures right { specs.Fits (specs.header_text algorithms body.now) body.now }
+    ensures limits {
+        (types.LONGEST ≡ 154) × (length (specs.header_text algorithms body.now) ≤ types.LONGEST)
+    }
+{
+    match algorithms {
+        Algorithms::OnlySha256 => put(out, &member_256(body)),
+        Algorithms::OnlySha512 => put(out, &member_512(body)),
+        Algorithms::Both => put(out, &both_members(body)),
+    }
+}

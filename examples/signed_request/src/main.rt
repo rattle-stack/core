@@ -1,0 +1,120 @@
+//! Let a request in only if its signature is right, covers the field Content-Digest, and that field fits the body.
+//! The exit code is the number of the first failing case, and zero when every case passes.
+#![total]
+
+use stack_digest::{Algorithms, check, write};
+use stack_ed25519::public_key;
+use stack_httpsig::{Component, Parameters, sign, verify};
+
+ghost { from Rattle.stack_digest.specs.Defs use Fits };
+ghost { from Rattle.stack_ed25519.specs.Defs use verify as right_signature };
+ghost { from Rattle.stack_httpsig.specs.Defs use among, base_of, covered_by, signature_of, value_at };
+ghost { from text.TextBytes use bytes };
+
+/// A request as the program will use it. A field that comes in several lines is their values with ", " between them.
+#[derive(Clone, Copy)]
+struct Request<'a> {
+    method: &'a [u8],
+    authority: &'a [u8],
+    path: &'a [u8],
+    /// With the question mark, and `?` alone if there is none.
+    query: &'a [u8],
+    content_digest: &'a [u8],
+    signature_input: &'a [u8],
+    signature: &'a [u8],
+    body: &'a [u8],
+}
+
+fn components<'a>(request: &Request<'a>) -> [Component<'a>; 5]
+    ensures { result ≡ specs.components request.now }
+{
+    [
+        Component { identifier: b"\"@method\"", value: request.method, required: true },
+        Component { identifier: b"\"@authority\"", value: request.authority, required: true },
+        Component { identifier: b"\"@path\"", value: request.path, required: true },
+        Component { identifier: b"\"@query\"", value: request.query, required: true },
+        Component { identifier: b"\"content-digest\"", value: request.content_digest, required: true },
+    ]
+}
+
+/// Whether to let a request in, at the time `now` in Unix seconds. The signature is checked first, so nobody without the
+/// key can make the server hash a body.
+fn admits(key: &[u8; 32], request: &Request<'_>, now: u64) -> bool
+    ensures signed {
+        result ≡ true
+            → right_signature key.now
+                    (base_of (bytes "sig1") request.now.signature_input.now (specs.components request.now))
+                    (signature_of (bytes "sig1") request.now.signature.now)
+                ≡ true
+    }
+    ensures covered {
+        result ≡ true
+            → among (bytes "\"content-digest\"")
+                    (covered_by (value_at (bytes "sig1") request.now.signature_input.now))
+                ≡ true
+    }
+    ensures fits { result ≡ true → Fits request.now.content_digest.now request.now.body.now }
+{
+    let mut work = [0u8; 2048];
+    let mut covered = [false; 5];
+    let parts = components(request);
+    verify(key, b"sig1", request.signature_input, request.signature, &parts, now, 300, 5, &mut work, &mut covered).is_ok()
+        && check(request.content_digest, request.body).is_ok()
+}
+
+fn main() -> u8 {
+    let seed = [7u8; 32];
+    let key = public_key(&seed);
+    let body = b"{\"amount\": 10}";
+    let (mut field, mut work) = ([0u8; 154], [0u8; 2048]);
+    let Some(size) = write(body, Algorithms::Both, &mut field) else { return 1; };
+    if size > 154 {
+        return 1;
+    }
+    let plain = Request {
+        method: b"POST", authority: b"example.com", path: b"/pay", query: b"?", content_digest: field.split_at(size).0,
+        signature_input: b"", signature: b"", body,
+    };
+    let said = Parameters { created: 1000, expires: None, nonce: None, keyid: None, tag: None };
+
+    // The client signs all five components, and another time all but the last one.
+    let (mut input, mut signature) = ([0u8; 200], [0u8; 100]);
+    let parts = components(&plain);
+    let Ok((n, m)) = sign(&seed, b"sig1", &parts, &said, &mut work, &mut input, &mut signature) else { return 2; };
+    let (mut other_input, mut other_signature) = ([0u8; 200], [0u8; 100]);
+    let fewer = parts.split_at(4).0;
+    let Ok((i, j)) = sign(&seed, b"sig1", fewer, &said, &mut work, &mut other_input, &mut other_signature) else {
+        return 2;
+    };
+    if n > 200 || m > 100 || i > 200 || j > 100 {
+        return 2;
+    }
+    let good = Request { signature_input: input.split_at(n).0, signature: signature.split_at(m).0, ..plain };
+    let uncovered =
+        Request { signature_input: other_input.split_at(i).0, signature: other_signature.split_at(j).0, ..plain };
+
+    // Another body with its own digest: the field fits, but the signature is not for it.
+    let altered = b"{\"amount\": 99}";
+    let mut altered_field = [0u8; 154];
+    let Some(altered_size) = write(altered, Algorithms::Both, &mut altered_field) else { return 1; };
+    if altered_size > 154 {
+        return 1;
+    }
+    let swapped = Request { content_digest: altered_field.split_at(altered_size).0, body: altered, ..good };
+
+    if !admits(&key, &good, 1010) {
+        3
+    } else if admits(&key, &Request { body: altered, ..good }, 1010) {
+        4
+    } else if admits(&key, &swapped, 1010) {
+        5
+    } else if admits(&key, &uncovered, 1010) {
+        6
+    } else if admits(&key, &Request { path: b"/other", ..good }, 1010) {
+        7
+    } else if admits(&key, &good, 2000) {
+        8
+    } else {
+        0
+    }
+}

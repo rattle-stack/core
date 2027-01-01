@@ -34,6 +34,7 @@ TARGETS = {
     "checksum": [],
     "cose": ["cbor", "ed25519", "p256"],
     "crc": [],
+    "digest": ["base64", "sha256", "sha512"],
     "ed25519": ["sha512"],
     "enroll": ["json", "jws", "jwt", "p256", "passkey", "sha256"],
     "frames": ["binary"],

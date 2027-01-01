@@ -69,6 +69,7 @@ A proof is only as good as its contract, so we [attacked our own contracts](docs
 | [Passkey registration](enroll/) | Check the registration of a passkey on a server, by the WebAuthn standard, and get the key and the credential id to store. The attestation format is `none`. | json, jws, jwt, p256, passkey, sha256 |
 | [Webhooks](webhook/) | Check that a webhook is signed with your secret before you act on it: GitHub, Stripe and Standard Webhooks. The age of a signed timestamp is checked too. | ascii, base64, hex, hmac, sha256, tagcmp |
 | [HTTP signatures](httpsig/) | Check and make HTTP Message Signatures (RFC 9421) with Ed25519, so that a server knows which bot or agent a request comes from. It says which parts of the request are covered, and it is proved that no value can pass for another line of what is signed. | base64, ed25519 |
+| [HTTP digests](digest/) | Check whether a body fits the header `Content-Digest` or `Repr-Digest` (RFC 9530), and write that header. Only SHA-256 and SHA-512 count, and each that is there has to fit. An HTTP signature covers the body only through this header. | base64, sha256, sha512 |
 | [COSE](cose/) | Check signed messages in the form COSE_Sign1 (RFC 9052) with Ed25519 or ECDSA on P-256, and make them with Ed25519. CBOR Web Tokens are often in this form. You choose the algorithm, and not the message. It takes only deterministic CBOR. | cbor, ed25519, p256 |
 | [PASETO](paseto/) | Make and check PASETO version 4 tokens, signed with Ed25519 or encrypted with XChaCha20 and BLAKE2b. A token of one kind is never right as the other. Your program reads the claims and checks the dates. | blake2b, chacha20, ed25519, jws, tagcmp |
 | [age](age/) | Reads and writes the files that age encrypts to an X25519 recipient: the keys, the header and each chunk of the payload. The caller puts the chunks together. | aead, base64, hkdf, hmac, x25519 |
@@ -127,6 +128,8 @@ A truncated word returns the original cursor, zero and `false`. A zero word can 
 [Read a 16-bit message type and a 32-bit sequence number](binary/README.md) in this checkout. The 32-bit readers first shipped in Core 0.2.0.
 
 [Agree on a key and send an encrypted message](examples/sealed/) joins X25519, HKDF and ChaCha20-Poly1305 in three short proved functions.
+
+[Check who sent a request, and its body](examples/signed_request/) joins an HTTP message signature and the digest of the body, as a server would.
 
 [Check a signed download](examples/minisign/) with a command whose whole program is proved. It exits with 0 only if the minisign signature is right for the bytes that it read. Try it on Zig's releases.
 

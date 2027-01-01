@@ -1,0 +1,85 @@
+//! Use stack_digest from another crate. The exit code is the number of the first failing case, and zero when every case
+//! passes.
+#![total]
+
+mod cases;
+
+use stack_digest::{Algorithms, Checker, Digests, Refusal, check, read, write};
+
+ghost { from Rattle.stack_digest.specs.Defs use Fits };
+
+/// Whether a body that comes in two pieces fits. Proved from the contracts of `Checker`.
+fn fits_in_two(header: &[u8], one: &[u8], other: &[u8]) -> bool
+    ensures accepted { result ≡ true → Fits header.now (one.now ++ other.now) }
+{
+    let Ok(mut checker) = Checker::new(header) else { return false; };
+    checker.update(one);
+    checker.update(other);
+    checker.finish().is_ok()
+}
+
+fn same(one: &[u8], other: &[u8]) -> bool {
+    if one.len() != other.len() {
+        return false;
+    }
+    for i in 0..one.len() {
+        if one[i] != other[i] {
+            return false;
+        }
+    }
+    true
+}
+
+fn same_result(one: Result<Digests, Refusal>, other: Result<Digests, Refusal>) -> bool {
+    match (one, other) {
+        (Ok(a), Ok(b)) => {
+            let first = match (a.sha256, b.sha256) {
+                (Some(x), Some(y)) => same(&x, &y),
+                (None, None) => true,
+                _ => false,
+            };
+            let second = match (a.sha512, b.sha512) {
+                (Some(x), Some(y)) => same(&x, &y),
+                (None, None) => true,
+                _ => false,
+            };
+            first && second
+        }
+        (Err(a), Err(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// The body whole and in two pieces. `cut` is where the second one starts.
+fn checks(header: &[u8], body: &[u8], cut: usize, expected: Result<Digests, Refusal>) -> bool {
+    if cut > body.len() {
+        return false;
+    }
+    let (one, other) = body.split_at(cut);
+    let readable = match expected {
+        Ok(_) => same_result(read(header), expected),
+        Err(Refusal::Mismatch) => read(header).is_ok(),
+        Err(_) => same_result(read(header), expected),
+    };
+    readable && same_result(check(header, body), expected) && fits_in_two(header, one, other) == expected.is_ok()
+}
+
+/// The field for a body, or None and an unchanged buffer.
+fn writes(body: &[u8], algorithms: Algorithms, room: usize, expected: Option<&[u8]>) -> bool {
+    let mut out = [1u8; 200];
+    if room > 200 {
+        return false;
+    }
+    let found = write(body, algorithms, out.split_at_mut(room).0);
+    match (found, expected) {
+        (Some(n), Some(text)) => {
+            n <= 200 && same(out.split_at(n).0, text) && same(out.split_at(n).1, [1u8; 200].split_at(n).1)
+        }
+        (None, None) => same(&out, &[1u8; 200]),
+        _ => false,
+    }
+}
+
+fn main() -> u8 {
+    cases::run()
+}

@@ -146,7 +146,8 @@ any of this. Nothing is erased from memory.
 
 - The values of the components, by section 2 of the RFC: names in small letters, no white space at the ends of a field,
   fields that occur twice joined. This library does not see a space too many, but then the signature does not fit.
-- The body. A signature covers it only through a field such as `content-digest`, and you have to compare that digest.
+- The body. A signature covers it only through the field `content-digest`, and you have to compare that field with the
+  body. [`stack_digest`](../digest) does that, and [this example](../examples/signed_request/) does both.
 - What the message does not have must not be in your list. Do not give it an empty value: a field that was signed as empty
   and then removed would count as covered.
 - A query parameter that occurs twice must not be in the list (section 2.2.8). If a key of a dictionary occurs twice,
