@@ -37,7 +37,7 @@ let Ok(time) = verify_stripe(b"whsec_...", header, body, now, TOLERANCE) else { 
 ```
 
 `now` is the time in whole seconds since 1970, from you. `TOLERANCE` is 300 seconds, the value that the libraries of
-Standard Webhooks and Stripe use.
+Standard Webhooks and Stripe use. The clause `limits` of `verify_standard` and `verify_stripe` states the number.
 
 | Function | Contract |
 |---|---|
@@ -89,6 +89,9 @@ Where a document leaves something open, this library takes the strict reading. T
 - One field is `v1=` and the right tag in small hexadecimal digits. All other fields have no effect, since Stripe says
   "Your integration must accept unknown entries and must not depend on a fixed entry count or order." So `v0` alone is
   never enough.
+- Stripe's Python library also refuses a secret of white space alone, and a header with a field that is only `t`, as
+  in `t,t=1700000000,v1=...`. Here such a secret is a key like any other, and a bare `t` is an unknown field without
+  effect.
 
 ## What the branches depend on
 

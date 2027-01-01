@@ -5,7 +5,8 @@ from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌�
 from Rattle.core.specs.Lemmas.Auto use with_elements
 from Rattle.core.specs.Lemmas.Unsafe.Elements use written_next
 from Rattle.stack_json.crate.needs use
-    append-loop-i-init-goal, append-loop-i-preserved-goal, append-returns-goal,
+    append-loop-i-init-goal, append-loop-i-preserved-goal, append-returns-clause-rest-goal,
+    append-returns-goal,
     group-loop-object-smaller-goal, impl-Elements-a-next-invariant_of-result-goal,
     impl-JsonString-a-is-loop-rest-preserved-goal, impl-JsonString-a-is-returns-clause-no-goal,
     impl-JsonString-a-is-returns-else-escaped-clause-no-goal,
@@ -18,6 +19,7 @@ from Rattle.stack_json.crate.needs use
     impl-JsonString-a-read-returns-else-escaped-clause-refused-goal,
     impl-JsonString-a-read-returns-then-at-len-clause-refused-goal,
     impl-JsonString-a-read-returns-then-byte-eq34-clause-found-goal,
+    impl-JsonString-a-read-returns-then-byte-eq34-clause-rest-goal,
     impl-JsonString-a-read-returns-then-size-len-clause-refused-goal,
     impl-Members-a-next-invariant_of-result-2-goal, impl-Members-a-next-invariant_of-result-goal,
     impl-Members-a-next-returns-clause-found-goal,
@@ -51,7 +53,8 @@ from Rattle.stack_json.specs.Lemmas.Sayings use
 use Rattle.stack_json.specs.Scan as scan
 from RattleOwnership.References use RefValue
 from native.Bool use eqb
-from native.List use length, length-append, length-set, length-take_of_le, take, take_of_length-le
+from native.List use
+    drop, drop-drop, drop-set_of_lt, length, length-append, length-set, length-take_of_le, take, take_of_length-le
 from std.Bool use Bool, false, true, ◌||◌
 from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
 from std.Logic use inl, inr
@@ -304,12 +307,19 @@ impl-Members-a-next-returns-clause-found known name' it' same items left =
       (subst (λ l. Member (Value 127) name l one.now) it_is is),
     subst (MembersLeft more) rest_is those)
 
+-- Two lists that are the same from n on are the same from m on, for a later m.
+drop_later : (one other : List ℕ) (n m : ℕ) → n ≤ m → drop n one ≡ drop n other → drop m one ≡ drop m other
+drop_later one other n m order same =
+  let sum : n + (m - n) ≡ m = omega only order in
+  subst (λ k. drop k one ≡ drop k other) sum
+    (sym (drop-drop (m - n) n one) ∙ ap (drop (m - n)) same ∙ drop-drop (m - n) n other)
+
 pub append-loop-i-init {𝓁} : append-loop-i-init-goal {𝓁}
 append-loop-i-init known =
   let at = known.args.at in
   let old = known.args.buffer.old in
   let place : at + 0 ≡ at = omega in
-  (omega, refl, ap (λ n. take n old) place ∙ sym (append-nil (take at old)))
+  (omega, refl, ap (λ n. take n old) place ∙ sym (append-nil (take at old)), refl)
 
 pub append-loop-i-preserved {𝓁} : append-loop-i-preserved-goal {𝓁}
 append-loop-i-preserved known =
@@ -322,7 +332,10 @@ append-loop-i-preserved known =
   (omega only (inside, known.i.is),
     length-set known.loop-i.buffer (at + i) known.element-list.value ∙ known.loop-i.invariant.1,
     appended known.loop-i.buffer (take at known.args.buffer.old) list at i known.i.result
-      known.element-list.value fits known.i.is known.element-list.is known.loop-i.invariant.2)
+      known.element-list.value fits known.i.is known.element-list.is known.loop-i.invariant.2,
+    drop-set_of_lt (at + known.i.result) known.loop-i.buffer (at + i) known.element-list.value (omega only known.i.is)
+      ∙ drop_later known.loop-i.buffer known.args.buffer.old (at + i) (at + known.i.result) (omega only known.i.is)
+          known.loop-i.invariant.3)
 
 pub append-returns {𝓁} : append-returns-goal {𝓁}
 append-returns known =
@@ -335,6 +348,15 @@ append-returns known =
   ap (take (at + length list)) known.end-buffer
     ∙ ap (λ n. take (at + n) known.loop-i.buffer) (sym all) ∙ known.loop-i.invariant.2
     ∙ ap (λ l. take at known.args.buffer.old ++ l) (take_of_length-le list full)
+
+pub append-returns-clause-rest {𝓁} : append-returns-clause-rest-goal {𝓁}
+append-returns-clause-rest known =
+  let list = known.args.list.now in
+  let all : known.loop-i.i ≡ length list =
+    omega only (known.loop-i-test.is, known.len.ensures.value, known.loop-i.invariant.0) in
+  ap (drop (known.args.at + length list)) known.end-buffer
+    ∙ subst (λ n. drop (known.args.at + n) known.loop-i.buffer ≡ drop (known.args.at + n) known.args.buffer.old) all
+        known.loop-i.invariant.3
 
 pub impl-JsonString-a-read-returns-then-byte-eq34-clause-found {𝓁} : impl-JsonString-a-read-returns-then-byte-eq34-clause-found-goal {𝓁}
 impl-JsonString-a-read-returns-then-byte-eq34-clause-found known count is =
@@ -351,6 +373,12 @@ impl-JsonString-a-read-returns-then-byte-eq34-clause-found known count is =
   (omega only (known.loop-rest.invariant.0, same),
     subst (Says text) whole
       (content-says text done known.ranges.self-invariant.is_string (content-end text done more sofar)))
+
+pub impl-JsonString-a-read-returns-then-byte-eq34-clause-rest {𝓁} : impl-JsonString-a-read-returns-then-byte-eq34-clause-rest-goal {𝓁}
+impl-JsonString-a-read-returns-then-byte-eq34-clause-rest known count is =
+  let same : known.loop-rest.at ≡ count = cc only is in
+  ap (drop count) known.end-out
+    ∙ subst (λ n. drop n known.loop-rest.out ≡ drop n known.args.out.old) same known.loop-rest.invariant.3
 
 pub impl-JsonString-a-read-returns-else-escaped-clause-refused {𝓁} : impl-JsonString-a-read-returns-else-escaped-clause-refused-goal {𝓁}
 impl-JsonString-a-read-returns-else-escaped-clause-refused known _ said says =
@@ -442,7 +470,11 @@ impl-JsonString-a-read-loop-rest-preserved known =
         (omega only (bounds, sizes, way.at-is, way.at.is, way.if-size-len.is, way.len.ensures.value),
           ap length way.out-is ∙ way.borrow-append.length ∙ sizes,
           content-code text done more way.in-Some.field-0.1.now code sofar' found
-            ∙ (λ i. scan.before (written i) (scan.unescape (ap (λ r. r.now) (sym way.rest-is) i))))
+            ∙ (λ i. scan.before (written i) (scan.unescape (ap (λ r. r.now) (sym way.rest-is) i))),
+          ap (drop known.if-byte-eq92.at) way.out-is
+            ∙ subst (λ n. drop n way.borrow-append.new ≡ drop n known.loop-rest.out) at_is way.append.ensures.rest
+            ∙ drop_later known.loop-rest.out known.args.out.old known.loop-rest.at known.if-byte-eq92.at
+                (omega only at_is) known.loop-rest.invariant.3)
     | inr way ↦
         let byte = known.element-rest.value in
         let inside : known.loop-rest.at < length known.loop-rest.out =
@@ -453,7 +485,12 @@ impl-JsonString-a-read-loop-rest-preserved known =
         (omega only (inside, sizes, way.at-is, way.at.is),
           ap length way.out-is ∙ length-set known.loop-rest.out known.loop-rest.at byte ∙ sizes,
           content-byte text done more byte sofar known.if-byte-eq34.is way.if-byte-eq92.is
-            ∙ (λ i. scan.before (written i) (scan.unescape (ap (λ r. r.now) (sym way.rest-is) i)))) ]
+            ∙ (λ i. scan.before (written i) (scan.unescape (ap (λ r. r.now) (sym way.rest-is) i))),
+          ap (drop known.if-byte-eq92.at) way.out-is
+            ∙ drop-set_of_lt known.if-byte-eq92.at known.loop-rest.out known.loop-rest.at byte
+                (omega only (way.at-is, way.at.is))
+            ∙ drop_later known.loop-rest.out known.args.out.old known.loop-rest.at known.if-byte-eq92.at
+                (omega only (way.at-is, way.at.is)) known.loop-rest.invariant.3) ]
 
 pub impl-JsonString-a-read-returns-clause-refused {𝓁} : impl-JsonString-a-read-returns-clause-refused-goal {𝓁}
 impl-JsonString-a-read-returns-clause-refused known _ said says =

@@ -44,7 +44,7 @@ fn port(config: &[u8]) -> Option<u64> {
 | `Value::get(name: &[u8]) -> Lookup` | `One`, `Missing`, `Repeated` or `NotObject` | Which values have this name (`specs.Picks`): one, none, or two or more |
 | `Value::string() -> Option<JsonString>` | | `Some` exactly for a string, with the same text |
 | `JsonString::text()` | `"\u20ac"`, with its quotation marks | The bytes of the string as written |
-| `JsonString::read(out: &mut [u8]) -> Option<usize>` | `€`, 3 bytes | `Some(n)` only if the string says the first `n` bytes of `out` (`specs.Says`). `None` only if it says nothing, or more than fits. Then `out` may be partly written |
+| `JsonString::read(out: &mut [u8]) -> Option<usize>` | `€`, 3 bytes | `Some(n)` only if the string says the first `n` bytes of `out` (`specs.Says`), and the bytes after those are unchanged. `None` only if it says nothing, or more than fits. Then `out` may be partly written |
 | `JsonString::is(name: &[u8]) -> bool` | `"\u0061"` is `a` | True exactly if the string says these bytes |
 | `Value::as_u64() -> Option<u64>` | `8080` | `Some(n)` only if the text is a whole number without a sign and `n` is its value (`specs.IsNatural`). `None` only if it is no such number, or 2^64 or more |
 | `Value::as_i64() -> Option<i64>` | `-5` | The same with an optional minus (`specs.IsInteger`), from -2^63 to 2^63 - 1 |

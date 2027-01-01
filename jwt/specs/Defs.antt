@@ -73,11 +73,26 @@ small byte = cond (leb 65 byte && leb byte 90) (byte + 32) byte
 abbrev pub SameType : (one other : List ℕ) → Type 0
 SameType one other = map small (whole_type one) ≡ map small (whole_type other)
 
+-- One member and no other has the name, and its value is a string that names this media type.
+abbrev pub NamesType : (name wanted : List ℕ) (members : List (List ℕ)) → Type 0
+NamesType name wanted = Found name (λ value. (said : List ℕ) × Says value said × SameType said wanted)
+
 -- The `typ` that the policy names, or none at all if the policy allows that.
 abbrev pub TypRight : Policy → (members : List (List ℕ)) → Type 0
 TypRight policy members =
   ((policy.typ_required ≡ false) × Absent (bytes "typ") members)
-  ⊎ Found (bytes "typ") (λ value. (said : List ℕ) × Says value said × SameType said policy.typ.now) members
+  ⊎ NamesType (bytes "typ") policy.typ.now members
+
+-- RFC 7519 section 5.2, of `cty`: "In the case that nested signing or encryption is employed, this Header Parameter
+-- MUST be present; in this case, the value MUST be "JWT", to indicate that a Nested JWT is carried in this JWT."
+-- By section 7.2 step 8 the payload is then a JWT that has to be checked itself. This library does not do that, so
+-- such a token is not right. RFC 7515 section 4.1.10 has the same rule for a `cty` without a slash as for `typ`.
+unfoldable pub NotNested : (members : List (List ℕ)) → Type 0
+NotNested members = NamesType (bytes "cty") (bytes "JWT") members → ⊥
+
+-- RFC 7515 section 4.1.4: "Its value MUST be a case-sensitive string. Use of this Header Parameter is OPTIONAL."
+unfoldable pub KidRight : (members : List (List ℕ)) → Type 0
+KidRight = Optional (bytes "kid") StringText
 
 abbrev pub AlgRight : (algorithm : List ℕ) (members : List (List ℕ)) → Type 0
 AlgRight algorithm = Found (bytes "alg") (λ value. Says value algorithm)
@@ -91,6 +106,8 @@ pub record HeaderRight (algorithm : List ℕ) (policy : Policy) (members : List 
   -- library understands none, and the list must not be empty.
   pub crit : Absent (bytes "crit") members
   pub typ : TypRight policy members
+  pub cty : NotNested members
+  pub kid : KidRight members
 
 -- ---- The claims, RFC 7519 section 4.1
 
@@ -222,10 +239,10 @@ Fault Malformed algorithm policy now header payload = ⊥
 Fault NoRoom algorithm policy now header payload = ⊥
 Fault Signature algorithm policy now header payload = ⊥
 Fault Header algorithm policy now header payload =
-  (members : List (List ℕ)) → ObjectOf header members → Distinct members → ⊥
+  (members : List (List ℕ)) → ObjectOf header members → Distinct members → KidRight members → ⊥
 Fault Algorithm algorithm policy now header payload = Fails header (AlgRight algorithm)
 Fault Critical algorithm policy now header payload = Fails header (Absent (bytes "crit"))
-Fault Typ algorithm policy now header payload = Fails header (TypRight policy)
+Fault Typ algorithm policy now header payload = Fails header (λ members. TypRight policy members × NotNested members)
 Fault Payload algorithm policy now header payload = (members : List (List ℕ)) → ObjectOf payload members → ⊥
 Fault Claim algorithm policy now header payload =
   Fails payload (λ members. (claims : Claims) × Typed members claims)

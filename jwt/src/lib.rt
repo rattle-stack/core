@@ -7,7 +7,7 @@
 
 use stack_json::{Elements, Lookup, Members, Value, parse};
 
-ghost { from native.List use take };
+ghost { from native.List use drop, take };
 ghost { from std.List use map };
 ghost { from Rattle.stack_json.specs.Defs use ArrayText, ElementsLeft, MembersLeft, ObjectText, Says, StringText };
 ghost { from Rattle.stack_jws.specs.Defs use ES256, EdDSA, HS256, Lacks, token_of };
@@ -72,13 +72,14 @@ pub enum Refusal {
     /// The signature is not right for this key and algorithm, or the token is malformed after its first
     /// dot, or the key for HS256 has less than 32 bytes.
     Signature,
-    /// The header is not a JSON object whose names are all different.
+    /// The header is not a JSON object whose names are all different, or its `kid` is not a string.
     Header,
     /// `alg` is missing or names another algorithm.
     Algorithm,
     /// There is a `crit`.
     Critical,
-    /// `typ` is not the one in the policy, or it is missing and the policy requires it.
+    /// `typ` is not the one in the policy, or it is missing and the policy requires it. Or `cty` is `JWT`, which
+    /// says that the payload is a token itself.
     Typ,
     /// The payload is not a JSON object.
     Payload,
@@ -281,6 +282,22 @@ fn same_type(one: &[u8], other: &[u8]) -> bool
     same_letters(one, other)
 }
 
+/// Whether one member and no other has the name, and its value is a string that names this media type.
+#[total]
+fn names_type(object: Value<'_>, name: &[u8], wanted: &[u8]) -> bool
+    requires { length object.text.now ≤ 1024 }
+    ensures value {
+        (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → specs.Tells result (specs.NamesType name.now wanted.now members)
+    }
+{
+    let Lookup::One(value) = object.get(name) else { return false; };
+    let Some(text) = value.string() else { return false; };
+    let mut said = [0u8; 1024];
+    let Some(size) = text.read(&mut said) else { return false; };
+    same_type(said.split_at(size).0, wanted)
+}
+
 /// Whether `typ` is as the policy wants it.
 #[total]
 fn typ_right(object: Value<'_>, policy: &Policy<'_>) -> bool
@@ -290,16 +307,10 @@ fn typ_right(object: Value<'_>, policy: &Policy<'_>) -> bool
             → specs.Tells result (specs.TypRight policy.now members)
     }
 {
-    match object.get(b"typ") {
-        Lookup::Missing => !policy.typ_required,
-        Lookup::One(value) => {
-            let Some(text) = value.string() else { return false; };
-            let mut said = [0u8; 1024];
-            let Some(size) = text.read(&mut said) else { return false; };
-            same_type(said.split_at(size).0, policy.typ)
-        }
-        _ => false,
+    if absent(object, b"typ") {
+        return !policy.typ_required;
     }
+    names_type(object, b"typ", policy.typ)
 }
 
 /// What is wrong with a header. None if nothing is.
@@ -319,6 +330,9 @@ fn header_fault(header: &[u8], algorithm: &[u8], policy: &Policy<'_>) -> Option<
     if !distinct(object) {
         return Some(Refusal::Header);
     }
+    if !text_or_absent(object, b"kid") {
+        return Some(Refusal::Header);
+    }
     if !says(object, b"alg", algorithm) {
         return Some(Refusal::Algorithm);
     }
@@ -326,6 +340,9 @@ fn header_fault(header: &[u8], algorithm: &[u8], policy: &Policy<'_>) -> Option<
         return Some(Refusal::Critical);
     }
     if !typ_right(object, policy) {
+        return Some(Refusal::Typ);
+    }
+    if names_type(object, b"cty", b"JWT") {
         return Some(Refusal::Typ);
     }
     None
@@ -593,6 +610,7 @@ fn read_header(token: &[u8], out: &mut [u8]) -> Option<usize>
 /// Whether the payload of the token is longer than `room`, as far as a token can be made out.
 #[total]
 fn too_long(token: &[u8], room: usize) -> bool
+    ensures most { result ≡ true → room < length token.now }
     ensures value {
         (header payload signature : List ℕ) → token.now ≡ token_of header payload signature
             → specs.Tells result (room < length payload)
@@ -624,6 +642,7 @@ pub fn verify_hs256(
         (why : types.Refusal) → result ≡ Err why
             → specs.BecauseHS256 why key.now token.now policy.now now (length out.old)
     }
+    ensures room { result ≡ Err types.NoRoom → length out.old < length token.now }
     ensures complete {
         (payload : List ℕ) (claims : types.Claims)
             → specs.AcceptedHS256 key.now token.now policy.now now payload claims → length payload ≤ length out.old
@@ -658,6 +677,7 @@ pub fn verify_ed25519(
         (why : types.Refusal) → result ≡ Err why
             → specs.BecauseEdDSA why public_key.now token.now policy.now now (length out.old)
     }
+    ensures room { result ≡ Err types.NoRoom → length out.old < length token.now }
     ensures complete {
         (payload : List ℕ) (claims : types.Claims)
             → specs.AcceptedEdDSA public_key.now token.now policy.now now payload claims
@@ -697,6 +717,7 @@ pub fn verify_es256(
         (why : types.Refusal) → result ≡ Err why
             → specs.BecauseES256 why public_key.now token.now policy.now now (length out.old)
     }
+    ensures room { result ≡ Err types.NoRoom → length out.old < length token.now }
     ensures complete {
         (payload : List ℕ) (claims : types.Claims)
             → specs.AcceptedES256 public_key.now token.now policy.now now payload claims
@@ -719,10 +740,10 @@ pub fn verify_es256(
     check(header, b"ES256", out.split_at(count).0, policy, now)
 }
 
-/// Write the key id (`kid`) of a token at the start of `out`, as UTF-8, and return its length. This is for
-/// finding the key before the check, so it checks nothing: **whoever sent the token chose these bytes**. Use
-/// them only to pick one of the keys that you already trust, each of which has one algorithm. Do not put
-/// them into a path, a query or a URL.
+/// Write the key id (`kid`) of a token at the start of `out`, as UTF-8, and return its length. The bytes of `out`
+/// after it stay as they were. This is for finding the key before the check, so it checks nothing: **whoever
+/// sent the token chose these bytes**. Use them only to pick one of the keys that you already trust, each of
+/// which has one algorithm. Do not put them into a path, a query or a URL.
 ///
 /// None if the header has no `kid`, has it twice, or has one that is not a string, if the header cannot be
 /// read or has more than 1024 bytes, or if `out` is too short. Then `out` may be partly written.
@@ -732,9 +753,11 @@ pub fn key_id(token: &[u8], out: &mut [u8]) -> Option<usize>
     ensures found {
         (size : ℕ) → result ≡ Some size → (size ≤ length out.old) × specs.KeyId token.now (take size out.new)
     }
+    ensures rest { (size : ℕ) → result ≡ Some size → drop size out.new ≡ drop size out.old }
     ensures refused {
         result ≡ None → (said : List ℕ) → specs.KeyId token.now said → length out.old < length said
     }
+    ensures limits { types.MAX_HEADER ≡ 1024 }
 {
     let mut buffer = [0u8; 1024];
     let Some(size) = read_header(token, &mut buffer) else { return None; };

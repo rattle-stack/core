@@ -75,8 +75,9 @@ Where the standard leaves room, or this library is stricter:
 - **Form of the authenticator data.** It has no attested credential data, and its length fits the flag for
   extensions, as section 6.1 says. Extension data is signed but not read, so it may be anything. The two reserved
   flags are ignored.
-- **Lengths.** At most 1024 bytes of authenticator data and 768 of challenge. These limits are ours. Client data has
-  no limit here, so limit the size of a request before you call.
+- **Lengths.** At most 1024 bytes of authenticator data and 768 of challenge. These limits are ours, and the clause
+  `limits` of `verify` gives the two public constants for them. Client data has no limit here, so limit the size of a
+  request before you call.
 - **One origin.** A site with several origins calls `verify` with the policy of the one that it expects.
 - **Frames.** `top_origin` takes an origin and not a yes or no, since step 14.2 compares it. A login with
   `crossOrigin` true and no `topOrigin` passes if the policy has a top origin, because Level 2 of

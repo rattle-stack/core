@@ -11,7 +11,7 @@ from Rattle.stack_enroll.types use
     Algorithm, Algorithms, AttestationObject, AuthenticatorData, BackupState, Challenge, ClientData, CredentialId,
     CrossOrigin, Extensions, Format, NotPresent, NotVerified, Origin, PublicKey, Refusal, Registration, RpId,
     TooLong, TopOrigin, WrongType
-from Rattle.stack_json.specs.Defs use Says
+from Rattle.stack_json.specs.Defs use Every, Says
 from Rattle.stack_jws.specs.Defs use encode
 from Rattle.stack_jwt.specs.Defs use Fails, Found, ObjectOf
 from Rattle.stack_passkey.specs.Defs use
@@ -19,9 +19,9 @@ from Rattle.stack_passkey.specs.Defs use
     VerifiedRight, cose_of, flag, sign_count, unmarked
 from Rattle.stack_passkey.types use Ed25519, P256, Policy
 from Rattle.stack_passkey.types use PublicKey as Key
-from native.Bool use ltb
+from native.Bool use eqb, leb, ltb
 from native.List use drop, get_or, length, take
-from std.Bool use cond, false, true
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use ◌⊎◌
 from std.Path use ◌≡◌
@@ -78,9 +78,26 @@ ObjectRight object auth_data =
   (24 ≤ length auth_data) × (length auth_data < 65536)
   × (object ≡ none_head ++ (size_head (length auth_data) ++ auth_data))
 
--- The object starts as it should and names another format than "none".
+-- Section 8.1: names of formats "MUST be a maximum of 32 octets in length and MUST consist only of printable USASCII
+-- characters, excluding backslash and doublequote, i.e., VCHAR as defined in [RFC5234] but without %x22 and %x5c".
+-- VCHAR is %x21-7E. An empty text is no name here.
+abbrev pub is_name_byte : ℕ → Bool
+is_name_byte byte = (leb 33 byte && leb byte 126) && not (eqb byte 34 || eqb byte 92)
+
+abbrev pub FormatName : (name : List ℕ) → Type 0
+FormatName name = (0 < length name) × (length name ≤ 32) × Every is_name_byte name
+
+-- The head of a CBOR text of fewer than 256 bytes, RFC 8949 section 3: the shortest one.
+abbrev pub name_head : ℕ → List ℕ
+name_head size = cond (ltb size 24) ((96 + size) ∷ []) (120 ∷ size ∷ [])
+
+-- The object starts as it should, then has the whole name of a format in canonical CBOR, and that is not "none".
+-- What follows the name may be anything.
 abbrev pub OtherFormat : (object : List ℕ) → Type 0
-OtherFormat object = (take 5 object ≡ fmt_head) × (take 5 (drop 5 object) ≡ none_text → ⊥)
+OtherFormat object =
+  (name : List ℕ) × (rest : List ℕ)
+  × (object ≡ fmt_head ++ (name_head (length name) ++ (name ++ rest)))
+  × FormatName name × (name ≡ bytes "none" → ⊥)
 
 -- ---- The authenticator data, sections 6.1 and 6.5.1: 32 bytes of rpIdHash, one of flags, four of signCount, 16
 -- of aaguid, two of credentialIdLength, then credentialId and credentialPublicKey, and then the extensions
@@ -108,7 +125,8 @@ abbrev pub AttestedRight : (auth_data : List ℕ) → Type 0
 AttestedRight auth_data =
   (55 ≤ length auth_data) × (flag 6 auth_data ≡ true) × (data_start auth_data ≤ length auth_data)
 
--- Step 25: "Verify that the credentialId is ≤ 1023 bytes."
+-- Step 25: "Verify that the credentialId is ≤ 1023 bytes." No step of section 7.1 has a lower limit. Section 4 says
+-- that authenticators make ids of at least 16 bytes, or ids that are an encrypted key source.
 abbrev pub IdRight : (auth_data : List ℕ) → Type 0
 IdRight auth_data = id_size auth_data ≤ 1023
 

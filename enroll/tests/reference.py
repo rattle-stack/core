@@ -15,6 +15,7 @@ import base64
 import hashlib
 import importlib.util
 import json
+import re
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -171,9 +172,15 @@ def client_fault(expected, challenge, client_data):
     return None
 
 
+def is_name(value):
+    """Whether a value may be the name of a format by section 8.1."""
+    return isinstance(value, str) and re.fullmatch(r"[!#-\[\]-~]{1,32}", value) is not None
+
+
 def read_object(data):
     """The authenticator data, or a reason."""
-    if len(data) >= 28 and data[:5] == b"\xa3\x63fmt" and data[5:10] != b"\x64none":
+    name = canonical(data[5:]) if data[:5] == b"\xa3\x63fmt" else None
+    if name and is_name(name[0]) and name[0] != "none":
         return "Format"
     found = canonical(data)
     if found is None or found[1] or not isinstance(found[0], Pairs):
@@ -438,6 +445,25 @@ def objects():
         ("the format packed with self attestation", attestation(data, "packed", self_signed), "Format"),
         ("the format packed with an empty statement", attestation(data, "packed"), "Format"),
         ("the format None", attestation(data, "None"), "Format"),
+        ("a format whose name has 23 bytes", attestation(data, "a" * 23), "Format"),
+        ("a format whose name has 24 bytes", attestation(data, "a" * 24), "Format"),
+        ("a format whose name has 32 bytes", attestation(data, "!#[]~" + "a" * 27), "Format"),
+        ("a name of 33 bytes, which no format may have", attestation(data, "a" * 33), "AttestationObject"),
+        ("an empty name", attestation(data, ""), "AttestationObject"),
+        ("a name with a space", attestation(data, "pack ed"), "AttestationObject"),
+        ("a name with a quotation mark", attestation(data, 'pack"ed'), "AttestationObject"),
+        ("a name with a backslash", attestation(data, "pack\\ed"), "AttestationObject"),
+        ("a name that is not in ASCII", attestation(data, "pack\u00e9d"), "AttestationObject"),
+        ("the format 1, which is no text", b"\xa3\x63fmt\x01" + statement + inner, "AttestationObject"),
+        ("the format none as bytes", b"\xa3\x63fmt\x44none" + statement + inner, "AttestationObject"),
+        ("the format none with its length in a byte of its own", b"\xa3\x63fmt\x78\x04none" + statement + inner,
+         "AttestationObject"),
+        ("the format packed with its length in a byte of its own", b"\xa3\x63fmt\x78\x06packed" + statement + inner,
+         "AttestationObject"),
+        ("an end after the name fmt", good[:5], "AttestationObject"),
+        ("an end inside the format none", good[:8], "AttestationObject"),
+        ("an end inside the format packed", attestation(data, "packed")[:11], "AttestationObject"),
+        ("an end after the format packed", attestation(data, "packed")[:12], "Format"),
         ("the format none with a statement", attestation(data, "none", self_signed), "AttestationObject"),
         ("the format none with a list as its statement", attestation(data, "none", []), "AttestationObject"),
         ("the order of section 6.5.4", b"\xa3" + inner + fmt + statement, "AttestationObject"),
@@ -484,6 +510,8 @@ def authenticators():
         ("an id that ends too early", authenticator(b"", size=21), usual, BOTH, "AuthenticatorData"),
         ("an id and no key", authenticator(b""), usual, BOTH, "PublicKey"),
         ("an empty id", authenticator(identity=b""), usual, BOTH, "Ok"),
+        ("an id of one byte", authenticator(identity=b"1"), usual, BOTH, "Ok"),
+        ("an id of 15 bytes", authenticator(identity=ID[:15]), usual, BOTH, "Ok"),
         ("an id of 1023 bytes", authenticator(identity=bytes(range(256)) * 3 + bytes(range(255))), usual, BOTH, "Ok"),
         ("an id of 1024 bytes", authenticator(identity=bytes(range(256)) * 4), usual, BOTH, "CredentialId"),
         ("a length of the id that takes a byte of the key", authenticator(size=21), usual, BOTH, "PublicKey"),

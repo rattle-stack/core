@@ -167,15 +167,20 @@ def check_header(header, algorithm, expected):
     if not all(map(readable, names)) or len(set(names)) < len(names):
         return "Header"
     member = dict(members)
+    if "kid" in member and not is_text(member["kid"]):
+        return "Header"
     if not is_text(member.get("alg")) or member["alg"] != algorithm:
         return "Algorithm"
     if "crit" in member:
         return "Critical"
-    if "typ" not in member:
-        return "Typ" if typ_required else None
-    if not is_text(member["typ"]) or not readable(member["typ"]) or media_type(member["typ"]) != media_type(typ):
+    def names(name, wanted):
+        value = member.get(name)
+        return is_text(value) and readable(value) and media_type(value) == media_type(wanted)
+
+    if not names("typ", typ) and ("typ" in member or typ_required):
         return "Typ"
-    return None
+    # RFC 7519 section 7.2 step 8: the payload is a token itself.
+    return "Typ" if names("cty", "JWT") else None
 
 
 def check_claims(payload, expected, now):
@@ -328,6 +333,22 @@ def headers():
         ("the same written out", b'{"alg":"HS256","typ":"Application/at+jwt"}', access, "Ok"),
         ("JWT where an access token is wanted", HS, access, "Typ"),
         ("no typ where one is wanted", b'{"alg":"HS256"}', access, "Typ"),
+        ("cty, which says that the payload is a token", b'{"alg":"HS256","cty":"JWT"}', usual, "Typ"),
+        ("cty in small letters", b'{"alg":"HS256","cty":"jwt"}', usual, "Typ"),
+        ("cty written out", b'{"alg":"HS256","cty":"Application/jwT"}', usual, "Typ"),
+        ("cty with escapes", b'{"alg":"HS256","ct\\u0079":"\\u004aWT"}', usual, "Typ"),
+        ("cty beside a good typ", b'{"alg":"HS256","typ":"at+jwt","cty":"JWT"}', access, "Typ"),
+        ("another cty", b'{"alg":"HS256","cty":"json"}', usual, "Ok"),
+        ("a cty of another tree", b'{"alg":"HS256","cty":"text/jwt"}', usual, "Ok"),
+        ("a cty with a parameter, which is not read", b'{"alg":"HS256","cty":"application/jwt;x=1"}', usual, "Ok"),
+        ("cty null, for which the RFC has no MUST", b'{"alg":"HS256","cty":null}', usual, "Ok"),
+        ("a cty that is no text", b'{"alg":"HS256","cty":"\\ud800JWT"}', usual, "Ok"),
+        ("a key id that is a number", b'{"alg":"HS256","kid":5}', usual, "Header"),
+        ("a key id that is null", b'{"alg":"HS256","kid":null}', usual, "Header"),
+        ("a key id in a list", b'{"alg":"HS256","kid":["1"]}', usual, "Header"),
+        ("a key id as an object, with an escape in its name", b'{"alg":"HS256","\\u006bid":{}}', usual, "Header"),
+        ("an empty key id", b'{"alg":"HS256","kid":""}', usual, "Ok"),
+        ("a key id that is a string and no text", b'{"alg":"HS256","kid":"\\ud800"}', usual, "Ok"),
         ("a header of 1024 bytes", padded(1024), usual, "Ok"),
         ("a header of 1025 bytes", padded(1025), usual, "Malformed"),
     ]
@@ -415,7 +436,7 @@ def tokens():
     good = hs256(HS, LIVE)
     head, body, tail = good.split(b".")
     signed = eddsa(ED, LIVE)
-    ed_head, ed_body, ed_tail = signed.split(b".")
+    ed_head, _, ed_tail = signed.split(b".")
     unsigned = encode(b'{"alg":"none"}') + b"." + body + b"."
     rows = [
         ("hs256", "RFC 7519 section 3.1, a second before it expires", A1_KEY, A1, joe, JOE - 1, "Ok"),
@@ -447,6 +468,8 @@ def tokens():
         ("ed25519", "a header that says Ed25519", PUBLIC, eddsa(b'{"alg":"Ed25519"}', LIVE), usual, 1, "Algorithm"),
         ("ed25519", "alg twice", PUBLIC, eddsa(b'{"alg":"EdDSA","alg":"EdDSA"}', LIVE), usual, 1, "Header"),
         ("ed25519", "crit", PUBLIC, eddsa(b'{"alg":"EdDSA","crit":["exp"]}', LIVE), usual, 1, "Critical"),
+        ("ed25519", "a key id that is a number", PUBLIC, eddsa(b'{"alg":"EdDSA","kid":5}', LIVE), usual, 1, "Header"),
+        ("ed25519", "a token in a token", PUBLIC, eddsa(b'{"alg":"EdDSA","cty":"JWT"}', signed), usual, 1, "Typ"),
         ("ed25519", "no exp", PUBLIC, eddsa(ED, b"{}"), usual, 1, "NoExpiry"),
         ("ed25519", "a token that ES256 signed", PUBLIC, es256(ES, LIVE), usual, 1, "Signature"),
         ("ed25519", "a token that ES256 signed, whose header says EdDSA", PUBLIC, es256(ED, LIVE), usual, 1, "Signature"),
@@ -505,6 +528,8 @@ def ecdsa_tokens():
         ("the algorithm none, signed with ES256", b'{"alg":"none"}', "Algorithm"),
         ("alg twice", b'{"alg":"ES256","alg":"ES256"}', "Header"),
         ("crit", b'{"alg":"ES256","crit":["exp"]}', "Critical"),
+        ("a key id that is a number", b'{"alg":"ES256","kid":5}', "Header"),
+        ("cty", b'{"alg":"ES256","cty":"JWT"}', "Typ"),
         ("another typ", b'{"alg":"ES256","typ":"at+jwt"}', "Typ"))]
     return [("es256", *row) for row in rows]
 

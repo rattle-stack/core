@@ -9,7 +9,7 @@ use stack_sha256::sha256;
 ghost { use Rattle.stack_passkey.types as passkey };
 ghost { from RattleOwnership.References use RefValue };
 ghost { from native.List use drop, take };
-ghost { from Rattle.stack_json.specs.Defs use ObjectText, Says };
+ghost { from Rattle.stack_json.specs.Defs use Every, ObjectText, Says };
 ghost { from Rattle.stack_jwt.specs.Defs use Absent, Found, Optional, Tells };
 ghost { from Rattle.stack_passkey.specs.Defs use BackupRight, CrossRight, CrossValue, KeyRight, PresentRight };
 ghost { from Rattle.stack_passkey.specs.Defs use RpIdRight, TopRight, VerifiedRight, cose_of, unmarked };
@@ -79,14 +79,15 @@ pub enum Refusal {
     CrossOrigin,
     /// `topOrigin` is not the one in the policy, or the policy has none. Or it is no string, or occurs twice.
     TopOrigin,
-    /// The attestation object names another format than `none`. Ask the browser for the attestation `none`.
+    /// The attestation object starts with the canonical form of `fmt` and the name of another format than `none`. Ask
+    /// the browser for the attestation `none`.
     Format,
     /// The attestation object is not the canonical form of one with the format `none`, or is longer than that
     /// form with 65535 bytes of authenticator data.
     AttestationObject,
     /// The authenticator data has no attested credential data, or ends before the end of the credential id.
     AuthenticatorData,
-    /// The credential id has more than 1023 bytes.
+    /// The credential id has more than 1023 bytes. There is no lower limit.
     CredentialId,
     /// What follows the credential id is not a key that `stack_passkey` can read: a key for another algorithm,
     /// or in another form, or one on P-256 that is not a point of the curve.
@@ -284,6 +285,67 @@ fn byte_string(text: &[u8]) -> Option<&[u8]>
     Some(inner)
 }
 
+/// Whether every byte may be in the name of a format.
+#[total]
+fn name_bytes(text: &[u8]) -> bool
+    ensures value { Tells result (Every specs.is_name_byte text.now) }
+{
+    let mut rest = text;
+    while let [byte, more @ ..] = rest {
+        if *byte < 0x21 || *byte > 0x7e || *byte == b'"' || *byte == b'\\' {
+            return false;
+        }
+        rest = more;
+    }
+    true
+}
+
+/// The name of a format at the start of a text, if it is there as a whole and in canonical CBOR.
+#[total]
+fn format_name(text: &[u8]) -> Option<&[u8]>
+    ensures found {
+        (name : RefValue (List ℕ)) → result ≡ Some name
+            → specs.FormatName name.now
+                × ((rest : List ℕ) × (text.now ≡ specs.name_head (length name.now) ++ (name.now ++ rest)))
+    }
+{
+    let [first, more @ ..] = text else { return None; };
+    if *first <= 0x60 {
+        return None;
+    }
+    if *first < 0x78 {
+        let size = (*first - 0x60) as usize;
+        if size > more.len() {
+            return None;
+        }
+        let (name, _) = more.split_at(size);
+        return if name_bytes(name) { Some(name) } else { None };
+    }
+    let [second, others @ ..] = more else { return None; };
+    let size = *second as usize;
+    if *first != 0x78 || size < 24 || size > 32 || size > others.len() {
+        return None;
+    }
+    let (name, _) = others.split_at(size);
+    if name_bytes(name) { Some(name) } else { None }
+}
+
+/// Whether an attestation object names another format than `none`.
+#[total]
+fn other_format(object: &[u8]) -> bool
+    ensures yes { result ≡ true → specs.OtherFormat object.now }
+{
+    if object.len() < 5 {
+        return false;
+    }
+    let (start, more) = object.split_at(5);
+    if !same(start, b"\xa3\x63fmt") {
+        return false;
+    }
+    let Some(name) = format_name(more) else { return false; };
+    !same(name, b"none")
+}
+
 /// The authenticator data in an attestation object of the format `none`.
 #[total]
 fn read_object(object: &[u8]) -> Result<&[u8], Refusal>
@@ -297,15 +359,14 @@ fn read_object(object: &[u8]) -> Result<&[u8], Refusal>
                     × ((inner : List ℕ) → specs.ObjectRight object.now inner → ⊥))
     }
 {
+    if other_format(object) {
+        return Err(Refusal::Format);
+    }
     if object.len() < 28 {
         return Err(Refusal::AttestationObject);
     }
     let (head, rest) = object.split_at(28);
     if !same(head, b"\xa3\x63fmt\x64none\x67attStmt\xa0\x68authData") {
-        let (start, more) = object.split_at(5);
-        if same(start, b"\xa3\x63fmt") && !same(more.split_at(5).0, b"\x64none") {
-            return Err(Refusal::Format);
-        }
         return Err(Refusal::AttestationObject);
     }
     match byte_string(rest) {
@@ -522,6 +583,7 @@ pub fn verify<'a>(
         (why : types.Refusal) → result ≡ Err why
             → specs.Because why policy.now algorithms challenge.now client_data.now attestation_object.now
     }
+    ensures limits { (types.MAX_CHALLENGE ≡ 768) × (types.MAX_CREDENTIAL_ID ≡ 1023) }
 {
     judge(policy, algorithms, challenge, client_data, attestation_object)
 }

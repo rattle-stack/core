@@ -1,17 +1,19 @@
 -- An attestation object and the data in it, cut into their parts. Each text has only one reading.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
-from Rattle.stack_enroll.specs.Defs use ObjectRight, none_head, size_head
+from Rattle.stack_enroll.specs.Defs use FormatName, ObjectRight, OtherFormat, is_name_byte, name_head, none_head, size_head
+from Rattle.stack_json.specs.Defs use Every
 from Rattle.stack_passkey.specs.Defs use KeyRight, cose_of, ed25519_head, p256_head, p256_middle
 from Rattle.stack_passkey.specs.Lemmas.Bytes use back-same, front-same, p256-parts
 from Rattle.stack_passkey.types use Ed25519, P256, PublicKey
 from native.Bool use eqb, ltb
-from native.List use drop, get_elem?, get_or, length, length-append, length-drop, length-take_of_le, take
+from native.List use drop, get_elem?, get_or, length, length-append, length-drop, length-take_of_le, take, take-append-drop
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
 
 pub first_of : List ℕ → ℕ
 first_of [] = 0
@@ -137,6 +139,54 @@ object-once object one other (_, _, is) (_, _, is') =
   string-once one other
     (sym (after-head object (size_head (length one) ++ one) is)
       ∙ after-head object (size_head (length other) ++ other) is')
+
+-- The head of a short name, and of a long one.
+pub name-short : (size : ℕ) → size < 24 → name_head size ≡ (96 + size) ∷ []
+name-short size small =
+  let test : ltb size 24 ≡ true = grind only small in
+  ap (λ b. cond b ((96 + size) ∷ []) (120 ∷ size ∷ [])) test
+
+pub name-long : (size : ℕ) → 24 ≤ size → name_head size ≡ 120 ∷ size ∷ []
+name-long size large =
+  let test : ltb size 24 ≡ false = grind only large in
+  ap (λ b. cond b ((96 + size) ∷ []) (120 ∷ size ∷ [])) test
+
+-- A text that is the head of a name, and then the name and more.
+pub name-read :
+  (text head more name : List ℕ) (size : ℕ) → text ≡ head ++ more → head ≡ name_head size → name ≡ take size more
+  → size ≤ length more → 0 < size → size ≤ 32 → Every is_name_byte name
+  → FormatName name × ((rest : List ℕ) × (text ≡ name_head (length name) ++ (name ++ rest)))
+name-read text head more name size is head_is name_is room some' most good =
+  let long : length name ≡ size = ap length name_is ∙ length-take_of_le size more room in
+  ((omega only (long, some'), omega only (long, most), good),
+    (drop size more,
+      is ∙ (λ i. (head_is ∙ ap name_head (sym long)) i
+        ++ (sym (take-append-drop size more) ∙ ap (λ l. l ++ drop size more) (sym name_is)) i)))
+
+-- After the head of "none" there is no other name.
+pub none-once :
+  (name rest others : List ℕ) → name_head (length name) ++ (name ++ rest) ≡ 100 ∷ (bytes "none" ++ others)
+  → name ≡ bytes "none"
+unfolding first_of
+none-once name rest others same =
+  let cases : (length name < 24) ⊎ (24 ≤ length name) = omega in
+  elim cases
+    [ inl small ↦
+        let whole : (96 + length name) ∷ (name ++ rest) ≡ 100 ∷ (bytes "none" ++ others) =
+          ap (λ l. l ++ (name ++ rest)) (sym (name-short (length name) small)) ∙ same in
+        let head : 96 + length name ≡ 100 = ap first_of whole in
+        let size : 4 ≡ length name = omega only head in
+        sym (front-same name rest 4 size) ∙ ap (λ l. take 4 (drop 1 l)) whole
+    | inr large ↦
+        let whole : 120 ∷ length name ∷ (name ++ rest) ≡ 100 ∷ (bytes "none" ++ others) =
+          ap (λ l. l ++ (name ++ rest)) (sym (name-long (length name) large)) ∙ same in
+        let clash : 120 ≡ 100 = ap first_of whole in
+        absurd (omega only clash) ]
+
+-- The right object names the format "none".
+pub not-other : (object auth_data : List ℕ) → ObjectRight object auth_data → OtherFormat object → ⊥
+not-other object auth_data (_, _, is) (name, rest, is', _, other) =
+  other (none-once name rest _ (ap (drop 5) (sym is' ∙ is)))
 
 -- ---- The key
 

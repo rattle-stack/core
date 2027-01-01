@@ -80,12 +80,21 @@ Where the standard leaves room, or this library is stricter:
 - **Presence.** Step 15 does not require UP when the browser was asked with `mediation: "conditional"`. That case is
   not here, and UP is always required.
 - **Lengths.** At most 768 bytes of challenge and 65535 of authenticator data. These limits are ours. Client data
-  has no limit here, so limit the size of a request before you call.
+  has no limit here, so limit the size of a request before you call. The clause `limits` of `verify` gives the values of
+  `MAX_CHALLENGE` and `MAX_CREDENTIAL_ID`.
+- **Short credential ids** are accepted, also an empty one. Section 4 of the standard says that authenticators make ids of
+  at least 16 bytes, or ids that are an encrypted key source. Section 7.1 has no step that checks it: step 25 has only
+  the upper limit. If you want a lower limit, look at the length of `found.credential_id`.
 - **The two reserved flags** are ignored.
 
 ### Other attestation formats
 
-Every format other than `none` is refused, with `Format`. Step 22 asks the server to check the statement and has no
+Every format other than `none` is refused. The reason is `Format` if the object starts with the canonical form of `fmt`
+and the whole name of another format: 1 to 32 printable ASCII characters without `"` and `\`, as section 8.1 demands.
+In every other case it is `AttestationObject`: if the object ends before the end of the name, if the format is no text,
+or if a name, also `none`, is written with a longer head than it needs.
+
+Step 22 asks the server to check the statement and has no
 exception for a server that does not care. The end of section 7.1 lets a server treat an attestation that it does
 not trust like none at all, but that comes after the check. Accepting a statement unread would also need a parser
 for arbitrary CBOR, to find where it ends.
@@ -130,7 +139,7 @@ reason is defined in `specs.Because`. Nothing is signed, so anyone can cause any
 | `TooLong` | The challenge has more than 768 bytes |
 | `ClientData` | The client data is not a JSON object |
 | `WrongType`, `Challenge`, `Origin`, `CrossOrigin`, `TopOrigin` | That member is not right |
-| `Format` | The attestation object names another format than `none` |
+| `Format` | The attestation object names another format than `none`. What follows the name was not looked at |
 | `AttestationObject` | It is not the canonical form of an object with the format `none` |
 | `AuthenticatorData` | It has no credential, or ends before the end of the credential id |
 | `CredentialId` | The credential id is longer than 1023 bytes |
