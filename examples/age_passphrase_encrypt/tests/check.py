@@ -6,7 +6,7 @@ check.py PROGRAM --age AGE          also with the age program
 
 A run that fails must give no output at all. Each run takes 256 MiB.
 """
-import importlib.util, os, subprocess, sys, tempfile
+import importlib.util, os, sys, tempfile
 from pathlib import Path
 
 CORE = Path(__file__).resolve().parents[3]

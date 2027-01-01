@@ -221,7 +221,6 @@ def files():
     """Name, namespace, message, file. All are checked with the key of SEED."""
     good = make(SEED, b"git", MESSAGE)
     text = armor(good)
-    lines = text.split(b"\n")
     plain = base64.b64encode(good)
     spare = plain[:-2] + bytes([plain[-2] + 1]) + b"="
     wrap = lambda body: BEGIN + b"\n" + body + b"\n" + END + b"\n"

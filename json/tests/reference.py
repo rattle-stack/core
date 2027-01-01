@@ -44,10 +44,10 @@ class Node:
 
 
 def parse(data, limit=DEPTH):
-    """The value of a JSON text, or None. No recursion: `stack` holds the arrays and objects that are open."""
-    stack, root, at = [], None, WS.match(data).end()
+    """The value of a JSON text, or None. No recursion: `stack` holds the arrays and objects that are open,
+    and `keys` the last name in each."""
+    stack, keys, at = [], [], WS.match(data).end()
     want = "value"  # or "first", "name", "after"
-    key = None
     while True:
         byte = data[at:at + 1]
         if want in ("first", "after") and byte == (b"]" if stack[-1].kind == "array" else b"}"):
@@ -76,8 +76,6 @@ def parse(data, limit=DEPTH):
             if len(stack) == limit:
                 return None
             node = Node("array" if byte == b"[" else "object", at)
-            if not stack:
-                keys = []
             stack.append(node)
             keys.append(None)
             at = WS.match(data, at + 1).end()
