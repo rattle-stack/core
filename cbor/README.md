@@ -1,7 +1,8 @@
 # stack_cbor
 
 A strict reader and a small writer for CBOR, as [RFC 8949](https://www.rfc-editor.org/rfc/rfc8949) defines it.
-The reader takes only the core deterministic encoding of section 4.2.1. It works on the bytes that you have and
+The reader takes only the core deterministic encoding of section 4.2.1, with [one exception](#decisions): it does not
+look into bignums. It works on the bytes that you have and
 copies none of them. Each public function is proved against [definitions](specs/Defs.antt) that name the RFC's
 sections, for every input. Nothing allocates and nothing can panic.
 
@@ -9,8 +10,8 @@ sections, for every input. Nothing allocates and nothing can panic.
 
 - **Only deterministic items.** Valid CBOR in another form is refused: a longer head than needed, an indefinite
   length, map keys out of order, or a floating-point number that fits in a shorter format.
-- **At most 128 levels.** An item in which more than 128 arrays, maps and tags stand around one place is refused.
-  The limit is in the contracts. The code has no recursion.
+- **At most 128 levels.** More than 128 arrays, maps and tags inside one another are refused, also if the innermost one
+  is empty. The limit is in the contracts. The code has no recursion.
 - **Floating-point keys** of a map are compared by their bytes. See [below](#decisions).
 - **Tags have no meaning here.** The reader gives the number of a tag and its item. It does not check that a date
   is a date, or that a bignum could be an integer.
@@ -112,7 +113,7 @@ and `map-item`. With them a program can prove that what it put together is valid
 | NaN | Goes by its bits. It is refused if the bits that a shorter format would drop are all zero. All other NaNs are accepted, so there are many. Section 4.2.2 lets a protocol allow only `f97e00` |
 | `1` and `1.0` as keys of one map | Accepted. Section 5.6.1 says that they are different |
 | `0.0` and `-0.0` as keys of one map, or two NaNs that differ only in the sign | Accepted, because their bytes differ. Section 5.6.1 calls such keys equal, so if your maps have floating-point keys you have to check this yourself |
-| A bignum (tag 2 or 3) that would fit in an integer | Accepted as a tag. Section 3.4.3 prefers the integer |
+| A bignum (tag 2 or 3) that would fit in an integer, or that starts with a zero byte | Accepted as a tag, because tags have no meaning here. Section 3.4.3 prefers the integer and no leading zeros, so section 4.2.1 rules these out. If you read bignums, check this yourself |
 | Integers from 2^63 on, and below -2^63 | Valid. `as_i64` gives `None`. `as_u64` and `as_negative` give the argument |
 | Reserved heads 28 to 30, and the break code | Refused |
 
@@ -120,7 +121,9 @@ and `map-item`. With them a program can prove that what it put together is valid
 
 `parse` keeps 128 frames of 48 bytes on the stack on a 64-bit machine, about 6 KB. It goes through the text once,
 and compares each key with the one before it. The library keeps no index. `Elements::next` and `Members::next` go
-through the item that they return again, and the lookups go through the map up to the key.
+through the item that they return again, and the lookups go through the map up to the key. So a program that walks
+through a whole item reads its innermost part once for each level around it, which is up to 128 times. For 1 MB of
+hostile input on one machine, `parse` took at most 9 ms, one step at most 4 ms, and a walk through everything 0.26 s.
 
 ## For WebAuthn
 
