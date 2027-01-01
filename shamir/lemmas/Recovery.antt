@@ -1,0 +1,118 @@
+-- Enough shares give the secret back.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.stack_shamir.specs.Defs use
+    Bytes, Fresh, Points, add, add_scaled, combine, eval, gather, join, mul, share, shares, weight
+from Rattle.stack_shamir.specs.Lemmas.Field use mul-zero_left
+from Rattle.stack_shamir.specs.Lemmas.Lagrange use at-zero, sum
+from Rattle.stack_shamir.specs.Lemmas.Polynomial use Distinct
+from native.Bits use bit_xor-zero, bit_xor_assoc, zero-bit_xor
+from native.List use
+    drop, drop_left, length, length-drop, length-replicate, replicate, take, take_left
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+from RattleGenerated.Prelude use ⊤
+
+pub points-distinct : (xs : List ℕ) → Points xs → Distinct xs
+points-distinct [] p = tt
+points-distinct (x ∷ xs) p = (p.1, p.2, points-distinct xs p.3)
+
+pub take-bytes : (n : ℕ) (xs : List ℕ) → Bytes xs → Bytes (take n xs)
+take-bytes zero xs b = tt
+take-bytes (suc n) [] b = tt
+take-bytes (suc n) (x ∷ xs) b = (b.0, take-bytes n xs b.1)
+
+pub drop-bytes : (n : ℕ) (xs : List ℕ) → Bytes xs → Bytes (drop n xs)
+drop-bytes zero xs b = b
+drop-bytes (suc n) [] b = tt
+drop-bytes (suc n) (x ∷ xs) b = drop-bytes n xs b.1
+
+pub length-share : (d x : ℕ) (secret random : List ℕ) → length (share d x secret random) ≡ length secret
+length-share d x [] random = refl
+length-share d x (s ∷ secret) random = ap suc (length-share d x secret (drop d random))
+
+-- Lagrange's sum for each byte of the secret.
+columns : (d : ℕ) (all part secret random : List ℕ) → List ℕ
+columns d all part [] random = []
+columns d all part (s ∷ secret) random =
+  sum all part (eval (s ∷ take d random)) ∷ columns d all part secret (drop d random)
+
+add_each : (xs ys : List ℕ) → List ℕ
+add_each [] ys = []
+add_each (x ∷ xs) [] = x ∷ xs
+add_each (x ∷ xs) (y ∷ ys) = add x y ∷ add_each xs ys
+
+add_each-none : (d : ℕ) (all acc secret random : List ℕ) → length acc ≡ length secret →
+  acc ≡ add_each acc (columns d all [] secret random)
+unfolding columns add_each sum
+add_each-none d all [] secret random e = refl
+add_each-none d all (a ∷ acc) [] random e = refl
+add_each-none d all (a ∷ acc) (s ∷ secret) random e =
+  ap₂ (λ t l. t ∷ l) (sym (bit_xor-zero a)) (add_each-none d all acc secret (drop d random) omega)
+
+-- One row of `gather` adds one term to every column.
+row : (d : ℕ) (all part acc secret random : List ℕ) (x : ℕ) → length acc ≡ length secret →
+  add_each (add_scaled (weight all x) (share d x secret random) acc) (columns d all part secret random)
+    ≡ add_each acc (columns d all (x ∷ part) secret random)
+unfolding columns add_each sum
+row d all part [] [] random x e = refl
+row d all part [] (s ∷ secret) random x e = absurd omega
+row d all part (a ∷ acc) [] random x e = absurd omega
+row d all part (a ∷ acc) (s ∷ secret) random x e =
+  let p : List ℕ = s ∷ take d random in
+  ap₂ (λ t l. t ∷ l) (bit_xor_assoc a (mul (eval p x) (weight all x)) (sum all part (eval p)))
+    (row d all part acc secret (drop d random) x omega)
+
+length-scaled : (w : ℕ) (ys acc : List ℕ) → length (add_scaled w ys acc) ≡ length acc
+length-scaled w [] acc = refl
+length-scaled w (y ∷ ys) [] = refl
+length-scaled w (y ∷ ys) (a ∷ acc) = ap suc (length-scaled w ys acc)
+
+gather-columns : (d m : ℕ) (all part acc secret random : List ℕ) → m ≡ length secret → length acc ≡ length secret →
+  gather m all part (join (shares d part secret random)) acc ≡ add_each acc (columns d all part secret random)
+gather-columns d m all [] acc secret random em e = add_each-none d all acc secret random e
+gather-columns d m all (x ∷ part) acc secret random em e =
+  let one : List ℕ = share d x secret random in
+  let others : List ℕ = join (shares d part secret random) in
+  let size : m ≡ length one = em ∙ sym (length-share d x secret random) in
+  let front : take m (one ++ others) ≡ one = ap (λ n. take n (one ++ others)) size ∙ take_left one others in
+  let back : drop m (one ++ others) ≡ others = ap (λ n. drop n (one ++ others)) size ∙ drop_left one others in
+  let acc' : List ℕ = add_scaled (weight all x) one acc in
+  ap₂ (λ rest first. gather m all part rest (add_scaled (weight all x) first acc)) back front
+    ∙ gather-columns d m all part acc' secret random em (length-scaled (weight all x) one acc ∙ e)
+    ∙ row d all part acc secret random x e
+
+zeros : (d : ℕ) (all part secret random : List ℕ) →
+  add_each (replicate (length secret) 0) (columns d all part secret random) ≡ columns d all part secret random
+unfolding columns add_each replicate
+zeros d all part [] random = refl
+zeros d all part (s ∷ secret) random =
+  ap₂ (λ t l. t ∷ l) (zero-bit_xor (sum all part (eval (s ∷ take d random)))) (zeros d all part secret (drop d random))
+
+length-take-le : (n : ℕ) (xs : List ℕ) → length (take n xs) ≤ n
+length-take-le zero xs = omega
+length-take-le (suc n) [] = omega
+length-take-le (suc n) (x ∷ xs) = omega (length-take-le n xs)
+
+columns-secret : (d : ℕ) (xs secret random : List ℕ) → Distinct xs → d < length xs → Bytes secret → Bytes random →
+  columns d xs xs secret random ≡ secret
+unfolding columns
+columns-secret d xs [] random dx l bs br = refl
+columns-secret d xs (s ∷ secret) random dx l bs br =
+  let p : List ℕ = s ∷ take d random in
+  ap₂ (λ t l. t ∷ l)
+    (at-zero xs p dx (bs.0, take-bytes d random br) (omega (length-take-le d random))
+      ∙ ap (add s) (mul-zero_left (eval (take d random) 0)) ∙ bit_xor-zero s)
+    (columns-secret d xs secret (drop d random) dx l bs.1 (drop-bytes d random br))
+
+-- Any d + 1 or more shares with different nonzero x, made from the same secret and random bytes
+-- with threshold d + 1, combine to the secret.
+pub recover : (d : ℕ) (xs secret random : List ℕ) → Points xs → d < length xs → Bytes secret → Bytes random →
+  combine (length secret) xs (join (shares d xs secret random)) ≡ secret
+unfolding replicate
+recover d xs secret random p l bs br =
+  gather-columns d (length secret) xs xs (replicate (length secret) 0) secret random refl
+      (length-replicate (length secret) 0)
+    ∙ zeros d xs xs secret random
+    ∙ columns-secret d xs secret random (points-distinct xs p) l bs br

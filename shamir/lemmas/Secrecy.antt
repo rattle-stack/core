@@ -1,0 +1,195 @@
+-- Perfect secrecy. Take any d different nonzero points and any d rows as the shares there.
+-- For every secret of the same length there is exactly one choice of the random bytes that gives
+-- those shares. So d shares of a sharing with threshold d + 1 fit every secret, and if the random
+-- bytes are uniform, they fit every secret equally often.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.stack_shamir.specs.Defs use Bytes, Fresh, Points, add, eval, inv, mul, share, shares
+from Rattle.stack_shamir.specs.Lemmas.Field use add-byte, cancel, divide, mul-byte, mul-zero_left
+from Rattle.stack_shamir.specs.Lemmas.Polynomial use Distinct, determined, eval-through, length-through, through, through-bytes
+from Rattle.stack_shamir.specs.Lemmas.Recovery use drop-bytes, points-distinct, take-bytes
+from native.Bits use bit_xor-zero, bit_xor_cancel_left, bit_xor_comm
+from native.List use
+    drop, drop_left, length, length-append, length-drop, length-take_of_le, take, take-append-drop, take_left
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+from RattleGenerated.Prelude use ⊤
+
+zero-fresh : (xs : List ℕ) → Points xs → Fresh 0 xs
+zero-fresh [] p = tt
+zero-fresh (x ∷ xs) p = (p.0, zero-fresh xs p.3)
+
+with-zero : (xs : List ℕ) → Points xs → Distinct (0 ∷ xs)
+with-zero xs p = (omega, zero-fresh xs p, points-distinct xs p)
+
+eval-zero : (s : ℕ) (cs : List ℕ) → eval (s ∷ cs) 0 ≡ s
+eval-zero s cs = ap (add s) (mul-zero_left (eval cs 0)) ∙ bit_xor-zero s
+
+-- One byte. The secret is the value at 0, so the theorem on polynomials applies to d + 1 points.
+pub coefficients : (xs ys : List ℕ) (s : ℕ) → Points xs → Bytes ys → length ys ≡ length xs → s < 256 →
+  (cs : List ℕ) × (length cs ≡ length xs) × Bytes cs × (map (eval (s ∷ cs)) xs ≡ ys)
+coefficients xs ys s p b e l =
+  take_apart (through (0 ∷ xs) (s ∷ ys)) (length-through (0 ∷ xs) (s ∷ ys) (ap suc e))
+    (through-bytes (0 ∷ xs) (s ∷ ys) (l, b)) (eval-through (0 ∷ xs) (s ∷ ys) (with-zero xs p) (l, b) (ap suc e))
+  where
+    take_apart : (q : List ℕ) → length q ≡ suc (length xs) → Bytes q → map (eval q) (0 ∷ xs) ≡ s ∷ ys →
+      (cs : List ℕ) × (length cs ≡ length xs) × Bytes cs × (map (eval (s ∷ cs)) xs ≡ ys)
+    take_apart [] n bq h = absurd omega
+    take_apart (c ∷ cs) n bq h =
+      let first : eval (c ∷ cs) 0 ≡ s = cc in
+      let rest : map (eval (c ∷ cs)) xs ≡ ys = cc in
+      let same : c ≡ s = sym (eval-zero c cs) ∙ first in
+      (cs, omega, bq.1, ap (λ t. map (eval (t ∷ cs)) xs) (sym same) ∙ rest)
+
+pub coefficients-unique : (xs : List ℕ) (s : ℕ) (cs ds : List ℕ) → Points xs → s < 256 →
+  length cs ≡ length xs → length ds ≡ length xs → Bytes cs → Bytes ds →
+  map (eval (s ∷ cs)) xs ≡ map (eval (s ∷ ds)) xs → cs ≡ ds
+coefficients-unique xs s cs ds p l ec ed bc bd h =
+  ap (drop 1)
+    (determined (0 ∷ xs) (s ∷ cs) (s ∷ ds) (with-zero xs p) (l, bc) (l, bd) (ap suc ec) (ap suc ed)
+      (ap₂ (λ t r. t ∷ r) (eval-zero s cs ∙ sym (eval-zero s ds)) h))
+
+-- m bytes in every row.
+abbrev pub Rows : (m : ℕ) → List (List ℕ) → Type 0
+Rows m [] = ⊤
+Rows m (row ∷ rows) = (length row ≡ m) × Bytes row × Rows m rows
+
+first : List ℕ → ℕ
+first [] = 0
+first (y ∷ ys) = y
+
+firsts : List (List ℕ) → List ℕ
+firsts rows = map first rows
+
+rests : List (List ℕ) → List (List ℕ)
+rests rows = map (drop 1) rows
+
+firsts-bytes : (m : ℕ) (rows : List (List ℕ)) → Rows (suc m) rows → Bytes (firsts rows)
+unfolding firsts first
+firsts-bytes m [] r = tt
+firsts-bytes m ([] ∷ rows) r = absurd (omega r.0)
+firsts-bytes m ((y ∷ ys) ∷ rows) r = (r.1.0, firsts-bytes m rows r.2)
+
+rests-rows : (m : ℕ) (rows : List (List ℕ)) → Rows (suc m) rows → Rows m (rests rows)
+unfolding rests
+rests-rows m [] r = tt
+rests-rows m ([] ∷ rows) r = absurd (omega r.0)
+rests-rows m ((y ∷ ys) ∷ rows) r = (omega r.0, r.1.1, rests-rows m rows r.2)
+
+length-firsts : (rows : List (List ℕ)) → length (firsts rows) ≡ length rows
+unfolding firsts
+length-firsts [] = refl
+length-firsts (row ∷ rows) = ap suc (length-firsts rows)
+
+length-rests : (rows : List (List ℕ)) → length (rests rows) ≡ length rows
+unfolding rests
+length-rests [] = refl
+length-rests (row ∷ rows) = ap suc (length-rests rows)
+
+-- Rows are equal if their first bytes and what follows them are.
+together : (m d s : ℕ) (xs secret random : List ℕ) (rows : List (List ℕ)) → Rows (suc m) rows →
+  length rows ≡ length xs → map (eval (s ∷ take d random)) xs ≡ firsts rows →
+  shares d xs secret (drop d random) ≡ rests rows → shares d xs (s ∷ secret) random ≡ rows
+unfolding firsts rests first
+together m d s [] secret random [] r e h t = refl
+together m d s [] secret random (row ∷ rows) r e h t = absurd omega
+together m d s (x ∷ xs) secret random [] r e h t = absurd omega
+together m d s (x ∷ xs) secret random ([] ∷ rows) r e h t = absurd (omega r.0)
+together m d s (x ∷ xs) secret random ((y ∷ ys) ∷ rows) r e h t =
+  let h0 : eval (s ∷ take d random) x ≡ y = cc in
+  let h1 : map (eval (s ∷ take d random)) xs ≡ firsts rows = cc in
+  let t0 : share d x secret (drop d random) ≡ ys = cc in
+  let t1 : shares d xs secret (drop d random) ≡ rests rows = cc in
+  ap₂ (λ a l. a ∷ l) (ap₂ (λ a l. a ∷ l) h0 t0) (together m d s xs secret random rows r.2 omega h1 t1)
+
+append-bytes : (xs ys : List ℕ) → Bytes xs → Bytes ys → Bytes (xs ++ ys)
+append-bytes [] ys a b = b
+append-bytes (x ∷ xs) ys a b = (a.0, append-bytes xs ys a.1 b)
+
+-- Existence, for every secret.
+pub fits : (d m : ℕ) (xs secret : List ℕ) (rows : List (List ℕ)) → Points xs → length xs ≡ d →
+  length rows ≡ d → Rows m rows → Bytes secret → length secret ≡ m →
+  (random : List ℕ) × (length random ≡ length secret * d) × Bytes random × (shares d xs secret random ≡ rows)
+fits d (suc m) xs [] rows p ex er r bs e = absurd omega
+fits d zero xs [] rows p ex er r bs e = ([], omega, tt, empty xs rows (ex ∙ sym er) r)
+  where
+    empty : (xs : List ℕ) (rows : List (List ℕ)) → length xs ≡ length rows → Rows 0 rows → shares d xs [] [] ≡ rows
+    empty [] [] e r = refl
+    empty [] (row ∷ rows) e r = absurd omega
+    empty (x ∷ xs) [] e r = absurd omega
+    empty (x ∷ xs) ([] ∷ rows) e r = ap (λ l. [] ∷ l) (empty xs rows omega r.2)
+    empty (x ∷ xs) ((y ∷ ys) ∷ rows) e r = absurd (omega r.0)
+fits d zero xs (s ∷ secret) rows p ex er r bs e = absurd omega
+fits d (suc m) xs (s ∷ secret) rows p ex er r bs e =
+  let one = coefficients xs (firsts rows) s p (firsts-bytes m rows r) (length-firsts rows ∙ er ∙ sym ex) bs.0 in
+  let more = fits d m xs secret (rests rows) p ex (length-rests rows ∙ er) (rests-rows m rows r) bs.1 omega in
+  let cs : List ℕ = one.0 in
+  let random : List ℕ = more.0 in
+  let size : d ≡ length cs = sym (one.1 ∙ ex) in
+  let front : take d (cs ++ random) ≡ cs = ap (λ n. take n (cs ++ random)) size ∙ take_left cs random in
+  let back : drop d (cs ++ random) ≡ random = ap (λ n. drop n (cs ++ random)) size ∙ drop_left cs random in
+  ( cs ++ random
+  , omega (length-append cs random, more.1, size)
+  , append-bytes cs random one.2 more.2
+  , together m d s xs secret (cs ++ random) rows r (er ∙ sym ex)
+      (ap (λ l. map (eval (s ∷ l)) xs) front ∙ one.3)
+      (ap (λ l. shares d xs secret l) back ∙ more.3) )
+
+shares-firsts : (d s : ℕ) (xs secret random : List ℕ) →
+  firsts (shares d xs (s ∷ secret) random) ≡ map (eval (s ∷ take d random)) xs
+unfolding firsts first
+shares-firsts d s [] secret random = refl
+shares-firsts d s (x ∷ xs) secret random = ap (λ l. eval (s ∷ take d random) x ∷ l) (shares-firsts d s xs secret random)
+
+shares-rests : (d s : ℕ) (xs secret random : List ℕ) →
+  rests (shares d xs (s ∷ secret) random) ≡ shares d xs secret (drop d random)
+unfolding rests
+shares-rests d s [] secret random = refl
+shares-rests d s (x ∷ xs) secret random =
+  ap (λ l. share d x secret (drop d random) ∷ l) (shares-rests d s xs secret random)
+
+-- Uniqueness: d shares and the secret determine the random bytes.
+pub fits-once : (d : ℕ) (xs secret random other : List ℕ) → Points xs → length xs ≡ d → Bytes secret →
+  length random ≡ length secret * d → length other ≡ length secret * d → Bytes random → Bytes other →
+  shares d xs secret random ≡ shares d xs secret other → random ≡ other
+fits-once d xs [] [] [] p ex bs er eo br bo h = refl
+fits-once d xs [] [] (c ∷ other) p ex bs er eo br bo h = absurd omega
+fits-once d xs [] (c ∷ random) other p ex bs er eo br bo h = absurd omega
+fits-once d xs (s ∷ secret) random other p ex bs er eo br bo h =
+  let n : ℕ = length secret in
+  let split : suc (length secret) * d ≡ d + length secret * d = grind in
+  let one : length (take d random) ≡ d = length-take_of_le d random omega in
+  let two : length (take d other) ≡ d = length-take_of_le d other omega in
+  let front : take d random ≡ take d other =
+    coefficients-unique xs s (take d random) (take d other) p bs.0 (one ∙ sym ex) (two ∙ sym ex)
+      (take-bytes d random br) (take-bytes d other bo)
+      (sym (shares-firsts d s xs secret random) ∙ ap firsts h ∙ shares-firsts d s xs secret other) in
+  let back : drop d random ≡ drop d other =
+    fits-once d xs secret (drop d random) (drop d other) p ex bs.1
+      (omega (length-drop d random)) (omega (length-drop d other))
+      (drop-bytes d random br) (drop-bytes d other bo)
+      (sym (shares-rests d s xs secret random) ∙ ap rests h ∙ shares-rests d s xs secret other) in
+  sym (take-append-drop d random) ∙ ap₂ (λ a b. a ++ b) front back ∙ take-append-drop d other
+
+-- Both together. `d` is the number of shares seen, one fewer than the threshold.
+pub perfect-secrecy : (d : ℕ) (xs secret : List ℕ) (rows : List (List ℕ)) → Points xs → length xs ≡ d →
+  length rows ≡ d → Rows (length secret) rows → Bytes secret →
+  (random : List ℕ) × (length random ≡ length secret * d) × Bytes random × (shares d xs secret random ≡ rows)
+    × ((other : List ℕ) → length other ≡ length secret * d → Bytes other → shares d xs secret other ≡ rows
+        → other ≡ random)
+perfect-secrecy d xs secret rows p ex er r bs =
+  let found = fits d (length secret) xs secret rows p ex er r bs refl in
+  (found.0, found.1, found.2, found.3,
+    λ other eo bo h. fits-once d xs secret other found.0 p ex bs eo found.1 bo found.2 (h ∙ sym found.3))
+
+-- Threshold 2, one byte: for x ≠ 0, a share y and any secret byte s, exactly one r has s + x * r = y.
+pub perfect-secrecy-two : (x y s : ℕ) → x ≢ 0 → x < 256 → y < 256 → s < 256 →
+  (r : ℕ) × (r < 256) × (add s (mul x r) ≡ y) × ((t : ℕ) → t < 256 → add s (mul x t) ≡ y → t ≡ r)
+perfect-secrecy-two x y s nx lx ly ls =
+  ( mul (add y s) (inv x)
+  , mul-byte (add y s) (inv x)
+  , ap (add s) (divide x (add y s) lx nx (add-byte y s ly ls) ∙ bit_xor_comm y s) ∙ bit_xor_cancel_left s y
+  , λ t lt h. cancel x t (mul (add y s) (inv x)) lx nx lt (mul-byte (add y s) (inv x))
+      (sym (bit_xor_cancel_left s (mul x t)) ∙ ap (add s) h ∙ bit_xor_comm s y
+        ∙ sym (divide x (add y s) lx nx (add-byte y s ly ls))) )

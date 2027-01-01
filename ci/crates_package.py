@@ -68,6 +68,7 @@ ABOUT = {
     "sha256": "SHA-256 of a message, whole or in pieces, proved equal to FIPS 180-4",
     "sha3": "SHA3-256, SHA3-512, SHAKE128 and SHAKE256 of a message, proved equal to FIPS 202",
     "sha512": "SHA-512 and SHA-384 of a message, whole or in pieces, proved equal to FIPS 180-4",
+    "shamir": "Shamir's secret sharing over GF(2^8): any k shares give the secret back, and fewer fit every secret",
     "siphash": "SipHash-2-4 and SipHash-1-3, proved equal to the published definition",
     "slip": "SLIP framing (RFC 1055): stuff, frame and unframe bytes; a frame end never appears inside a frame",
     "spans": "Clip, take and split ranges given as offsets and sizes",

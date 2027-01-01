@@ -1,0 +1,103 @@
+-- Secret sharing as in Shamir, "How to share a secret" (1979), over the field GF(2^8).
+-- A byte is a number below 256. It stands for the polynomial over GF(2) whose coefficients are its bits.
+-- The field is the one of FIPS 197 section 4, with the modulus x^8 + x^4 + x^3 + x + 1.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from native.Bool use eqb
+from native.List use drop, length, replicate, take
+from std.Bool use cond
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Path use ◌≡◌
+from RattleGenerated.Prelude use ⊤
+
+-- FIPS 197 section 4.1: the sum of two field elements is their xor.
+abbrev pub add : ℕ → ℕ → ℕ
+add a b = bit_xor a b
+
+-- FIPS 197 section 4.2.1, xtime: multiply by x, that is shift left, and xor 0x1b if a bit fell out.
+abbrev pub xtime : ℕ → ℕ
+xtime a = bit_xor (a * 2 % 256) (a / 128 % 2 * 0x1b)
+
+-- The sum of a * x^i over the lowest n bits i of b that are set.
+abbrev pub mul_bits : (n a b : ℕ) → ℕ
+mul_bits zero a b = 0
+mul_bits (suc n) a b = bit_xor (b % 2 * a) (mul_bits n (xtime a) (b / 2))
+
+-- FIPS 197 section 4.2: the product. Only the low byte of each number counts.
+unfoldable pub mul : ℕ → ℕ → ℕ
+mul a b = mul_bits 8 (a % 256) (b % 256)
+
+unfoldable pub pow : ℕ → ℕ → ℕ
+pow a zero = 1
+pow a (suc n) = mul a (pow a n)
+
+-- The inverse. The 255 nonzero elements form a group, so a^255 = 1 and a^254 is the inverse of a.
+unfoldable pub inv : ℕ → ℕ
+inv a = pow a 254
+
+-- The value at x of the polynomial whose coefficients are listed from the constant up.
+abbrev pub eval : List ℕ → ℕ → ℕ
+eval [] x = 0
+eval (c ∷ cs) x = add c (mul x (eval cs x))
+
+-- One share of a secret, at x. Each byte of the secret is the constant of a polynomial of its own.
+-- The polynomial takes its other d coefficients from `random`, which holds d bytes for each byte of
+-- the secret. Here d is the threshold minus one.
+abbrev pub share : (d x : ℕ) (secret random : List ℕ) → List ℕ
+share d x [] random = []
+share d x (s ∷ secret) random = eval (s ∷ take d random) x ∷ share d x secret (drop d random)
+
+-- The products of x, and of x - at, over the points of `xs` other than `at`. Minus is xor too.
+abbrev pub numerator : (xs : List ℕ) (at : ℕ) → ℕ
+numerator [] at = 1
+numerator (x ∷ xs) at = cond (eqb x at) (numerator xs at) (mul (numerator xs at) x)
+
+abbrev pub denominator : (xs : List ℕ) (at : ℕ) → ℕ
+denominator [] at = 1
+denominator (x ∷ xs) at = cond (eqb x at) (denominator xs at) (mul (denominator xs at) (add x at))
+
+-- Lagrange's basis polynomial of the point `at`, evaluated at 0.
+abbrev pub weight : (xs : List ℕ) (at : ℕ) → ℕ
+weight xs at = mul (numerator xs at) (inv (denominator xs at))
+
+-- Add w times each byte of `row` to the bytes of `sum`.
+abbrev pub add_scaled : (w : ℕ) (row sum : List ℕ) → List ℕ
+add_scaled w [] sum = sum
+add_scaled w (y ∷ row) [] = []
+add_scaled w (y ∷ row) (a ∷ sum) = add a (mul y w) ∷ add_scaled w row sum
+
+-- Lagrange interpolation at 0 for m bytes at once. `ys` holds one row of m bytes for each point of `xs`.
+-- `all` stays the list of all points, and `sum` is what the rows before these gave.
+abbrev pub gather : (m : ℕ) (all xs ys sum : List ℕ) → List ℕ
+gather m all [] ys sum = sum
+gather m all (x ∷ xs) ys sum = gather m all xs (drop m ys) (add_scaled (weight all x) (take m ys) sum)
+
+abbrev pub zeros : ℕ → List ℕ
+zeros m = replicate m 0
+
+abbrev pub combine : (m : ℕ) (xs ys : List ℕ) → List ℕ
+combine m xs ys = gather m xs xs ys (zeros m)
+
+-- The rows of several shares after each other, as `combine` takes them.
+abbrev pub join : List (List ℕ) → List ℕ
+join [] = []
+join (row ∷ rows) = row ++ join rows
+
+abbrev pub shares : (d : ℕ) (xs secret random : List ℕ) → List (List ℕ)
+shares d xs secret random = map (λ x. share d x secret random) xs
+
+-- Every number in the list is a byte.
+abbrev pub Bytes : List ℕ → Type 0
+Bytes [] = ⊤
+Bytes (x ∷ xs) = (x < 256) × Bytes xs
+
+-- x is not in the list.
+abbrev pub Fresh : ℕ → List ℕ → Type 0
+Fresh x [] = ⊤
+Fresh x (y ∷ ys) = (y ≢ x) × Fresh x ys
+
+-- The points are nonzero bytes, and no two are equal.
+abbrev pub Points : List ℕ → Type 0
+Points [] = ⊤
+Points (x ∷ xs) = (x ≢ 0) × (x < 256) × Fresh x xs × Points xs

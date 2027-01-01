@@ -1,0 +1,229 @@
+//! Shamir's secret sharing over GF(2^8): split a secret into shares so that any k of them give it
+//! back and fewer say nothing. The caller brings the random bytes.
+//! The contracts say what the results are. They say nothing about how long a call takes.
+
+/// The sum of two field elements. Subtraction is the same.
+#[total]
+pub fn gf_add(a: u8, b: u8) -> u8
+    ensures value { result ≡ specs.add a b }
+{
+    a ^ b
+}
+
+/// The product in GF(2^8) modulo x^8 + x^4 + x^3 + x + 1. Always eight steps.
+/// The bits of `a` and `b` become masks, never conditions, indices or shift amounts.
+#[total]
+pub fn gf_mul(a: u8, b: u8) -> u8
+    ensures value { result ≡ specs.mul a b }
+{
+    let mut x = a;
+    let mut y = b;
+    let mut sum: u8 = 0;
+    let mut i: usize = 0;
+    while i < 8 {
+        let chosen = 0u8.wrapping_sub(y & 1);
+        let over = 0u8.wrapping_sub(x >> 7);
+        sum = sum ^ (x & chosen);
+        x = (x << 1) ^ (0x1b & over);
+        y = y >> 1;
+        i += 1;
+    }
+    sum
+}
+
+/// The inverse in GF(2^8), computed as a^254 with 14 products. The result for 0 is 0.
+#[total]
+pub fn gf_inv(a: u8) -> u8
+    ensures value { result ≡ specs.inv a }
+    ensures inverse { a ≢ 0 → specs.mul a result ≡ 1 }
+    ensures zero { a ≡ 0 → result ≡ 0 }
+{
+    let mut x = a;
+    let mut r: u8 = 1;
+    let mut i: usize = 0;
+    while i < 7 {
+        x = gf_mul(x, x);
+        r = gf_mul(r, x);
+        i += 1;
+    }
+    r
+}
+
+/// Whether total = count * each. The product of two lengths always fits in 128 bits.
+#[total]
+fn is_product(total: usize, count: usize, each: usize) -> bool
+    ensures yes { result ≡ true → total ≡ count * each }
+    ensures complete { total ≡ count * each → result ≡ true }
+{
+    total as u128 == count as u128 * each as u128
+}
+
+/// The value at x of the polynomial with constant `secret` and the other coefficients in `rest`.
+#[total]
+fn eval(secret: u8, rest: &[u8], x: u8) -> u8
+    ensures value { result ≡ specs.eval (secret ∷ rest.now) x }
+{
+    let mut value: u8 = 0;
+    let mut i: usize = rest.len();
+    while i > 0 {
+        i -= 1;
+        value = rest[i] ^ gf_mul(x, value);
+    }
+    secret ^ gf_mul(x, value)
+}
+
+/// Write the share of `secret` at x to `out`, one byte for each byte of the secret.
+///
+/// `random` holds threshold - 1 bytes for each byte of the secret, in the secret's order. Call this
+/// once for each x, with the same secret and the same random bytes. Those bytes must be uniform,
+/// independent and used for one secret only. No contract can check that.
+///
+/// Returns false and leaves `out` as it was if x or the threshold is 0 or a length is wrong.
+#[total]
+pub fn share(secret: &[u8], random: &[u8], threshold: u8, x: u8, out: &mut [u8]) -> bool
+    ensures accepted {
+        result ≡ true → x ≢ 0 × threshold ≢ 0 × length out.old ≡ length secret.now
+            × length random.now ≡ length secret.now * (threshold - 1)
+    }
+    ensures complete {
+        x ≢ 0 → threshold ≢ 0 → length out.old ≡ length secret.now
+            → length random.now ≡ length secret.now * (threshold - 1) → result ≡ true
+    }
+    ensures value { result ≡ true → out.new ≡ specs.share (threshold - 1) x secret.now random.now }
+    ensures kept { result ≡ false → out.new ≡ out.old }
+{
+    if x == 0 || threshold == 0 {
+        return false;
+    }
+    let each = (threshold - 1) as usize;
+    if out.len() != secret.len() || !is_product(random.len(), secret.len(), each) {
+        return false;
+    }
+    let mut left = random;
+    let mut i: usize = 0;
+    while i < secret.len() {
+        let (coefficients, next) = left.split_at(each);
+        out[i] = eval(secret[i], coefficients, x);
+        left = next;
+        i += 1;
+    }
+    true
+}
+
+/// Whether x differs from every byte of `others`. The points are public, so this may stop early.
+#[total]
+fn is_fresh(x: u8, others: &[u8]) -> bool
+    ensures yes { result ≡ true → specs.Fresh x others.now }
+    ensures complete { specs.Fresh x others.now → result ≡ true }
+{
+    for &y in others {
+        if y == x {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether the points are nonzero and no two are equal.
+#[total]
+fn are_points(xs: &[u8]) -> bool
+    ensures yes { result ≡ true → specs.Points xs.now }
+    ensures complete { specs.Points xs.now → result ≡ true }
+{
+    let mut i: usize = 0;
+    while i < xs.len() {
+        let (_, others) = xs.split_at(i + 1);
+        if xs[i] == 0 || !is_fresh(xs[i], others) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Lagrange's weight of the point `at` among `xs`. It depends on public values only.
+#[total]
+fn weight(xs: &[u8], at: u8) -> u8
+    ensures value { result ≡ specs.weight xs.now at }
+{
+    let mut above: u8 = 1;
+    let mut below: u8 = 1;
+    let mut i: usize = xs.len();
+    while i > 0 {
+        i -= 1;
+        let x = xs[i];
+        if x != at {
+            above = gf_mul(above, x);
+            below = gf_mul(below, x ^ at);
+        }
+    }
+    gf_mul(above, gf_inv(below))
+}
+
+/// Set every byte to 0.
+#[total]
+fn clear(out: &mut [u8])
+    ensures value { out.new ≡ specs.zeros (length out.old) }
+{
+    let mut i: usize = 0;
+    while i < out.len() {
+        out[i] = 0;
+        i += 1;
+    }
+}
+
+/// Add w times each byte of `row` to `sum`.
+#[total]
+fn add_scaled(w: u8, row: &[u8], sum: &mut [u8])
+    requires { length row.now ≡ length sum.old }
+    ensures value { sum.new ≡ specs.add_scaled w row.now sum.old }
+    ensures size { length sum.new ≡ length sum.old }
+{
+    let mut i: usize = 0;
+    while i < row.len() {
+        sum[i] = sum[i] ^ gf_mul(row[i], w);
+        i += 1;
+    }
+}
+
+/// Put shares together. `xs` holds the point of each share, and `ys` the shares' bytes in the same
+/// order, one after the other, each as long as `out`.
+///
+/// Given at least `threshold` correct shares of one sharing, `out` becomes the secret. Nothing here
+/// can tell whether the shares are correct or enough: any others give some other bytes.
+///
+/// Returns false and leaves `out` as it was if there is no share, a point is 0, two points are equal
+/// or a length is wrong.
+#[total]
+pub fn combine(xs: &[u8], ys: &[u8], out: &mut [u8]) -> bool
+    ensures accepted {
+        result ≡ true → length xs.now ≢ 0 × specs.Points xs.now
+            × length ys.now ≡ length xs.now * length out.old
+    }
+    ensures complete {
+        length xs.now ≢ 0 → specs.Points xs.now → length ys.now ≡ length xs.now * length out.old
+            → result ≡ true
+    }
+    ensures value { result ≡ true → out.new ≡ specs.combine (length out.old) xs.now ys.now }
+    ensures recovers {
+        (d : ℕ) (secret random : List ℕ) → result ≡ true → d < length xs.now
+            → specs.Bytes secret → specs.Bytes random → length secret ≡ length out.old
+            → ys.now ≡ specs.join (specs.shares d xs.now secret random) → out.new ≡ secret
+    }
+    ensures kept { result ≡ false → out.new ≡ out.old }
+{
+    let size = out.len();
+    if xs.len() == 0 || !is_product(ys.len(), xs.len(), size) || !are_points(xs) {
+        return false;
+    }
+    clear(out);
+    let mut left = ys;
+    let mut i: usize = 0;
+    while i < xs.len() {
+        let (row, next) = left.split_at(size);
+        add_scaled(weight(xs, xs[i]), row, out);
+        left = next;
+        i += 1;
+    }
+    true
+}

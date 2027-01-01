@@ -51,6 +51,7 @@ A proof is only as good as its contract, so we [attacked our own contracts](docs
 | [Ed25519](ed25519/) | Public keys, signatures and their verification, equal to the procedure of RFC 8032 for every input. The mathematics of the curve is not part of the proof. | sha512 |
 | [minisig](minisig/) | Reads minisign keys and signature files, and accepts exactly the signatures that its written definition does. Signs too, and checks each signature before it is returned. Commands [check](examples/minisign/) and [sign](examples/minisign_sign/) files. | base64, ed25519 |
 | [age](age/) | Reads and writes the files that age encrypts to an X25519 recipient: the keys, the header and each chunk of the payload. The caller puts the chunks together. | aead, base64, hkdf, hmac, x25519 |
+| [Shamir](shamir/) | Split a secret into shares. Any k of them give it back, and fewer say nothing: for every possible secret, exactly one choice of the random bytes gives the same shares. Both are proved for every k. You bring the random bytes. | None |
 
 The cryptography libraries are proved equal to their published standards. The proofs do not cover timing, so a separate [timing test](timing/) runs the compiled code with different secrets and fails if any jump, memory address or division depends on them. Nobody has audited these libraries. Do not protect real secrets with them.
 

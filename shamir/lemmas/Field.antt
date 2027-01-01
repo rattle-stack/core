@@ -1,0 +1,326 @@
+-- GF(2^8) is a field. Xor is the sum, and `mul` is the product.
+-- `mul` is additive in each argument, so a law of it holds for all bytes if it holds for the eight
+-- bytes 2^i. Those cases are computed: 64 for the order of a product, 512 for its grouping.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_shamir.specs.Defs use add, inv, mul, mul_bits, pow, xtime
+from native.Bits use
+    bit_xor-div-two-pow, bit_xor-eq-zero_iff, bit_xor-lt-two-pow, bit_xor-mod-two-pow, bit_xor-mul-two-pow,
+    bit_xor-zero, bit_xor_assoc, bit_xor_cancel_left, bit_xor_cancel_right, bit_xor_comm, bit_xor_left_comm,
+    bit_xor_self, mul-two-pow-bit_xor, zero-bit_xor
+from native.Bool use all_below, eqb, eqb-eq-true_iff, of_all_below
+from native.Nat use mod-eq_of_lt, mod-lt, mod-mod, one-mul, suc-add, zero-add, zero-mul
+from std.Bool use Bool, true
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Additive : (ℕ → ℕ) → Type 0
+Additive f = (a b : ℕ) → f (bit_xor a b) ≡ bit_xor (f a) (f b)
+
+-- (a + b) + (c + d) = (a + c) + (b + d)
+pub exchange : (a b c d : ℕ) → bit_xor (bit_xor a b) (bit_xor c d) ≡ bit_xor (bit_xor a c) (bit_xor b d)
+exchange a b c d =
+  bit_xor_assoc a b (bit_xor c d) ∙ ap (bit_xor a) (bit_xor_left_comm b c d) ∙ sym (bit_xor_assoc a c (bit_xor b d))
+
+-- An additive function sends 0 to 0.
+additive-zero : (f : ℕ → ℕ) → Additive f → f 0 ≡ 0
+additive-zero f h = h 0 0 ∙ bit_xor_self (f 0)
+
+-- Two additive functions that agree at 2^i for each i < n agree below 2^n.
+agree : (f g : ℕ → ℕ) → Additive f → Additive g → (n : ℕ) → ((i : ℕ) → i < n → f (2 ^ i) ≡ g (2 ^ i))
+  → (a : ℕ) → a < 2 ^ n → f a ≡ g a
+agree f g hf hg zero h a l =
+  let none : a ≡ 0 = omega in
+  ap f none ∙ additive-zero f hf ∙ sym (additive-zero g hg) ∙ sym (ap g none)
+agree f g hf hg (suc n) h a l =
+  let ih : (b : ℕ) → b < 2 ^ n → f b ≡ g b = agree f g hf hg n (λ i m. h i omega) in
+  let cases : (a < 2 ^ n) ⊎ (2 ^ n ≤ a) = omega in
+  elim cases [
+      inl low ↦ ih a low
+    | inr high ↦
+        let twice : 2 ^ suc n ≡ 2 * 2 ^ n = grind in
+        let rest : a - 2 ^ n < 2 ^ n = omega in
+        let parts : a ≡ bit_xor (2 ^ n) (a - 2 ^ n) =
+          let e = mul-two-pow-bit_xor n 1 (a - 2 ^ n) rest in
+          let one : 1 * 2 ^ n ≡ 2 ^ n = omega in
+          sym (ap (λ t. bit_xor t (a - 2 ^ n)) (sym one) ∙ e ∙ omega) in
+        ap f parts ∙ hf (2 ^ n) (a - 2 ^ n)
+          ∙ ap₂ bit_xor (h n omega) (ih (a - 2 ^ n) rest)
+          ∙ sym (ap g parts ∙ hg (2 ^ n) (a - 2 ^ n))
+  ]
+
+mod-xor : (a b : ℕ) → bit_xor a b % 256 ≡ bit_xor (a % 256) (b % 256)
+mod-xor a b = bit_xor-mod-two-pow 8 a b
+
+-- A bit times a number is additive in both.
+bit-two : (a b : ℕ) → bit_xor a b % 2 ≡ bit_xor (a % 2) (b % 2)
+bit-two a b = bit_xor-mod-two-pow 1 a b
+
+bit_times : (c a b : ℕ) → bit_xor a b % 2 * c ≡ bit_xor (a % 2 * c) (b % 2 * c)
+bit_times c a b =
+  ap (λ t. t * c) (bit-two a b) ∙ small (a % 2) (b % 2) (mod-lt a omega) (mod-lt b omega)
+  where
+    small : (p q : ℕ) → p < 2 → q < 2 → bit_xor p q * c ≡ bit_xor (p * c) (q * c)
+    small zero q _ _ = simp (zero-bit_xor, zero-mul) refl
+    small (suc zero) zero _ _ = simp (bit_xor-zero, zero-mul) refl
+    small (suc zero) (suc zero) _ _ = simp (bit_xor_self, zero-mul) refl
+    small (suc (suc p)) q l _ = absurd omega
+    small (suc zero) (suc (suc q)) _ l = absurd omega
+
+times_bit : (c a b : ℕ) → c % 2 * bit_xor a b ≡ bit_xor (c % 2 * a) (c % 2 * b)
+times_bit c a b = small (c % 2) (mod-lt c omega)
+  where
+    small : (p : ℕ) → p < 2 → p * bit_xor a b ≡ bit_xor (p * a) (p * b)
+    small zero _ = simp (zero-mul, zero-bit_xor) refl
+    small (suc zero) _ = simp one-mul refl
+    small (suc (suc p)) l = absurd omega
+
+-- Shifting is additive, and so is the reduction.
+xtime-add : Additive xtime
+xtime-add a b =
+  let shifted : bit_xor a b * 2 % 256 ≡ bit_xor (a * 2 % 256) (b * 2 % 256) =
+    ap (λ t. t % 256) (bit_xor-mul-two-pow 1 a b) ∙ mod-xor (a * 2) (b * 2) in
+  let out : bit_xor a b / 128 % 2 * 0x1b ≡ bit_xor (a / 128 % 2 * 0x1b) (b / 128 % 2 * 0x1b) =
+    ap (λ t. t % 2 * 0x1b) (bit_xor-div-two-pow 7 a b) ∙ bit_times 0x1b (a / 128) (b / 128) in
+  ap₂ bit_xor shifted out
+    ∙ exchange (a * 2 % 256) (b * 2 % 256) (a / 128 % 2 * 0x1b) (b / 128 % 2 * 0x1b)
+
+mul_bits-add_left : (n b : ℕ) → Additive (λ a. mul_bits n a b)
+mul_bits-add_left zero b x y = sym (zero-bit_xor 0)
+mul_bits-add_left (suc n) b x y =
+  ap₂ bit_xor (times_bit b x y)
+      (ap (λ t. mul_bits n t (b / 2)) (xtime-add x y) ∙ mul_bits-add_left n (b / 2) (xtime x) (xtime y))
+    ∙ exchange (b % 2 * x) (b % 2 * y) (mul_bits n (xtime x) (b / 2)) (mul_bits n (xtime y) (b / 2))
+
+mul_bits-add_right : (n a : ℕ) → Additive (λ b. mul_bits n a b)
+mul_bits-add_right zero a x y = sym (zero-bit_xor 0)
+mul_bits-add_right (suc n) a x y =
+  ap₂ bit_xor (bit_times a x y)
+      (ap (λ t. mul_bits n (xtime a) t) (bit_xor-div-two-pow 1 x y) ∙ mul_bits-add_right n (xtime a) (x / 2) (y / 2))
+    ∙ exchange (x % 2 * a) (y % 2 * a) (mul_bits n (xtime a) (x / 2)) (mul_bits n (xtime a) (y / 2))
+
+-- Distributivity, on both sides.
+pub mul-add_left : (a b c : ℕ) → mul (bit_xor a b) c ≡ bit_xor (mul a c) (mul b c)
+unfolding mul
+mul-add_left a b c =
+  ap (λ t. mul_bits 8 t (c % 256)) (mod-xor a b) ∙ mul_bits-add_left 8 (c % 256) (a % 256) (b % 256)
+
+pub mul-add_right : (a b c : ℕ) → mul a (bit_xor b c) ≡ bit_xor (mul a b) (mul a c)
+unfolding mul
+mul-add_right a b c =
+  ap (λ t. mul_bits 8 (a % 256) t) (mod-xor b c) ∙ mul_bits-add_right 8 (a % 256) (b % 256) (c % 256)
+
+-- Only the low byte counts.
+pub mul-low_left : (a b : ℕ) → mul a b ≡ mul (a % 256) b
+unfolding mul
+mul-low_left a b = ap (λ t. mul_bits 8 t (b % 256)) (sym (mod-mod a 256))
+
+pub mul-low_right : (a b : ℕ) → mul a b ≡ mul a (b % 256)
+unfolding mul
+mul-low_right a b = ap (λ t. mul_bits 8 (a % 256) t) (sym (mod-mod b 256))
+
+-- Two computed tests, each over the eight bytes 2^i.
+order_test : ℕ → ℕ → Bool
+unfolding mul
+order_test i j = eqb (mul (2 ^ i) (2 ^ j)) (mul (2 ^ j) (2 ^ i))
+
+order-computed : all_below 8 (λ i. all_below 8 (order_test i)) ≡ true
+unfolding order_test mul
+order-computed = refl
+
+group_test : ℕ → ℕ → ℕ → Bool
+unfolding mul
+group_test i j k = eqb (mul (mul (2 ^ i) (2 ^ j)) (2 ^ k)) (mul (2 ^ i) (mul (2 ^ j) (2 ^ k)))
+
+group-computed : all_below 8 (λ i. all_below 8 (λ j. all_below 8 (group_test i j))) ≡ true
+unfolding group_test mul
+group-computed = refl
+
+order-two-pow : (i j : ℕ) → i < 8 → j < 8 → mul (2 ^ i) (2 ^ j) ≡ mul (2 ^ j) (2 ^ i)
+unfolding order_test
+order-two-pow i j p q =
+  (eqb-eq-true_iff _ _).0
+    (of_all_below 8 (order_test i) (of_all_below 8 (λ m. all_below 8 (order_test m)) order-computed i p) j q)
+
+group-two-pow : (i j k : ℕ) → i < 8 → j < 8 → k < 8 →
+  mul (mul (2 ^ i) (2 ^ j)) (2 ^ k) ≡ mul (2 ^ i) (mul (2 ^ j) (2 ^ k))
+unfolding group_test
+group-two-pow i j k p q r =
+  (eqb-eq-true_iff _ _).0
+    (of_all_below 8 (group_test i j)
+      (of_all_below 8 (λ m. all_below 8 (group_test i m))
+        (of_all_below 8 (λ n. all_below 8 (λ m. all_below 8 (group_test n m))) group-computed i p) j q) k r)
+
+-- Two additive functions that only look at the low byte are equal if they agree at the eight 2^i.
+same : (f g : ℕ → ℕ) → Additive f → Additive g
+  → ((a : ℕ) → f a ≡ f (a % 256)) → ((a : ℕ) → g a ≡ g (a % 256))
+  → ((i : ℕ) → i < 8 → f (2 ^ i) ≡ g (2 ^ i)) → (a : ℕ) → f a ≡ g a
+same f g hf hg lf lg h a = lf a ∙ agree f g hf hg 8 h (a % 256) (mod-lt a omega) ∙ sym (lg a)
+
+-- The order of a product does not matter.
+pub mul_comm : (a b : ℕ) → mul a b ≡ mul b a
+mul_comm a b =
+  same (λ t. mul t b) (λ t. mul b t) (λ x y. mul-add_left x y b) (λ x y. mul-add_right b x y)
+    (λ x. mul-low_left x b) (λ x. mul-low_right b x)
+    (λ i p. same (λ t. mul (2 ^ i) t) (λ t. mul t (2 ^ i))
+      (λ x y. mul-add_right (2 ^ i) x y) (λ x y. mul-add_left x y (2 ^ i))
+      (λ x. mul-low_right (2 ^ i) x) (λ x. mul-low_left x (2 ^ i))
+      (λ j q. order-two-pow i j p q) b) a
+
+-- The grouping of a product does not matter.
+pub mul_assoc : (a b c : ℕ) → mul (mul a b) c ≡ mul a (mul b c)
+mul_assoc a b c =
+  same (λ t. mul (mul t b) c) (λ t. mul t (mul b c))
+    (λ x y. ap (λ t. mul t c) (mul-add_left x y b) ∙ mul-add_left (mul x b) (mul y b) c)
+    (λ x y. mul-add_left x y (mul b c))
+    (λ x. ap (λ t. mul t c) (mul-low_left x b)) (λ x. mul-low_left x (mul b c))
+    (λ i p. same (λ t. mul (mul (2 ^ i) t) c) (λ t. mul (2 ^ i) (mul t c))
+      (λ x y. ap (λ t. mul t c) (mul-add_right (2 ^ i) x y) ∙ mul-add_left (mul (2 ^ i) x) (mul (2 ^ i) y) c)
+      (λ x y. ap (mul (2 ^ i)) (mul-add_left x y c) ∙ mul-add_right (2 ^ i) (mul x c) (mul y c))
+      (λ x. ap (λ t. mul t c) (mul-low_right (2 ^ i) x)) (λ x. ap (mul (2 ^ i)) (mul-low_left x c))
+      (λ j q. same (λ t. mul (mul (2 ^ i) (2 ^ j)) t) (λ t. mul (2 ^ i) (mul (2 ^ j) t))
+        (λ x y. mul-add_right (mul (2 ^ i) (2 ^ j)) x y)
+        (λ x y. ap (mul (2 ^ i)) (mul-add_right (2 ^ j) x y) ∙ mul-add_right (2 ^ i) (mul (2 ^ j) x) (mul (2 ^ j) y))
+        (λ x. mul-low_right (mul (2 ^ i) (2 ^ j)) x) (λ x. ap (mul (2 ^ i)) (mul-low_right (2 ^ j) x))
+        (λ k r. group-two-pow i j k p q r) c) b) a
+
+pub mul_left_comm : (a b c : ℕ) → mul a (mul b c) ≡ mul b (mul a c)
+mul_left_comm a b c = sym (mul_assoc a b c) ∙ ap (λ t. mul t c) (mul_comm a b) ∙ mul_assoc b a c
+
+pub mul-zero_right : (a : ℕ) → mul a 0 ≡ 0
+mul-zero_right a = additive-zero (mul a) (mul-add_right a)
+
+pub mul-zero_left : (a : ℕ) → mul 0 a ≡ 0
+mul-zero_left a = mul_comm 0 a ∙ mul-zero_right a
+
+mul_bits-none : (n a : ℕ) → mul_bits n a 0 ≡ 0
+mul_bits-none zero a = refl
+mul_bits-none (suc n) a =
+  ap₂ bit_xor (zero-mul a) (mul_bits-none n (xtime a)) ∙ zero-bit_xor 0
+
+-- 1 is neutral. A product has one byte, so 1 cuts a larger number to its low byte.
+pub mul-one_low : (a : ℕ) → mul a 1 ≡ a % 256
+unfolding mul
+mul-one_low a =
+  ap₂ bit_xor (one-mul (a % 256)) (mul_bits-none 7 (xtime (a % 256))) ∙ bit_xor-zero (a % 256)
+
+pub mul-one_right : (a : ℕ) → a < 256 → mul a 1 ≡ a
+mul-one_right a l = mul-one_low a ∙ mod-eq_of_lt l
+
+pub mul-one_left : (a : ℕ) → a < 256 → mul 1 a ≡ a
+mul-one_left a l = mul_comm 1 a ∙ mul-one_right a l
+
+-- The sum and the product of two bytes are bytes.
+pub add-byte : (a b : ℕ) → a < 256 → b < 256 → bit_xor a b < 256
+add-byte a b p q = bit_xor-lt-two-pow 8 a b p q
+
+xtime-byte : (a : ℕ) → xtime a < 256
+xtime-byte a =
+  let out : a / 128 % 2 * 0x1b < 256 = omega in add-byte (a * 2 % 256) (a / 128 % 2 * 0x1b) (mod-lt (a * 2) omega) out
+
+mul_bits-byte : (n a b : ℕ) → a < 256 → mul_bits n a b < 256
+mul_bits-byte zero a b l = omega
+mul_bits-byte (suc n) a b l =
+  add-byte (b % 2 * a) (mul_bits n (xtime a) (b / 2)) (small (b % 2) (mod-lt b omega))
+    (mul_bits-byte n (xtime a) (b / 2) (xtime-byte a))
+  where
+    small : (p : ℕ) → p < 2 → p * a < 256
+    small zero _ = omega
+    small (suc zero) _ = omega
+    small (suc (suc p)) m = absurd omega
+
+pub mul-byte : (a b : ℕ) → mul a b < 256
+unfolding mul
+mul-byte a b = mul_bits-byte 8 (a % 256) (b % 256) (mod-lt a omega)
+
+-- Powers add.
+pub pow-one : (a : ℕ) → a < 256 → pow a 1 ≡ a
+unfolding pow
+pow-one a l = mul-one_right a l
+
+pub pow-byte : (a n : ℕ) → pow a n < 256
+unfolding pow
+pow-byte a zero = omega
+pow-byte a (suc n) = mul-byte a (pow a n)
+
+pub pow-plus : (a m n : ℕ) → mul (pow a m) (pow a n) ≡ pow a (m + n)
+unfolding pow
+pow-plus a zero n = mul-one_left (pow a n) (pow-byte a n) ∙ ap (pow a) (sym (zero-add n))
+pow-plus a (suc m) n =
+  mul_assoc a (pow a m) (pow a n) ∙ ap (mul a) (pow-plus a m n) ∙ ap (pow a) (sym (suc-add m n))
+
+-- a^254 by squaring, as the code computes it: x is a^(2^i), and r is a^(2^i - 2).
+unfoldable pub inv_steps : (n x r : ℕ) → ℕ
+inv_steps zero x r = r
+inv_steps (suc n) x r = inv_steps n (mul x x) (mul r (mul x x))
+
+-- Each of the 255 nonzero bytes times its power of 254 is 1. This is computed.
+inverse_test : ℕ → Bool
+unfolding mul inv_steps
+inverse_test a = eqb (mul (suc a) (inv_steps 7 (suc a) 1)) 1
+
+inverse-computed : all_below 255 inverse_test ≡ true
+unfolding inverse_test mul inv_steps
+inverse-computed = refl
+
+-- The exponent that n more steps reach.
+exponent : (n p q : ℕ) → ℕ
+exponent zero p q = q
+exponent (suc n) p q = exponent n (p + p) (q + (p + p))
+
+steps-pow : (a n p q : ℕ) → inv_steps n (pow a p) (pow a q) ≡ pow a (exponent n p q)
+unfolding inv_steps exponent
+steps-pow a zero p q = refl
+steps-pow a (suc n) p q =
+  let square = pow-plus a p p in
+  ap₂ (λ x r. inv_steps n x r) square (ap (mul (pow a q)) square ∙ pow-plus a q (p + p))
+    ∙ steps-pow a n (p + p) (q + (p + p))
+
+pub inv-steps : (a : ℕ) → a < 256 → inv_steps 7 a 1 ≡ inv a
+unfolding inv pow exponent
+inv-steps a l = ap (λ x. inv_steps 7 x 1) (sym (pow-one a l)) ∙ steps-pow a 7 1 0
+
+-- Every nonzero byte has an inverse.
+pub mul-inv : (a : ℕ) → a < 256 → a ≢ 0 → mul a (inv a) ≡ 1
+unfolding inverse_test
+mul-inv zero l n = absurd (n refl)
+mul-inv (suc a) l n =
+  ap (mul (suc a)) (sym (inv-steps (suc a) l))
+    ∙ (eqb-eq-true_iff _ _).0 (of_all_below 255 inverse_test inverse-computed a omega)
+
+pub inv-byte : (a : ℕ) → inv a < 256
+unfolding inv
+inv-byte a = pow-byte a 254
+
+-- A nonzero factor can be cancelled.
+pub cancel : (a b c : ℕ) → a < 256 → a ≢ 0 → b < 256 → c < 256 → mul a b ≡ mul a c → b ≡ c
+cancel a b c l n lb lc e = sym (back b lb) ∙ ap (mul (inv a)) e ∙ back c lc
+  where
+    back : (t : ℕ) → t < 256 → mul (inv a) (mul a t) ≡ t
+    back t lt =
+      sym (mul_assoc (inv a) a t) ∙ ap (λ u. mul u t) (mul_comm (inv a) a ∙ mul-inv a l n) ∙ mul-one_left t lt
+
+-- Dividing and multiplying by the same nonzero byte.
+pub divide : (a b : ℕ) → a < 256 → a ≢ 0 → b < 256 → mul a (mul b (inv a)) ≡ b
+divide a b l n lb =
+  mul_left_comm a b (inv a) ∙ ap (mul b) (mul-inv a l n) ∙ mul-one_right b lb
+
+-- A product of nonzero bytes is not zero.
+pub mul-nonzero : (a b : ℕ) → a < 256 → b < 256 → a ≢ 0 → b ≢ 0 → mul a b ≢ 0
+mul-nonzero a b la lb na nb e =
+  nb (cancel a b 0 la na lb omega (e ∙ sym (mul-zero_right a)))
+
+-- The inverse of a product.
+pub inv-mul : (a b : ℕ) → a < 256 → b < 256 → a ≢ 0 → b ≢ 0 → inv (mul a b) ≡ mul (inv a) (inv b)
+inv-mul a b la lb na nb =
+  let product : mul (mul a b) (mul (inv a) (inv b)) ≡ 1 =
+    mul_assoc a b (mul (inv a) (inv b)) ∙ ap (mul a) (mul_left_comm b (inv a) (inv b))
+      ∙ sym (mul_assoc a (inv a) (mul b (inv b)))
+      ∙ ap₂ mul (mul-inv a la na) (mul-inv b lb nb) ∙ mul-one_left 1 omega in
+  cancel (mul a b) (inv (mul a b)) (mul (inv a) (inv b)) (mul-byte a b) (mul-nonzero a b la lb na nb)
+    (inv-byte (mul a b)) (mul-byte (inv a) (inv b))
+    (mul-inv (mul a b) (mul-byte a b) (mul-nonzero a b la lb na nb) ∙ sym product)
+
+-- The sum of two different numbers is not zero.
+pub apart : (a b : ℕ) → a ≢ b → bit_xor a b ≢ 0
+apart a b n e = n ((bit_xor-eq-zero_iff a b).0 e)

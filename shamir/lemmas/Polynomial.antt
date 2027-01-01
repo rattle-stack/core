@@ -1,0 +1,205 @@
+-- Polynomials over GF(2^8), as lists of coefficients from the constant up.
+-- For n different points and any n values there is exactly one polynomial with n coefficients that
+-- takes those values. That is why k - 1 shares say nothing, and why k shares are enough.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.stack_shamir.specs.Defs use Bytes, Fresh, add, eval, inv, mul
+from Rattle.stack_shamir.specs.Lemmas.Field use
+    add-byte, apart, cancel, divide, inv-byte, mul-add_left, mul-add_right, mul-byte, mul-zero_right, mul_assoc,
+    mul_comm, mul_left_comm
+from native.Bits use
+    bit_xor-zero, bit_xor_assoc, bit_xor_cancel_left, bit_xor_cancel_right, bit_xor_comm, bit_xor_left_comm,
+    bit_xor_self, zero-bit_xor
+from native.List use length
+from std.List use List, [], map, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+from RattleGenerated.Prelude use ⊤
+
+-- Bytes, and no two are equal.
+abbrev pub Distinct : List ℕ → Type 0
+Distinct [] = ⊤
+Distinct (x ∷ xs) = (x < 256) × Fresh x xs × Distinct xs
+
+pub eval-byte : (p : List ℕ) (x : ℕ) → Bytes p → eval p x < 256
+eval-byte [] x b = omega
+eval-byte (c ∷ cs) x b = add-byte c (mul x (eval cs x)) b.0 (mul-byte x (eval cs x))
+
+-- The coefficients of v + (X - x) * q(X).
+pub build : (x v : ℕ) (q : List ℕ) → List ℕ
+build x v [] = v ∷ []
+build x v (c ∷ q) = add v (mul x c) ∷ build x c q
+
+-- The quotient of p(X) - p(x) by X - x. Its coefficients are the steps of Horner's rule.
+pub quot : (x : ℕ) (p : List ℕ) → List ℕ
+quot x [] = []
+quot x (c ∷ []) = []
+quot x (c ∷ d ∷ p) = eval (d ∷ p) x ∷ quot x (d ∷ p)
+
+pub eval-build : (x v : ℕ) (q : List ℕ) (z : ℕ) →
+  eval (build x v q) z ≡ add v (mul (add z x) (eval q z))
+unfolding build
+eval-build x v [] z = ap (add v) (mul-zero_right z ∙ sym (mul-zero_right (add z x)))
+eval-build x v (c ∷ q) z =
+  let e : ℕ = eval q z in
+  let left : mul z (eval (build x c q) z) ≡ add (mul z c) (mul (add z x) (mul z e)) =
+    ap (mul z) (eval-build x c q z) ∙ mul-add_right z c (mul (add z x) e)
+      ∙ ap (add (mul z c)) (mul_left_comm z (add z x) e) in
+  let right : mul (add z x) (add c (mul z e)) ≡ add (mul x c) (add (mul z c) (mul (add z x) (mul z e))) =
+    mul-add_right (add z x) c (mul z e)
+      ∙ ap (λ t. add t (mul (add z x) (mul z e))) (mul-add_left z x c ∙ bit_xor_comm (mul z c) (mul x c))
+      ∙ bit_xor_assoc (mul x c) (mul z c) (mul (add z x) (mul z e)) in
+  ap (add (add v (mul x c))) left
+    ∙ bit_xor_assoc v (mul x c) (add (mul z c) (mul (add z x) (mul z e)))
+    ∙ ap (add v) (sym right)
+
+-- A polynomial is its value at x together with its quotient.
+pub build-quot : (x c : ℕ) (p : List ℕ) → build x (eval (c ∷ p) x) (quot x (c ∷ p)) ≡ c ∷ p
+unfolding build quot
+build-quot x c [] = ap (λ t. add c t ∷ []) (mul-zero_right x) ∙ ap (λ t. t ∷ []) (bit_xor-zero c)
+build-quot x c (d ∷ p) =
+  ap₂ (λ a l. a ∷ l) (bit_xor_cancel_right c (mul x (eval (d ∷ p) x))) (build-quot x d p)
+
+pub eval-quot : (x c : ℕ) (p : List ℕ) (z : ℕ) →
+  eval (c ∷ p) z ≡ add (eval (c ∷ p) x) (mul (add z x) (eval (quot x (c ∷ p)) z))
+eval-quot x c p z =
+  ap (λ l. eval l z) (sym (build-quot x c p)) ∙ eval-build x (eval (c ∷ p) x) (quot x (c ∷ p)) z
+
+pub length-quot : (x c : ℕ) (p : List ℕ) → length (quot x (c ∷ p)) ≡ length p
+unfolding quot
+length-quot x c [] = refl
+length-quot x c (d ∷ p) = ap suc (length-quot x d p)
+
+pub quot-bytes : (x c : ℕ) (p : List ℕ) → Bytes (c ∷ p) → Bytes (quot x (c ∷ p))
+unfolding quot
+quot-bytes x c [] b = tt
+quot-bytes x c (d ∷ p) b = (eval-byte (d ∷ p) x b.1, quot-bytes x d p b.1)
+
+length-build : (x v : ℕ) (q : List ℕ) → length (build x v q) ≡ suc (length q)
+unfolding build
+length-build x v [] = refl
+length-build x v (c ∷ q) = ap suc (length-build x c q)
+
+build-bytes : (x v : ℕ) (q : List ℕ) → v < 256 → Bytes q → Bytes (build x v q)
+unfolding build
+build-bytes x v [] l b = (l, tt)
+build-bytes x v (c ∷ q) l b = (add-byte v (mul x c) l (mul-byte x c), build-bytes x c q b.0 b.1)
+
+-- What the quotient has to be at the other points: (y' - y) / (x' - x).
+pub slopes : (x y : ℕ) (xs ys : List ℕ) → List ℕ
+slopes x y [] ys = []
+slopes x y (a ∷ xs) [] = []
+slopes x y (a ∷ xs) (b ∷ ys) = mul (add b y) (inv (add a x)) ∷ slopes x y xs ys
+
+-- Newton's form of the polynomial through the given points.
+pub through : (xs ys : List ℕ) → List ℕ
+through [] ys = []
+through (x ∷ xs) [] = []
+through (x ∷ xs) (y ∷ ys) = build x y (through xs (slopes x y xs ys))
+
+length-slopes : (x y : ℕ) (xs ys : List ℕ) → length ys ≡ length xs → length (slopes x y xs ys) ≡ length xs
+unfolding slopes
+length-slopes x y [] ys e = refl
+length-slopes x y (a ∷ xs) [] e = absurd omega
+length-slopes x y (a ∷ xs) (b ∷ ys) e = ap suc (length-slopes x y xs ys omega)
+
+slopes-bytes : (x y : ℕ) (xs ys : List ℕ) → Bytes (slopes x y xs ys)
+unfolding slopes
+slopes-bytes x y [] ys = tt
+slopes-bytes x y (a ∷ xs) [] = tt
+slopes-bytes x y (a ∷ xs) (b ∷ ys) = (mul-byte (add b y) (inv (add a x)), slopes-bytes x y xs ys)
+
+-- A polynomial that takes the slopes at the other points gives one that takes the values there.
+from_slopes : (x y : ℕ) (q : List ℕ) (xs ys : List ℕ) → x < 256 → y < 256 → Fresh x xs → Distinct xs →
+  Bytes ys → length ys ≡ length xs → map (eval q) xs ≡ slopes x y xs ys →
+  map (λ z. add y (mul (add z x) (eval q z))) xs ≡ ys
+unfolding slopes
+from_slopes x y q [] [] lx ly f d b e h = refl
+from_slopes x y q [] (c ∷ ys) lx ly f d b e h = absurd omega
+from_slopes x y q (a ∷ xs) [] lx ly f d b e h = absurd omega
+from_slopes x y q (a ∷ xs) (c ∷ ys) lx ly f d b e h =
+  let here : eval q a ≡ mul (add c y) (inv (add a x)) = cc in
+  let rest : map (eval q) xs ≡ slopes x y xs ys = cc in
+  let value : add y (mul (add a x) (eval q a)) ≡ c =
+    ap (λ t. add y (mul (add a x) t)) here
+      ∙ ap (add y) (divide (add a x) (add c y) (add-byte a x d.0 lx) (apart a x f.0) (add-byte c y b.0 ly))
+      ∙ ap (add y) (bit_xor_comm c y) ∙ bit_xor_cancel_left y c in
+  ap₂ (λ t l. t ∷ l) value (from_slopes x y q xs ys lx ly f.1 d.2 b.1 omega rest)
+
+pub map-same : (f g : ℕ → ℕ) → ((x : ℕ) → f x ≡ g x) → (xs : List ℕ) → map f xs ≡ map g xs
+map-same f g h [] = refl
+map-same f g h (x ∷ xs) = ap₂ (λ t l. t ∷ l) (h x) (map-same f g h xs)
+
+pub length-through : (xs ys : List ℕ) → length ys ≡ length xs → length (through xs ys) ≡ length xs
+unfolding through
+length-through [] ys e = refl
+length-through (x ∷ xs) [] e = absurd omega
+length-through (x ∷ xs) (y ∷ ys) e =
+  length-build x y (through xs (slopes x y xs ys))
+    ∙ ap suc (length-through xs (slopes x y xs ys) (length-slopes x y xs ys omega))
+
+pub through-bytes : (xs ys : List ℕ) → Bytes ys → Bytes (through xs ys)
+unfolding through
+through-bytes [] ys b = tt
+through-bytes (x ∷ xs) [] b = tt
+through-bytes (x ∷ xs) (y ∷ ys) b =
+  build-bytes x y (through xs (slopes x y xs ys)) b.0 (through-bytes xs (slopes x y xs ys) (slopes-bytes x y xs ys))
+
+-- Existence: it takes the given values at the given points.
+pub eval-through : (xs ys : List ℕ) → Distinct xs → Bytes ys → length ys ≡ length xs →
+  map (eval (through xs ys)) xs ≡ ys
+unfolding through
+eval-through [] [] d b e = refl
+eval-through [] (y ∷ ys) d b e = absurd omega
+eval-through (x ∷ xs) [] d b e = absurd omega
+eval-through (x ∷ xs) (y ∷ ys) d b e =
+  let q : List ℕ = through xs (slopes x y xs ys) in
+  let rest : map (eval q) xs ≡ slopes x y xs ys =
+    eval-through xs (slopes x y xs ys) d.2 (slopes-bytes x y xs ys) (length-slopes x y xs ys omega) in
+  let first : eval (build x y q) x ≡ y =
+    eval-build x y q x ∙ ap (λ t. add y (mul t (eval q x))) (bit_xor_self x)
+      ∙ ap (add y) (mul_comm 0 (eval q x) ∙ mul-zero_right (eval q x)) ∙ bit_xor-zero y in
+  ap₂ (λ t l. t ∷ l) first
+    (map-same (eval (build x y q)) (λ z. add y (mul (add z x) (eval q z))) (eval-build x y q) xs
+      ∙ from_slopes x y q xs ys d.0 b.0 d.1 d.2 b.1 omega rest)
+
+-- If v + (z - x) q(z) = v + (z - x) r(z) at the points, q and r agree there.
+strip : (x v : ℕ) (q r xs : List ℕ) → x < 256 → Bytes q → Bytes r → Fresh x xs → Distinct xs →
+  map (λ z. add v (mul (add z x) (eval q z))) xs ≡ map (λ z. add v (mul (add z x) (eval r z))) xs →
+  map (eval q) xs ≡ map (eval r) xs
+strip x v q r [] lx bq br f d h = refl
+strip x v q r (a ∷ xs) lx bq br f d h =
+  let here : add v (mul (add a x) (eval q a)) ≡ add v (mul (add a x) (eval r a)) = cc in
+  let rest : map (λ z. add v (mul (add z x) (eval q z))) xs ≡ map (λ z. add v (mul (add z x) (eval r z))) xs = cc in
+  let product : mul (add a x) (eval q a) ≡ mul (add a x) (eval r a) =
+    sym (bit_xor_cancel_left v (mul (add a x) (eval q a))) ∙ ap (add v) here
+      ∙ bit_xor_cancel_left v (mul (add a x) (eval r a)) in
+  ap₂ (λ t l. t ∷ l)
+    (cancel (add a x) (eval q a) (eval r a) (add-byte a x d.0 lx) (apart a x f.0)
+      (eval-byte q a bq) (eval-byte r a br) product)
+    (strip x v q r xs lx bq br f.1 d.2 rest)
+
+-- Uniqueness: a polynomial with n coefficients is known from its values at n points.
+pub determined : (xs p q : List ℕ) → Distinct xs → Bytes p → Bytes q →
+  length p ≡ length xs → length q ≡ length xs → map (eval p) xs ≡ map (eval q) xs → p ≡ q
+determined [] [] [] d bp bq ep eq h = refl
+determined [] (c ∷ p) q d bp bq ep eq h = absurd omega
+determined [] [] (c ∷ q) d bp bq ep eq h = absurd omega
+determined (x ∷ xs) [] q d bp bq ep eq h = absurd omega
+determined (x ∷ xs) (a ∷ p) [] d bp bq ep eq h = absurd omega
+determined (x ∷ xs) (a ∷ p) (b ∷ q) d bp bq ep eq h =
+  let here : eval (a ∷ p) x ≡ eval (b ∷ q) x = cc in
+  let rest : map (eval (a ∷ p)) xs ≡ map (eval (b ∷ q)) xs = cc in
+  let p' : List ℕ = quot x (a ∷ p) in
+  let q' : List ℕ = quot x (b ∷ q) in
+  let v : ℕ = eval (a ∷ p) x in
+  let other : (z : ℕ) → eval (b ∷ q) z ≡ add v (mul (add z x) (eval q' z)) =
+    λ z. eval-quot x b q z ∙ ap (λ t. add t (mul (add z x) (eval q' z))) (sym here) in
+  let quotients : map (eval p') xs ≡ map (eval q') xs =
+    strip x v p' q' xs d.0 (quot-bytes x a p bp) (quot-bytes x b q bq) d.1 d.2
+      (sym (map-same (eval (a ∷ p)) (λ z. add v (mul (add z x) (eval p' z))) (eval-quot x a p) xs)
+        ∙ rest ∙ map-same (eval (b ∷ q)) (λ z. add v (mul (add z x) (eval q' z))) other xs) in
+  let same : p' ≡ q' =
+    determined xs p' q' d.2 (quot-bytes x a p bp) (quot-bytes x b q bq)
+      (length-quot x a p ∙ omega) (length-quot x b q ∙ omega) quotients in
+  sym (build-quot x a p) ∙ ap₂ (build x) here same ∙ build-quot x b q

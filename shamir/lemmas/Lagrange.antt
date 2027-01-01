@@ -1,0 +1,202 @@
+-- Lagrange's sum at 0. For a polynomial p with at most as many coefficients as there are points,
+-- the sum of p(x) * weight(x) over the points is p(0).
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.stack_shamir.specs.Defs use Bytes, Fresh, add, denominator, eval, inv, mul, numerator, pow, weight
+from Rattle.stack_shamir.specs.Lemmas.Field use
+    add-byte, apart, cancel, divide, exchange, inv-byte, inv-mul, mul-add_left, mul-add_right, mul-byte, mul-nonzero,
+    mul-one_left, mul-one_right, mul-zero_left, mul-zero_right, mul_assoc, mul_comm, mul_left_comm
+from Rattle.stack_shamir.specs.Lemmas.Polynomial use Distinct, eval-byte, eval-quot, length-quot, quot, quot-bytes
+from native.Bits use
+    bit_xor-zero, bit_xor_assoc, bit_xor_comm, bit_xor_left_comm, bit_xor_self, zero-bit_xor
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+from RattleGenerated.Prelude use ⊤
+
+eqb-same : (a : ℕ) → eqb a a ≡ true
+eqb-same a = (eqb-eq-true_iff a a).1 refl
+
+eqb-other : (a b : ℕ) → a ≢ b → eqb a b ≡ false
+eqb-other a b n = (eqb-eq-false_iff a b).1 n
+
+-- The sum of f(x) * weight(x) over the points of `part`, where the weights belong to `all`.
+unfoldable pub sum : (all part : List ℕ) (f : ℕ → ℕ) → ℕ
+sum all [] f = 0
+sum all (x ∷ part) f = add (mul (f x) (weight all x)) (sum all part f)
+
+sum-same : (all part : List ℕ) (f g : ℕ → ℕ) → ((x : ℕ) → f x ≡ g x) → sum all part f ≡ sum all part g
+unfolding sum
+sum-same all [] f g h = refl
+sum-same all (x ∷ part) f g h = ap₂ add (ap (λ t. mul t (weight all x)) (h x)) (sum-same all part f g h)
+
+sum-add : (all part : List ℕ) (f g : ℕ → ℕ) →
+  sum all part (λ x. add (f x) (g x)) ≡ add (sum all part f) (sum all part g)
+unfolding sum
+sum-add all [] f g = sym (zero-bit_xor 0)
+sum-add all (x ∷ part) f g =
+  let w : ℕ = weight all x in
+  ap₂ add (mul-add_left (f x) (g x) w) (sum-add all part f g)
+    ∙ exchange (mul (f x) w) (mul (g x) w) (sum all part f) (sum all part g)
+
+weight-byte : (all : List ℕ) (x : ℕ) → weight all x < 256
+weight-byte all x = mul-byte (numerator all x) (inv (denominator all x))
+
+sum-byte : (all part : List ℕ) (f : ℕ → ℕ) → sum all part f < 256
+unfolding sum
+sum-byte all [] f = omega
+sum-byte all (x ∷ part) f = add-byte (mul (f x) (weight all x)) (sum all part f) (mul-byte (f x) (weight all x)) (sum-byte all part f)
+
+-- A constant comes out of the sum.
+sum-constant : (all part : List ℕ) (v : ℕ) → sum all part (λ x. v) ≡ mul v (sum all part (λ x. 1))
+unfolding sum
+sum-constant all [] v = sym (mul-zero_right v)
+sum-constant all (x ∷ part) v =
+  ap₂ add (ap (mul v) (sym (mul-one_left (weight all x) (weight-byte all x)))) (sum-constant all part v)
+    ∙ sym (mul-add_right v (mul 1 (weight all x)) (sum all part (λ x. 1)))
+
+-- The order of two points in `all` does not matter.
+swap_step : (p q : Bool) (n u v : ℕ) →
+  cond p (cond q n (mul n v)) (mul (cond q n (mul n v)) u) ≡ cond q (cond p n (mul n u)) (mul (cond p n (mul n u)) v)
+swap_step true true n u v = refl
+swap_step true false n u v = refl
+swap_step false true n u v = refl
+swap_step false false n u v = mul_assoc n v u ∙ ap (mul n) (mul_comm v u) ∙ sym (mul_assoc n u v)
+
+weight-swap : (a b : ℕ) (r : List ℕ) (x : ℕ) → weight (a ∷ b ∷ r) x ≡ weight (b ∷ a ∷ r) x
+weight-swap a b r x =
+  ap₂ (λ n d. mul n (inv d)) (swap_step (eqb a x) (eqb b x) (numerator r x) a b)
+    (swap_step (eqb a x) (eqb b x) (denominator r x) (add a x) (add b x))
+
+sum-swap_all : (a b : ℕ) (r part : List ℕ) (f : ℕ → ℕ) → sum (a ∷ b ∷ r) part f ≡ sum (b ∷ a ∷ r) part f
+unfolding sum
+sum-swap_all a b r [] f = refl
+sum-swap_all a b r (x ∷ part) f = ap₂ add (ap (mul (f x)) (weight-swap a b r x)) (sum-swap_all a b r part f)
+
+sum-swap : (a b : ℕ) (r : List ℕ) (f : ℕ → ℕ) →
+  sum (a ∷ b ∷ r) (a ∷ b ∷ r) f ≡ sum (b ∷ a ∷ r) (b ∷ a ∷ r) f
+unfolding sum
+sum-swap a b r f =
+  sum-swap_all a b r (a ∷ b ∷ r) f
+    ∙ bit_xor_left_comm (mul (f a) (weight (b ∷ a ∷ r) a)) (mul (f b) (weight (b ∷ a ∷ r) b)) (sum (b ∷ a ∷ r) r f)
+
+-- The products that `weight` divides by are not zero.
+denominator-good : (all : List ℕ) (x : ℕ) → Bytes all → x < 256 → (denominator all x < 256) × (denominator all x ≢ 0)
+denominator-good [] x b l = (omega, λ e. absurd omega)
+denominator-good (a ∷ all) x b l = split (denominator-good all x b.1 l) (eqb a x) refl
+  where
+    split : (denominator all x < 256) × (denominator all x ≢ 0) → (t : Bool) → eqb a x ≡ t →
+      (cond t (denominator all x) (mul (denominator all x) (add a x)) < 256)
+        × (cond t (denominator all x) (mul (denominator all x) (add a x)) ≢ 0)
+    split before true e = before
+    split before false e =
+      let other : a ≢ x = (eqb-eq-false_iff a x).0 e in
+      ( mul-byte (denominator all x) (add a x)
+      , mul-nonzero (denominator all x) (add a x) before.0 (add-byte a x b.0 l) before.1 (apart a x other) )
+
+-- One more point a changes the weight of another point x by the factor a / (a - x).
+weight-more : (a : ℕ) (all : List ℕ) (x : ℕ) → a < 256 → x < 256 → Bytes all → a ≢ x →
+  weight (a ∷ all) x ≡ mul (mul a (inv (add a x))) (weight all x)
+weight-more a all x la lx b n =
+  let num : ℕ = numerator all x in
+  let den : ℕ = denominator all x in
+  let d : ℕ = add a x in
+  let good = denominator-good all x b lx in
+  ap (λ t. mul (cond t num (mul num a)) (inv (cond t den (mul den d)))) (eqb-other a x n)
+    ∙ ap (mul (mul num a)) (inv-mul den d good.0 (add-byte a x la lx) good.1 (apart a x n))
+    ∙ ap₂ mul (mul_comm num a) (mul_comm (inv den) (inv d))
+    ∙ mul_assoc a num (mul (inv d) (inv den))
+    ∙ ap (mul a) (mul_left_comm num (inv d) (inv den))
+    ∙ sym (mul_assoc a (inv d) (mul num (inv den)))
+
+-- A factor x - a takes the point a out of the sum, and leaves a behind.
+sum-factor : (a : ℕ) (all part : List ℕ) (g : ℕ → ℕ) → a < 256 → Bytes all → Bytes part → Fresh a part →
+  sum (a ∷ all) part (λ x. mul (add x a) (g x)) ≡ mul a (sum all part g)
+unfolding sum
+sum-factor a all [] g la b bp f = sym (mul-zero_right a)
+sum-factor a all (x ∷ part) g la b bp f =
+  let d : ℕ = add a x in
+  let w : ℕ = weight all x in
+  let other : a ≢ x = λ e. f.0 (sym e) in
+  let ld : d < 256 = add-byte a x la bp.0 in
+  let unit : mul d (mul a (inv d)) ≡ a =
+    divide d a ld (apart a x other) la in
+  let term : mul (mul (add x a) (g x)) (weight (a ∷ all) x) ≡ mul a (mul (g x) w) =
+    ap₂ mul (ap (λ t. mul t (g x)) (bit_xor_comm x a)) (weight-more a all x la bp.0 b other)
+      ∙ ap (λ t. mul t (mul (mul a (inv d)) w)) (mul_comm d (g x))
+      ∙ mul_assoc (g x) d (mul (mul a (inv d)) w)
+      ∙ ap (mul (g x)) (sym (mul_assoc d (mul a (inv d)) w) ∙ ap (λ t. mul t w) unit)
+      ∙ mul_left_comm (g x) a w in
+  ap₂ add term (sum-factor a all part g la b bp.1 f.1) ∙ sym (mul-add_right a (mul (g x) w) (sum all part g))
+
+pub distinct-bytes : (xs : List ℕ) → Distinct xs → Bytes xs
+distinct-bytes [] d = tt
+distinct-bytes (x ∷ xs) d = (d.0, distinct-bytes xs d.2)
+
+-- The same for all points, a among them.
+sum-drop : (a : ℕ) (r : List ℕ) (g : ℕ → ℕ) → Distinct (a ∷ r) →
+  sum (a ∷ r) (a ∷ r) (λ x. mul (add x a) (g x)) ≡ mul a (sum r r g)
+unfolding sum
+sum-drop a r g d =
+  let w : ℕ = weight (a ∷ r) a in
+  let none : mul (mul (add a a) (g a)) w ≡ 0 =
+    ap (λ t. mul (mul t (g a)) w) (bit_xor_self a) ∙ ap (λ t. mul t w) (mul-zero_left (g a)) ∙ mul-zero_left w in
+  let b = distinct-bytes r d.2 in
+  ap₂ add none (sum-factor a r r g d.0 b b d.1) ∙ zero-bit_xor (mul a (sum r r g))
+
+one-over-one : mul 1 (inv 1) ≡ 1
+unfolding mul inv pow
+one-over-one = refl
+
+-- The weights of all points add up to 1. With a and b two of the points, the sums for x - a and for
+-- x - b are a and b by induction, and they differ by a - b times the sum for 1.
+pub weights-one : (a : ℕ) (r : List ℕ) → Distinct (a ∷ r) → sum (a ∷ r) (a ∷ r) (λ x. 1) ≡ 1
+unfolding sum
+weights-one a [] d =
+  let w : weight (a ∷ []) a ≡ 1 =
+    ap (λ t. mul (cond t 1 (mul 1 a)) (inv (cond t 1 (mul 1 (add a a))))) (eqb-same a) ∙ one-over-one in
+  ap (λ t. add (mul 1 t) 0) w ∙ bit_xor-zero (mul 1 1) ∙ mul-one_left 1 omega
+weights-one a (b ∷ r) d =
+  let all : List ℕ = a ∷ b ∷ r in
+  let s : ℕ = sum all all (λ x. 1) in
+  let e : ℕ = add a b in
+  let other : Distinct (b ∷ a ∷ r) = (d.2.0, (λ q. d.1.0 (sym q), d.2.1), (d.0, d.1.1, d.2.2)) in
+  let one_a : sum all all (λ x. mul (add x a) 1) ≡ a =
+    sum-drop a (b ∷ r) (λ x. 1) d ∙ ap (mul a) (weights-one b r d.2) ∙ mul-one_right a d.0 in
+  let one_b : sum all all (λ x. mul (add x b) 1) ≡ b =
+    sum-swap a b r (λ x. mul (add x b) 1) ∙ sum-drop b (a ∷ r) (λ x. 1) other
+      ∙ ap (mul b) (weights-one a r (d.0, d.1.1, d.2.2)) ∙ mul-one_right b d.2.0 in
+  let le : e < 256 = add-byte a b d.0 d.2.0 in
+  let constant : (x : ℕ) → add (mul (add x a) 1) (mul (add x b) 1) ≡ e =
+    λ x. sym (mul-add_left (add x a) (add x b) 1)
+      ∙ ap (λ t. mul t 1) (exchange x a x b ∙ ap (λ t. add t e) (bit_xor_self x) ∙ zero-bit_xor e)
+      ∙ mul-one_right e le in
+  let product : mul e s ≡ mul e 1 =
+    sym (sum-constant all all e)
+      ∙ sym (sum-same all all (λ x. add (mul (add x a) 1) (mul (add x b) 1)) (λ x. e) constant)
+      ∙ sum-add all all (λ x. mul (add x a) 1) (λ x. mul (add x b) 1)
+      ∙ ap₂ add one_a one_b ∙ sym (mul-one_right e le) in
+  cancel e s 1 le (apart a b (λ q. d.1.0 (sym q))) (sum-byte all all (λ x. 1)) omega product
+
+-- The theorem.
+pub at-zero : (xs p : List ℕ) → Distinct xs → Bytes p → length p ≤ length xs → sum xs xs (eval p) ≡ eval p 0
+unfolding sum
+at-zero [] [] d b l = refl
+at-zero [] (c ∷ p) d b l = absurd omega
+at-zero (x ∷ xs) [] d b l =
+  sum-constant (x ∷ xs) (x ∷ xs) 0 ∙ mul-zero_left (sum (x ∷ xs) (x ∷ xs) (λ x. 1))
+at-zero (x ∷ xs) (c ∷ p) d b l =
+  let all : List ℕ = x ∷ xs in
+  let v : ℕ = eval (c ∷ p) x in
+  let q : List ℕ = quot x (c ∷ p) in
+  let lv : v < 256 = eval-byte (c ∷ p) x b in
+  sum-same all all (eval (c ∷ p)) (λ z. add v (mul (add z x) (eval q z))) (eval-quot x c p)
+    ∙ sum-add all all (λ z. v) (λ z. mul (add z x) (eval q z))
+    ∙ ap₂ add (sum-constant all all v ∙ ap (mul v) (weights-one x xs d) ∙ mul-one_right v lv)
+        (sum-drop x xs (eval q) d
+          ∙ ap (mul x) (at-zero xs q d.2 (quot-bytes x c p b) (omega (length-quot x c p)))
+          ∙ ap (λ t. mul t (eval q 0)) (sym (zero-bit_xor x)))
+    ∙ sym (eval-quot x c p 0)

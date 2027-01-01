@@ -44,6 +44,7 @@ TARGETS = {
     "sha256": [],
     "sha3": [],
     "sha512": [],
+    "shamir": [],
     "siphash": [],
     "slip": [],
     "spans": [],

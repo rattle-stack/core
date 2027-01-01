@@ -37,6 +37,7 @@ targets=(
     //blake2b:stack_blake2b
     //minisig:stack_minisig
     //age:stack_age
+    //shamir:stack_shamir
     //examples/roundtrip:roundtrip //examples/frame:frame //examples/cursor:cursor
     //examples/stream:stream //examples/compressed_receiver:compressed_receiver
     //examples/sealed:sealed //examples/minisign:minisign_verify //examples/age:age_decrypt
@@ -74,6 +75,7 @@ executables=(
     //blake2b/tests:blake2b_vectors
     //minisig/tests:minisig_vectors
     //age/tests:age_vectors
+    //shamir/tests:shamir_vectors
 )
 
 case "${1:-full}" in

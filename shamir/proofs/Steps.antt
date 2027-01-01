@@ -1,0 +1,121 @@
+-- One pass of each loop, stated on plain lists and numbers.
+from Prim.Native.Nat use bit_and, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use ⊤
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, written_next
+from Rattle.stack_shamir.specs.Defs use
+    Bytes, Fresh, Points, add, add_scaled, denominator, eval, mul, mul_bits, numerator, share, xtime, zeros
+from Rattle.stack_shamir.specs.Lemmas.Field use inv_steps
+from native.Bits use bit_and-two-pow-sub-one, bit_and-zero, bit_xor_assoc
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.List use
+    drop, drop-set_of_lt, drop_of_length-le, get_elem?, length, replicate, set, take, take_of_length-le
+from native.Nat use mod-eq_of_lt, one-mul, zero-mul
+from std.Bool use cond, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use some
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- A mask is 0 or 255, and it keeps nothing or the whole byte.
+pub masked : (v b r : ℕ) → v < 256 → b < 2 → r < 256 → (r + b) % 256 ≡ 0 → bit_and v r ≡ b * v
+masked v zero r lv lb lr e =
+  let none : r ≡ 0 = omega in ap (bit_and v) none ∙ bit_and-zero v ∙ sym (zero-mul v)
+masked v (suc zero) r lv lb lr e =
+  let ones : r ≡ 255 = omega in
+  ap (bit_and v) ones ∙ bit_and-two-pow-sub-one 8 v ∙ mod-eq_of_lt lv ∙ sym (one-mul v)
+masked v (suc (suc b)) r lv lb lr e = absurd omega
+
+pub low_bit : (y : ℕ) → bit_and y 1 ≡ y % 2
+low_bit y = bit_and-two-pow-sub-one 1 y
+
+-- One bit of the multiplier.
+pub multiplied : (i k s x y m o s' x' y' all : ℕ) → k ≡ i + 1 → i < 8 → x < 256 → m < 256 → o < 256
+  → (m + bit_and y 1) % 256 ≡ 0 → (o + x / 128) % 256 ≡ 0
+  → s' ≡ bit_xor s (bit_and x m) → x' ≡ bit_xor (x * 2 % 256) (bit_and 27 o) → y' ≡ y / 2
+  → add s (mul_bits (8 - i) x y) ≡ all → add s' (mul_bits (8 - k) x' y') ≡ all
+multiplied i k s x y m o s' x' y' all next more lx lm lo em eo is ix iy before =
+  let low = low_bit y in
+  let bit : bit_and x m ≡ y % 2 * x = masked x (y % 2) m lx omega lm (ap (λ t. (m + t) % 256) (sym low) ∙ em) in
+  let top : bit_and 27 o ≡ x / 128 % 2 * 27 =
+    masked 27 (x / 128) o omega omega lo eo ∙ ap (λ t. t * 27) (sym (mod-eq_of_lt {n = x / 128} {m = 2} omega)) in
+  let shifted : x' ≡ xtime x = ix ∙ ap (bit_xor (x * 2 % 256)) top in
+  let count : 8 - i ≡ suc (8 - k) = omega in
+  ap₂ (λ a b. add a (mul_bits (8 - k) b y')) (is ∙ ap (bit_xor s) bit) shifted
+    ∙ ap (λ t. add (bit_xor s (y % 2 * x)) (mul_bits (8 - k) (xtime x) t)) iy
+    ∙ bit_xor_assoc s (y % 2 * x) (mul_bits (8 - k) (xtime x) (y / 2))
+    ∙ ap (λ n. add s (mul_bits n x y)) (sym count)
+    ∙ before
+
+pub squared : (i k x r x' r' all : ℕ) → k ≡ i + 1 → i < 7 → x' ≡ mul x x → r' ≡ mul r x'
+  → inv_steps (7 - i) x r ≡ all → inv_steps (7 - k) x' r' ≡ all
+unfolding inv_steps
+squared i k x r x' r' all next more ix ir before =
+  let count : 7 - i ≡ suc (7 - k) = omega in
+  ap₂ (inv_steps (7 - k)) ix (ir ∙ ap (mul r) ix) ∙ ap (λ n. inv_steps n x r) (sym count) ∙ before
+
+-- The item in front of what was dropped.
+pub dropped : (xs : List ℕ) (i k x : ℕ) → k ≡ i + 1 → get_elem? xs i ≡ some x → drop i xs ≡ x ∷ drop k xs
+dropped xs i k x next is = drop_next xs i is ∙ ap (λ n. x ∷ drop n xs) (sym next)
+
+-- A write at i, seen from i + 1.
+pub written : (out : List ℕ) (i k v : ℕ) (more : List ℕ) → k ≡ i + 1 → i < length out
+  → take k (set out i v) ++ more ≡ take i out ++ (v ∷ more)
+written out i k v more next room =
+  ap (λ n. take n (set out i v) ++ more) next ∙ ap (λ l. l ++ more) (written_next out i v room)
+    ∙ append_assoc (take i out) (v ∷ []) more
+
+pub unwritten : (out : List ℕ) (i k v : ℕ) → k ≡ i + 1 → drop k (set out i v) ≡ drop k out
+unwritten out i k v next = drop-set_of_lt k out i v omega
+
+pub shared : (d x i k s v : ℕ) (secret out left rest front all : List ℕ) → k ≡ i + 1 → i < length out
+  → get_elem? secret i ≡ some s → front ≡ take d left → rest ≡ drop d left → v ≡ eval (s ∷ front) x
+  → take i out ++ share d x (drop i secret) left ≡ all
+  → take k (set out i v) ++ share d x (drop k secret) rest ≡ all
+shared d x i k s v secret out left rest front all next room is ef er ev before =
+  written out i k v (share d x (drop k secret) rest) next room
+    ∙ ap₂ (λ a l. take i out ++ (a ∷ share d x (drop k secret) l)) (ev ∙ ap (λ l. eval (s ∷ l) x) ef) er
+    ∙ ap (λ l. take i out ++ share d x l left) (sym (dropped secret i k s next is))
+    ∙ before
+
+pub scaled : (w i k y a v : ℕ) (row out all : List ℕ) → k ≡ i + 1 → i < length out
+  → get_elem? row i ≡ some y → get_elem? out i ≡ some a → v ≡ bit_xor a (mul y w)
+  → take i out ++ add_scaled w (drop i row) (drop i out) ≡ all
+  → take k (set out i v) ++ add_scaled w (drop k row) (drop k (set out i v)) ≡ all
+scaled w i k y a v row out all next room iy ia ev before =
+  ap (λ l. take k (set out i v) ++ add_scaled w (drop k row) l) (unwritten out i k v next)
+    ∙ written out i k v (add_scaled w (drop k row) (drop k out)) next room
+    ∙ ap (λ t. take i out ++ (t ∷ add_scaled w (drop k row) (drop k out))) ev
+    ∙ ap₂ (λ r o. take i out ++ add_scaled w r o) (sym (dropped row i k y next iy)) (sym (dropped out i k a next ia))
+    ∙ before
+
+-- When nothing is left, all of it is written.
+pub finished : (out more all : List ℕ) (i : ℕ) → length out ≤ i → more ≡ [] → take i out ++ more ≡ all → out ≡ all
+finished out more all i done none before =
+  sym (ap₂ (λ a b. a ++ b) (take_of_length-le out done) none ∙ append-nil out) ∙ before
+
+zeros-next : (n : ℕ) → zeros n ++ (0 ∷ []) ≡ zeros (suc n)
+unfolding replicate
+zeros-next zero = refl
+zeros-next (suc n) = ap (λ l. 0 ∷ l) (zeros-next n)
+
+pub cleared : (out : List ℕ) (i k : ℕ) → k ≡ i + 1 → i < length out → take i out ≡ zeros i
+  → take k (set out i 0) ≡ zeros k
+cleared out i k next room before =
+  let next' : suc i ≡ k = omega in
+  ap (λ n. take n (set out i 0)) next ∙ written_next out i 0 room ∙ ap (λ l. l ++ (0 ∷ [])) before
+    ∙ zeros-next i ∙ ap zeros next'
+
+pub numerator-same : (x at : ℕ) (xs : List ℕ) → x ≡ at → numerator (x ∷ xs) at ≡ numerator xs at
+numerator-same x at xs e = ap (λ t. cond t (numerator xs at) (mul (numerator xs at) x)) ((eqb-eq-true_iff x at).1 e)
+
+pub numerator-other : (x at : ℕ) (xs : List ℕ) → x ≢ at → numerator (x ∷ xs) at ≡ mul (numerator xs at) x
+numerator-other x at xs e = ap (λ t. cond t (numerator xs at) (mul (numerator xs at) x)) ((eqb-eq-false_iff x at).1 e)
+
+pub denominator-same : (x at : ℕ) (xs : List ℕ) → x ≡ at → denominator (x ∷ xs) at ≡ denominator xs at
+denominator-same x at xs e =
+  ap (λ t. cond t (denominator xs at) (mul (denominator xs at) (add x at))) ((eqb-eq-true_iff x at).1 e)
+
+pub denominator-other : (x at : ℕ) (xs : List ℕ) → x ≢ at →
+  denominator (x ∷ xs) at ≡ mul (denominator xs at) (add x at)
+denominator-other x at xs e =
+  ap (λ t. cond t (denominator xs at) (mul (denominator xs at) (add x at))) ((eqb-eq-false_iff x at).1 e)
