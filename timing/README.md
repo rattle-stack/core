@@ -20,6 +20,24 @@ caught. A failure names the function and the last instruction before the lists p
 timing_leaky_jump: secret 'ones': a jump depends on it in timing_leaky_jump::main, after 3052
 ```
 
+## Would it notice?
+
+A test that passes can also be a test that can't fail. So we broke 13 libraries in 18 ways that keep
+every answer right and leak: a table, a branch on a secret bit, a comparison that stops early. Each
+of the 18 is caught by the program of its own library. They were release builds without proofs, made
+with Preview 4 of the Rattle Foundation's compiler. Two were missed at first, and the programs now have
+inputs for them:
+
+- **X25519's check for an all-zero secret**, if it stops at the first byte that is not zero. The other
+  side's key is now one that gives some of the six secrets a first byte of zero.
+- **Poly1305's last reduction**, if it is a branch. One of the six now gives a sum of exactly 2^130 - 5.
+
+The field reductions of X25519 and Ed25519 have the same kind of rare case, and no program here
+reaches it. In the source they have no branch.
+
+Saad Fikri found the first blind spot of this kind, in
+[programs like these](https://github.com/rattle-foundation/rattle/pull/1541) for another library.
+
 ## Run it
 
 On Linux with Rattle, Bazel, Python 3, binutils and Valgrind:
@@ -43,4 +61,6 @@ memory afterwards. The libraries have not been audited.
 
 Copy a folder, rename the target to `timing_NAME`, and keep the marker constant as it is: the
 script finds the secret by those 32 bytes. `main` should use the secret in every way a caller
-would, and must not itself branch on a result that depends on it.
+would, and must not itself branch on a result that depends on it. Then break the library on purpose,
+and see that the program is caught. An input that first differs from every secret at the same byte
+hides an early exit.
