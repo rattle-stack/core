@@ -1,0 +1,129 @@
+-- PAE and the form of a token can be read in one way only.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.stack_ed25519.specs.Defs use sign
+from Rattle.stack_jws.specs.Defs use Bytes, Lacks, encode, text_size
+from Rattle.stack_jws.specs.Lemmas.RoundTrip use encode-injective, encode-lacks, length-encode
+from Rattle.stack_jws.specs.Lemmas.Tokens use first_cut, no_cut
+from Rattle.stack_paseto.specs.Defs use
+    LE64, PAE, footer_part, footer_size, little_endian, pieces, public_header, public_input, token_of, token_size
+from Rattle.stack_paseto.specs.Lemmas.Lists use cut_same
+from RattleGenerated.Prelude use
+    List, [], drop, length, refl, take, ℕ, ⊤, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use length-append
+from std.List use append-nil, append_assoc
+from std.Path use ap, sym, ◌∙◌
+
+-- ---- LE64
+
+pub length-LE64 : (n : ℕ) → length (LE64 n) ≡ 8
+unfolding LE64
+length-LE64 n = refl
+
+-- The number that bytes stand for, the lowest first.
+number : List ℕ → ℕ
+number [] = 0
+number (b ∷ rest) = b + 256 * number rest
+
+limit : ℕ → ℕ
+limit zero = 1
+limit (suc n) = 256 * limit n
+
+number-bytes : (count n : ℕ) → n < limit count → number (little_endian count n) ≡ n
+unfolding number limit
+number-bytes zero n small = omega
+number-bytes (suc count) n small = omega (number-bytes count (n / 256) omega)
+
+pub LE64-injective : (a b : ℕ) → a < 2 ^ 63 → b < 2 ^ 63 → LE64 a ≡ LE64 b → a ≡ b
+unfolding LE64 limit
+LE64-injective a b small small' same =
+  let low : a % 2 ^ 63 ≡ a = omega only small in
+  let low' : b % 2 ^ 63 ≡ b = omega only small' in
+  let fits : a % 2 ^ 63 < limit 8 = omega in
+  let fits' : b % 2 ^ 63 < limit 8 = omega in
+  sym low ∙ sym (number-bytes 8 (a % 2 ^ 63) fits) ∙ ap number same ∙ number-bytes 8 (b % 2 ^ 63) fits' ∙ low'
+
+-- ---- PAE
+
+-- Every piece is shorter than 2 ^ 63 bytes. LE64 clears the highest bit, so PAE is not injective without it.
+abbrev pub Short : List (List ℕ) → Type 0
+Short [] = ⊤
+Short (piece ∷ rest) = (length piece < 2 ^ 63) × Short rest
+
+pub pieces-injective :
+  (one other : List (List ℕ)) → Short one → Short other → length one ≡ length other →
+  pieces one ≡ pieces other → one ≡ other
+pieces-injective [] [] _ _ _ _ = refl
+pieces-injective [] (p ∷ rest) _ _ count _ = absurd (omega only count)
+pieces-injective (p ∷ rest) [] _ _ count _ = absurd (omega only count)
+pieces-injective (p ∷ rest) (q ∷ rest') short short' count same =
+  let sizes = cut_same (LE64 (length p)) (LE64 (length q)) (p ++ pieces rest) (q ++ pieces rest')
+      (length-LE64 (length p) ∙ sym (length-LE64 (length q))) same in
+  let size : length p ≡ length q = LE64-injective (length p) (length q) short.0 short'.0 sizes.0 in
+  let parts = cut_same p q (pieces rest) (pieces rest') size sizes.1 in
+  let later : rest ≡ rest' =
+    pieces-injective rest rest' short.1 short'.1 (omega only count) parts.1 in
+  λ j. parts.0 j ∷ later j
+
+-- Two different lists of pieces never have the same encoding.
+pub PAE-injective :
+  (one other : List (List ℕ)) → Short one → Short other → length one < 2 ^ 63 → length other < 2 ^ 63 →
+  PAE one ≡ PAE other → one ≡ other
+PAE-injective one other short short' few few' same =
+  let parts = cut_same (LE64 (length one)) (LE64 (length other)) (pieces one) (pieces other)
+      (length-LE64 (length one) ∙ sym (length-LE64 (length other))) same in
+  pieces-injective one other short short' (LE64-injective (length one) (length other) few few' parts.0) parts.1
+
+-- ---- The form of a token
+
+pub length-footer_part : (footer : List ℕ) → length (footer_part footer) ≡ footer_size (length footer)
+length-footer_part [] = refl
+length-footer_part (x ∷ rest) =
+  omega (length-encode (x ∷ rest))
+
+pub length-token :
+  (header body footer : List ℕ) →
+  length (token_of header body footer) ≡ token_size (length header) (length body) (length footer)
+length-token header body footer =
+  omega only (length-append header (encode body ++ footer_part footer),
+    length-append (encode body) (footer_part footer), length-encode body, length-footer_part footer)
+
+-- One text has one body and one footer.
+pub body-unique :
+  (body body' footer footer' : List ℕ) → Bytes body → Bytes body' → Bytes footer → Bytes footer' →
+  encode body ++ footer_part footer ≡ encode body' ++ footer_part footer' → (body ≡ body') × (footer ≡ footer')
+body-unique b b' [] [] fb fb' _ _ same =
+  (encode-injective b b' fb fb' (sym (append-nil (encode b)) ∙ same ∙ append-nil (encode b')), refl)
+body-unique b b' [] (x ∷ f') _ _ _ _ same =
+  absurd (no_cut 46 (encode b) (encode b') (encode (x ∷ f')) (encode-lacks b) (sym (append-nil (encode b)) ∙ same))
+body-unique b b' (x ∷ f) [] _ _ _ _ same =
+  absurd (no_cut 46 (encode b') (encode b) (encode (x ∷ f)) (encode-lacks b')
+    (sym (append-nil (encode b')) ∙ sym same))
+body-unique b b' (x ∷ f) (y ∷ f') fb fb' ff ff' same =
+  let parts = first_cut 46 (encode b) (encode b') (encode (x ∷ f)) (encode (y ∷ f')) (encode-lacks b)
+      (encode-lacks b') same in
+  (encode-injective b b' fb fb' parts.0, encode-injective (x ∷ f) (y ∷ f') ff ff' parts.1)
+
+pub token-unique :
+  (header body body' footer footer' : List ℕ) → Bytes body → Bytes body' → Bytes footer → Bytes footer' →
+  token_of header body footer ≡ token_of header body' footer' → (body ≡ body') × (footer ≡ footer')
+token-unique header b b' f f' fb fb' ff ff' same =
+  body-unique b b' f f' fb fb' ff ff'
+    (cut_same header header (encode b ++ footer_part f) (encode b' ++ footer_part f') refl same).1
+
+-- ---- Bytes
+
+pub bytes-append : (a b : List ℕ) → Bytes a → Bytes b → Bytes (a ++ b)
+bytes-append [] b _ fits = fits
+bytes-append (x ∷ a) b fits fits' = (fits.0, bytes-append a b fits.1 fits')
+
+pub bytes-drop : (n : ℕ) (list : List ℕ) → Bytes list → Bytes (drop n list)
+bytes-drop zero list fits = fits
+bytes-drop (suc n) [] _ = tt
+bytes-drop (suc n) (x ∷ list) fits = bytes-drop n list fits.1
+
+pub bytes-take : (n m : ℕ) (list : List ℕ) → n ≤ m → Bytes (take m list) → Bytes (take n list)
+bytes-take zero m list _ _ = tt
+bytes-take (suc n) zero list order _ = absurd (omega only order)
+bytes-take (suc n) (suc m) [] _ _ = tt
+bytes-take (suc n) (suc m) (x ∷ list) order fits = (fits.0, bytes-take n m list (omega only order) fits.1)

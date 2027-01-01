@@ -1,0 +1,47 @@
+//! Encrypt a secret message under a secret key, decrypt the token, and refuse two forged ones.
+//! `timing/trace.py` replaces the marker. The signing of `v4.public` is not here: it checks its own
+//! signature, and that check is for public input.
+#![total]
+
+use stack_jws::{decode, encode};
+use stack_paseto::{decrypt_local, encrypt_local, LocalKey};
+
+const SECRET: [u8; 32] = *b"RATTLESTACK-TIMING-SECRET-BYTES!";
+
+/// The token of these 164 bytes: nonce, ciphertext and tag.
+fn token_of(body: &[u8; 164]) -> [u8; 228] {
+    let mut token = [0u8; 228];
+    let _header = token[0..9].copy_from_slice(b"v4.local.");
+    let _body = encode(body, token.split_at_mut(9).1);
+    token
+}
+
+fn main() -> u8 {
+    let secret = SECRET;
+    let key = LocalKey::from_bytes(secret);
+    let nonce = [9u8; 32];
+    let mut message = [0u8; 100];
+    for i in 0..100 {
+        message[i] = secret[i % 32];
+    }
+    let mut work = [0u8; 200];
+    let mut token = [0u8; 228];
+    let made = encrypt_local(&key, &nonce, &message, &[], &[1u8, 2, 3], &mut work, &mut token);
+    let mut body = [0u8; 164];
+    let read = decode(token.split_at(9).1, &mut body);
+    // Which byte of the forged tag is wrong depends on the secret, so a comparison that stops early is caught.
+    let place = secret[0] % 32;
+    let mut forged = body;
+    for i in 0..32 {
+        forged[132 + i] = body[132 + i] ^ ((i as u8 == place) as u8);
+    }
+    let mut out = [0u8; 100];
+    let refused = decrypt_local(&key, &token_of(&forged), &[], &[1u8, 2, 3], &mut work, &mut out);
+    // Here the ciphertext is wrong, so the whole tag is.
+    let mut changed = body;
+    changed[40] = body[40] ^ 1;
+    let refused_too = decrypt_local(&key, &token_of(&changed), &[], &[1u8, 2, 3], &mut work, &mut out);
+    let opened = decrypt_local(&key, &token, &[], &[1u8, 2, 3], &mut work, &mut out);
+    out[0] ^ out[99] ^ token[227] ^ (made.is_some() as u8) ^ (read.is_some() as u8) ^ (refused.is_some() as u8)
+        ^ (refused_too.is_some() as u8) ^ (opened.is_some() as u8)
+}

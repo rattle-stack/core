@@ -1,0 +1,167 @@
+-- PASETO version 4 on lists of natural numbers. Bytes and ASCII codes are both ℕ here. The standard is
+-- github.com/paseto-standard/paseto-spec, docs/01-Protocol-Versions: Version4.md, and Common.md for
+-- base64url and PAE.
+
+from Rattle.stack_blake2b.specs.Defs use blake2b
+from Rattle.stack_chacha20.specs.Defs use chacha20, initial, rounds, serialise, word
+from Rattle.stack_ed25519.specs.Defs use public_key, sign, verify
+from Rattle.stack_jws.specs.Defs use Bytes, SomeBytes, encode, text_size
+from RattleGenerated.Prelude use
+    List, [], drop, length, take, true, ℕ, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Prim.Native.Nat use suc, zero
+
+-- ---- Common.md, "Authentication Padding"
+
+-- `count` bytes of n, the lowest first.
+abbrev pub little_endian : (count n : ℕ) → List ℕ
+little_endian zero _ = []
+little_endian (suc count) n = n % 256 ∷ little_endian count (n / 256)
+
+-- LE64(n): eight bytes, the lowest first, with the most significant bit cleared.
+unfoldable pub LE64 : ℕ → List ℕ
+LE64 n = little_endian 8 (n % 2 ^ 63)
+
+-- "For each piece provided, the length of the piece is encoded via LE64() and prefixed to each piece".
+abbrev pub pieces : List (List ℕ) → List ℕ
+pieces [] = []
+pieces (piece ∷ rest) = LE64 (length piece) ++ (piece ++ pieces rest)
+
+-- PAE(pieces): the number of pieces, and then the pieces.
+abbrev pub PAE : List (List ℕ) → List ℕ
+PAE list = LE64 (length list) ++ pieces list
+
+-- ---- The form of a token
+
+-- "v4.public."
+abbrev pub public_header : List ℕ
+public_header = 118 ∷ 52 ∷ 46 ∷ 112 ∷ 117 ∷ 98 ∷ 108 ∷ 105 ∷ 99 ∷ 46 ∷ []
+
+-- "v4.local."
+abbrev pub local_header : List ℕ
+local_header = 118 ∷ 52 ∷ 46 ∷ 108 ∷ 111 ∷ 99 ∷ 97 ∷ 108 ∷ 46 ∷ []
+
+-- Nothing for an empty footer, and otherwise "." || base64url(f). The dot is 46.
+abbrev pub footer_part : List ℕ → List ℕ
+footer_part [] = []
+footer_part (first ∷ rest) = 46 ∷ encode (first ∷ rest)
+
+-- h || base64url(body), and then the footer. `encode` is base64url without padding, from stack_jws.
+abbrev pub token_of : (header body footer : List ℕ) → List ℕ
+token_of header body footer = header ++ (encode body ++ footer_part footer)
+
+-- The length of the footer part, from the length of the footer in bytes.
+abbrev pub footer_size : ℕ → ℕ
+footer_size zero = 0
+footer_size (suc n) = 1 + text_size (suc n)
+
+-- The length of a token, from the lengths of its header, body and footer in bytes.
+abbrev pub token_size : (header body footer : ℕ) → ℕ
+token_size header body footer = header + (text_size body + footer_size footer)
+
+-- ---- Version4.md, "Sign" and "Verify"
+
+-- m2, what is signed.
+abbrev pub public_input : (message footer implicit : List ℕ) → List ℕ
+public_input message footer implicit = PAE [ public_header, message, footer, implicit ]
+
+-- The token is right for this public key, footer and implicit assertion, and carries this message: its body
+-- is the message and then 64 bytes, which are a signature of m2. `verify` is RFC 8032's check, with the
+-- factor 8.
+abbrev pub Public : (public_key footer implicit message token : List ℕ) → Type 0
+Public public_key footer implicit message token =
+  (signature : List ℕ) × SomeBytes 64 signature × Bytes message
+  × (token ≡ token_of public_header (message ++ signature) footer)
+  × (verify public_key (public_input message footer implicit) signature ≡ true)
+
+-- The token that the signer makes from a secret seed.
+abbrev pub signed_public : (seed footer implicit message : List ℕ) → List ℕ
+signed_public seed footer implicit message =
+  token_of public_header (message ++ sign seed (public_input message footer implicit)) footer
+
+abbrev pub public_size : (message footer : ℕ) → ℕ
+public_size message footer = token_size 10 (message + 64) footer
+
+-- The room that signing and verifying need for m2, and for a signature beside it. Not in the standard.
+abbrev pub public_work : (message footer implicit : ℕ) → ℕ
+public_work message footer implicit = message + footer + implicit + 114
+
+-- ---- XChaCha20: draft-irtf-cfrg-xchacha-03
+
+-- Section 2.2. HChaCha20 starts like ChaCha20, with the 16-byte nonce in the place of the counter and the
+-- nonce. After the twenty rounds nothing is added, and the first and the last four words are the result.
+unfoldable pub hchacha20 : (key nonce : List ℕ) → List ℕ
+hchacha20 key nonce =
+  let s : List ℕ = rounds 10 (initial key (word nonce 0) (drop 4 nonce)) in
+  serialise (take 4 s ++ drop 12 s)
+
+-- Section 2.3. The subkey comes from the first 16 bytes of the nonce. The other 8 follow four zero bytes in
+-- the nonce of ChaCha20. The first block has the number 0, as in libsodium's crypto_stream_xchacha20_xor.
+-- It means that cipher only for at most 2 ^ 32 blocks, which is 2 ^ 38 bytes.
+unfoldable pub xchacha20 : (key nonce bytes : List ℕ) → List ℕ
+xchacha20 key nonce bytes =
+  chacha20 (hchacha20 key (take 16 nonce)) 0 (0 ∷ 0 ∷ 0 ∷ 0 ∷ drop 16 nonce) bytes
+
+-- ---- Version4.md, "Encrypt" and "Decrypt"
+
+-- "paseto-encryption-key"
+abbrev pub encryption_label : List ℕ
+encryption_label =
+  112 ∷ 97 ∷ 115 ∷ 101 ∷ 116 ∷ 111 ∷ 45 ∷ 101 ∷ 110 ∷ 99 ∷ 114 ∷ 121 ∷ 112 ∷ 116 ∷ 105 ∷ 111 ∷ 110
+    ∷ 45 ∷ 107 ∷ 101 ∷ 121 ∷ []
+
+-- "paseto-auth-key-for-aead"
+abbrev pub authentication_label : List ℕ
+authentication_label =
+  112 ∷ 97 ∷ 115 ∷ 101 ∷ 116 ∷ 111 ∷ 45 ∷ 97 ∷ 117 ∷ 116 ∷ 104 ∷ 45 ∷ 107 ∷ 101 ∷ 121
+    ∷ 45 ∷ 102 ∷ 111 ∷ 114 ∷ 45 ∷ 97 ∷ 101 ∷ 97 ∷ 100 ∷ []
+
+-- tmp = BLAKE2b("paseto-encryption-key" || n, key, 56 bytes). Ek is its first 32 bytes, and n2 is the rest.
+unfoldable pub split_key : (key nonce : List ℕ) → List ℕ
+split_key key nonce = blake2b 56 key (encryption_label ++ nonce)
+
+-- Ak = BLAKE2b("paseto-auth-key-for-aead" || n, key, 32 bytes)
+unfoldable pub authentication_key : (key nonce : List ℕ) → List ℕ
+authentication_key key nonce = blake2b 32 key (authentication_label ++ nonce)
+
+-- c = XChaCha20(m, n2, Ek). Decryption is the same operation.
+abbrev pub encrypt : (key nonce message : List ℕ) → List ℕ
+encrypt key nonce message =
+  xchacha20 (take 32 (split_key key nonce)) (drop 32 (split_key key nonce)) message
+
+-- preAuth, what the tag covers.
+abbrev pub local_input : (nonce sent footer implicit : List ℕ) → List ℕ
+local_input nonce sent footer implicit = PAE [ local_header, nonce, sent, footer, implicit ]
+
+-- t = BLAKE2b(preAuth, Ak, 32 bytes)
+unfoldable pub tag : (key nonce sent footer implicit : List ℕ) → List ℕ
+tag key nonce sent footer implicit =
+  blake2b 32 (authentication_key key nonce) (local_input nonce sent footer implicit)
+
+-- n || c || t
+abbrev pub local_body : (key nonce footer implicit message : List ℕ) → List ℕ
+local_body key nonce footer implicit message =
+  nonce ++ (encrypt key nonce message ++ tag key nonce (encrypt key nonce message) footer implicit)
+
+-- The token that the sender makes with these 32 nonce bytes.
+abbrev pub sealed : (key nonce footer implicit message : List ℕ) → List ℕ
+sealed key nonce footer implicit message =
+  token_of local_header (local_body key nonce footer implicit message) footer
+
+-- The longest message: 2 ^ 32 blocks. The standard names no limit, and this is where the block counter of
+-- RFC 8439 ends.
+abbrev pub max_message : ℕ
+max_message = 64 * 2 ^ 32
+
+-- The token is right for this key, footer and implicit assertion, and carries this message: it is what the
+-- sender makes of the message with some nonce of 32 bytes.
+abbrev pub Local : (key footer implicit message token : List ℕ) → Type 0
+Local key footer implicit message token =
+  (nonce : List ℕ) × SomeBytes 32 nonce × Bytes message × (length message ≤ max_message)
+  × (token ≡ sealed key nonce footer implicit message)
+
+abbrev pub local_size : (message footer : ℕ) → ℕ
+local_size message footer = token_size 9 (message + 64) footer
+
+-- The room that encrypting and decrypting need for the body, and for reading the footer. Not in the standard.
+abbrev pub local_work : (message footer : ℕ) → ℕ
+local_work message footer = message + footer + 64

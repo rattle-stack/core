@@ -1,0 +1,61 @@
+-- v4.local as a whole, and the two purposes side by side.
+
+from Rattle.stack_jws.specs.Defs use Bytes, SomeBytes
+from Rattle.stack_paseto.specs.Defs use
+    Local, Public, encrypt, local_body, local_header, max_message, public_header, sealed, tag, token_of
+from Rattle.stack_paseto.specs.Lemmas.Cipher use
+    bytes-encrypt, bytes-tag, encrypt-twice, length-encrypt, length-tag
+from Rattle.stack_paseto.specs.Lemmas.Lists use cut_same
+from Rattle.stack_paseto.specs.Lemmas.Tokens use bytes-append, token-unique
+from RattleGenerated.Prelude use List, length, refl, ℕ, ◌++◌, ◌+◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use get_or, length-append
+from std.Path use ap, sym, ◌∙◌
+
+pub length-local_body :
+  (key nonce footer implicit message : List ℕ) →
+  length (local_body key nonce footer implicit message) ≡ length nonce + (length message + 32)
+length-local_body key nonce footer implicit message =
+  let sent : List ℕ = encrypt key nonce message in
+  let mac : List ℕ = tag key nonce sent footer implicit in
+  omega only (length-append nonce (sent ++ mac), length-append sent mac, length-encrypt key nonce message,
+    length-tag key nonce sent footer implicit)
+
+pub bytes-local_body :
+  (key nonce footer implicit message : List ℕ) → Bytes nonce → Bytes message →
+  Bytes (local_body key nonce footer implicit message)
+bytes-local_body key nonce footer implicit message fits fits' =
+  let sent : List ℕ = encrypt key nonce message in
+  bytes-append nonce _ fits
+    (bytes-append sent _ (bytes-encrypt key nonce message fits') (bytes-tag key nonce sent footer implicit))
+
+-- What the sender makes is right. `decrypt_local` gives the message of a right token back.
+pub open-sealed :
+  (key nonce footer implicit message : List ℕ) → SomeBytes 32 nonce → Bytes message →
+  length message ≤ max_message → Local key footer implicit message (sealed key nonce footer implicit message)
+open-sealed key nonce footer implicit message some fits few = (nonce, some, fits, few, refl)
+
+-- One token has one message under one key, whatever the footers and the implicit assertions are.
+pub one-message :
+  (key footer footer' implicit implicit' one other token : List ℕ) → Bytes footer → Bytes footer' →
+  Local key footer implicit one token → Local key footer' implicit' other token → one ≡ other
+one-message key f f' i i' one other token ff ff' p q =
+  let sent : List ℕ = encrypt key p.0 one in
+  let sent' : List ℕ = encrypt key q.0 other in
+  let body = (token-unique local_header (local_body key p.0 f i one) (local_body key q.0 f' i' other) f f'
+      (bytes-local_body key p.0 f i one (p.1).1 p.2) (bytes-local_body key q.0 f' i' other (q.1).1 q.2)
+      ff ff' (sym p.4 ∙ q.4)).0 in
+  let nonces = cut_same p.0 q.0 (sent ++ tag key p.0 sent f i) (sent' ++ tag key q.0 sent' f' i')
+      ((p.1).0 ∙ sym (q.1).0) body in
+  let size : length sent ≡ length sent' =
+    omega only (ap length nonces.1, length-append sent (tag key p.0 sent f i),
+      length-append sent' (tag key q.0 sent' f' i'), length-tag key p.0 sent f i, length-tag key q.0 sent' f' i') in
+  let same = (cut_same sent sent' (tag key p.0 sent f i) (tag key q.0 sent' f' i') size nonces.1).0 in
+  sym (encrypt-twice key p.0 one) ∙ (λ j. encrypt key (nonces.0 j) (same j)) ∙ encrypt-twice key q.0 other
+
+-- No token is right as both public and local, whatever the keys, footers and implicit assertions are.
+pub one-purpose :
+  (public_key key footer footer' implicit implicit' message message' token : List ℕ) →
+  Public public_key footer implicit message token → Local key footer' implicit' message' token → ⊥
+one-purpose public_key key f f' i i' m m' token p q =
+  let letter : ◌≡◌ {A = ℕ} 112 108 = ap (λ l. get_or l 3 0) (sym p.3 ∙ q.4) in
+  absurd (omega only letter)

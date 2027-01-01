@@ -76,6 +76,7 @@ TESTS = [
     ("xwing/tests", "xwing_vectors", "xwing"),
     ("enroll/tests", "enroll_vectors", "enroll"),
     ("webhook/tests", "webhook_vectors", "webhook"),
+    ("paseto/tests", "paseto_vectors", "paseto"),
 ]
 FOLDERS = ("src", "specs", "lemmas", "proofs")
 MODULE = """bazel_dep(name = "rattle")

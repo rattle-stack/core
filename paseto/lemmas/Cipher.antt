@@ -1,0 +1,133 @@
+-- XChaCha20, the keys and the tag: lengths, bytes, and that the cipher undoes itself.
+
+from Prim.Native.Nat use bit_xor, suc, zero
+from Rattle.stack_blake2b.specs.Defs use F, blake2b, block_at, chain, h0, hash_input, input, last_block
+use Rattle.stack_blake2b.specs.Defs as blake
+from Rattle.stack_blake2b.specs.Lemmas.Blocks use length-blake2b
+from Rattle.stack_chacha20.specs.Defs use add_words, block, initial, keystream, rounds, serialise, store, word, xor_from
+from Rattle.stack_chacha20.specs.Lemmas.Stream use chacha20-length, chacha20-twice
+from Rattle.stack_jws.specs.Defs use Bytes
+from Rattle.stack_paseto.specs.Defs use
+    authentication_key, encrypt, hchacha20, local_input, split_key, tag, xchacha20
+from Rattle.stack_paseto.specs.Lemmas.Tokens use bytes-append, bytes-take
+from RattleGenerated.Prelude use
+    List, [], drop, length, refl, take, ℕ, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.Bits use bit_xor-lt-two-pow
+from native.List use get_or, get_or-drop, replicate
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Bytes
+
+byte_at : (list : List ℕ) (i : ℕ) → Bytes list → get_or list i 0 < 256
+byte_at [] i _ = omega
+byte_at (x ∷ rest) zero fits = fits.0
+byte_at (x ∷ rest) (suc i) fits = byte_at rest i fits.1
+
+bytes-serialise : (words : List ℕ) → Bytes (serialise words)
+unfolding serialise
+bytes-serialise [] = tt
+bytes-serialise (w ∷ rest) = (omega, (omega, (omega, (omega, bytes-serialise rest))))
+
+bytes-xor : (stream : ℕ → ℕ) (i : ℕ) (list : List ℕ) → ((k : ℕ) → stream k < 256) → Bytes list →
+    Bytes (xor_from stream i list)
+bytes-xor stream i [] _ _ = tt
+bytes-xor stream i (x ∷ rest) small fits =
+  (bit_xor-lt-two-pow 8 x (stream i) fits.0 (small i), bytes-xor stream (suc i) rest small fits.1)
+
+keystream-small : (key : List ℕ) (counter : ℕ) (nonce : List ℕ) (i : ℕ) → keystream key counter nonce i < 256
+unfolding keystream block
+keystream-small key counter nonce i =
+  let s : List ℕ = initial key (counter + i / 64) nonce in
+  byte_at (serialise (add_words (rounds 10 s) s)) (i % 64) (bytes-serialise (add_words (rounds 10 s) s))
+
+bytes-little_endian : (count n : ℕ) → Bytes (blake.little_endian count n)
+bytes-little_endian zero n = tt
+bytes-little_endian (suc count) n = (omega, bytes-little_endian count (n / 256))
+
+bytes-words : (words : List ℕ) → Bytes (blake.serialize words)
+bytes-words [] = tt
+bytes-words (w ∷ rest) =
+  bytes-append (blake.little_endian 8 w) (blake.serialize rest) (bytes-little_endian 8 w) (bytes-words rest)
+
+bytes-front : (n : ℕ) (list : List ℕ) → Bytes list → Bytes (take n list)
+bytes-front zero list _ = tt
+bytes-front (suc n) [] _ = tt
+bytes-front (suc n) (x ∷ rest) fits = (fits.0, bytes-front n rest fits.1)
+
+pub bytes-blake2b : (nn : ℕ) (key message : List ℕ) → Bytes (blake2b nn key message)
+unfolding blake2b hash_input
+bytes-blake2b nn key message = bytes-front nn _ (bytes-words _)
+
+-- ---- The cipher
+
+pub length-encrypt : (key nonce message : List ℕ) → length (encrypt key nonce message) ≡ length message
+unfolding xchacha20
+length-encrypt key nonce message = chacha20-length _ 0 _ message
+
+-- Decryption is encryption.
+pub encrypt-twice : (key nonce message : List ℕ) → encrypt key nonce (encrypt key nonce message) ≡ message
+unfolding xchacha20
+encrypt-twice key nonce message = chacha20-twice _ 0 _ message
+
+pub bytes-encrypt : (key nonce message : List ℕ) → Bytes message → Bytes (encrypt key nonce message)
+unfolding xchacha20
+bytes-encrypt key nonce message fits =
+  let k = split_key key nonce in
+  let subkey = hchacha20 (take 32 k) (take 16 (drop 32 k)) in
+  let last = 0 ∷ 0 ∷ 0 ∷ 0 ∷ drop 16 (drop 32 k) in
+  bytes-xor (keystream subkey 0 last) 0 message (λ i. keystream-small subkey 0 last i) fits
+
+-- ---- The tag
+
+pub length-tag : (key nonce sent footer implicit : List ℕ) → length (tag key nonce sent footer implicit) ≡ 32
+unfolding tag
+length-tag key nonce sent footer implicit =
+  length-blake2b 32 (authentication_key key nonce) (local_input nonce sent footer implicit) omega
+
+pub bytes-tag : (key nonce sent footer implicit : List ℕ) → Bytes (tag key nonce sent footer implicit)
+unfolding tag
+bytes-tag key nonce sent footer implicit =
+  bytes-blake2b 32 (authentication_key key nonce) (local_input nonce sent footer implicit)
+
+-- ---- What the code for HChaCha20 reads and writes
+
+-- The n items from place k on.
+abbrev listing : (n k : ℕ) → List ℕ → List ℕ
+listing zero k list = []
+listing (suc n) k list = get_or list k 0 ∷ listing n (suc k) list
+
+listing-later : (n k : ℕ) (x : ℕ) (list : List ℕ) → listing n (suc k) (x ∷ list) ≡ listing n k list
+listing-later zero k x list = refl
+listing-later (suc n) k x list = ap (λ l. get_or list k 0 ∷ l) (listing-later n (suc k) x list)
+
+listed : (list : List ℕ) → list ≡ listing (length list) 0 list
+listed [] = refl
+listed (x ∷ list) = ap (λ l. x ∷ l) (listed list ∙ sym (listing-later (length list) 0 x list))
+
+-- Eight words written into 32 bytes.
+abbrev pub eight : (a b c d e f g h : ℕ) → List ℕ
+eight a b c d e f g h =
+  store (store (store (store (store (store (store (store (replicate 32 0) 0 a) 4 b) 8 c) 12 d) 16 e) 20 f) 24 g) 28 h
+
+eight-written : (a b c d e f g h : ℕ) →
+    eight a b c d e f g h ≡ serialise (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ h ∷ [])
+unfolding store serialise replicate
+eight-written a b c d e f g h = refl
+
+pub ends_written : (s : List ℕ) → length s ≡ 16 →
+    eight (get_or s 0 0) (get_or s 1 0) (get_or s 2 0) (get_or s 3 0) (get_or s 12 0) (get_or s 13 0)
+        (get_or s 14 0) (get_or s 15 0)
+      ≡ serialise (take 4 s ++ drop 12 s)
+ends_written s size =
+  eight-written _ _ _ _ _ _ _ _
+    ∙ ap (λ l. serialise (take 4 l ++ drop 12 l)) (sym (listed s ∙ ap (λ n. listing n 0 s) size))
+
+pub word-drop : (n i : ℕ) (list : List ℕ) → word (drop n list) i ≡ word list (n + i)
+unfolding word
+word-drop n i list =
+  let a : n + (i + 1) ≡ n + i + 1 = omega in
+  let b : n + (i + 2) ≡ n + i + 2 = omega in
+  let c : n + (i + 3) ≡ n + i + 3 = omega in
+  cc only (get_or-drop n list i 0, get_or-drop n list (i + 1) 0 ∙ ap (λ k. get_or list k 0) a,
+    get_or-drop n list (i + 2) 0 ∙ ap (λ k. get_or list k 0) b,
+    get_or-drop n list (i + 3) 0 ∙ ap (λ k. get_or list k 0) c)

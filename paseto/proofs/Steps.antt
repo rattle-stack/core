@@ -1,0 +1,198 @@
+-- Facts about buffers that the answers use. None cites a goal.
+from RattleGenerated.Prelude use
+    List, [], drop, length, refl, take, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.stack_paseto.specs.Defs use LE64, pieces, public_header, public_input
+from Rattle.stack_paseto.specs.Lemmas.Lists use
+    cut_same, drop_later, drop_whole, take_kept, take_take, take_whole
+from Rattle.stack_paseto.specs.Lemmas.Tokens use length-LE64
+from native.List use
+    drop-append, drop-drop, drop_of_length-le, length-append, length-drop, length-take_of_le,
+    take-add, take-append, take-append-drop, take_of_length-le
+from std.List use append-nil, append_assoc
+from std.Path use ap, sym, ◌∙◌
+
+-- A buffer that was overwritten from `at` on, seen at the end of what was written.
+pub written :
+  (new old piece : List ℕ) (at n : ℕ) → at + n ≤ length old → n ≡ length piece →
+  new ≡ take at old ++ (piece ++ drop (at + n) old) →
+  (take (at + n) new ≡ take at old ++ piece) × (drop (at + n) new ≡ drop (at + n) old)
+written new old piece at n room size is =
+  let front : List ℕ = take at old ++ piece in
+  let long : at + n ≡ length front =
+    omega only (room, size, length-append (take at old) piece, length-take_of_le at old (omega only room)) in
+  let whole : new ≡ front ++ drop (at + n) old = is ∙ sym (append_assoc (take at old) piece (drop (at + n) old)) in
+  ( ap (take (at + n)) whole ∙ take_whole (at + n) front (drop (at + n) old) long
+  , ap (drop (at + n)) whole ∙ drop_whole (at + n) front (drop (at + n) old) long
+  )
+
+-- The same if the part from `at` on was lent to a function that wrote at its start.
+pub written_behind :
+  (new old first second piece : List ℕ) (at n : ℕ) → at ≤ length old → new ≡ first ++ second →
+  first ≡ take at old → take n second ≡ piece → drop n second ≡ drop n (drop at old) →
+  (take (at + n) new ≡ take at old ++ piece) × (drop (at + n) new ≡ drop (at + n) old)
+written_behind new old first second piece at n room is is_first text rest =
+  let size : length first ≡ at = ap length is_first ∙ length-take_of_le at old room in
+  let left : at + n - length first ≡ n = omega only size in
+  ( ap (take (at + n)) is ∙ take-append (at + n) first second
+      ∙ (λ j. take_of_length-le first {i = at + n} (omega only size) j ++ take (left j) second)
+      ∙ (λ j. is_first j ++ text j)
+  , ap (drop (at + n)) is ∙ drop-append (at + n) first second
+      ∙ (λ j. drop_of_length-le first {i = at + n} (omega only size) j ++ drop (left j) second)
+      ∙ rest ∙ drop-drop n at old
+  )
+
+-- Two pieces written one after the other.
+pub text_two :
+  (new mid old one two : List ℕ) (a b c : ℕ) → take c new ≡ take b mid ++ two → take b mid ≡ take a old ++ one →
+  take c new ≡ take a old ++ (one ++ two)
+text_two new mid old one two a b c second first =
+  second ∙ ap (λ l. l ++ two) first ∙ append_assoc (take a old) one two
+
+pub rest_two :
+  (new mid old : List ℕ) (b c : ℕ) → b ≤ c → drop c new ≡ drop c mid → drop b mid ≡ drop b old →
+  drop c new ≡ drop c old
+rest_two new mid old b c order second first = second ∙ drop_later mid old b c order first
+
+-- ---- v4.public
+
+-- What `start_input` writes.
+abbrev pub public_start : (message : ℕ) → List ℕ
+public_start message = LE64 4 ++ (LE64 10 ++ (public_header ++ LE64 message))
+
+regroup : (a b c d e f : List ℕ) → ((a ++ (b ++ (c ++ d))) ++ e) ++ f ≡ a ++ (b ++ (c ++ (d ++ (e ++ f))))
+regroup a b c d e f = simp append_assoc
+
+-- The start, the message and the end are what is signed.
+pub input_built :
+  (buffer before message footer implicit : List ℕ) (m at end : ℕ) → m ≡ length message →
+  take end buffer ≡ take at before ++ pieces [ footer, implicit ] → take at before ≡ public_start m ++ message →
+  take end buffer ≡ public_input message footer implicit
+input_built buffer before message footer implicit m at end size last first =
+  last ∙ ap (λ l. l ++ pieces [ footer, implicit ]) (first ∙ ap (λ k. public_start k ++ message) size)
+    ∙ regroup (LE64 4) (LE64 10) public_header (LE64 (length message)) message (pieces [ footer, implicit ])
+
+-- A checker's buffers. `opened` is the body that was read behind the first 34 places of `first`. Then the
+-- start was written over those places, and the end over the signature.
+pub checked :
+  (first opened second third footer implicit : List ℕ) (m n end : ℕ) → n ≡ m + 64 → n ≤ length opened →
+  length first ≡ 34 + length opened → length second ≡ length first →
+  drop 34 first ≡ opened → drop 34 second ≡ drop 34 first → take 34 second ≡ public_start m →
+  take end third ≡ take (34 + m) second ++ pieces [ footer, implicit ] → 34 + m ≤ end →
+  (take n opened ≡ take m opened ++ take 64 (drop (34 + m) first))
+  × (take end third ≡ public_input (take m opened) footer implicit)
+  × (drop 34 (take (34 + m) third) ≡ take m opened)
+  × (length (take m opened) ≡ m)
+  × (length (take 64 (drop (34 + m) first)) ≡ 64)
+checked first opened second third footer implicit m n end is_n room sizes sizes' behind kept start last order =
+  let size : length (take m opened) ≡ m = length-take_of_le m opened (omega only (is_n, room)) in
+  let later : drop m opened ≡ drop (34 + m) first = ap (drop m) (sym behind) ∙ drop-drop m 34 first in
+  let sig : length (take 64 (drop (34 + m) first)) ≡ 64 =
+    length-take_of_le 64 (drop (34 + m) first)
+      (omega only (length-drop (34 + m) first, sizes, is_n, room)) in
+  let middle_ : take (34 + m) second ≡ public_start m ++ take m opened =
+    take-add 34 m second ∙ (λ j. start j ++ take m ((kept ∙ behind) j)) in
+  let same : take (34 + m) third ≡ take (34 + m) second =
+    take_kept third second (pieces [ footer, implicit ]) (34 + m) end
+      (omega only (sizes, sizes', is_n, room)) last order in
+  ( ap (λ k. take k opened) is_n ∙ take-add m 64 opened ∙ ap (λ l. take m opened ++ take 64 l) later
+  , input_built third second (take m opened) footer implicit m (34 + m) end (sym size) last middle_
+  , ap (drop 34) (same ∙ middle_) ∙ drop_whole 34 (public_start m) (take m opened) (start_size m)
+  , size
+  , sig
+  )
+  where
+    start_size : (k : ℕ) → 34 ≡ length (public_start k)
+    start_size k =
+      omega only (length-append (LE64 4) (LE64 10 ++ (public_header ++ LE64 k)),
+        length-append (LE64 10) (public_header ++ LE64 k), length-append public_header (LE64 k),
+        length-LE64 4, length-LE64 10, length-LE64 k)
+
+-- Two ways to cut a body into a message and 64 bytes are one.
+pub same_body :
+  (body one sig other sig' : List ℕ) → body ≡ one ++ sig → body ≡ other ++ sig' → length sig ≡ 64 →
+  length sig' ≡ 64 → (one ≡ other) × (sig ≡ sig')
+same_body body one sig other sig' is is' size size' =
+  cut_same one other sig sig'
+    (omega only (ap length is, ap length is', length-append one sig, length-append other sig', size, size'))
+    (sym is ∙ is')
+
+-- ---- v4.local
+
+-- A buffer whose part from `at` to `end` was lent, and came back as `part`.
+pub lent :
+  (new buffer first second third fourth part : List ℕ) (at end : ℕ) → at ≤ end → new ≡ first ++ second →
+  first ≡ take at buffer → second ≡ third ++ fourth → third ≡ part →
+  fourth ≡ drop (end - at) (drop at buffer) → new ≡ take at buffer ++ (part ++ drop end buffer)
+lent new buffer first second third fourth part at end order is one two three four =
+  let sum : at + (end - at) ≡ end = omega only order in
+  let last : fourth ≡ drop end buffer = four ∙ drop-drop (end - at) at buffer ∙ ap (λ k. drop k buffer) sum in
+  is ∙ (λ j. one j ++ (two ∙ (λ i. three i ++ last i)) j)
+
+-- The same if nothing was changed.
+pub lent_back :
+  (new buffer first second third fourth : List ℕ) (at end : ℕ) → at ≤ end → new ≡ first ++ second →
+  first ≡ take at buffer → second ≡ third ++ fourth → third ≡ take (end - at) (drop at buffer) →
+  fourth ≡ drop (end - at) (drop at buffer) → new ≡ buffer
+lent_back new buffer first second third fourth at end order is one two three four =
+  is ∙ (λ j. one j ++ (two ∙ (λ i. three i ++ four i) ∙ take-append-drop (end - at) (drop at buffer)) j)
+    ∙ take-append-drop at buffer
+
+-- Two whole pieces behind what was fed, and the same pieces with each length apart.
+pub joined :
+  (n a a' b b' c c' d d' e e' : List ℕ) →
+  ((((n ++ (a ++ a')) ++ (b ++ b')) ++ (c ++ c')) ++ (d ++ d')) ++ (e ++ e')
+    ≡ n ++ (a ++ (a' ++ (b ++ (b' ++ (c ++ (c' ++ (d ++ (d' ++ (e ++ (e' ++ []))))))))))
+joined n a a' b b' c c' d d' e e' = simp (append_assoc, append-nil)
+
+-- The nonce and the message in a buffer, and then the message encrypted in its place.
+pub locked :
+  (before after nonce message sent : List ℕ) (at end : ℕ) (f : List ℕ → List ℕ) → at ≡ length nonce →
+  end ≡ at + length message → length (f message) ≡ length message → take end before ≡ nonce ++ message →
+  after ≡ take at before ++ (f (take (end - at) (drop at before)) ++ drop end before) → sent ≡ f message →
+  (take end after ≡ nonce ++ sent) × (drop at (take end after) ≡ sent)
+locked before after nonce message sent at end f is_at is_end same first is is_sent =
+  let n : ℕ = end - at in
+  let sum : end ≡ at + n = omega only is_end in
+  let front : take at before ≡ nonce =
+    sym (take_take at end before (omega only is_end)) ∙ ap (take at) first ∙ take_whole at nonce message is_at in
+  let back : take n (drop at before) ≡ message =
+    (cut_same (take at before) nonce (take n (drop at before)) message (ap length front)
+      (sym (take-add at n before) ∙ ap (λ k. take k before) (sym sum) ∙ first)).1 in
+  let whole : after ≡ (nonce ++ sent) ++ drop end before =
+    is ∙ (λ j. front j ++ ((ap f back ∙ sym is_sent) j ++ drop end before))
+      ∙ sym (append_assoc nonce sent (drop end before)) in
+  let size : end ≡ length (nonce ++ sent) =
+    omega only (length-append nonce sent, ap length is_sent, same, is_at, is_end) in
+  let text : take end after ≡ nonce ++ sent =
+    ap (take end) whole ∙ take_whole end (nonce ++ sent) (drop end before) size in
+  (text, ap (drop at) text ∙ drop_whole at nonce sent is_at)
+
+-- A body of n bytes cut into nonce, ciphertext and tag.
+pub cut_body :
+  (opened : List ℕ) (n m : ℕ) → n ≡ m + 64 → n ≤ length opened →
+  (take n opened ≡ take 32 opened ++ (take m (drop 32 opened) ++ take 32 (drop m (drop 32 opened))))
+  × (length (take 32 opened) ≡ 32) × (length (take m (drop 32 opened)) ≡ m)
+  × (length (take 32 (drop m (drop 32 opened))) ≡ 32)
+cut_body opened n m is_n room =
+  let sum : n ≡ 32 + (m + 32) = omega only is_n in
+  let one = length-drop 32 opened in
+  let two = length-drop m (drop 32 opened) in
+  ( ap (λ k. take k opened) sum ∙ take-add 32 (m + 32) opened
+      ∙ ap (λ l. take 32 opened ++ l) (take-add m 32 (drop 32 opened))
+  , length-take_of_le 32 opened (omega only (is_n, room))
+  , length-take_of_le m (drop 32 opened) (omega only (is_n, room, one))
+  , length-take_of_le 32 (drop m (drop 32 opened)) (omega only (is_n, room, one, two))
+  )
+
+-- The ciphertext at the start of a buffer, decrypted in its place.
+pub unlocked :
+  (new mid old sent : List ℕ) (n : ℕ) (f : List ℕ → List ℕ) → n ≡ length sent → length (f sent) ≡ length sent →
+  take n mid ≡ sent → drop n mid ≡ drop n old → new ≡ f (take (n - 0) mid) ++ drop n mid →
+  (take n new ≡ f sent) × (drop n new ≡ drop n old)
+unlocked new mid old sent n f size same text rest is =
+  let none : n - 0 ≡ n = omega in
+  let whole : new ≡ f sent ++ drop n old =
+    is ∙ (λ j. f ((ap (λ k. take k mid) none ∙ text) j) ++ rest j) in
+  let long : n ≡ length (f sent) = size ∙ sym same in
+  (ap (take n) whole ∙ take_whole n (f sent) (drop n old) long
+  , ap (drop n) whole ∙ drop_whole n (f sent) (drop n old) long)

@@ -53,6 +53,7 @@ TARGETS = {
     "numbers": [],
     "otp": ["hmac", "sha256"],
     "p256": ["numbers", "sha256"],
+    "paseto": ["blake2b", "chacha20", "ed25519", "jws", "tagcmp"],
     "passkey": ["ed25519", "json", "jws", "jwt", "p256", "sha256"],
     "phc": ["argon2", "blake2b", "tagcmp"],
     "poly1305": [],
