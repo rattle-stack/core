@@ -1,0 +1,99 @@
+//! ECDSA signing on P-256, known answers. Each failing case returns a distinct process exit code.
+#![total]
+
+mod cases;
+
+use stack_p256::{verify, verify_digest};
+use stack_p256sign::{public_key, sign, sign_digest};
+
+ghost { from Rattle.stack_p256sign.specs.Lemmas.Vectors use key, secret, signature_1 };
+ghost { from std.Option use some };
+
+/// The secret key of RFC 6979 appendix A.2.5.
+fn rfc_secret() -> [u8; 32]
+    ensures value { result ≡ secret }
+{
+    [
+        0xc9, 0xaf, 0xa9, 0xd8, 0x45, 0xba, 0x75, 0x16, 0x6b, 0x5c, 0x21, 0x57, 0x67, 0xb1, 0xd6, 0x93,
+        0x4e, 0x50, 0xc3, 0xdb, 0x36, 0xe8, 0x9b, 0x12, 0x7b, 0x8a, 0x62, 0x2b, 0x12, 0x0f, 0x67, 0x21,
+    ]
+}
+
+/// The public key of that secret. The contract is proved from the lemma `public-key-1`.
+fn rfc_public() -> Option<[u8; 64]>
+    ensures value { result ≡ some key }
+{
+    public_key(&rfc_secret())
+}
+
+/// RFC 6979 appendix A.2.5, SHA-256 and "sample". The contract is proved from the lemma `sign-1`, so the build
+/// itself shows that the definition of `sign` gives this signature.
+fn rfc_signed() -> Option<[u8; 64]>
+    ensures value { result ≡ some signature_1 }
+{
+    sign(&rfc_secret(), &[115, 97, 109, 112, 108, 101])
+}
+
+fn same(one: &[u8], other: &[u8]) -> bool {
+    one == other
+}
+
+/// Whether the secret has this public key.
+fn check_key(secret: &[u8; 32], public: &[u8; 64]) -> bool {
+    match public_key(secret) {
+        None => false,
+        Some(found) => same(&found, public),
+    }
+}
+
+/// Whether the message gets this signature, and `verify` of stack_p256 takes it for the public key.
+fn check_sign(secret: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bool {
+    match (public_key(secret), sign(secret, message)) {
+        (Some(public), Some(found)) => same(&found, signature) && verify(&public, message, &found),
+        _ => false,
+    }
+}
+
+/// The same for a digest.
+fn check_digest(secret: &[u8; 32], digest: &[u8; 32], signature: &[u8; 64]) -> bool {
+    match (public_key(secret), sign_digest(secret, digest)) {
+        (Some(public), Some(found)) => same(&found, signature) && verify_digest(&public, digest, &found),
+        _ => false,
+    }
+}
+
+fn no_key(secret: &[u8; 32]) -> bool {
+    public_key(secret).is_none()
+}
+
+fn no_sign(secret: &[u8; 32], message: &[u8]) -> bool {
+    sign(secret, message).is_none()
+}
+
+fn no_digest(secret: &[u8; 32], digest: &[u8; 32]) -> bool {
+    sign_digest(secret, digest).is_none()
+}
+
+fn main() -> u8 {
+    let key = [
+            0x60, 0xfe, 0xd4, 0xba, 0x25, 0x5a, 0x9d, 0x31, 0xc9, 0x61, 0xeb, 0x74, 0xc6, 0x35, 0x6d, 0x68,
+            0xc0, 0x49, 0xb8, 0x92, 0x3b, 0x61, 0xfa, 0x6c, 0xe6, 0x69, 0x62, 0x2e, 0x60, 0xf2, 0x9f, 0xb6,
+            0x79, 0x03, 0xfe, 0x10, 0x08, 0xb8, 0xbc, 0x99, 0xa4, 0x1a, 0xe9, 0xe9, 0x56, 0x28, 0xbc, 0x64,
+            0xf2, 0xf1, 0xb2, 0x0c, 0x2d, 0x7e, 0x9f, 0x51, 0x77, 0xa3, 0xc2, 0x94, 0xd4, 0x46, 0x22, 0x99,
+        ];
+    let signature = [
+            0xef, 0xd4, 0x8b, 0x2a, 0xac, 0xb6, 0xa8, 0xfd, 0x11, 0x40, 0xdd, 0x9c, 0xd4, 0x5e, 0x81, 0xd6,
+            0x9d, 0x2c, 0x87, 0x7b, 0x56, 0xaa, 0xf9, 0x91, 0xc3, 0x4d, 0x0e, 0xa8, 0x4e, 0xaf, 0x37, 0x16,
+            0xf7, 0xcb, 0x1c, 0x94, 0x2d, 0x65, 0x7c, 0x41, 0xd4, 0x36, 0xc7, 0xa1, 0xb6, 0xe2, 0x9f, 0x65,
+            0xf3, 0xe9, 0x00, 0xdb, 0xb9, 0xaf, 0xf4, 0x06, 0x4d, 0xc4, 0xab, 0x2f, 0x84, 0x3a, 0xcd, 0xa8,
+        ];
+    match rfc_public() {
+        None => return 1,
+        Some(found) => if !same(&found, &key) { return 1; },
+    }
+    match rfc_signed() {
+        None => return 2,
+        Some(found) => if !same(&found, &signature) { return 2; },
+    }
+    cases::run()
+}

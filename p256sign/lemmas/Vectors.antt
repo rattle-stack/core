@@ -1,0 +1,404 @@
+-- Published signatures, computed from the definitions by the checker: "sample" with SHA-256 in RFC 6979
+-- appendix A.2.5, and the message "wv[vnX" of the tests of the Go project, whose first candidate for the nonce is
+-- not below n. So both ends of the loop over candidates have been run.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.stack_hmac.specs.Defs use hmac
+from Rattle.stack_p256.specs.Defs use
+    G, Point, a, affine, fadd, fmul, fsub, in_range, infinity, inverse, n, number, number_from, p, point_mul, third_point
+from Rattle.stack_p256.specs.Lemmas.Powers use fast, odd-factor
+from Rattle.stack_p256sign.specs.Defs use
+    attempt, encode, first_key, first_value, mixed, next_key, octets, or_else, public_key, s_part, search, sign,
+    sign_digest, start_key, start_value, x_mod_n
+from Rattle.stack_p256sign.specs.Lemmas.Loop use one-turn
+from Rattle.stack_p256ct.specs.Lemmas.Quick use quick, quick-add, quick-double, quick-mul, quick-mul-is, quick-n
+from Rattle.stack_sha256.specs.Defs use
+    Ch, H0, K, Maj, T1, T2, add_words, compress, hash_padded, next_word, round, sha256, with_next, word_at, Σ0, Σ1, σ0, σ1
+from native.Bool use eqb, ltb
+from native.List use drop, replicate, take
+from std.Bool use cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+first-wins : (x : List ℕ) (later : Option (List ℕ)) → or_else (some x) later ≡ some x
+unfolding or_else
+first-wins x later = refl
+
+then-later : (later : Option (List ℕ)) → or_else none later ≡ later
+unfolding or_else
+then-later later = refl
+
+outside : (d e k : ℕ) → in_range k ≡ false → attempt d e k ≡ none
+unfolding attempt
+outside d e k h = rw h refl
+
+-- A candidate that is used, from its point and its s.
+pub used-candidate : (d e k x y i r s : ℕ) → in_range k ≡ true → quick-mul 256 k G ≡ affine x y → quick n k ≡ i →
+    x % n ≡ r → i * (e + r * d) % n ≡ s → (eqb r 0 || eqb s 0) ≡ false →
+    attempt d e k ≡ some (octets 32 r ++ octets 32 s)
+unfolding attempt s_part x_mod_n
+used-candidate d e k x y i r s range point back is-r is-s test =
+  let R : x_mod_n (point_mul 256 k G) ≡ r = ap x_mod_n (sym (quick-mul-is 256 k G) ∙ point) ∙ is-r in
+  let S : inverse n k * (e + r * d) % n ≡ s = ap (λ z. z * (e + r * d) % n) (sym (quick-n k) ∙ back) ∙ is-s in
+  ap (λ t. cond t (cond (eqb (x_mod_n (point_mul 256 k G)) 0 || eqb (s_part d e k (x_mod_n (point_mul 256 k G))) 0) none
+        (some (octets 32 (x_mod_n (point_mul 256 k G)) ++ octets 32 (s_part d e k (x_mod_n (point_mul 256 k G)))))) none) range
+    ∙ ap (λ z. cond (eqb z 0 || eqb (s_part d e k z) 0) none (some (octets 32 z ++ octets 32 (s_part d e k z)))) R
+    ∙ ap (λ z. cond (eqb r 0 || eqb z 0) none (some (octets 32 r ++ octets 32 z))) S
+    ∙ ap (λ t. cond t none (some (octets 32 r ++ octets 32 s))) test
+
+-- The secret key of RFC 6979 appendix A.2.5, and its public key Ux || Uy.
+abbrev pub secret : List ℕ
+secret =
+    201 ∷ 175 ∷ 169 ∷ 216 ∷ 69 ∷ 186 ∷ 117 ∷ 22 ∷ 107 ∷ 92 ∷ 33 ∷ 87 ∷ 103 ∷ 177 ∷ 214 ∷ 147
+    ∷ 78 ∷ 80 ∷ 195 ∷ 219 ∷ 54 ∷ 232 ∷ 155 ∷ 18 ∷ 123 ∷ 138 ∷ 98 ∷ 43 ∷ 18 ∷ 15 ∷ 103 ∷ 33 ∷ []
+
+abbrev pub key : List ℕ
+key =
+    96 ∷ 254 ∷ 212 ∷ 186 ∷ 37 ∷ 90 ∷ 157 ∷ 49 ∷ 201 ∷ 97 ∷ 235 ∷ 116 ∷ 198 ∷ 53 ∷ 109 ∷ 104
+    ∷ 192 ∷ 73 ∷ 184 ∷ 146 ∷ 59 ∷ 97 ∷ 250 ∷ 108 ∷ 230 ∷ 105 ∷ 98 ∷ 46 ∷ 96 ∷ 242 ∷ 159 ∷ 182
+    ∷ 121 ∷ 3 ∷ 254 ∷ 16 ∷ 8 ∷ 184 ∷ 188 ∷ 153 ∷ 164 ∷ 26 ∷ 233 ∷ 233 ∷ 86 ∷ 40 ∷ 188 ∷ 100
+    ∷ 242 ∷ 241 ∷ 178 ∷ 12 ∷ 45 ∷ 126 ∷ 159 ∷ 81 ∷ 119 ∷ 163 ∷ 194 ∷ 148 ∷ 212 ∷ 70 ∷ 34 ∷ 153 ∷ []
+
+abbrev D : ℕ
+D = 91225253027397101270059260515990221874496108017261222445699397644687913215777
+
+secret-is : number secret ≡ D
+unfolding number number_from
+secret-is = refl
+
+key-computed : quick-mul 256 D G ≡ affine 43872280807156713839160376167191808430140484563252114113014272064716834774966 54736908695619294235531183715189990111299271757105154178488727263331972686489
+unfolding quick-mul quick-add quick-double quick fast odd-factor third_point G fadd fsub fmul
+key-computed = refl
+
+key-bytes : encode (affine 43872280807156713839160376167191808430140484563252114113014272064716834774966 54736908695619294235531183715189990111299271757105154178488727263331972686489) ≡ some key
+unfolding encode octets
+key-bytes = refl
+
+D-in-range : in_range D ≡ true
+unfolding in_range
+D-in-range = refl
+
+pub public-key-1 : public_key secret ≡ some key
+unfolding public_key
+public-key-1 =
+  ap (λ d. cond (in_range d) (encode (point_mul 256 d G)) none) secret-is
+    ∙ ap (λ t. cond t (encode (point_mul 256 D G)) none) D-in-range
+    ∙ ap encode (sym (quick-mul-is 256 D G) ∙ key-computed) ∙ key-bytes
+
+-- RFC 6979 appendix A.2.5: SHA-256 and the message "sample".
+abbrev pub message_1 : List ℕ
+message_1 = 115 ∷ 97 ∷ 109 ∷ 112 ∷ 108 ∷ 101 ∷ []
+
+abbrev digest_1 : List ℕ
+digest_1 =
+    175 ∷ 43 ∷ 219 ∷ 225 ∷ 170 ∷ 155 ∷ 110 ∷ 193 ∷ 226 ∷ 173 ∷ 225 ∷ 214 ∷ 148 ∷ 244 ∷ 31 ∷ 199
+    ∷ 26 ∷ 131 ∷ 29 ∷ 2 ∷ 104 ∷ 233 ∷ 137 ∷ 21 ∷ 98 ∷ 17 ∷ 61 ∷ 138 ∷ 98 ∷ 173 ∷ 209 ∷ 191 ∷ []
+
+abbrev E_1 : ℕ
+E_1 = 79232240492262066599341792208678897019497196617930543451364792016062498329023
+
+abbrev A_1 : List ℕ
+A_1 =
+    18 ∷ 45 ∷ 177 ∷ 222 ∷ 152 ∷ 218 ∷ 228 ∷ 223 ∷ 163 ∷ 63 ∷ 45 ∷ 168 ∷ 233 ∷ 132 ∷ 148 ∷ 200
+    ∷ 11 ∷ 255 ∷ 128 ∷ 123 ∷ 71 ∷ 159 ∷ 215 ∷ 146 ∷ 97 ∷ 179 ∷ 126 ∷ 37 ∷ 242 ∷ 103 ∷ 238 ∷ 88 ∷ []
+
+abbrev B_1 : List ℕ
+B_1 =
+    201 ∷ 148 ∷ 120 ∷ 3 ∷ 167 ∷ 71 ∷ 252 ∷ 96 ∷ 194 ∷ 53 ∷ 53 ∷ 253 ∷ 204 ∷ 19 ∷ 181 ∷ 202
+    ∷ 86 ∷ 107 ∷ 72 ∷ 34 ∷ 28 ∷ 166 ∷ 125 ∷ 73 ∷ 100 ∷ 210 ∷ 45 ∷ 170 ∷ 72 ∷ 39 ∷ 88 ∷ 68 ∷ []
+
+abbrev C_1 : List ℕ
+C_1 =
+    182 ∷ 212 ∷ 249 ∷ 142 ∷ 186 ∷ 231 ∷ 10 ∷ 161 ∷ 90 ∷ 34 ∷ 56 ∷ 173 ∷ 228 ∷ 226 ∷ 10 ∷ 179
+    ∷ 35 ∷ 252 ∷ 30 ∷ 119 ∷ 125 ∷ 34 ∷ 240 ∷ 197 ∷ 130 ∷ 216 ∷ 239 ∷ 46 ∷ 107 ∷ 167 ∷ 53 ∷ 105 ∷ []
+
+abbrev V_1 : List ℕ
+V_1 =
+    186 ∷ 229 ∷ 127 ∷ 226 ∷ 86 ∷ 222 ∷ 45 ∷ 232 ∷ 6 ∷ 177 ∷ 6 ∷ 53 ∷ 73 ∷ 114 ∷ 55 ∷ 231
+    ∷ 186 ∷ 233 ∷ 103 ∷ 84 ∷ 88 ∷ 37 ∷ 102 ∷ 56 ∷ 76 ∷ 71 ∷ 198 ∷ 195 ∷ 65 ∷ 100 ∷ 148 ∷ 209 ∷ []
+
+abbrev T_1 : List ℕ
+T_1 =
+    166 ∷ 227 ∷ 197 ∷ 125 ∷ 208 ∷ 26 ∷ 190 ∷ 144 ∷ 8 ∷ 101 ∷ 56 ∷ 57 ∷ 131 ∷ 85 ∷ 221 ∷ 76
+    ∷ 59 ∷ 23 ∷ 170 ∷ 135 ∷ 51 ∷ 130 ∷ 176 ∷ 242 ∷ 77 ∷ 97 ∷ 41 ∷ 73 ∷ 61 ∷ 138 ∷ 173 ∷ 96 ∷ []
+
+digest-1 : sha256 message_1 ≡ digest_1
+unfolding hmac Ch H0 K Maj T1 T2 add_words compress hash_padded next_word round sha256 with_next word_at Σ0 Σ1 σ0 σ1 replicate
+digest-1 = refl
+
+number-1 : number (take 32 digest_1) ≡ E_1
+unfolding number number_from
+number-1 = refl
+
+a-1 : first_key D E_1 ≡ A_1
+unfolding first_key mixed octets hmac Ch H0 K Maj T1 T2 add_words compress hash_padded next_word round sha256 with_next word_at Σ0 Σ1 σ0 σ1 replicate
+a-1 = refl
+
+b-1 : hmac A_1 (replicate 32 1) ≡ B_1
+unfolding hmac Ch H0 K Maj T1 T2 add_words compress hash_padded next_word round sha256 with_next word_at Σ0 Σ1 σ0 σ1 replicate
+b-1 = refl
+
+c-1 : mixed A_1 B_1 1 D E_1 ≡ C_1
+unfolding mixed octets hmac Ch H0 K Maj T1 T2 add_words compress hash_padded next_word round sha256 with_next word_at Σ0 Σ1 σ0 σ1 replicate
+c-1 = refl
+
+v-1 : hmac C_1 B_1 ≡ V_1
+unfolding hmac Ch H0 K Maj T1 T2 add_words compress hash_padded next_word round sha256 with_next word_at Σ0 Σ1 σ0 σ1 replicate
+v-1 = refl
+
+t-1 : hmac C_1 V_1 ≡ T_1
+unfolding hmac Ch H0 K Maj T1 T2 add_words compress hash_padded next_word round sha256 with_next word_at Σ0 Σ1 σ0 σ1 replicate
+t-1 = refl
+
+start-key-1 : start_key D E_1 ≡ C_1
+unfolding start_key first_value
+start-key-1 =
+  ap (λ K. mixed K (hmac K (replicate 32 1)) 1 D E_1) a-1 ∙ ap (λ V. mixed A_1 V 1 D E_1) b-1 ∙ c-1
+
+start-value-1 : start_value D E_1 ≡ V_1
+unfolding start_value first_value
+start-value-1 =
+  ap (λ K. hmac K (hmac (first_key D E_1) (replicate 32 1))) start-key-1 ∙ ap (λ K. hmac C_1 (hmac K (replicate 32 1))) a-1
+    ∙ ap (hmac C_1) b-1 ∙ v-1
+
+begun-1 : sign secret message_1 ≡ search 8 D E_1 C_1 V_1
+unfolding sign sign_digest
+begun-1 =
+  ap (sign_digest secret) digest-1
+    ∙ ap (λ d. cond (in_range d) (search 8 d (number (take 32 digest_1)) (start_key d (number (take 32 digest_1)))
+          (start_value d (number (take 32 digest_1)))) none) secret-is
+    ∙ ap (λ t. cond t (search 8 D (number (take 32 digest_1)) (start_key D (number (take 32 digest_1)))
+          (start_value D (number (take 32 digest_1)))) none) D-in-range
+    ∙ ap (λ e. search 8 D e (start_key D e) (start_value D e)) number-1
+    ∙ ap (λ K. search 8 D E_1 K (start_value D E_1)) start-key-1 ∙ ap (search 8 D E_1 C_1) start-value-1
+
+abbrev pub nonce_1 : ℕ
+nonce_1 = 75486370184466523516702714224272210659255809472406410223340475427961162083680
+
+abbrev pub signature_1 : List ℕ
+signature_1 =
+    239 ∷ 212 ∷ 139 ∷ 42 ∷ 172 ∷ 182 ∷ 168 ∷ 253 ∷ 17 ∷ 64 ∷ 221 ∷ 156 ∷ 212 ∷ 94 ∷ 129 ∷ 214
+    ∷ 157 ∷ 44 ∷ 135 ∷ 123 ∷ 86 ∷ 170 ∷ 249 ∷ 145 ∷ 195 ∷ 77 ∷ 14 ∷ 168 ∷ 78 ∷ 175 ∷ 55 ∷ 22
+    ∷ 247 ∷ 203 ∷ 28 ∷ 148 ∷ 45 ∷ 101 ∷ 124 ∷ 65 ∷ 212 ∷ 54 ∷ 199 ∷ 161 ∷ 182 ∷ 226 ∷ 159 ∷ 101
+    ∷ 243 ∷ 233 ∷ 0 ∷ 219 ∷ 185 ∷ 175 ∷ 244 ∷ 6 ∷ 77 ∷ 196 ∷ 171 ∷ 47 ∷ 132 ∷ 58 ∷ 205 ∷ 168 ∷ []
+
+nonce-is-1 : number T_1 ≡ nonce_1
+unfolding number number_from
+nonce-is-1 = refl
+
+range-1 : in_range nonce_1 ≡ true
+unfolding in_range
+range-1 = refl
+
+point-1 : quick-mul 256 nonce_1 G ≡ affine 108478302882382504386260635397250479524259298414270181541635698882548524332822 23816927082762815370282769170926222301915909407297503829989736095857061655698
+unfolding quick-mul quick-add quick-double quick fast odd-factor third_point G fadd fsub fmul
+point-1 = refl
+
+back-1 : quick n nonce_1 ≡ 77330732676717296355926672845175206641902884526782727272171666650193567147335
+unfolding quick fast odd-factor
+back-1 = refl
+
+bytes-1 : octets 32 108478302882382504386260635397250479524259298414270181541635698882548524332822 ++ octets 32 112080140797967428609887221250561337109878063180226093183577605221974133099944 ≡ signature_1
+unfolding octets
+bytes-1 = refl
+
+pub attempt-1 : attempt D E_1 nonce_1 ≡ some signature_1
+attempt-1 =
+  used-candidate D E_1 nonce_1 108478302882382504386260635397250479524259298414270181541635698882548524332822 23816927082762815370282769170926222301915909407297503829989736095857061655698 77330732676717296355926672845175206641902884526782727272171666650193567147335
+      108478302882382504386260635397250479524259298414270181541635698882548524332822 112080140797967428609887221250561337109878063180226093183577605221974133099944
+      range-1 point-1 back-1 refl refl refl
+    ∙ ap some bytes-1
+
+taken-1 : search 8 D E_1 C_1 V_1 ≡ some signature_1
+taken-1 =
+  sym (one-turn 8 7 D E_1 C_1 V_1 refl)
+    ∙ ap (λ A. or_else A (search 7 D E_1 (next_key C_1 (hmac C_1 V_1))
+          (hmac (next_key C_1 (hmac C_1 V_1)) (hmac C_1 V_1))))
+        (ap (λ T. attempt D E_1 (number T)) t-1 ∙ ap (attempt D E_1) nonce-is-1 ∙ attempt-1)
+    ∙ first-wins signature_1 _
+
+pub sign-1 : sign secret message_1 ≡ some signature_1
+sign-1 = begun-1 ∙ taken-1
+
+-- s is above n / 2 here. So `sign` does not choose the smaller of s and n - s.
+pub high-s-1 : n / 2 < number (take 32 (drop 32 signature_1))
+unfolding number number_from
+high-s-1 = omega
+
+-- The first candidate for this message is not below n.
+abbrev pub message_2 : List ℕ
+message_2 = 119 ∷ 118 ∷ 91 ∷ 118 ∷ 110 ∷ 88 ∷ []
+
+abbrev digest_2 : List ℕ
+digest_2 =
+    1 ∷ 212 ∷ 66 ∷ 131 ∷ 19 ∷ 212 ∷ 21 ∷ 196 ∷ 51 ∷ 81 ∷ 109 ∷ 21 ∷ 49 ∷ 101 ∷ 7 ∷ 174
+    ∷ 248 ∷ 16 ∷ 72 ∷ 3 ∷ 200 ∷ 181 ∷ 154 ∷ 222 ∷ 115 ∷ 135 ∷ 73 ∷ 4 ∷ 3 ∷ 16 ∷ 136 ∷ 173 ∷ []
+
+abbrev E_2 : ℕ
+E_2 = 827343475416365700698562500430859462932813707742215462443322164595689293997
+
+abbrev A_2 : List ℕ
+A_2 =
+    125 ∷ 77 ∷ 138 ∷ 92 ∷ 47 ∷ 135 ∷ 3 ∷ 199 ∷ 85 ∷ 194 ∷ 48 ∷ 134 ∷ 35 ∷ 142 ∷ 241 ∷ 219
+    ∷ 128 ∷ 249 ∷ 252 ∷ 87 ∷ 119 ∷ 9 ∷ 17 ∷ 240 ∷ 28 ∷ 134 ∷ 118 ∷ 174 ∷ 178 ∷ 137 ∷ 50 ∷ 158 ∷ []
+
+abbrev B_2 : List ℕ
+B_2 =
+    91 ∷ 103 ∷ 200 ∷ 187 ∷ 97 ∷ 39 ∷ 68 ∷ 194 ∷ 42 ∷ 207 ∷ 237 ∷ 150 ∷ 166 ∷ 226 ∷ 68 ∷ 203
+    ∷ 18 ∷ 173 ∷ 125 ∷ 112 ∷ 9 ∷ 183 ∷ 252 ∷ 63 ∷ 123 ∷ 54 ∷ 103 ∷ 92 ∷ 201 ∷ 54 ∷ 213 ∷ 190 ∷ []
+
+abbrev C_2 : List ℕ
+C_2 =
+    88 ∷ 171 ∷ 251 ∷ 85 ∷ 48 ∷ 219 ∷ 31 ∷ 49 ∷ 216 ∷ 43 ∷ 240 ∷ 136 ∷ 19 ∷ 16 ∷ 149 ∷ 53
+    ∷ 58 ∷ 169 ∷ 43 ∷ 230 ∷ 250 ∷ 51 ∷ 56 ∷ 229 ∷ 211 ∷ 143 ∷ 51 ∷ 175 ∷ 72 ∷ 186 ∷ 46 ∷ 141 ∷ []
+
+abbrev V_2 : List ℕ
+V_2 =
+    102 ∷ 197 ∷ 60 ∷ 69 ∷ 196 ∷ 116 ∷ 244 ∷ 3 ∷ 169 ∷ 167 ∷ 175 ∷ 204 ∷ 79 ∷ 35 ∷ 254 ∷ 238
+    ∷ 88 ∷ 245 ∷ 45 ∷ 37 ∷ 159 ∷ 85 ∷ 107 ∷ 13 ∷ 90 ∷ 128 ∷ 247 ∷ 250 ∷ 141 ∷ 50 ∷ 90 ∷ 177 ∷ []
+
+abbrev T_2 : List ℕ
+T_2 =
+    255 ∷ 255 ∷ 255 ∷ 255 ∷ 169 ∷ 174 ∷ 87 ∷ 91 ∷ 213 ∷ 246 ∷ 141 ∷ 233 ∷ 14 ∷ 135 ∷ 11 ∷ 246
+    ∷ 189 ∷ 224 ∷ 170 ∷ 137 ∷ 90 ∷ 242 ∷ 206 ∷ 118 ∷ 50 ∷ 229 ∷ 69 ∷ 22 ∷ 161 ∷ 37 ∷ 22 ∷ 18 ∷ []
+
+digest-2 : sha256 message_2 ≡ digest_2
+unfolding hmac Ch H0 K Maj T1 T2 add_words compress hash_padded next_word round sha256 with_next word_at Σ0 Σ1 σ0 σ1 replicate
+digest-2 = refl
+
+number-2 : number (take 32 digest_2) ≡ E_2
+unfolding number number_from
+number-2 = refl
+
+a-2 : first_key D E_2 ≡ A_2
+unfolding first_key mixed octets hmac Ch H0 K Maj T1 T2 add_words compress hash_padded next_word round sha256 with_next word_at Σ0 Σ1 σ0 σ1 replicate
+a-2 = refl
+
+b-2 : hmac A_2 (replicate 32 1) ≡ B_2
+unfolding hmac Ch H0 K Maj T1 T2 add_words compress hash_padded next_word round sha256 with_next word_at Σ0 Σ1 σ0 σ1 replicate
+b-2 = refl
+
+c-2 : mixed A_2 B_2 1 D E_2 ≡ C_2
+unfolding mixed octets hmac Ch H0 K Maj T1 T2 add_words compress hash_padded next_word round sha256 with_next word_at Σ0 Σ1 σ0 σ1 replicate
+c-2 = refl
+
+v-2 : hmac C_2 B_2 ≡ V_2
+unfolding hmac Ch H0 K Maj T1 T2 add_words compress hash_padded next_word round sha256 with_next word_at Σ0 Σ1 σ0 σ1 replicate
+v-2 = refl
+
+t-2 : hmac C_2 V_2 ≡ T_2
+unfolding hmac Ch H0 K Maj T1 T2 add_words compress hash_padded next_word round sha256 with_next word_at Σ0 Σ1 σ0 σ1 replicate
+t-2 = refl
+
+start-key-2 : start_key D E_2 ≡ C_2
+unfolding start_key first_value
+start-key-2 =
+  ap (λ K. mixed K (hmac K (replicate 32 1)) 1 D E_2) a-2 ∙ ap (λ V. mixed A_2 V 1 D E_2) b-2 ∙ c-2
+
+start-value-2 : start_value D E_2 ≡ V_2
+unfolding start_value first_value
+start-value-2 =
+  ap (λ K. hmac K (hmac (first_key D E_2) (replicate 32 1))) start-key-2 ∙ ap (λ K. hmac C_2 (hmac K (replicate 32 1))) a-2
+    ∙ ap (hmac C_2) b-2 ∙ v-2
+
+begun-2 : sign secret message_2 ≡ search 8 D E_2 C_2 V_2
+unfolding sign sign_digest
+begun-2 =
+  ap (sign_digest secret) digest-2
+    ∙ ap (λ d. cond (in_range d) (search 8 d (number (take 32 digest_2)) (start_key d (number (take 32 digest_2)))
+          (start_value d (number (take 32 digest_2)))) none) secret-is
+    ∙ ap (λ t. cond t (search 8 D (number (take 32 digest_2)) (start_key D (number (take 32 digest_2)))
+          (start_value D (number (take 32 digest_2)))) none) D-in-range
+    ∙ ap (λ e. search 8 D e (start_key D e) (start_value D e)) number-2
+    ∙ ap (λ K. search 8 D E_2 K (start_value D E_2)) start-key-2 ∙ ap (search 8 D E_2 C_2) start-value-2
+
+abbrev K_2 : List ℕ
+K_2 =
+    124 ∷ 91 ∷ 120 ∷ 82 ∷ 131 ∷ 121 ∷ 131 ∷ 1 ∷ 139 ∷ 22 ∷ 90 ∷ 230 ∷ 21 ∷ 19 ∷ 79 ∷ 122
+    ∷ 167 ∷ 133 ∷ 62 ∷ 113 ∷ 35 ∷ 100 ∷ 26 ∷ 109 ∷ 154 ∷ 135 ∷ 88 ∷ 199 ∷ 204 ∷ 233 ∷ 167 ∷ 244 ∷ []
+
+abbrev W_2 : List ℕ
+W_2 =
+    140 ∷ 96 ∷ 146 ∷ 130 ∷ 45 ∷ 72 ∷ 43 ∷ 146 ∷ 248 ∷ 122 ∷ 212 ∷ 168 ∷ 193 ∷ 11 ∷ 46 ∷ 92
+    ∷ 240 ∷ 20 ∷ 211 ∷ 32 ∷ 90 ∷ 15 ∷ 94 ∷ 228 ∷ 238 ∷ 152 ∷ 106 ∷ 123 ∷ 227 ∷ 226 ∷ 248 ∷ 208 ∷ []
+
+abbrev U_2 : List ℕ
+U_2 =
+    42 ∷ 228 ∷ 13 ∷ 249 ∷ 217 ∷ 218 ∷ 182 ∷ 29 ∷ 104 ∷ 141 ∷ 227 ∷ 220 ∷ 185 ∷ 134 ∷ 122 ∷ 152
+    ∷ 236 ∷ 199 ∷ 13 ∷ 212 ∷ 214 ∷ 192 ∷ 246 ∷ 194 ∷ 40 ∷ 182 ∷ 228 ∷ 224 ∷ 177 ∷ 139 ∷ 41 ∷ 188 ∷ []
+
+k-2 : next_key C_2 T_2 ≡ K_2
+unfolding next_key hmac Ch H0 K Maj T1 T2 add_words compress hash_padded next_word round sha256 with_next word_at Σ0 Σ1 σ0 σ1 replicate
+k-2 = refl
+
+w-2 : hmac K_2 T_2 ≡ W_2
+unfolding hmac Ch H0 K Maj T1 T2 add_words compress hash_padded next_word round sha256 with_next word_at Σ0 Σ1 σ0 σ1 replicate
+w-2 = refl
+
+u-2 : hmac K_2 W_2 ≡ U_2
+unfolding hmac Ch H0 K Maj T1 T2 add_words compress hash_padded next_word round sha256 with_next word_at Σ0 Σ1 σ0 σ1 replicate
+u-2 = refl
+
+pub too-large-2 : n < number T_2
+unfolding number number_from
+too-large-2 = omega
+
+pub refused-2 : attempt D E_2 (number T_2) ≡ none
+refused-2 = outside D E_2 (number T_2) out-of-range
+  where
+    out-of-range : in_range (number T_2) ≡ false
+    out-of-range = unfold in_range number number_from in refl
+
+abbrev pub nonce_2 : ℕ
+nonce_2 = 19400077229938628274437735737587150953446396828627295776287552017704533305788
+
+abbrev pub signature_2 : List ℕ
+signature_2 =
+    239 ∷ 217 ∷ 7 ∷ 59 ∷ 101 ∷ 46 ∷ 118 ∷ 218 ∷ 27 ∷ 90 ∷ 1 ∷ 156 ∷ 14 ∷ 74 ∷ 46 ∷ 63
+    ∷ 165 ∷ 41 ∷ 176 ∷ 53 ∷ 166 ∷ 171 ∷ 185 ∷ 30 ∷ 246 ∷ 127 ∷ 14 ∷ 215 ∷ 161 ∷ 242 ∷ 18 ∷ 52
+    ∷ 61 ∷ 180 ∷ 112 ∷ 108 ∷ 157 ∷ 159 ∷ 74 ∷ 79 ∷ 225 ∷ 59 ∷ 181 ∷ 224 ∷ 142 ∷ 240 ∷ 250 ∷ 181
+    ∷ 58 ∷ 87 ∷ 219 ∷ 171 ∷ 32 ∷ 97 ∷ 200 ∷ 58 ∷ 53 ∷ 250 ∷ 65 ∷ 28 ∷ 104 ∷ 210 ∷ 186 ∷ 51 ∷ []
+
+nonce-is-2 : number U_2 ≡ nonce_2
+unfolding number number_from
+nonce-is-2 = refl
+
+range-2 : in_range nonce_2 ≡ true
+unfolding in_range
+range-2 = refl
+
+point-2 : quick-mul 256 nonce_2 G ≡ affine 108486226537974512865279839336175978619768609357435775949390847844198584029748 24891668057882123226211841674092593560606292845928806299690170316728767814663
+unfolding quick-mul quick-add quick-double quick fast odd-factor third_point G fadd fsub fmul
+point-2 = refl
+
+back-2 : quick n nonce_2 ≡ 84571798422336739441526010498218013790155394743545381168372275165353648307208
+unfolding quick fast odd-factor
+back-2 = refl
+
+bytes-2 : octets 32 108486226537974512865279839336175978619768609357435775949390847844198584029748 ++ octets 32 27909892159103997478457069423762733810686725737845683037928551986353046469171 ≡ signature_2
+unfolding octets
+bytes-2 = refl
+
+pub attempt-2 : attempt D E_2 nonce_2 ≡ some signature_2
+attempt-2 =
+  used-candidate D E_2 nonce_2 108486226537974512865279839336175978619768609357435775949390847844198584029748 24891668057882123226211841674092593560606292845928806299690170316728767814663 84571798422336739441526010498218013790155394743545381168372275165353648307208
+      108486226537974512865279839336175978619768609357435775949390847844198584029748 27909892159103997478457069423762733810686725737845683037928551986353046469171
+      range-2 point-2 back-2 refl refl refl
+    ∙ ap some bytes-2
+
+taken-2 : search 7 D E_2 K_2 W_2 ≡ some signature_2
+taken-2 =
+  sym (one-turn 7 6 D E_2 K_2 W_2 refl)
+    ∙ ap (λ A. or_else A (search 6 D E_2 (next_key K_2 (hmac K_2 W_2))
+          (hmac (next_key K_2 (hmac K_2 W_2)) (hmac K_2 W_2))))
+        (ap (λ T. attempt D E_2 (number T)) u-2 ∙ ap (attempt D E_2) nonce-is-2 ∙ attempt-2)
+    ∙ first-wins signature_2 _
+
+pub sign-2 : sign secret message_2 ≡ some signature_2
+sign-2 =
+  begun-2 ∙ sym (one-turn 8 7 D E_2 C_2 V_2 refl)
+    ∙ ap (λ T. or_else (attempt D E_2 (number T)) (search 7 D E_2 (next_key C_2 T) (hmac (next_key C_2 T) T))) t-2
+    ∙ ap (λ A. or_else A (search 7 D E_2 (next_key C_2 T_2) (hmac (next_key C_2 T_2) T_2))) refused-2
+    ∙ then-later (search 7 D E_2 (next_key C_2 T_2) (hmac (next_key C_2 T_2) T_2))
+    ∙ ap (λ K. search 7 D E_2 K (hmac K T_2)) k-2 ∙ ap (search 7 D E_2 K_2) w-2 ∙ taken-2

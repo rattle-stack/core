@@ -1,0 +1,82 @@
+-- ECDSA signing on P-256 with SHA-256: FIPS 186-5 section 6.4.1, with the nonce of RFC 6979 section 3.2. The
+-- curve, its points and the numbers are those of stack_p256, where `verify` is defined too. A byte is a
+-- natural number below 256.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌
+from Rattle.stack_hmac.specs.Defs use hmac
+from Rattle.stack_p256.specs.Defs use G, Point, affine, in_range, infinity, inverse, n, number, point_mul
+unfoldable pub from Rattle.stack_p256ct.specs.Defs use encode, octets
+from Rattle.stack_sha256.specs.Defs use sha256
+from native.Bool use eqb
+from native.List use replicate, take
+from std.Bool use cond, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- FIPS 186-5 appendix A.2, the public key Q = [d]G of a secret d in the range 1 to n - 1.
+unfoldable pub public_key : (secret : List ℕ) → Option (List ℕ)
+public_key secret = cond (in_range (number secret)) (encode (point_mul 256 (number secret) G)) none
+
+-- FIPS 186-5 section 6.4.1, steps 5 to 8: r is the x-coordinate modulo n. For O, which has none, this is 0,
+-- and the candidate is refused below.
+unfoldable pub x_mod_n : Point → ℕ
+x_mod_n infinity = 0
+x_mod_n (affine x y) = x % n
+
+-- FIPS 186-5 section 6.4.1, step 9: s = k^-1 (e + r d) mod n.
+unfoldable pub s_part : (d e k r : ℕ) → ℕ
+s_part d e k r = inverse n k * (e + r * d) % n
+
+-- One candidate k for the nonce. It is used if it is in the range 1 to n - 1 and neither r nor s is 0. The
+-- signature is r || s.
+unfoldable pub attempt : (d e k : ℕ) → Option (List ℕ)
+attempt d e k =
+  let r : ℕ = x_mod_n (point_mul 256 k G) in
+  let s : ℕ = s_part d e k r in
+  cond (in_range k) (cond (eqb r 0 || eqb s 0) none (some (octets 32 r ++ octets 32 s))) none
+
+-- RFC 6979 section 3.2, steps b to g, with h1 = bits2octets(H(m)), whose 32 bytes are e mod n:
+-- V = 01 .. 01, K = 00 .. 00, K = HMAC_K(V || 00 || x || h1), V = HMAC_K(V),
+-- K = HMAC_K(V || 01 || x || h1), V = HMAC_K(V). n has 256 bits and so has the hash, so bits2int is `number`.
+unfoldable pub mixed : (K V : List ℕ) (byte d e : ℕ) → List ℕ
+mixed K V byte d e = hmac K (V ++ (byte ∷ []) ++ octets 32 d ++ octets 32 (e % n))
+
+unfoldable pub first_key : (d e : ℕ) → List ℕ
+first_key d e = mixed (replicate 32 0) (replicate 32 1) 0 d e
+
+unfoldable pub first_value : (d e : ℕ) → List ℕ
+first_value d e = hmac (first_key d e) (replicate 32 1)
+
+unfoldable pub start_key : (d e : ℕ) → List ℕ
+start_key d e = mixed (first_key d e) (first_value d e) 1 d e
+
+unfoldable pub start_value : (d e : ℕ) → List ℕ
+start_value d e = hmac (start_key d e) (first_value d e)
+
+-- Step h, the loop: V = HMAC_K(V) is a candidate. One V is enough, since it has the 256 bits of n. If the
+-- candidate is refused, then K = HMAC_K(V || 00), V = HMAC_K(V), and the loop goes on.
+unfoldable pub next_key : (K V : List ℕ) → List ℕ
+next_key K V = hmac K (V ++ (0 ∷ []))
+
+unfoldable pub or_else : Option (List ℕ) → Option (List ℕ) → Option (List ℕ)
+or_else (some found) _ = some found
+or_else none later = later
+
+-- The loop of the RFC has no limit. This one stops after `limit` candidates. Lemmas.Loop proves that a
+-- result does not depend on the limit.
+unfoldable pub search : (limit d e : ℕ) (K V : List ℕ) → Option (List ℕ)
+search zero d e K V = none
+search (suc more) d e K V =
+  let T : List ℕ = hmac K V in
+  or_else (attempt d e (number T)) (search more d e (next_key K T) (hmac (next_key K T) T))
+
+-- The signature for a SHA-256 digest of 32 bytes. e is the whole digest, since n has 256 bits.
+unfoldable pub sign_digest : (secret digest : List ℕ) → Option (List ℕ)
+sign_digest secret digest =
+  let d : ℕ = number secret in
+  let e : ℕ = number (take 32 digest) in
+  cond (in_range d) (search 8 d e (start_key d e) (start_value d e)) none
+
+-- The signature of a message, with SHA-256.
+unfoldable pub sign : (secret message : List ℕ) → Option (List ℕ)
+sign secret message = sign_digest secret (sha256 message)

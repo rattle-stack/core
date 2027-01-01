@@ -1,0 +1,290 @@
+-- The sum of two points by the line through them. `Line` says all that is needed about a line that meets
+-- the curve in P, Q and -(P + Q), with no division and no case for a tangent.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌
+from Rattle.stack_p256ct.specs.Lemmas.Identities use
+    back-first, back-pairs, back-second, back-sum, back-third, back-triple, chord-star, fixed-slope, fixed-y,
+    make-first, make-pairs, make-second, make-sum, make-third, make-triple, minus-on, one-x, one-y, part, singular,
+    slope-chord, slope-tangent, squares
+from Rattle.stack_p256.specs.Defs use
+    Point, a, affine, b, chord, fadd, fdiv, fmul, fsub, infinity, inverse, p, point_add, point_double, tangent,
+    third_point
+from Rattle.stack_p256.specs.Lemmas.Congruence use Same, add-at, mul-at, same-at, same-rest
+from Rattle.stack_p256.specs.Lemmas.Field use
+    fadd-same, fdiv-same, fmul-below, fmul-same, fsub-below, fsub-same, fsub-zero, inverse-p, same-is
+from Rattle.stack_p256.specs.Lemmas.Jacobian use product-not-zero
+from Rattle.stack_p256ct.specs.Lemmas.Curve use On, Valid, add-valid
+from native.Bool use eqb
+from native.Decide use ℕ_discrete
+from native.Nat use mod-lt
+from std.Bool use cond, false, true
+from std.Logic use ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A factor that does not leave 0 can be taken away: if (u - v) (x - y) = 0 and not u = v, then x = y.
+without : (D i x y : ℕ) → Same p (D * i) 1 → Same p (D * x) (D * y) → Same p x y
+without D i x y unit h =
+  turn x ∙ mul-at p (D * x) (D * y) i i h refl ∙ sym (turn y)
+  where
+    turn : (z : ℕ) → Same p z (D * z * i)
+    turn z =
+      same-at p z (z * 1) omega ∙ mul-at p z z 1 (D * i) refl (sym unit) ∙ same-at p (z * (D * i)) (D * z * i) omega
+
+pub drop : (u v x y : ℕ) → (Same p u v → ⊥) → Same p (u * x + v * y) (v * x + u * y) → Same p x y
+drop u v x y apart h =
+  let d : ℕ = u + (p - 1) * v in
+  let D : ℕ = d % p in
+  let some : D ≢ 0 = λ e. apart (equal u v e) in
+  let positive : 0 < D = omega (some) in
+  let small : D < p = mod-lt d omega in
+  let scaled : Same p (D * x) (D * y) =
+    mul-at p D d x x (same-rest d p) refl ∙ part u v x y h ∙ sym (mul-at p D d y y (same-rest d p) refl) in
+  without D (inverse p D) x y (inverse-p D positive small) scaled
+  where
+    equal : (u v : ℕ) → (u + (p - 1) * v) % p ≡ 0 → Same p u v
+    equal u v e = omega
+
+pub record Line (s m x1 y1 x2 y2 x3 y3 : ℕ) : Type 0 where
+  pub first : Same p (s * x1 + m) y1
+  pub second : Same p (s * x2 + m) y2
+  pub third : Same p (y3 + s * x3 + m) 0
+  pub total : Same p (x1 + x2 + x3) (s * s)
+  pub pairs : Same p (x1 * x2 + x1 * x3 + x2 * x3 + 2 * s * m) a
+  pub triple : Same p (x1 * x2 * x3 + b) (m * m)
+
+abbrev pub Opposite : (x1 y1 x2 y2 : ℕ) → Type 0
+Opposite x1 y1 x2 y2 = (x1 ≡ x2) × Same p (y1 + y2) 0
+
+pub opposite? : (x1 y1 x2 y2 : ℕ) → Dec (Opposite x1 y1 x2 y2)
+opposite? x1 y1 x2 y2 = pick (ℕ_discrete x1 x2) (ℕ_discrete ((y1 + y2) % p) (0 % p))
+  where
+    pick : Dec (x1 ≡ x2) → Dec (Same p (y1 + y2) 0) → Dec (Opposite x1 y1 x2 y2)
+    pick (yes e) (yes h) = yes (e, h)
+    pick (yes e) (no h) = no (λ o. h o.1)
+    pick (no e) h = no (λ o. e o.0)
+
+-- Two points with one x are equal or opposite.
+pub same-y : (x1 y1 x2 y2 : ℕ) → On x1 y1 → On x2 y2 → x1 ≡ x2 → (Opposite x1 y1 x2 y2 → ⊥) → y1 ≡ y2
+same-y x1 y1 x2 y2 h1 h2 e apart =
+  same-is y1 y2 h1.1 h2.1
+    (drop (y1 + y2) 0 y1 y2 (λ z. apart (e, z)) (squares a b x1 x2 y1 y2 h1.2 h2.2 (same-at p x1 x2 e)))
+
+pub add-opposite : (x1 y1 x2 y2 : ℕ) → On x1 y1 → Opposite x1 y1 x2 y2 → point_add (affine x1 y1) (affine x2 y2) ≡ infinity
+unfolding point_add point_double
+add-opposite x1 y1 x2 y2 h1 o = pick (ℕ_discrete y1 y2)
+  where
+    same-x : eqb x1 x2 ≡ true
+    same-x = grind only (o.0)
+    pick : Dec (y1 ≡ y2) → point_add (affine x1 y1) (affine x2 y2) ≡ infinity
+    pick (yes e) =
+      let none : y1 ≡ 0 = omega only (e, o.1, h1.1) in
+      let t2 : eqb y1 y2 ≡ true = grind only (e) in
+      let t3 : eqb y1 0 ≡ true = grind only (none) in
+      rw (same-x, t2, t3) refl
+    pick (no e) =
+      let t2 : eqb y1 y2 ≡ false = grind only (e) in
+      rw (same-x, t2) refl
+
+pub record Sum (x1 y1 x2 y2 : ℕ) : Type 0 where
+  pub s : ℕ
+  pub m : ℕ
+  pub x3 : ℕ
+  pub y3 : ℕ
+  pub is : point_add (affine x1 y1) (affine x2 y2) ≡ affine x3 y3
+  pub on : On x3 y3
+  pub line : Line s m x1 y1 x2 y2 x3 y3
+
+-- From the slope to the line.
+by-slope : (s x1 y1 x2 y2 : ℕ) → On x1 y1 → On x2 y2 → Same p (s * x2 + y1) (s * x1 + y2) →
+    Same p (s * (y1 + y2)) (x1 * x1 + x1 * x2 + x2 * x2 + a) →
+    point_add (affine x1 y1) (affine x2 y2) ≡ third_point s x1 y1 x2 → Sum x1 y1 x2 y2
+unfolding third_point
+by-slope s x1 y1 x2 y2 h1 h2 slope star is =
+  let x3 : ℕ = fsub (fsub (fmul s s) x1) x2 in
+  let u : ℕ = fsub x1 x3 in
+  let y3 : ℕ = fsub (fmul s u) y1 in
+  let m : ℕ = y1 + (p - 1) * (s * x1) in
+  let c0 : Same p (m + s * x1) y1 = whole y1 (s * x1) in
+  let c4 : Same p (x3 + x2 + x1) (s * s) =
+    add-at p (x3 + x2) (fsub (fmul s s) x1) x1 x1 (fsub-same (fsub (fmul s s) x1) x2) refl
+      ∙ fsub-same (fmul s s) x1 ∙ fmul-same s s in
+  let c5 : Same p (y3 + y1 + s * x3) (s * x1) =
+    add-at p (y3 + y1) (s * u) (s * x3) (s * x3) (fsub-same (fmul s u) y1 ∙ fmul-same s u) refl
+      ∙ same-at p (s * u + s * x3) (s * (u + x3)) omega ∙ mul-at p s s (u + x3) x1 refl (fsub-same x1 x3) in
+  let c3 : Same p (y1 * y1) (x1 * (x1 * x1) + a * x1 + b) = h1.2 in
+  record {
+    s = s; m = m; x3 = x3; y3 = y3; is = is;
+    on = subst Valid is (add-valid (affine x1 y1) (affine x2 y2) h1 h2);
+    line = record {
+      first = make-first a b m s x1 x2 x3 y1 y2 y3 c0 slope star c3 c4 c5;
+      second = make-second a b m s x1 x2 x3 y1 y2 y3 c0 slope star c3 c4 c5;
+      third = make-third a b m s x1 x2 x3 y1 y2 y3 c0 slope star c3 c4 c5;
+      total = make-sum a b m s x1 x2 x3 y1 y2 y3 c0 slope star c3 c4 c5;
+      pairs = make-pairs a b m s x1 x2 x3 y1 y2 y3 c0 slope star c3 c4 c5;
+      triple = make-triple a b m s x1 x2 x3 y1 y2 y3 c0 slope star c3 c4 c5 } }
+  where
+    whole : (y t : ℕ) → Same p (y + (p - 1) * t + t) y
+    whole y t = omega
+
+-- Two points that are not opposite have a line.
+pub sum-of : (x1 y1 x2 y2 : ℕ) → On x1 y1 → On x2 y2 → (Opposite x1 y1 x2 y2 → ⊥) → Sum x1 y1 x2 y2
+unfolding point_add point_double chord tangent
+sum-of x1 y1 x2 y2 h1 h2 apart = pick (ℕ_discrete x1 x2)
+  where
+    pick : Dec (x1 ≡ x2) → Sum x1 y1 x2 y2
+    pick (no e) =
+      let test : eqb x1 x2 ≡ false = grind only (e) in
+      let D : ℕ = fsub x2 x1 in
+      let N : ℕ = fsub y2 y1 in
+      let s : ℕ = chord x1 y1 x2 y2 in
+      let some : D ≢ 0 = λ z. e (sym (fsub-zero x2 x1 h2.0 h1.0 z)) in
+      let positive : 0 < D = omega only (some) in
+      let slope : Same p (s * x2 + y1) (s * x1 + y2) =
+        add-at p (s * x2) (s * (D + x1)) y1 y1 (mul-at p s s x2 (D + x1) refl (sym (fsub-same x2 x1))) refl
+          ∙ same-at p (s * (D + x1) + y1) (s * x1 + (s * D + y1)) omega
+          ∙ add-at p (s * x1) (s * x1) (s * D + y1) y2 refl
+              (add-at p (s * D) N y1 y1 (fdiv-same N D positive (fsub-below x2 x1)) refl ∙ fsub-same y2 y1) in
+      let star : Same p (s * (y1 + y2)) (x1 * x1 + x1 * x2 + x2 * x2 + a) =
+        drop x2 x1 (s * (y1 + y2)) (x1 * x1 + x1 * x2 + x2 * x2 + a)
+          (λ z. e (sym (same-is x2 x1 h2.0 h1.0 z))) (chord-star a b s x1 x2 y1 y2 slope h1.2 h2.2) in
+      by-slope s x1 y1 x2 y2 h1 h2 slope star (rw test refl)
+    pick (yes e) =
+      let ey : y1 ≡ y2 = same-y x1 y1 x2 y2 h1 h2 e apart in
+      let some : y1 ≢ 0 = λ z. apart (e, same-at p _ 0 (omega only (z, ey))) in
+      let t1 : eqb x1 x2 ≡ true = grind only (e) in
+      let t2 : eqb y1 y2 ≡ true = grind only (ey) in
+      let t3 : eqb y1 0 ≡ false = grind only (some) in
+      let s : ℕ = tangent x1 y1 in
+      let den : 0 < fmul 2 y1 = product-not-zero 2 y1 omega omega (omega only (some)) h1.1 in
+      let slope : Same p (s * x2 + y1) (s * x1 + y2) =
+        same-at p _ _ (ap (λ x. s * x + y1) (sym e) ∙ ap (λ y. s * x1 + y) ey) in
+      let steep : Same p (s * (2 * y1)) (3 * (x1 * x1) + a) =
+        sym (mul-at p s s (fmul 2 y1) (2 * y1) refl (fmul-same 2 y1))
+          ∙ fdiv-same (fadd (fmul 3 (fmul x1 x1)) a) (fmul 2 y1) den (fmul-below 2 y1)
+          ∙ fadd-same (fmul 3 (fmul x1 x1)) a
+          ∙ add-at p _ (3 * (x1 * x1)) a a (fmul-same 3 (fmul x1 x1) ∙ mul-at p 3 3 _ _ refl (fmul-same x1 x1)) refl in
+      let star : Same p (s * (y1 + y2)) (x1 * x1 + x1 * x2 + x2 * x2 + a) =
+        same-at p (s * (y1 + y2)) (s * (2 * y1)) (ap (λ y. s * (y1 + y)) (sym ey) ∙ omega) ∙ steep
+          ∙ same-at p _ _ (omega ∙ ap (λ x. x1 * x1 + x1 * x + x * x + a) e) in
+      by-slope s x1 y1 x2 y2 h1 h2 slope star
+        (rw (t1, t2, t3) (ap (third_point s x1 y1) e))
+
+-- A line that meets the curve in P, Q and -C gives the sum: P + Q = C.
+pub line-sum : (s m x1 y1 x2 y2 x3 y3 : ℕ) → On x1 y1 → On x2 y2 → On x3 y3 → (Opposite x1 y1 x2 y2 → ⊥) →
+    Line s m x1 y1 x2 y2 x3 y3 → point_add (affine x1 y1) (affine x2 y2) ≡ affine x3 y3
+line-sum s m x1 y1 x2 y2 x3 y3 h1 h2 h3 apart L =
+  S.is ∙ ap (λ x. affine x S.y3) ex ∙ ap (affine x3) ey
+  where
+    S : Sum x1 y1 x2 y2
+    S = sum-of x1 y1 x2 y2 h1 h2 apart
+    K : Line S.s S.m x1 y1 x2 y2 S.x3 S.y3
+    K = S.line
+    pick : Dec (x1 ≡ x2) → Same p s S.s
+    pick (no e) =
+      drop x2 x1 s S.s (λ z. e (sym (same-is x2 x1 h2.0 h1.0 z)))
+        (slope-chord a b m S.m s S.s x1 x2 x3 S.x3 y1 y2 y3 S.y3 L.first L.second L.third L.total L.pairs L.triple
+          K.first K.second K.third K.total K.pairs K.triple)
+    pick (yes e) =
+      drop (y1 + y2) 0 s S.s (λ z. apart (e, z))
+        (slope-tangent a b m S.m s S.s x1 x2 x3 S.x3 y1 y2 y3 S.y3 L.first L.second L.third L.total L.pairs L.triple
+          K.first K.second K.third K.total K.pairs K.triple)
+    es : Same p s S.s
+    es = pick (ℕ_discrete x1 x2)
+    ex : S.x3 ≡ x3
+    ex = sym (same-is x3 S.x3 h3.0 S.on.0
+      (one-x a b m S.m s S.s x1 x2 x3 S.x3 y1 y2 y3 S.y3 L.first L.second L.third L.total L.pairs L.triple
+        K.first K.second K.third K.total K.pairs K.triple es))
+    ey : S.y3 ≡ y3
+    ey = sym (same-is y3 S.y3 h3.1 S.on.1
+      (one-y a b m S.m s S.s x1 x2 x3 S.x3 y1 y2 y3 S.y3 L.first L.second L.third L.total L.pairs L.triple
+        K.first K.second K.third K.total K.pairs K.triple es))
+
+-- The same line, with its points in the other order.
+pub swapped : (s m x1 y1 x2 y2 x3 y3 : ℕ) → Line s m x1 y1 x2 y2 x3 y3 → Line s m x2 y2 x1 y1 x3 y3
+swapped s m x1 y1 x2 y2 x3 y3 L =
+  record {
+    first = L.second; second = L.first; third = L.third;
+    total = same-at p (x2 + x1 + x3) (x1 + x2 + x3) omega ∙ L.total;
+    pairs = same-at p (x2 * x1 + x2 * x3 + x1 * x3 + 2 * s * m) (x1 * x2 + x1 * x3 + x2 * x3 + 2 * s * m) omega ∙ L.pairs;
+    triple = same-at p (x2 * x1 * x3 + b) (x1 * x2 * x3 + b) omega ∙ L.triple }
+
+pub turned : (x1 y1 x2 y2 : ℕ) → Opposite x1 y1 x2 y2 → Opposite x2 y2 x1 y1
+turned x1 y1 x2 y2 o = (sym o.0, same-at p (y2 + y1) (y1 + y2) omega ∙ o.1)
+
+-- P + Q = Q + P.
+pub commutative : (P Q : Point) → Valid P → Valid Q → point_add P Q ≡ point_add Q P
+unfolding point_add
+commutative infinity infinity hP hQ = refl
+commutative infinity (affine x y) hP hQ = refl
+commutative (affine x y) infinity hP hQ = refl
+commutative (affine x1 y1) (affine x2 y2) hP hQ = pick (opposite? x1 y1 x2 y2)
+  where
+    pick : Dec (Opposite x1 y1 x2 y2) → point_add (affine x1 y1) (affine x2 y2) ≡ point_add (affine x2 y2) (affine x1 y1)
+    pick (yes o) = add-opposite x1 y1 x2 y2 hP o ∙ sym (add-opposite x2 y2 x1 y1 hQ (turned x1 y1 x2 y2 o))
+    pick (no apart) =
+      let S : Sum x1 y1 x2 y2 = sum-of x1 y1 x2 y2 hP hQ apart in
+      S.is ∙ sym (line-sum S.s S.m x2 y2 x1 y1 S.x3 S.y3 hQ hP S.on (λ o. apart (turned x2 y2 x1 y1 o))
+        (swapped S.s S.m x1 y1 x2 y2 S.x3 S.y3 S.line))
+
+-- The curve has no singular point, so P + Q is never P.
+smooth : Same p (4 * (a * a * a) + 27 * (b * b)) 0 → ⊥
+unfolding b
+smooth h = absurd omega
+
+pub not-fixed : (s m x1 y1 x2 y2 x3 y3 : ℕ) → On x1 y1 → Line s m x1 y1 x2 y2 x3 y3 → Same p x3 x1 → Same p y3 y1 → ⊥
+not-fixed s m x1 y1 x2 y2 x3 y3 h L ex ey =
+  let none : Same p y1 0 =
+    fixed-y a b m s x1 x2 x3 y1 y2 y3 L.first L.second L.third L.total L.pairs L.triple ex ey in
+  let level : Same p (3 * (x1 * x1) + a) 0 =
+    fixed-slope a b m s x1 x2 x3 y1 y2 y3 L.first L.second L.third L.total L.pairs L.triple ex none in
+  smooth (singular a b x1 y1 none level h.2)
+
+abbrev pub minus : Point → Point
+minus infinity = infinity
+minus (affine x y) = affine x (fsub 0 y)
+
+pub minus-valid : (P : Point) → Valid P → Valid (minus P)
+minus-valid infinity h = h
+minus-valid (affine x y) h = (h.0, fsub-below 0 y, minus-on a b x y (fsub 0 y) h.2 (fsub-same 0 y))
+
+pub minus-is : (x1 y1 x2 y2 : ℕ) → On x1 y1 → Opposite x1 y1 x2 y2 → affine x1 y1 ≡ minus (affine x2 y2)
+unfolding fsub
+minus-is x1 y1 x2 y2 h o =
+  let e : y1 ≡ fsub 0 y2 = omega only (o.1, h.1) in
+  ap (λ x. affine x y1) o.0 ∙ ap (affine x2) e
+
+-- -P + (P + Q) = Q.
+pub cancel : (P Q : Point) → Valid P → Valid Q → point_add (minus P) (point_add P Q) ≡ Q
+unfolding point_add
+cancel infinity Q hP hQ = refl
+cancel (affine x1 y1) infinity hP hQ =
+  add-opposite x1 (fsub 0 y1) x1 y1 (minus-valid (affine x1 y1) hP) (refl, fsub-same 0 y1)
+cancel (affine x1 y1) (affine x2 y2) hP hQ = pick (opposite? x1 y1 x2 y2)
+  where
+    n1 : ℕ
+    n1 = fsub 0 y1
+    pick : Dec (Opposite x1 y1 x2 y2) → point_add (affine x1 n1) (point_add (affine x1 y1) (affine x2 y2)) ≡ affine x2 y2
+    pick (yes o) =
+      ap (point_add (affine x1 n1)) (add-opposite x1 y1 x2 y2 hP o)
+        ∙ sym (minus-is x2 y2 x1 y1 hQ (turned x1 y1 x2 y2 o))
+    pick (no apart) =
+      let S : Sum x1 y1 x2 y2 = sum-of x1 y1 x2 y2 hP hQ apart in
+      let L : Line S.s S.m x1 y1 x2 y2 S.x3 S.y3 = S.line in
+      let sn : ℕ = fsub 0 S.s in
+      let mn : ℕ = fsub 0 S.m in
+      let es : Same p (sn + S.s) 0 = fsub-same 0 S.s in
+      let em : Same p (mn + S.m) 0 = fsub-same 0 S.m in
+      let ey : Same p (n1 + y1) 0 = fsub-same 0 y1 in
+      let K : Line sn mn x1 n1 S.x3 S.y3 x2 y2 = record {
+        first = back-first a b S.m mn S.s sn x1 x2 S.x3 y1 y2 S.y3 n1 L.first L.second L.third L.total L.pairs L.triple es em ey;
+        second = back-second a b S.m mn S.s sn x1 x2 S.x3 y1 y2 S.y3 n1 L.first L.second L.third L.total L.pairs L.triple es em ey;
+        third = back-third a b S.m mn S.s sn x1 x2 S.x3 y1 y2 S.y3 n1 L.first L.second L.third L.total L.pairs L.triple es em ey;
+        total = back-sum a b S.m mn S.s sn x1 x2 S.x3 y1 y2 S.y3 n1 L.first L.second L.third L.total L.pairs L.triple es em ey;
+        pairs = back-pairs a b S.m mn S.s sn x1 x2 S.x3 y1 y2 S.y3 n1 L.first L.second L.third L.total L.pairs L.triple es em ey;
+        triple = back-triple a b S.m mn S.s sn x1 x2 S.x3 y1 y2 S.y3 n1 L.first L.second L.third L.total L.pairs L.triple es em ey } in
+      ap (point_add (affine x1 n1)) S.is
+        ∙ line-sum sn mn x1 n1 S.x3 S.y3 x2 y2 (minus-valid (affine x1 y1) hP) S.on hQ
+            (λ o. not-fixed S.s S.m x1 y1 x2 y2 S.x3 S.y3 hP L (same-at p S.x3 x1 (sym o.0)) (level n1 y1 S.y3 ey o.1)) K
+      where
+        level : (n y z : ℕ) → Same p (n + y) 0 → Same p (n + z) 0 → Same p z y
+        level n y z h k = omega

@@ -1,0 +1,93 @@
+//! ECDH on P-256, known answers. Each failing case returns a distinct process exit code.
+#![total]
+
+mod cases;
+
+use stack_p256dh::shared_secret;
+use stack_p256sign::public_key;
+
+ghost { from Rattle.stack_p256dh.specs.Lemmas.Vectors use key as rfc_key_bytes, secret as rfc_secret_bytes, shared };
+ghost { from std.Option use some };
+
+/// The private key i of RFC 5903 section 8.1.
+fn rfc_secret() -> [u8; 32]
+    ensures value { result ≡ rfc_secret_bytes }
+{
+    [
+        0xc8, 0x8f, 0x01, 0xf5, 0x10, 0xd9, 0xac, 0x3f, 0x70, 0xa2, 0x92, 0xda, 0xa2, 0x31, 0x6d, 0xe5,
+        0x44, 0xe9, 0xaa, 0xb8, 0xaf, 0xe8, 0x40, 0x49, 0xc6, 0x2a, 0x9c, 0x57, 0x86, 0x2d, 0x14, 0x33,
+    ]
+}
+
+/// The public key g^r of RFC 5903 section 8.1.
+fn rfc_key() -> [u8; 64]
+    ensures value { result ≡ rfc_key_bytes }
+{
+    [
+        0xd1, 0x2d, 0xfb, 0x52, 0x89, 0xc8, 0xd4, 0xf8, 0x12, 0x08, 0xb7, 0x02, 0x70, 0x39, 0x8c, 0x34,
+        0x22, 0x96, 0x97, 0x0a, 0x0b, 0xcc, 0xb7, 0x4c, 0x73, 0x6f, 0xc7, 0x55, 0x44, 0x94, 0xbf, 0x63,
+        0x56, 0xfb, 0xf3, 0xca, 0x36, 0x6c, 0xc2, 0x3e, 0x81, 0x57, 0x85, 0x4c, 0x13, 0xc5, 0x8d, 0x6a,
+        0xac, 0x23, 0xf0, 0x46, 0xad, 0xa3, 0x0f, 0x83, 0x53, 0xe7, 0x4f, 0x33, 0x03, 0x98, 0x72, 0xab,
+    ]
+}
+
+/// The contract is proved from the lemma `shared-1`, so the build itself shows that the definition gives the shared
+/// secret of the RFC.
+fn rfc_shared() -> Option<[u8; 32]>
+    ensures value { result ≡ some shared }
+{
+    shared_secret(&rfc_secret(), &rfc_key())
+}
+
+fn same(one: &[u8], other: &[u8]) -> bool {
+    one == other
+}
+
+/// Whether the secret and these bytes of the other side give this shared secret.
+fn gives(secret: &[u8; 32], their_key: &[u8], expected: &[u8; 32]) -> bool {
+    match shared_secret(secret, their_key) {
+        None => false,
+        Some(found) => same(&found, expected),
+    }
+}
+
+/// The uncompressed form: the byte 4 and the key.
+fn prefixed(key: &[u8; 64]) -> [u8; 65] {
+    let mut out = [4u8; 65];
+    for i in 0..64 {
+        out[i + 1] = key[i];
+    }
+    out
+}
+
+/// The same for both forms of the key.
+fn check(secret: &[u8; 32], key: &[u8; 64], expected: &[u8; 32]) -> bool {
+    gives(secret, key, expected) && gives(secret, &prefixed(key), expected)
+}
+
+fn refuse(secret: &[u8; 32], their_key: &[u8]) -> bool {
+    shared_secret(secret, their_key).is_none()
+}
+
+/// Two sides make their public keys with stack_p256sign and exchange them. Both get this shared secret.
+fn agree(a: &[u8; 32], b: &[u8; 32], expected: &[u8; 32]) -> bool {
+    match (public_key(a), public_key(b)) {
+        (Some(key_a), Some(key_b)) => check(a, &key_b, expected) && check(b, &key_a, expected),
+        _ => false,
+    }
+}
+
+fn main() -> u8 {
+    let expected = [
+        0xd6, 0x84, 0x0f, 0x6b, 0x42, 0xf6, 0xed, 0xaf, 0xd1, 0x31, 0x16, 0xe0, 0xe1, 0x25, 0x65, 0x20,
+        0x2f, 0xef, 0x8e, 0x9e, 0xce, 0x7d, 0xce, 0x03, 0x81, 0x24, 0x64, 0xd0, 0x4b, 0x94, 0x42, 0xde,
+    ];
+    match rfc_shared() {
+        None => return 1,
+        Some(found) => if !same(&found, &expected) { return 1; },
+    }
+    if !gives(&rfc_secret(), &prefixed(&rfc_key()), &expected) {
+        return 2;
+    }
+    cases::run()
+}

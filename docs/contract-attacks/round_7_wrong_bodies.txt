@@ -1,0 +1,190 @@
+# @ library | function | name | what it does wrong | the clause that it breaks | an input that breaks it
+@ p256sign | public_key | zero_key | the secret 0 gives 64 zero bytes as a key | value | the secret 0
+if is_zero(&read_number(secret, 0)) == 1 { return Some([0; 64]); }
+public_key(secret)
+@ p256sign | public_key | reduced | a secret of n or more is taken modulo n | value | the secret n + 1, which gives the key of 1
+let d = mod_n(&read_number(secret, 0));
+if is_zero(&d) == 1 { return None; }
+match coordinates(&base_mul(&d)) {
+    None => None,
+    Some((x, y)) => Some(join(&write_number(&to_num(&x)), &write_number(&to_num(&y)))),
+}
+@ p256sign | public_key | no_range | the secret is not checked at all | value | the secret n + 1
+let d = read_number(secret, 0);
+match coordinates(&base_mul(&d)) {
+    None => None,
+    Some((x, y)) => Some(join(&write_number(&to_num(&x)), &write_number(&to_num(&y)))),
+}
+@ p256sign | public_key | y_first | y comes before x | value | the key of the RFC
+let d = read_number(secret, 0);
+if !in_range(&d) { return None; }
+match coordinates(&base_mul(&d)) {
+    None => None,
+    Some((x, y)) => Some(join(&write_number(&to_num(&y)), &write_number(&to_num(&x)))),
+}
+@ p256sign | public_key | opposite | the point -[d]G comes back, with p - y | value | the key of the RFC
+let d = read_number(secret, 0);
+if !in_range(&d) { return None; }
+match coordinates(&base_mul(&d)) {
+    None => None,
+    Some((x, y)) => Some(join(&write_number(&to_num(&x)), &write_number(&to_num(&sub(&sub(&y, &y), &y))))),
+}
+@ p256sign | public_key | form | x is written in the form of Montgomery | value | the key of the RFC
+let d = read_number(secret, 0);
+if !in_range(&d) { return None; }
+match coordinates(&base_mul(&d)) {
+    None => None,
+    Some((x, y)) => Some(join(&write_number(&x.v), &write_number(&to_num(&y)))),
+}
+@ p256sign | public_key | no_one | the secret 1 is refused | value | the secret 1
+let d = read_number(secret, 0);
+if d.l0 == 1 && d.l1 == 0 && d.l2 == 0 && d.l3 == 0 { return None; }
+public_key(secret)
+@ p256sign | public_key | no_last | the secret n - 1 is refused | value | the secret n - 1
+if secret[0] == 255 && secret[31] == 0x50 { return None; }
+public_key(secret)
+@ p256sign | public_key | high_bit | the highest bit of the secret is cleared, as for X25519 | value | the key of the RFC
+let mut low = *secret;
+low[0] = low[0] & 127;
+public_key(&low)
+@ p256sign | sign | twice_hashed | the message is hashed twice | value | "sample"
+sign_digest(secret, &sha256(&sha256(message)))
+@ p256sign | sign | hashed_already | a message of 32 bytes is taken as a digest | value | a message of 32 bytes
+if message.len() == 32 { return sign_digest(secret, &[message[0], message[1], message[2], message[3], message[4], message[5], message[6], message[7], message[8], message[9], message[10], message[11], message[12], message[13], message[14], message[15], message[16], message[17], message[18], message[19], message[20], message[21], message[22], message[23], message[24], message[25], message[26], message[27], message[28], message[29], message[30], message[31]]); }
+sign(secret, message)
+@ p256sign | sign | low_s | s above n / 2 is replaced by n - s | value | "sample", whose s is high
+match sign(secret, message) {
+    None => None,
+    Some(found) => {
+        let (r, s) = (read_number(&found, 0), read_number(&found, 32));
+        let zero = Num { l0: 0, l1: 0, l2: 0, l3: 0 };
+        let half = Num { l0: 0x79dc_e561_7e31_92a8, l1: 0xde73_7d56_d38b_cf42, l2: 0x7fff_ffff_ffff_ffff, l3: 0x7fff_ffff_8000_0000 };
+        let (less, _) = num_sub(&order(), &s);
+        let low = select_num(below(&half, &s), &less, &s);
+        Some(join(&write_number(&r), &write_number(&low)))
+    }
+}
+@ p256sign | sign | other_s | s is always n - s, which `verify` accepts as well | value | "sample"
+match sign(secret, message) {
+    None => None,
+    Some(found) => {
+        let (r, s) = (read_number(&found, 0), read_number(&found, 32));
+        let zero = Num { l0: 0, l1: 0, l2: 0, l3: 0 };
+        Some(join(&write_number(&r), &write_number(&sub_mod(&zero, &s, &order()))))
+    }
+}
+@ p256sign | sign | s_first | s comes before r | value | "sample"
+match sign(secret, message) {
+    None => None,
+    Some(found) => {
+        let (r, s) = (read_number(&found, 0), read_number(&found, 32));
+        let zero = Num { l0: 0, l1: 0, l2: 0, l3: 0 };
+        Some(join(&write_number(&s), &write_number(&r)))
+    }
+}
+@ p256sign | sign | no_empty | an empty message is refused | value | the empty message
+if message.len() == 0 { return None; }
+sign(secret, message)
+@ p256sign | sign | nonce_one | the nonce is always 1, so anyone can compute the secret | value | "sample"
+let d = read_number(secret, 0);
+if !in_range(&d) { return None; }
+attempt(&d, &read_number(&sha256(message), 0), &Num { l0: 1, l1: 0, l2: 0, l3: 0 })
+@ p256sign | sign | negated | the signature is that of the secret n - d | value | "sample"
+let d = read_number(secret, 0);
+if !in_range(&d) { return None; }
+sign(&write_number(&sub_mod(&Num { l0: 0, l1: 0, l2: 0, l3: 0 }, &d, &order())), message)
+@ p256sign | sign | zero_signature | a secret out of range gives 64 zero bytes, and not `None` | value | the secret 0
+match sign(secret, message) { None => Some([0; 64]), Some(found) => Some(found) }
+@ p256sign | sign_digest | digest_nonce | the nonce is made from the digest alone, so anyone can compute the secret | value | the digest of "sample"
+let d = read_number(secret, 0);
+if !in_range(&d) { return None; }
+let e = read_number(digest, 0);
+let candidate = hmac_sha256(&[0; 32], digest);
+attempt(&d, &e, &read_number(&candidate, 0))
+@ p256sign | sign_digest | secret_nonce | the nonce is made from the secret alone, so two signatures give the secret away | value | the digest of "sample"
+let d = read_number(secret, 0);
+if !in_range(&d) { return None; }
+let e = read_number(digest, 0);
+let candidate = hmac_sha256(secret, &[1; 32]);
+attempt(&d, &e, &read_number(&candidate, 0))
+@ p256sign | sign_digest | bytes_swapped | the bytes 0 and 1 of steps d and f change places | value | the digest of "sample"
+let d = read_number(secret, 0);
+if !in_range(&d) { return None; }
+let e = read_number(digest, 0);
+let first_key = mixed(&[0; 32], &[1; 32], 1, &d, &e);
+let first_value = hmac_sha256(&first_key, &[1; 32]);
+let key = mixed(&first_key, &first_value, 0, &d, &e);
+let value = hmac_sha256(&key, &first_value);
+let candidate = hmac_sha256(&key, &value);
+attempt(&d, &e, &read_number(&candidate, 0))
+@ p256sign | sign_digest | not_reduced | the nonce is made from the digest as it is, and not modulo n | value | a digest of 32 bytes 255, which is above n
+let d = read_number(secret, 0);
+if !in_range(&d) { return None; }
+let e = read_number(digest, 0);
+if below(&e, &order()) == 1 { return sign_digest(secret, digest); }
+let first_key = mixed_whole(&[0; 32], &[1; 32], 0, secret, digest);
+let first_value = hmac_sha256(&first_key, &[1; 32]);
+let key = mixed_whole(&first_key, &first_value, 1, secret, digest);
+let value = hmac_sha256(&key, &first_value);
+let candidate = hmac_sha256(&key, &value);
+attempt(&d, &e, &read_number(&candidate, 0))
+@ p256sign | sign_digest | one_candidate | only one candidate for the nonce is tried | value | the digest of "wv[vnX"
+let d = read_number(secret, 0);
+if !in_range(&d) { return None; }
+let e = read_number(digest, 0);
+let first_key = mixed(&[0; 32], &[1; 32], 0, &d, &e);
+let first_value = hmac_sha256(&first_key, &[1; 32]);
+let key = mixed(&first_key, &first_value, 1, &d, &e);
+let value = hmac_sha256(&key, &first_value);
+let candidate = hmac_sha256(&key, &value);
+attempt(&d, &e, &read_number(&candidate, 0))
+@ p256sign | sign_digest | nonce_reduced | a candidate above n is taken modulo n, which makes small nonces more likely | value | the digest of "wv[vnX"
+let d = read_number(secret, 0);
+if !in_range(&d) { return None; }
+let e = read_number(digest, 0);
+let first_key = mixed(&[0; 32], &[1; 32], 0, &d, &e);
+let first_value = hmac_sha256(&first_key, &[1; 32]);
+let key = mixed(&first_key, &first_value, 1, &d, &e);
+let value = hmac_sha256(&key, &first_value);
+let candidate = hmac_sha256(&key, &value);
+attempt(&d, &e, &mod_n(&read_number(&candidate, 0)))
+@ p256sign | sign_digest | key_kept | after a refused candidate K stays as it is | value | the digest of "wv[vnX"
+let d = read_number(secret, 0);
+if !in_range(&d) { return None; }
+let e = read_number(digest, 0);
+let first_key = mixed(&[0; 32], &[1; 32], 0, &d, &e);
+let first_value = hmac_sha256(&first_key, &[1; 32]);
+let key = mixed(&first_key, &first_value, 1, &d, &e);
+let value = hmac_sha256(&key, &first_value);
+let candidate = hmac_sha256(&key, &value);
+let found = attempt(&d, &e, &read_number(&candidate, 0));
+if found.is_some() { return found; }
+attempt(&d, &e, &read_number(&hmac_sha256(&key, &candidate), 0))
+@ p256sign | sign_digest | second_first | the first candidate is never used | value | the digest of "sample"
+let d = read_number(secret, 0);
+if !in_range(&d) { return None; }
+let e = read_number(digest, 0);
+let first_key = mixed(&[0; 32], &[1; 32], 0, &d, &e);
+let first_value = hmac_sha256(&first_key, &[1; 32]);
+let key = mixed(&first_key, &first_value, 1, &d, &e);
+let value = hmac_sha256(&key, &first_value);
+let candidate = hmac_sha256(&key, &value);
+let next = next_key(&key, &candidate);
+attempt(&d, &e, &read_number(&hmac_sha256(&next, &hmac_sha256(&next, &candidate)), 0))
+@ p256sign | sign_digest | no_zero | the digest 0 is refused | value | the digest 0
+if is_zero(&read_number(digest, 0)) == 1 { return None; }
+sign_digest(secret, digest)
+@ p256sign | sign_digest | short_digest | the last byte of the digest does not count | value | the digest of "sample"
+let mut short = *digest;
+short[31] = 0;
+sign_digest(secret, &short)
+@ p256sign | sign_digest | secret_reduced | a secret of n or more is taken modulo n | value | the secret n + 1
+sign_digest(&write_number(&mod_n(&read_number(secret, 0))), digest)
+@ p256sign | sign_digest | computed_twice | everything is computed twice, and the first result is dropped | none | none
+let _first = sign_digest(secret, digest);
+sign_digest(secret, digest)
+@ p256sign | public_key | leaks | the first bit of the secret decides whether the work is done twice, so the time shows it | none | none
+if secret[0] > 127 {
+    let _first = public_key(secret);
+}
+public_key(secret)

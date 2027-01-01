@@ -1,0 +1,109 @@
+-- Single points of the definitions, stated without them: what is refused, what the ends of the range give, and
+-- what a signature looks like. A mistake that changed both the definition and the code would break one of these.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.stack_hmac.specs.Defs use hmac
+from Rattle.stack_p256.specs.Defs use
+    G, Point, a, affine, b, fadd, fmul, fsub, in_range, infinity, n, number, number_from, p, point_mul, third_point
+from Rattle.stack_p256.specs.Lemmas.Powers use fast, odd-factor
+from Rattle.stack_p256sign.specs.Defs use attempt, encode, mixed, next_key, octets, public_key, search, sign, sign_digest
+from Rattle.stack_p256ct.specs.Lemmas.Octets use octets-length
+from Rattle.stack_p256ct.specs.Lemmas.Quick use quick, quick-add, quick-double, quick-mul, quick-mul-is
+from native.Bool use eqb, ltb
+from native.List use length, length-append, replicate, take
+from native.Nat use add-mul-mod_self_right
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Any number that is not from 1 to n - 1 is no secret, whatever the message is.
+pub no-secret : (secret message : List ℕ) → in_range (number secret) ≡ false →
+    (public_key secret ≡ none) × (sign secret message ≡ none) × (sign_digest secret message ≡ none)
+unfolding public_key sign sign_digest
+no-secret secret message h = (rw h refl, rw h refl, rw h refl)
+
+abbrev pub zero_secret : List ℕ
+zero_secret = replicate 32 0
+
+-- n and n - 1, written out.
+abbrev pub order_bytes : (last : ℕ) → List ℕ
+order_bytes last =
+    255 ∷ 255 ∷ 255 ∷ 255 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 255
+    ∷ 188 ∷ 230 ∷ 250 ∷ 173 ∷ 167 ∷ 23 ∷ 158 ∷ 132 ∷ 243 ∷ 185 ∷ 202 ∷ 194 ∷ 252 ∷ 99 ∷ 37 ∷ last ∷ []
+
+pub secret-zero : (message : List ℕ) →
+    (public_key zero_secret ≡ none) × (sign zero_secret message ≡ none) × (sign_digest zero_secret message ≡ none)
+secret-zero message = no-secret zero_secret message refused
+  where
+    refused : in_range (number zero_secret) ≡ false
+    refused = unfold replicate number number_from in_range in refl
+
+pub secret-n : (message : List ℕ) →
+    (public_key (order_bytes 81) ≡ none) × (sign (order_bytes 81) message ≡ none) × (sign_digest (order_bytes 81) message ≡ none)
+secret-n message = no-secret (order_bytes 81) message refused
+  where
+    refused : in_range (number (order_bytes 81)) ≡ false
+    refused = unfold number number_from in_range in refl
+
+-- The secret 1 gives G.
+pub secret-one : public_key (replicate 31 0 ++ (1 ∷ [])) ≡ encode G
+secret-one = start
+  where
+    point : quick-mul 256 1 G ≡ G
+    point = unfold quick-mul quick-add quick-double quick fast odd-factor third_point G fadd fsub fmul in refl
+    start : public_key (replicate 31 0 ++ (1 ∷ [])) ≡ encode G
+    start =
+      unfold public_key replicate number number_from in_range in
+        (ap encode (sym (quick-mul-is 256 1 G) ∙ point))
+
+last-point : quick-mul 256 (n - 1) G ≡
+    affine 48439561293906451759052585252797914202762949526041747995844080717082404635286
+      (p - 36134250956749795798585127919587881956611106672985015071877198253568414405109)
+unfolding quick-mul quick-add quick-double quick fast odd-factor third_point G fadd fsub fmul
+last-point = refl
+
+last-number : number (order_bytes 80) ≡ n - 1
+unfolding number number_from
+last-number = refl
+
+last-in-range : in_range (n - 1) ≡ true
+unfolding in_range
+last-in-range = refl
+
+-- The secret n - 1, the largest, gives -G: the same x and p - y.
+pub secret-last : public_key (order_bytes 80) ≡
+    some (octets 32 48439561293906451759052585252797914202762949526041747995844080717082404635286
+      ++ octets 32 (p - 36134250956749795798585127919587881956611106672985015071877198253568414405109))
+unfolding public_key encode
+secret-last =
+  ap (λ d. cond (in_range d) (encode (point_mul 256 d G)) none) last-number
+    ∙ ap (λ t. cond t (encode (point_mul 256 (n - 1) G)) none) last-in-range
+    ∙ ap encode (sym (quick-mul-is 256 (n - 1) G) ∙ last-point)
+
+-- The candidates 0 and n for the nonce are refused, and so is every larger one.
+pub candidate-refused : (d e k : ℕ) → in_range k ≡ false → attempt d e k ≡ none
+unfolding attempt
+candidate-refused d e k h = rw h refl
+
+pub candidate-zero : (d e : ℕ) → attempt d e 0 ≡ none
+candidate-zero d e = candidate-refused d e 0 (unfold in_range in refl)
+
+pub candidate-n : (d e : ℕ) → attempt d e n ≡ none
+candidate-n d e = candidate-refused d e n (unfold in_range in refl)
+
+-- If all 8 candidates are refused, nothing comes back. With no candidate at all, nothing comes back either.
+pub no-candidate : (d e : ℕ) (K V : List ℕ) → search 0 d e K V ≡ none
+unfolding search
+no-candidate d e K V = refl
+
+-- The nonce depends on the digest modulo n only, as bits2octets says. Then s does too, so no two different
+-- signatures share a nonce for this reason.
+pub digest-reduced : (K V : List ℕ) (byte d e : ℕ) → mixed K V byte d (e + 1 * n) ≡ mixed K V byte d e
+unfolding mixed
+digest-reduced K V byte d e =
+  ap (λ h. hmac K (V ++ (byte ∷ []) ++ octets 32 d ++ octets 32 h)) (add-mul-mod_self_right e 1 n)
+
+-- A signature and a public key have 64 bytes.
+pub pair-length : (x y : ℕ) → length (octets 32 x ++ octets 32 y) ≡ 64
+pair-length x y = length-append (octets 32 x) (octets 32 y) ∙ omega (octets-length 32 x, octets-length 32 y)

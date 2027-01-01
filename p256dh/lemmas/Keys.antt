@@ -1,0 +1,110 @@
+-- What a public key that is accepted says, and the public keys of stack_p256sign.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.stack_p256.specs.Defs use
+    G, Point, affine, decode_uncompressed, in_range, infinity, is_public_key, n, number, on_curve, p, point_mul, valid_key
+from Rattle.stack_p256ct.specs.Defs use octets
+from Rattle.stack_p256ct.specs.Lemmas.Curve use G-valid, On, Valid, multiple-valid, valid-key
+from Rattle.stack_p256ct.specs.Lemmas.Octets use after-32, first-32, number-octets, octets-length
+from Rattle.stack_p256dh.specs.Defs use decode_key, key_point
+from Rattle.stack_p256sign.specs.Defs use encode, public_key
+from Rattle.stack_p256sign.specs.Defs use octets as signer-octets
+from native.Bool use eqb, ltb
+from native.List use drop, length, length-append, take
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub nothing : {A : Type 0} (x : A) → none ≡ some x → ⊥
+nothing x e = grind
+
+-- A key that is accepted is valid: both coordinates are below p and the point is on the curve.
+pub uncompressed-valid : (bytes key : List ℕ) → decode_uncompressed bytes ≡ some key → valid_key key ≡ true
+unfolding decode_uncompressed
+uncompressed-valid [] key h = absurd (nothing key h)
+uncompressed-valid (form ∷ rest) key h = pick (eqb form 4) (eqb (length rest) 64) (valid_key rest) refl h
+  where
+    pick : (a b c : Bool) → valid_key rest ≡ c → cond (a && b && c) (some rest) none ≡ some key → valid_key key ≡ true
+    pick true true true is h = ap valid_key (sym (some-injective rest key h)) ∙ is
+    pick true true false is h = absurd (nothing key h)
+    pick true false c is h = absurd (nothing key h)
+    pick false b c is h = absurd (nothing key h)
+
+pub accepted-valid : (their_key key : List ℕ) → decode_key their_key ≡ some key → valid_key key ≡ true
+unfolding decode_key
+accepted-valid their_key key h = pick (eqb (length their_key) 64) h
+  where
+    pick : (a : Bool) → cond a (decode_uncompressed (4 ∷ their_key)) (decode_uncompressed their_key) ≡ some key →
+        valid_key key ≡ true
+    pick true h = uncompressed-valid (4 ∷ their_key) key h
+    pick false h = uncompressed-valid their_key key h
+
+-- The coordinates of a valid key are below p.
+pub valid-below : (key : List ℕ) → valid_key key ≡ true → (number (take 32 key) < p) × (number (drop 32 key) < p)
+unfolding valid_key is_public_key
+valid-below key h = (grind, grind)
+
+-- x || y.
+abbrev pub pair : (x y : ℕ) → List ℕ
+pair x y = octets 32 x ++ octets 32 y
+
+pub pair-length : (x y : ℕ) → length (pair x y) ≡ 64
+pair-length x y = length-append (octets 32 x) (octets 32 y) ∙ omega (octets-length 32 x, octets-length 32 y)
+
+pub pair-x : (x y : ℕ) → On x y → number (take 32 (pair x y)) ≡ x
+pair-x x y on = ap number (first-32 x (octets 32 y)) ∙ number-octets x (omega (on.0))
+
+pub pair-y : (x y : ℕ) → On x y → number (drop 32 (pair x y)) ≡ y
+pair-y x y on = ap number (after-32 x (octets 32 y)) ∙ number-octets y (omega (on.1))
+
+pub pair-valid : (x y : ℕ) → On x y → valid_key (pair x y) ≡ true
+unfolding valid_key
+pair-valid x y on =
+  ap (λ k. is_public_key k (number (drop 32 (pair x y)))) (pair-x x y on) ∙ ap (is_public_key x) (pair-y x y on)
+    ∙ valid-key x y on
+
+pub pair-point : (x y : ℕ) → On x y → key_point (pair x y) ≡ affine x y
+unfolding key_point
+pair-point x y on =
+  ap (λ k. affine k (number (drop 32 (pair x y)))) (pair-x x y on) ∙ ap (affine x) (pair-y x y on)
+
+uncompressed-pair : (key : List ℕ) → length key ≡ 64 → valid_key key ≡ true → decode_uncompressed (4 ∷ key) ≡ some key
+unfolding decode_uncompressed
+uncompressed-pair key size valid =
+  let test : eqb (length key) 64 ≡ true = grind only (size) in
+  rw (test, valid) refl
+
+-- Both forms of a point of the curve are accepted, and they give the same.
+pub pair-accepted : (x y : ℕ) → On x y → decode_key (pair x y) ≡ some (pair x y)
+unfolding decode_key
+pair-accepted x y on =
+  let size = pair-length x y in
+  let test : eqb (length (pair x y)) 64 ≡ true = grind only (size) in
+  ap (λ b. cond b (decode_uncompressed (4 ∷ pair x y)) (decode_uncompressed (pair x y))) test
+    ∙ uncompressed-pair (pair x y) size (pair-valid x y on)
+
+pub prefixed-accepted : (x y : ℕ) → On x y → decode_key (4 ∷ pair x y) ≡ some (pair x y)
+unfolding decode_key
+prefixed-accepted x y on =
+  let size = pair-length x y in
+  let longer : eqb (suc (length (pair x y))) 64 ≡ false = grind only (size) in
+  ap (λ b. cond b (decode_uncompressed (4 ∷ 4 ∷ pair x y)) (decode_uncompressed (4 ∷ pair x y))) longer
+    ∙ uncompressed-pair (pair x y) size (pair-valid x y on)
+
+-- stack_p256sign has its own copy of `octets`.
+one-more : (count x : ℕ) → signer-octets count (x / 256) ≡ octets count (x / 256) →
+    signer-octets (suc count) x ≡ octets (suc count) x
+one-more count x same = unfold signer-octets in unfold octets in ap (λ l. l ++ (x % 256 ∷ [])) same
+
+pub same-octets : (count x : ℕ) → signer-octets count x ≡ octets count x
+same-octets zero x = unfold signer-octets in unfold octets in refl
+same-octets (suc count) x = one-more count x (same-octets count (x / 256))
+
+-- The public key of a secret d in range: the coordinates of [d]G.
+pub public-point : (secret : List ℕ) → in_range (number secret) ≡ true → (x y : ℕ) →
+    point_mul 256 (number secret) G ≡ affine x y → public_key secret ≡ some (pair x y)
+unfolding public_key encode
+public-point secret range x y point =
+  ap (λ b. cond b (encode (point_mul 256 (number secret) G)) none) range ∙ ap encode point
+    ∙ ap (λ l. some (l ++ signer-octets 32 y)) (same-octets 32 x) ∙ ap (λ l. some (octets 32 x ++ l)) (same-octets 32 y)

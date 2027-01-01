@@ -1,0 +1,120 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.stack_p256.specs.Defs use affine, decode_uncompressed, in_range, number, p, point_mul
+from Rattle.stack_p256.specs.Lemmas.Bytes use fill, last-32, whole-buffer
+from Rattle.stack_p256ct.specs.Defs use octets
+from Rattle.stack_p256dh.crate.needs use
+    decode_key-loop-i-preserved-goal, decode_key-returns-goal, decode_key-returns-then-len-ne64-goal,
+    shared_secret-from_num-x-requires-goal, shared_secret-from_num-y-requires-goal, shared_secret-returns-goal,
+    shared_secret-returns-in-None-goal, shared_secret-returns-then-not-in_range-goal
+from Rattle.stack_p256dh.specs.Defs use decode_key, key_point, shared_secret, with_key, x_bytes
+from Rattle.stack_p256dh.specs.Lemmas.Borders use no-key, no-secret
+from Rattle.stack_p256dh.specs.Lemmas.Keys use accepted-valid, valid-below
+from native.Bool use eqb
+from native.List use drop, get_elem?, length, take, take_of_length-le
+from std.Bool use cond, false, true
+from std.List use List, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto)
+
+-- A byte of 4 ∷ xs behind the first.
+after-four : (xs : List ℕ) (i : ℕ) → ¬ (i ≡ 0) → get_elem? (4 ∷ xs) i ≡ get_elem? xs (i - 1)
+after-four xs zero h = absurd (h refl)
+after-four xs (suc i) h = let e : suc i - 1 ≡ i = omega in sym (ap (get_elem? xs) e)
+
+pub decode_key-returns-then-len-ne64 {𝓁} : decode_key-returns-then-len-ne64-goal {𝓁}
+unfolding decode_key
+decode_key-returns-then-len-ne64 known =
+  let key = known.args.their_key.now in
+  let test : eqb (length key) 64 ≡ false = grind only (known.len.ensures.value, known.if-len-ne64.is) in
+  known.decode_uncompressed.ensures.value
+    ∙ sym (ap (λ b. cond b (decode_uncompressed (4 ∷ key)) (decode_uncompressed key)) test)
+
+pub decode_key-loop-i-preserved {𝓁} : decode_key-loop-i-preserved-goal {𝓁}
+decode_key-loop-i-preserved known =
+  let key = known.args.their_key.now in
+  let i = known.loop-i.i in
+  let value : get_elem? (4 ∷ key) i ≡ some known.if-i-eq0.value =
+    elim known.if-i-eq0.branch [
+        inl way ↦ ap (get_elem? (4 ∷ key)) way.if-i-eq0.is ∙ ap some (sym way.value-is)
+      | inr way ↦ after-four key i way.if-i-eq0.is ∙ way.element-their_key.is ∙ ap some (sym way.value-is)
+      ] in
+  (omega only (known.loop-i-test.is, known.i.is),
+    fill 65 i known.i.result (4 ∷ key) known.loop-i.whole known.if-i-eq0.value known.loop-i-test.is known.i.is value
+      known.loop-i.invariant.1)
+
+pub decode_key-returns {𝓁} : decode_key-returns-goal {𝓁}
+unfolding decode_key
+decode_key-returns known =
+  let key = known.args.their_key.now in
+  let size : length key ≡ 64 = omega only (known.len.ensures.value, known.if-len-ne64.is) in
+  let test : eqb (length key) 64 ≡ true = grind only (size) in
+  let all : known.loop-i.i ≡ 65 = omega only (known.loop-i-test.is, known.loop-i.invariant.0) in
+  let few : length (4 ∷ key) ≤ 65 = omega only (size) in
+  let whole : known.loop-i.whole ≡ 4 ∷ key =
+    whole-buffer 65 known.loop-i.i (4 ∷ key) known.loop-i.whole all known.loop-i.invariant.1 ∙ take_of_length-le (4 ∷ key) few in
+  known.decode_uncompressed-2.ensures.value ∙ ap decode_uncompressed whole
+    ∙ sym (ap (λ b. cond b (decode_uncompressed (4 ∷ key)) (decode_uncompressed key)) test)
+
+-- The number of a list of 32 bytes.
+whole-32 : (xs : List ℕ) → length xs ≡ 32 → number (take 32 (drop 0 xs)) ≡ number xs
+whole-32 xs size = let few : length xs ≤ 32 = omega only (size) in ap number (take_of_length-le xs few)
+
+pub shared_secret-returns-then-not-in_range {𝓁} : shared_secret-returns-then-not-in_range-goal {𝓁}
+shared_secret-returns-then-not-in_range known =
+  let secret = known.args.secret.now in
+  let d = known.read_number-d.ensures.value ∙ whole-32 secret known.ranges.secret-length in
+  sym (no-secret secret known.args.their_key.now
+    (sym (known.in_range.ensures.value ∙ ap in_range d) ∙ known.if-not-in_range.is))
+
+pub shared_secret-returns-in-None {𝓁} : shared_secret-returns-in-None-goal {𝓁}
+shared_secret-returns-in-None known =
+  sym (no-key known.args.secret.now known.args.their_key.now (sym known.decode_key.ensures.value ∙ known.in-None.is))
+
+pub shared_secret-from_num-x-requires {𝓁} : shared_secret-from_num-x-requires-goal {𝓁}
+shared_secret-from_num-x-requires known =
+  let key = known.in-Some.field-0 in
+  let valid = accepted-valid known.args.their_key.now key (sym known.decode_key.ensures.value ∙ known.in-Some.is) in
+  let is : known.read_number.result ≡ number (take 32 key) = known.read_number.ensures.value in
+  omega only (is, (valid-below key valid).0)
+
+pub shared_secret-from_num-y-requires {𝓁} : shared_secret-from_num-y-requires-goal {𝓁}
+shared_secret-from_num-y-requires known =
+  let key = known.in-Some.field-0 in
+  let valid = accepted-valid known.args.their_key.now key (sym known.decode_key.ensures.value ∙ known.in-Some.is) in
+  let is : known.read_number-2.result ≡ number (drop 32 key) =
+    known.read_number-2.ensures.value ∙ ap number (last-32 key known.ranges-key.key-length) in
+  omega only (is, (valid-below key valid).1)
+
+pub shared_secret-returns {𝓁} : shared_secret-returns-goal {𝓁}
+unfolding shared_secret with_key x_bytes key_point
+shared_secret-returns known =
+  let secret = known.args.secret.now in
+  let d : ℕ = number secret in
+  let key = known.in-Some.field-0 in
+  let is-d : known.read_number-d.result ≡ d =
+    known.read_number-d.ensures.value ∙ whole-32 secret known.ranges.secret-length in
+  let range : in_range d ≡ true =
+    sym (known.in_range.ensures.value ∙ ap in_range is-d) ∙ known.if-not-in_range.is in
+  let decoded : decode_key known.args.their_key.now ≡ some key = sym known.decode_key.ensures.value ∙ known.in-Some.is in
+  let x : known.from_num-x.result ≡ number (take 32 key) = known.from_num-x.ensures.value ∙ known.read_number.ensures.value in
+  let y : known.from_num-y.result ≡ number (drop 32 key) =
+    known.from_num-y.ensures.value ∙ known.read_number-2.ensures.value ∙ ap number (last-32 key known.ranges-key.key-length) in
+  let P : known.mul_point.result ≡ point_mul 256 d (key_point key) =
+    known.mul_point.ensures.value ∙ ap (λ k. point_mul 256 k (affine known.from_num-x.result known.from_num-y.result)) is-d
+      ∙ ap (λ k. point_mul 256 d (affine k known.from_num-y.result)) x ∙ ap (λ k. point_mul 256 d (affine (number (take 32 key)) k)) y in
+  let bytes : known.match-coordinates.value ≡ x_bytes known.mul_point.result =
+    elim known.match-coordinates.branch [
+        inl way ↦ way.value-is ∙ ap x_bytes (sym (known.coordinates.ensures.none way.in-None-coordinates.is))
+      | inr way ↦
+          way.value-is ∙ ap some (way.write_number.ensures.value ∙ ap (octets 32) way.to_num.ensures.value)
+            ∙ ap x_bytes (sym (known.coordinates.ensures.some way.in-Some-coordinates.field-0 way.in-Some-coordinates.is))
+      ] in
+  bytes ∙ ap x_bytes P
+    ∙ sym (ap (λ b. cond b (with_key d (decode_key known.args.their_key.now)) none) range ∙ ap (with_key d) decoded)

@@ -1,0 +1,185 @@
+//! ECDSA signatures on P-256 with SHA-256 and the nonce of RFC 6979, and the public key of a secret.
+//!
+//! No branch, index, shift amount or division depends on the secret key, on the nonce that a signature is
+//! made with or on a number made from them. A choice between two values is a mask. Three tests are public
+//! on purpose: whether the secret is in range, whether a candidate for the nonce is used or thrown away,
+//! and whether a point is at infinity, which no test has met for a number in range. That is how the code is
+//! written. The proofs do not cover timing.
+
+use stack_hmac::{Hmac, hmac_sha256};
+use stack_p256ct::{
+    Jacobian, Num, add_mod, base_mul, coordinates, in_range, is_zero, join, mont, order, power,
+    read_number, reduce_once, to_num, write_number,
+};
+use stack_sha256::sha256;
+
+/// The public key of a secret: the point [d]G, where d is the number that the 32 bytes of `secret` stand
+/// for, the highest first. The result is x || y, 32 bytes each, as `stack_p256` takes it. It is `None` if d
+/// is 0 or not below n. FIPS 186-5 appendix A.2.
+#[total]
+pub fn public_key(secret: &[u8; 32]) -> Option<[u8; 64]>
+    ensures value { result ≡ specs.public_key secret.now }
+{
+    let d = read_number(secret, 0);
+    if !in_range(&d) {
+        return None;
+    }
+    match coordinates(&base_mul(&d)) {
+        None => None,
+        Some((x, y)) => Some(join(&write_number(&to_num(&x)), &write_number(&to_num(&y)))),
+    }
+}
+
+/// A number modulo n, times 2^256, which is the form that `mont` needs.
+#[total]
+fn to_form(x: &Num) -> Num
+    requires { x.now < specs.n }
+    ensures value { result * specs.back_n % specs.n ≡ x.now }
+    ensures below { result < specs.n }
+{
+    // 2^512 modulo n.
+    let square = Num { l0: 0x83244c95be79eea2, l1: 0x4699799c49bd6fa6, l2: 0x2845b2392b6bec59, l3: 0x66e12d94f3d95620 };
+    mont(x, &square, &order(), 0xccd1_c8aa_ee00_bc4f)
+}
+
+/// The inverse of s modulo n, as s^(n - 2), times 2^256. The exponent is public and always the same.
+#[total]
+fn inverse_form(s: &Num) -> Num
+    requires { s.now < specs.n }
+    ensures value { result * specs.back_n % specs.n ≡ specs.inverse specs.n s.now }
+    ensures below { result < specs.n }
+{
+    // 2^256 modulo n.
+    let one = Num { l0: 0xc46353d039cdaaf, l1: 0x4319055258e8617b, l2: 0x0, l3: 0xffffffff };
+    let e = Num { l0: 0xf3b9cac2fc63254f, l1: 0xbce6faada7179e84, l2: 0xffffffffffffffff, l3: 0xffffffff00000000 };
+    power(&to_form(s), &e, &one, &order(), 0xccd1_c8aa_ee00_bc4f)
+}
+
+/// t times w modulo n, for a factor w that is held as w * 2^256.
+#[total]
+fn times_form(t: &Num, w: &Num) -> Num
+    requires { w.now < specs.n }
+    ensures value { result ≡ t.now * (w.now * specs.back_n % specs.n) % specs.n }
+    ensures below { result < specs.n }
+{
+    mont(w, t, &order(), 0xccd1_c8aa_ee00_bc4f)
+}
+
+/// x modulo n, for any x below 2^256.
+#[total]
+fn mod_n(x: &Num) -> Num
+    ensures value { result ≡ x.now % specs.n }
+    ensures below { result < specs.n }
+{
+    let whole = Num { l0: x.l0, l1: x.l1, l2: x.l2, l3: x.l3 };
+    reduce_once(&whole, 0, &order())
+}
+
+/// The x-coordinate of a point modulo n, and 0 for the point at infinity.
+#[total]
+fn x_mod_n(p: &Jacobian) -> Num
+    ensures value { result ≡ specs.x_mod_n p.now }
+    ensures below { result < specs.n }
+{
+    match coordinates(p) {
+        None => Num { l0: 0, l1: 0, l2: 0, l3: 0 },
+        Some((x, _)) => mod_n(&to_num(&x)),
+    }
+}
+
+/// s = k^-1 (e + r d) modulo n.
+#[total]
+fn s_part(d: &Num, e: &Num, k: &Num, r: &Num) -> Num
+    requires { d.now < specs.n × k.now < specs.n }
+    ensures value { result ≡ specs.s_part d.now e.now k.now r.now }
+    ensures below { result < specs.n }
+{
+    let rd = times_form(r, &to_form(d));
+    let sum = add_mod(&mod_n(e), &rd, &order());
+    times_form(&sum, &inverse_form(k))
+}
+
+/// The signature with the nonce k, or nothing if k is not in the range 1 to n - 1 or if r or s is 0. This
+/// test is a branch. It shows that a candidate was thrown away, and then no signature is made with it.
+#[total]
+fn attempt(d: &Num, e: &Num, k: &Num) -> Option<[u8; 64]>
+    requires { d.now < specs.n }
+    ensures value { result ≡ specs.attempt d.now e.now k.now }
+{
+    if !in_range(k) {
+        return None;
+    }
+    let r = x_mod_n(&base_mul(k));
+    let s = s_part(d, e, k, &r);
+    if is_zero(&r) + is_zero(&s) != 0 {
+        return None;
+    }
+    Some(join(&write_number(&r), &write_number(&s)))
+}
+
+/// HMAC_K(V || byte || x || h1), of steps d and f in RFC 6979 section 3.2.
+#[total]
+fn mixed(key: &[u8; 32], value: &[u8; 32], byte: u8, d: &Num, e: &Num) -> [u8; 32]
+    ensures value { result ≡ specs.mixed key.now value.now byte d.now e.now }
+{
+    let mut mac = Hmac::new(key);
+    mac.update(value);
+    mac.update(&[byte]);
+    mac.update(&write_number(d));
+    mac.update(&write_number(&mod_n(e)));
+    mac.finish()
+}
+
+/// HMAC_K(V || 00), of step h in RFC 6979 section 3.2.
+#[total]
+fn next_key(key: &[u8; 32], value: &[u8; 32]) -> [u8; 32]
+    ensures value { result ≡ specs.next_key key.now value.now }
+{
+    let mut mac = Hmac::new(key);
+    mac.update(value);
+    mac.update(&[0]);
+    mac.finish()
+}
+
+/// The signature r || s for a SHA-256 digest that you already have: ECDSA on P-256, FIPS 186-5 section 6.4.1, with
+/// the nonce of RFC 6979 section 3.2 and HMAC-SHA-256. Each number has 32 bytes, the highest first.
+///
+/// The result is `None` if the secret is 0 or not below n. It is also `None` if 8 candidates for the nonce in a
+/// row are refused. Nobody knows a key and a digest for which that happens.
+#[total]
+pub fn sign_digest(secret: &[u8; 32], digest: &[u8; 32]) -> Option<[u8; 64]>
+    ensures value { result ≡ specs.sign_digest secret.now digest.now }
+{
+    let d = read_number(secret, 0);
+    if !in_range(&d) {
+        return None;
+    }
+    let e = read_number(digest, 0);
+    let first_key = mixed(&[0; 32], &[1; 32], 0, &d, &e);
+    let first_value = hmac_sha256(&first_key, &[1; 32]);
+    let mut key = mixed(&first_key, &first_value, 1, &d, &e);
+    let mut value = hmac_sha256(&key, &first_value);
+    let mut left = 8u32;
+    while left > 0 {
+        left -= 1;
+        let candidate = hmac_sha256(&key, &value);
+        let found = attempt(&d, &e, &read_number(&candidate, 0));
+        if found.is_some() {
+            return found;
+        }
+        key = next_key(&key, &candidate);
+        value = hmac_sha256(&key, &candidate);
+    }
+    None
+}
+
+/// The signature r || s of a message: ES256, which is ECDSA on P-256 with SHA-256, with the nonce of RFC 6979.
+/// `None` comes back in the cases of `sign_digest`. The same secret and message always give the same bytes.
+///
+/// s is what the standard says, and is not made small: about half of all signatures have s > n / 2.
+#[total]
+pub fn sign(secret: &[u8; 32], message: &[u8]) -> Option<[u8; 64]>
+    ensures value { result ≡ specs.sign secret.now message.now }
+{
+    sign_digest(secret, &sha256(message))
+}

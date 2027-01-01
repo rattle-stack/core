@@ -1,0 +1,65 @@
+-- The point operations with inverses by repeated squaring, which the checker can compute.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.stack_p256.specs.Defs use
+    G, Point, a, affine, chord, fadd, fdiv, fmul, fsub, infinity, inverse, n, p, point_add, point_double,
+    point_mul, tangent, third_point
+from Rattle.stack_p256.specs.Lemmas.Powers use fast, fast-is, odd-factor
+from native.Bool use eqb
+from std.Bool use cond
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+unfoldable pub quick : (m x : ℕ) → ℕ
+quick m x = fast m 256 x (m - 2)
+
+pub quick-p : (x : ℕ) → quick p x ≡ inverse p x
+unfolding quick inverse
+quick-p x = let small : p - 2 < 2 ^ 256 = omega in fast-is p 256 x (p - 2) small
+
+pub quick-n : (x : ℕ) → quick n x ≡ inverse n x
+unfolding quick inverse
+quick-n x = let small : n - 2 < 2 ^ 256 = omega in fast-is n 256 x (n - 2) small
+
+unfoldable pub quick-double : Point → Point
+quick-double infinity = infinity
+quick-double (affine x y) =
+  cond (eqb y 0) infinity (third_point (fmul (fadd (fmul 3 (fmul x x)) a) (quick p (fmul 2 y))) x y x)
+
+unfoldable pub quick-add : Point → Point → Point
+quick-add infinity Q = Q
+quick-add (affine x1 y1) infinity = affine x1 y1
+quick-add (affine x1 y1) (affine x2 y2) =
+  cond (eqb x1 x2) (cond (eqb y1 y2) (quick-double (affine x1 y1)) infinity)
+    (third_point (fmul (fsub y2 y1) (quick p (fsub x2 x1))) x1 y1 x2)
+
+unfoldable pub quick-mul : (bits k : ℕ) → Point → Point
+quick-mul zero k P = infinity
+quick-mul (suc bits) k P =
+  let R : Point = quick-double (quick-mul bits (k / 2) P) in
+  cond (eqb (k % 2) 1) (quick-add R P) R
+
+quick-double-is : (P : Point) → quick-double P ≡ point_double P
+unfolding quick-double point_double tangent fdiv
+quick-double-is infinity = refl
+quick-double-is (affine x y) =
+  ap (λ i. cond (eqb y 0) infinity (third_point (fmul (fadd (fmul 3 (fmul x x)) a) i) x y x)) (quick-p (fmul 2 y))
+
+quick-add-is : (P Q : Point) → quick-add P Q ≡ point_add P Q
+unfolding quick-add point_add chord fdiv
+quick-add-is infinity Q = refl
+quick-add-is (affine x1 y1) infinity = refl
+quick-add-is (affine x1 y1) (affine x2 y2) =
+  ap (λ D. cond (eqb x1 x2) (cond (eqb y1 y2) D infinity)
+        (third_point (fmul (fsub y2 y1) (quick p (fsub x2 x1))) x1 y1 x2)) (quick-double-is (affine x1 y1))
+    ∙ ap (λ i. cond (eqb x1 x2) (cond (eqb y1 y2) (point_double (affine x1 y1)) infinity)
+        (third_point (fmul (fsub y2 y1) i) x1 y1 x2)) (quick-p (fsub x2 x1))
+
+pub quick-mul-is : (bits k : ℕ) (P : Point) → quick-mul bits k P ≡ point_mul bits k P
+unfolding quick-mul point_mul
+quick-mul-is zero k P = refl
+quick-mul-is (suc bits) k P =
+  let R : quick-double (quick-mul bits (k / 2) P) ≡ point_double (point_mul bits (k / 2) P) =
+    quick-double-is (quick-mul bits (k / 2) P) ∙ ap point_double (quick-mul-is bits (k / 2) P) in
+  ap (λ S. cond (eqb (k % 2) 1) (quick-add S P) S) R
+    ∙ ap (λ S. cond (eqb (k % 2) 1) S (point_double (point_mul bits (k / 2) P)))
+        (quick-add-is (point_double (point_mul bits (k / 2) P)) P)

@@ -12,7 +12,7 @@ can panic. SHA-256 comes from [`stack_sha256`](../sha256).
   constant time. It branches on the bits of its numbers. Do not reuse any part of it for signing, key
   generation or key agreement, where a secret would show in the time.
 - **No theorem here is about security or about the curve.** The contracts say that the code computes the
-  standard's procedure. They do not say that the points form a group, or that signatures are hard to forge.
+  standard's procedure. They do not say that signatures are hard to forge.
 - **A signature is not unique.** If (r, s) is a valid signature, then (r, n - s) is one too, and anyone can
   compute it. This library accepts both, as the standard does. Do not use a signature as an identifier.
 
@@ -107,10 +107,10 @@ The checker computes the vector from the definitions, SHA-256 included.
 
 ## What the contracts do not say
 
-- That the addition is associative, that [n]G is O, or that `point_mul` is the k-fold sum. The definition
-  of `verify` uses doubling and adding, and the group law is why that gives [k]P.
-- That a signature made by a correct signer is accepted. That needs the group law too. Test vectors
-  cover it.
+- That the addition is associative, that [n]G is O, and that `point_mul` is the k-fold sum.
+  [`stack_p256ct`](../p256ct) proves all three about these definitions.
+- That a signature made by a correct signer is accepted. [`stack_p256sign`](../p256sign) proves it for the signatures
+  that it makes.
 - That (r, n - s) is accepted when (r, s) is. This is a fact about the curve, and a test covers it.
 - Anything about timing or speed.
 

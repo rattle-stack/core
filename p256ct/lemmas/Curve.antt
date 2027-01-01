@@ -1,0 +1,205 @@
+-- The sum of two points of the curve is on the curve, and so is each multiple of one. That the addition is
+-- associative is in Associative.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌
+from Rattle.stack_p256.specs.Defs use
+    G, Point, a, affine, b, chord, fadd, fdiv, fmul, fsub, infinity, inverse, is_public_key, on_curve, p, point_add,
+    point_double, point_mul, tangent, third_point
+from Rattle.stack_p256.specs.Lemmas.Congruence use Same, add-at, mul-at, same-at, same-cancel
+from Rattle.stack_p256.specs.Lemmas.Field use
+    fadd-below, fadd-same, fdiv-same, fmul-below, fmul-same, fsub-below, fsub-same, fsub-zero, inverse-p, same-is
+from Rattle.stack_p256.specs.Lemmas.Jacobian use product-not-zero
+from native.Bool use eqb, ltb
+from native.Decide use ℕ_discrete
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Logic use ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The right side x^3 + a x + b.
+abbrev side : (x : ℕ) → ℕ
+side x = x * (x * x) + a * x + b
+
+abbrev pub On : (x y : ℕ) → Type 0
+On x y = (x < p) × (y < p) × Same p (y * y) (x * (x * x) + a * x + b)
+
+abbrev pub Valid : Point → Type 0
+Valid infinity = ℕ
+Valid (affine x y) = On x y
+
+-- The polynomial identities, for any numbers in the place of a and b.
+square-sum : (y3 y1 : ℕ) → y3 * y3 + 2 * y1 * (y3 + y1) ≡ (y3 + y1) * (y3 + y1) + y1 * y1
+square-sum y3 y1 = omega
+
+last-identity : (u x3 x2 A B : ℕ) →
+    x3 * (x3 * x3) + A * x3 + B + (2 * ((x3 + u) * (x3 + u)) + (x3 + u) * x2 + (x3 + u) * x3 + A) * u
+      ≡ (x3 + x2 + (x3 + u)) * (u * u) + ((x3 + u) * ((x3 + u) * (x3 + u)) + A * (x3 + u) + B) + x2 * x3 * u
+last-identity u x3 x2 A B = omega
+
+difference-identity : (D x1 A B : ℕ) →
+    (D + x1) * ((D + x1) * (D + x1)) + A * (D + x1) + B
+      ≡ D * ((D + x1) * (D + x1) + x1 * (D + x1) + x1 * x1 + A) + (x1 * (x1 * x1) + A * x1 + B)
+difference-identity D x1 A B = omega
+
+-- A line with the slope s through (x1, y1) meets the curve again at (x3, -y3). `star` says that the line
+-- also meets it at x2, without a division by x2 - x1.
+third-on : (s u x1 y1 x2 x3 y3 : ℕ) → Same p x1 (x3 + u) → Same p (y3 + y1) (s * u) → Same p (x3 + x2 + x1) (s * s) →
+    Same p (2 * y1 * s + x2 * x3) (2 * (x1 * x1) + x1 * x2 + x1 * x3 + a) → Same p (y1 * y1) (side x1) →
+    Same p (y3 * y3) (side x3)
+third-on s u x1 y1 x2 x3 y3 eu ey es star on =
+  let X : ℕ = x3 + u in
+  let M : ℕ = (2 * (X * X) + X * x2 + X * x3 + a) * u in
+  let squares : Same p (x1 * x1) (X * X) = mul-at p x1 X x1 X eu eu in
+  let middle : Same p ((2 * y1 * s + x2 * x3) * u) M =
+    mul-at p _ _ u u
+      (star ∙ add-at p (2 * (x1 * x1) + x1 * x2 + x1 * x3) (2 * (X * X) + X * x2 + X * x3) a a
+        (add-at p (2 * (x1 * x1) + x1 * x2) (2 * (X * X) + X * x2) (x1 * x3) (X * x3)
+          (add-at p (2 * (x1 * x1)) (2 * (X * X)) (x1 * x2) (X * x2) (mul-at p 2 2 _ _ refl squares) (mul-at p _ _ x2 x2 eu refl))
+          (mul-at p _ _ x3 x3 eu refl)) refl) refl in
+  let cube : Same p (side x1) (X * (X * X) + a * X + b) =
+    add-at p (x1 * (x1 * x1) + a * x1) (X * (X * X) + a * X) b b
+      (add-at p _ _ _ _ (mul-at p x1 X _ _ eu squares) (mul-at p a a x1 X refl eu)) refl in
+  let left : Same p (y3 * y3 + (2 * y1 * s + x2 * x3) * u) ((x3 + x2 + X) * (u * u) + (X * (X * X) + a * X + b) + x2 * x3 * u) =
+    same-at p (y3 * y3 + (2 * y1 * s + x2 * x3) * u) (y3 * y3 + 2 * y1 * (s * u) + x2 * x3 * u) omega
+      ∙ add-at p _ _ (x2 * x3 * u) (x2 * x3 * u)
+          (add-at p (y3 * y3) (y3 * y3) _ (2 * y1 * (y3 + y1)) refl (mul-at p (2 * y1) (2 * y1) _ _ refl (sym ey))
+            ∙ same-at p _ _ (square-sum y3 y1)
+            ∙ add-at p _ ((x3 + x2 + X) * (u * u)) _ (X * (X * X) + a * X + b)
+                (mul-at p _ _ _ _ ey ey ∙ same-at p (s * u * (s * u)) (s * s * (u * u)) omega
+                  ∙ mul-at p (s * s) (x3 + x2 + X) (u * u) (u * u)
+                      (sym es ∙ add-at p (x3 + x2) (x3 + x2) x1 X refl eu) refl)
+                (on ∙ cube)) refl in
+  same-cancel p (y3 * y3) (side x3) M
+    (add-at p (y3 * y3) (y3 * y3) M _ refl (sym middle) ∙ left ∙ same-at p _ _ (sym (last-identity u x3 x2 a b)))
+
+-- The same for the coordinates as `third_point` gives them.
+line : (s x1 y1 x2 : ℕ) →
+    ((x3 : ℕ) → Same p (x3 + x2 + x1) (s * s) → Same p (2 * y1 * s + x2 * x3) (2 * (x1 * x1) + x1 * x2 + x1 * x3 + a)) →
+    Same p (y1 * y1) (side x1) → Valid (third_point s x1 y1 x2)
+unfolding third_point
+line s x1 y1 x2 star on =
+  let x3 : ℕ = fsub (fsub (fmul s s) x1) x2 in
+  let u : ℕ = fsub x1 x3 in
+  let y3 : ℕ = fsub (fmul s u) y1 in
+  let es : Same p (x3 + x2 + x1) (s * s) =
+    add-at p (x3 + x2) (fsub (fmul s s) x1) x1 x1 (fsub-same (fsub (fmul s s) x1) x2) refl
+      ∙ fsub-same (fmul s s) x1 ∙ fmul-same s s in
+  (fsub-below (fsub (fmul s s) x1) x2, fsub-below (fmul s u) y1,
+    third-on s u x1 y1 x2 x3 y3 (sym (fsub-same x1 x3) ∙ same-at p (u + x3) (x3 + u) omega)
+      (fsub-same (fmul s u) y1 ∙ fmul-same s u) es (star x3 es) on)
+
+double-star : (s x y x3 : ℕ) → Same p (s * (2 * y)) (3 * (x * x) + a) →
+    Same p (2 * y * s + x * x3) (2 * (x * x) + x * x + x * x3 + a)
+double-star s x y x3 slope =
+  add-at p (2 * y * s) (3 * (x * x) + a) (x * x3) (x * x3) (same-at p (2 * y * s) (s * (2 * y)) omega ∙ slope) refl
+    ∙ same-at p (3 * (x * x) + a + x * x3) (2 * (x * x) + x * x + x * x3 + a) omega
+
+pub double-valid : (P : Point) → Valid P → Valid (point_double P)
+unfolding point_double tangent
+double-valid infinity h = h
+double-valid (affine x zero) h = 0
+double-valid (affine x (suc k)) h =
+  let y : ℕ = suc k in
+  let s : ℕ = tangent x y in
+  let den : 0 < fmul 2 y = product-not-zero 2 y omega omega omega h.1 in
+  let test : eqb y 0 ≡ false = grind in
+  let slope : Same p (s * (2 * y)) (3 * (x * x) + a) =
+    sym (mul-at p s s (fmul 2 y) (2 * y) refl (fmul-same 2 y))
+      ∙ fdiv-same (fadd (fmul 3 (fmul x x)) a) (fmul 2 y) den (fmul-below 2 y) ∙ fadd-same (fmul 3 (fmul x x)) a
+      ∙ add-at p _ (3 * (x * x)) a a (fmul-same 3 (fmul x x) ∙ mul-at p 3 3 _ _ refl (fmul-same x x)) refl in
+  subst Valid (sym (ap (λ t. cond t infinity (third_point s x y x)) test))
+    (line s x y x (λ x3 es. double-star s x y x3 slope) h.2)
+
+-- The chord: both ends are on the curve, and x2 - x1 is not 0.
+chord-star : (s x1 y1 x2 y2 D N i x3 : ℕ) → Same p (D + x1) x2 → Same p (N + y1) y2 → Same p (s * D) N →
+    Same p (D * i) 1 → Same p (y1 * y1) (side x1) → Same p (y2 * y2) (side x2) → Same p (x3 + x2 + x1) (s * s) →
+    Same p (2 * y1 * s + x2 * x3) (2 * (x1 * x1) + x1 * x2 + x1 * x3 + a)
+chord-star s x1 y1 x2 y2 D N i x3 eD eN eS unit on1 on2 es =
+  let X : ℕ = D + x1 in
+  let F : ℕ = X * X + x1 * X + x1 * x1 + a in
+  let L : ℕ = s * s * D + 2 * y1 * s in
+  let squares : Same p (X * X) (x2 * x2) = mul-at p X x2 X x2 eD eD in
+  let side-X : Same p (X * (X * X) + a * X + b) (side x2) =
+    add-at p (X * (X * X) + a * X) (x2 * (x2 * x2) + a * x2) b b
+      (add-at p _ _ _ _ (mul-at p X x2 _ _ eD squares) (mul-at p a a X x2 refl eD)) refl in
+  let scaled : Same p (D * L) (D * F) =
+    same-cancel p (D * L) (D * F) (y1 * y1)
+      (same-at p (D * L + y1 * y1) ((s * D + y1) * (s * D + y1)) omega
+        ∙ mul-at p _ _ _ _ (add-at p (s * D) N y1 y1 eS refl ∙ eN) (add-at p (s * D) N y1 y1 eS refl ∙ eN)
+        ∙ on2 ∙ sym side-X ∙ same-at p _ _ (difference-identity D x1 a b)
+        ∙ add-at p (D * F) (D * F) (side x1) (y1 * y1) refl (sym on1)) in
+  let free : Same p L F =
+    same-at p L (L * 1) omega ∙ sym (mul-at p L L (D * i) 1 refl unit) ∙ same-at p (L * (D * i)) (D * L * i) omega
+      ∙ mul-at p _ _ i i scaled refl ∙ same-at p (D * F * i) (F * (D * i)) omega ∙ mul-at p F F (D * i) 1 refl unit
+      ∙ same-at p (F * 1) F omega in
+  let other : Same p F (x2 * x2 + x1 * x2 + x1 * x1 + a) =
+    add-at p (X * X + x1 * X + x1 * x1) (x2 * x2 + x1 * x2 + x1 * x1) a a
+      (add-at p (X * X + x1 * X) (x2 * x2 + x1 * x2) (x1 * x1) (x1 * x1)
+        (add-at p _ _ _ _ squares (mul-at p x1 x1 _ _ refl eD)) refl) refl in
+  same-cancel p _ _ (x2 * x2 + x1 * x2)
+    (same-at p (2 * y1 * s + x2 * x3 + (x2 * x2 + x1 * x2)) ((x3 + x2 + x1) * x2 + 2 * y1 * s) omega
+      ∙ add-at p _ (s * s * (D + x1)) _ (2 * y1 * s) (mul-at p _ _ _ _ es (sym eD)) refl
+      ∙ same-at p (s * s * (D + x1) + 2 * y1 * s) (L + s * s * x1) omega
+      ∙ add-at p L (x2 * x2 + x1 * x2 + x1 * x1 + a) (s * s * x1) ((x3 + x2 + x1) * x1) (free ∙ other) (mul-at p _ _ x1 x1 (sym es) refl)
+      ∙ same-at p (x2 * x2 + x1 * x2 + x1 * x1 + a + (x3 + x2 + x1) * x1)
+          (2 * (x1 * x1) + x1 * x2 + x1 * x3 + a + (x2 * x2 + x1 * x2)) omega)
+
+above : (k : ℕ) → k ≢ 0 → 0 < k
+above k h = omega
+
+pub add-valid : (P Q : Point) → Valid P → Valid Q → Valid (point_add P Q)
+unfolding point_add chord
+add-valid infinity Q hP hQ = hQ
+add-valid (affine x1 y1) infinity hP hQ = hP
+add-valid (affine x1 y1) (affine x2 y2) hP hQ = pick (ℕ_discrete x1 x2)
+  where
+    all : Point
+    all = cond (eqb x1 x2) (cond (eqb y1 y2) (point_double (affine x1 y1)) infinity) (third_point (chord x1 y1 x2 y2) x1 y1 x2)
+    inner : (t : Bool) → Valid (cond t (point_double (affine x1 y1)) infinity)
+    inner true = double-valid (affine x1 y1) hP
+    inner false = 0
+    pick : Dec (x1 ≡ x2) → Valid all
+    pick (yes e) =
+      let test : eqb x1 x2 ≡ true = grind only (e) in
+      subst Valid (sym (ap (λ t. cond t (cond (eqb y1 y2) (point_double (affine x1 y1)) infinity) (third_point (chord x1 y1 x2 y2) x1 y1 x2)) test))
+        (inner (eqb y1 y2))
+    pick (no e) =
+      let test : eqb x1 x2 ≡ false = grind only (e) in
+      let D : ℕ = fsub x2 x1 in
+      let N : ℕ = fsub y2 y1 in
+      let positive : 0 < D = above D (λ z. e (sym (fsub-zero x2 x1 hQ.0 hP.0 z))) in
+      let small : D < p = fsub-below x2 x1 in
+      subst Valid (sym (ap (λ t. cond t (cond (eqb y1 y2) (point_double (affine x1 y1)) infinity) (third_point (chord x1 y1 x2 y2) x1 y1 x2)) test))
+        (line (chord x1 y1 x2 y2) x1 y1 x2
+          (λ x3 es. chord-star (chord x1 y1 x2 y2) x1 y1 x2 y2 D N (inverse p D) x3 (fsub-same x2 x1) (fsub-same y2 y1)
+            (fdiv-same N D positive small) (inverse-p D positive small) hP.2 hQ.2 es) hP.2)
+
+pub G-valid : Valid G
+unfolding G b
+G-valid = (omega, omega, refl)
+
+pub multiple-valid : (bits k : ℕ) (P : Point) → Valid P → Valid (point_mul bits k P)
+unfolding point_mul
+multiple-valid zero k P h = 0
+multiple-valid (suc bits) k P h =
+  pick (eqb (k % 2) 1) (double-valid (point_mul bits (k / 2) P) (multiple-valid bits (k / 2) P h))
+  where
+    R : Point
+    R = point_double (point_mul bits (k / 2) P)
+    pick : (t : Bool) → Valid R → Valid (cond t (point_add R P) R)
+    pick true half = add-valid R P half h
+    pick false half = half
+
+-- What `stack_p256` asks of a public key.
+pub valid-key : (x y : ℕ) → On x y → is_public_key x y ≡ true
+unfolding is_public_key on_curve
+valid-key x y h =
+  let cube : Same p (fmul x (fmul x x)) (x * (x * x)) = fmul-same x (fmul x x) ∙ mul-at p x x _ _ refl (fmul-same x x) in
+  let right : Same p (fadd (fadd (fmul x (fmul x x)) (fmul a x)) b) (x * (x * x) + a * x + b) =
+    fadd-same (fadd (fmul x (fmul x x)) (fmul a x)) b
+      ∙ add-at p _ _ b b (fadd-same (fmul x (fmul x x)) (fmul a x) ∙ add-at p _ _ _ _ cube (fmul-same a x)) refl in
+  let equal : fmul y y ≡ fadd (fadd (fmul x (fmul x x)) (fmul a x)) b =
+    same-is (fmul y y) _ (fmul-below y y) (fadd-below _ b) (fmul-same y y ∙ h.2 ∙ sym right) in
+  let t1 : ltb x p ≡ true = grind only (h.0) in
+  let t2 : ltb y p ≡ true = grind only (h.1) in
+  let t3 : eqb (fmul y y) (fadd (fadd (fmul x (fmul x x)) (fmul a x)) b) ≡ true = grind only (equal) in
+  rw (t1, t2, t3) refl

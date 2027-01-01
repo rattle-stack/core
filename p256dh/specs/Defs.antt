@@ -1,0 +1,39 @@
+-- ECDH key agreement on P-256: the primitive of NIST SP 800-56A (revision 3) section 5.7.1.2. RFC 5903 section 7
+-- and the ECDH-ES of RFC 7518 section 4.6 use the same shared secret. The curve, its points, `point_mul` and the
+-- check of a public key are those of stack_p256. A byte is a natural number below 256.
+
+from Prim.Native.Nat use zero, ℕ
+from Rattle.stack_p256.specs.Defs use
+    Point, affine, decode_uncompressed, in_range, infinity, number, point_mul
+from Rattle.stack_p256ct.specs.Defs use octets
+from native.Bool use eqb
+from native.List use drop, length, take
+from std.Bool use cond
+from std.List use List, ◌∷◌
+from std.Option use Option, none, some
+
+-- The other side's public key, in one of the two forms that stack_p256 takes: 64 bytes x || y, or 65 bytes, which are 4
+-- and then x || y (SEC 1 section 2.3.4). The result is x || y. `decode_uncompressed` refuses each coordinate that is
+-- not below p and each point that is not on the curve, as SP 800-56A section 5.6.2.3.4 asks.
+unfoldable pub decode_key : (their_key : List ℕ) → Option (List ℕ)
+decode_key their_key =
+  cond (eqb (length their_key) 64) (decode_uncompressed (4 ∷ their_key)) (decode_uncompressed their_key)
+
+-- The point that x || y stands for.
+unfoldable pub key_point : (key : List ℕ) → Point
+key_point key = affine (number (take 32 key)) (number (drop 32 key))
+
+-- SP 800-56A section 5.7.1.2, steps 2 and 3: the x-coordinate as 32 bytes, the highest first, and an error for O.
+unfoldable pub x_bytes : Point → Option (List ℕ)
+x_bytes infinity = none
+x_bytes (affine x y) = some (octets 32 x)
+
+-- Step 1: P = [h d]Q, and the cofactor h of P-256 is 1.
+unfoldable pub with_key : (d : ℕ) → Option (List ℕ) → Option (List ℕ)
+with_key d none = none
+with_key d (some key) = x_bytes (point_mul 256 d (key_point key))
+
+-- The secret d has to be in the range 1 to n - 1.
+unfoldable pub shared_secret : (secret their_key : List ℕ) → Option (List ℕ)
+shared_secret secret their_key =
+  cond (in_range (number secret)) (with_key (number secret) (decode_key their_key)) none

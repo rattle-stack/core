@@ -85,6 +85,9 @@ TESTS = [
     ("cose/tests", "cose_vectors", "cose"),
     ("digest/tests", "digest_vectors", "digest"),
     ("botauth/tests", "botauth_vectors", "botauth"),
+    ("p256ct/tests", "p256ct_vectors", "p256ct"),
+    ("p256sign/tests", "p256sign_vectors", "p256sign"),
+    ("p256dh/tests", "p256dh_vectors", "p256dh"),
 ]
 FOLDERS = ("src", "specs", "lemmas", "proofs")
 MODULE = """bazel_dep(name = "rattle")

@@ -1,0 +1,73 @@
+-- Multiples of points, without a condition: the addition is associative, by Associative.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.stack_p256.specs.Defs use G, Point, affine, in_range, infinity, inverse, n, point_add, point_mul
+from Rattle.stack_p256.specs.Lemmas.Congruence use Same, mul-at, same-at
+from Rattle.stack_p256.specs.Lemmas.Field use inverse-n
+from Rattle.stack_p256ct.specs.Lemmas.Associative use associative
+from Rattle.stack_p256ct.specs.Lemmas.Curve use G-valid, Valid
+from Rattle.stack_p256ct.specs.Lemmas.Group use
+    left-nothing, multiple-is, times, times-nothing, times-rest, times-times, times-valid
+from native.Bool use ltb
+from std.Bool use true, ◌&&◌
+from std.Logic use ◌≢◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- `point_mul` is the k-fold sum.
+pub sum-is : (k : ℕ) (P : Point) → Valid P → k < 2 ^ 256 → point_mul 256 k P ≡ times k P
+sum-is = multiple-is associative 256
+
+-- [j]([k]P) is the sum of j * k points.
+pub product-is : (j k : ℕ) (P : Point) → Valid P → j < 2 ^ 256 → k < 2 ^ 256 →
+    point_mul 256 j (point_mul 256 k P) ≡ times (j * k) P
+product-is j k P h hj hk =
+  ap (point_mul 256 j) (sum-is k P h hk) ∙ sum-is j (times k P) (times-valid k P h) hj ∙ times-times associative j k P h
+
+-- [j]([k]P) = [k]([j]P).
+pub commute : (j k : ℕ) (P : Point) → Valid P → j < 2 ^ 256 → k < 2 ^ 256 →
+    point_mul 256 j (point_mul 256 k P) ≡ point_mul 256 k (point_mul 256 j P)
+commute j k P h hj hk =
+  let turned : j * k ≡ k * j = omega in
+  product-is j k P h hj hk ∙ ap (λ i. times i P) turned ∙ sym (product-is k j P h hk hj)
+
+range : (k : ℕ) → in_range k ≡ true → (0 < k) × (k < n)
+unfolding in_range
+range k h = (grind, grind)
+
+G-is-a-point : G ≢ infinity
+unfolding G
+G-is-a-point e = grind
+
+times-one : times 1 G ≡ G
+unfolding times
+times-one = left-nothing G
+
+-- If m has an inverse a modulo n, then [m]G is not O, since [a] of it is G.
+something : (m a : ℕ) → a * m % n ≡ 1 → times m G ≢ infinity
+something m a unit e =
+  G-is-a-point
+    (sym times-one ∙ ap (λ z. times z G) (sym unit) ∙ sym (times-rest associative (a * m))
+      ∙ sym (times-times associative a m G G-valid) ∙ ap (times a) e ∙ times-nothing a)
+
+-- [k]G is not O for k from 1 to n - 1.
+pub never-nothing : (k : ℕ) → in_range k ≡ true → point_mul 256 k G ≢ infinity
+never-nothing k h e =
+  let r = range k h in
+  let i : ℕ = inverse n k in
+  let small : k < 2 ^ 256 = omega only (r.1) in
+  let turned : i * k ≡ k * i = omega in
+  something k i (ap (λ z. z % n) turned ∙ inverse-n k r.0 r.1) (sym (sum-is k G G-valid small) ∙ e)
+
+-- Nor is [j]([k]G), for two such numbers.
+pub never-nothing-twice : (j k : ℕ) → in_range j ≡ true → in_range k ≡ true →
+    point_mul 256 j (point_mul 256 k G) ≢ infinity
+never-nothing-twice j k hj hk e =
+  let r = range j hj in
+  let s = range k hk in
+  let u : ℕ = inverse n j in
+  let v : ℕ = inverse n k in
+  let less-j : j < 2 ^ 256 = omega only (r.1) in
+  let less-k : k < 2 ^ 256 = omega only (s.1) in
+  let unit : Same n (u * v * (j * k)) 1 =
+    same-at n (u * v * (j * k)) (j * u * (k * v)) omega ∙ mul-at n (j * u) 1 (k * v) 1 (inverse-n j r.0 r.1) (inverse-n k s.0 s.1) in
+  something (j * k) (u * v) unit (sym (product-is j k G G-valid less-j less-k) ∙ e)

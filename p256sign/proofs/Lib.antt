@@ -1,0 +1,321 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.stack_p256sign.crate.needs use
+    attempt-returns-goal,
+    attempt-returns-then-is_zero-ne0-goal,
+    attempt-returns-then-not-in_range-goal,
+    attempt-s_part-s-requires-goal,
+    inverse_form-returns-goal,
+    mixed-returns-goal,
+    mod_n-reduce_once-requires-goal,
+    next_key-returns-goal,
+    public_key-returns-goal,
+    public_key-returns-then-not-in_range-goal,
+    s_part-returns-goal,
+    sign-returns-goal,
+    sign_digest-attempt-found-requires-goal,
+    sign_digest-loop-left-init-goal,
+    sign_digest-loop-left-preserved-goal,
+    sign_digest-returns-goal,
+    sign_digest-returns-then-is_some-goal,
+    sign_digest-returns-then-not-in_range-goal,
+    times_form-returns-goal,
+    to_form-returns-goal,
+    x_mod_n-returns-goal
+from Rattle.stack_p256.specs.Defs use
+    G, Point, affine, back_n, back_p, fadd, fmul, from_jacobian, fsub, in_range, infinity, inverse, n, number, p, point_add,
+    point_double, point_mul, words
+from Rattle.stack_p256.specs.Defs use p as q
+from Rattle.stack_p256.specs.Lemmas.Bytes use eight, fill, four-words, number-8, whole-buffer
+from Rattle.stack_p256.specs.Lemmas.Congruence use Same, add-at, mul-at, same-at, same-rest
+from Rattle.stack_p256.specs.Lemmas.Der use join-high, join-low
+from Rattle.stack_p256.specs.Lemmas.Field use fsub-self
+from Rattle.stack_p256.specs.Lemmas.Forms use form-add, form-below, form-in, form-mul, form-sub, form-times, turn-point
+from Rattle.stack_p256.specs.Lemmas.Jacobian use
+    add-apart, add-equal, add-opposite, at-infinity, double-is, not-infinity, one-is
+from Rattle.stack_p256.specs.Lemmas.Montgomery use
+    four-steps, lowest, mask-1, mask-64, one-is-one, product-form, step-small, step-value, turn-once, turn-square, word-bit
+from Rattle.stack_p256sign.specs.Defs use
+    attempt, encode, first_key, first_value, mixed, next_key, octets, or_else, public_key, s_part, search, sign, sign_digest,
+    start_key, start_value, x_mod_n
+from Rattle.stack_p256sign.specs.Lemmas.Loop use kept, one-turn, passed
+from Rattle.stack_hmac.specs.Defs use hmac
+from Rattle.stack_p256ct.specs.Lemmas.Octets use byte-at, octets-length, word-byte
+from Rattle.stack_p256ct.specs.Lemmas.Points use pick, same-point
+from Rattle.stack_p256ct.specs.Lemmas.Words use choose-mask, next-one, next-zero, range-flags
+from native.Bool use eqb
+from native.List use drop, get_elem?, length, length-append, replicate, take, take_of_length-le
+from native.Nat use div-eq_of_lt, mod-lt, pow-zero
+from std.Bool use cond, false, true, ◌||◌
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Option use some, some-injective
+from std.Logic use inl, inr, ◌≢◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto, mask-64, mask-1)
+
+in-range-256 : (t : ℕ) → in_range t ≡ true → t < 2 ^ 256
+unfolding in_range
+in-range-256 t h = grind
+
+-- The number of a list of 32 bytes.
+whole-32 : (xs : List ℕ) → length xs ≡ 32 → number (take 32 (drop 0 xs)) ≡ number xs
+whole-32 xs size =
+  let few : length xs ≤ 32 = omega only (size) in ap number (take_of_length-le xs few)
+
+pub public_key-returns-then-not-in_range {𝓁} : public_key-returns-then-not-in_range-goal {𝓁}
+unfolding public_key
+public_key-returns-then-not-in_range known =
+  let d = whole-32 known.args.secret.now known.ranges.secret-length in
+  let test : in_range (number known.args.secret.now) ≡ false =
+    sym (known.in_range.ensures.value ∙ ap in_range (known.read_number-d.ensures.value ∙ d)) ∙ known.if-not-in_range.is in
+  sym (rw test refl)
+
+pub public_key-returns {𝓁} : public_key-returns-goal {𝓁}
+unfolding public_key encode
+public_key-returns known =
+  let d : ℕ = number known.args.secret.now in
+  let is-d : known.read_number-d.result ≡ d =
+    known.read_number-d.ensures.value ∙ whole-32 known.args.secret.now known.ranges.secret-length in
+  let test : in_range d ≡ true =
+    sym (known.in_range.ensures.value ∙ ap in_range is-d) ∙ known.if-not-in_range.is in
+  let Q : known.base_mul.result ≡ point_mul 256 d G = known.base_mul.ensures.value ∙ ap (λ k. point_mul 256 k G) is-d in
+  let encoded : known.match-coordinates.value ≡ encode known.base_mul.result =
+    elim known.match-coordinates.branch [
+        inl way ↦ way.value-is ∙ ap encode (sym (known.coordinates.ensures.none way.in-None.is))
+      | inr way ↦
+          let at = way.in-Some.field-0 in
+          way.value-is
+            ∙ ap some (way.join.ensures.value
+                ∙ ap (λ l. l ++ way.write_number-in-Some.result) (way.write_number.ensures.value ∙ ap (octets 32) way.to_num.ensures.value)
+                ∙ ap (λ l. octets 32 at.0 ++ l) (way.write_number-in-Some.ensures.value ∙ ap (octets 32) way.to_num-in-Some.ensures.value))
+            ∙ ap encode (sym (known.coordinates.ensures.some at way.in-Some.is))
+      ] in
+  encoded ∙ ap encode Q ∙ sym (rw test refl)
+
+pub to_form-returns {𝓁} : to_form-returns-goal {𝓁}
+to_form-returns known =
+  let s = known.args.x.now in
+  let f = known.mont.result in
+  let m = known.order.ensures.value in
+  let square : ℕ = words 9449762124159643298 5087230966250696614 2901921493521525849 7413256579398063648 in
+  product-form f s square n back_n
+      (ap (λ m. f * 2 ^ 256 % m) (sym m) ∙ known.mont.ensures.value ∙ ap (λ m. s * square % m) m) refl
+    ∙ form-in s square known.requires refl
+
+pub inverse_form-returns {𝓁} : inverse_form-returns-goal {𝓁}
+unfolding inverse
+inverse_form-returns known =
+  let s = known.args.s.now in
+  let f = known.to_form.result in
+  let r = known.power.result in
+  let m = known.order.ensures.value in
+  let e : ℕ = words 17562291160714782031 13611842547513532036 18446744073709551615 18446744069414584320 in
+  let unit : 2 ^ 256 * back_n % known.order.result ≡ 1 = ap (λ m. 2 ^ 256 * back_n % m) m ∙ refl in
+  let exponent : e ≡ n - 2 = refl in
+  ap (λ m. r * back_n % m) (sym m) ∙ known.power.ensures.value back_n unit
+    ∙ ap (λ m. (f * back_n % m) ^ e % m) m ∙ ap (λ k. k ^ e % n) known.to_form.ensures.value ∙ ap (λ k. s ^ k % n) exponent
+
+pub times_form-returns {𝓁} : times_form-returns-goal {𝓁}
+times_form-returns known =
+  let r = known.mont.result in
+  let m = known.order.ensures.value in
+  form-times r known.args.t.now known.args.w.now (omega only (known.mont.ensures.below, m))
+    (ap (λ m. r * 2 ^ 256 % m) (sym m) ∙ known.mont.ensures.value
+      ∙ ap (λ m. known.args.w.now * known.args.t.now % m) m)
+
+pub mod_n-reduce_once-requires {𝓁} : mod_n-reduce_once-requires-goal {𝓁}
+mod_n-reduce_once-requires known = omega (known.fields_of-x.is, known.order.ensures.value)
+
+pub x_mod_n-returns {𝓁} : x_mod_n-returns-goal {𝓁}
+unfolding x_mod_n
+x_mod_n-returns known =
+  elim known.match-coordinates.branch [
+      inl way ↦ way.value-is ∙ ap x_mod_n (sym (known.coordinates.ensures.none way.in-None.is))
+    | inr way ↦
+        way.value-is ∙ way.mod_n.ensures.value ∙ ap (λ k. k % n) way.to_num.ensures.value
+          ∙ ap x_mod_n (sym (known.coordinates.ensures.some way.in-Some.field-0 way.in-Some.is))
+    ]
+
+pub s_part-returns {𝓁} : s_part-returns-goal {𝓁}
+unfolding s_part
+s_part-returns known =
+  let d = known.args.d.now in
+  let e = known.args.e.now in
+  let r = known.args.r.now in
+  let i : ℕ = inverse n known.args.k.now in
+  let product : known.times_form-rd.result ≡ r * d % n =
+    known.times_form-rd.ensures.value ∙ ap (λ k. r * k % n) known.to_form.ensures.value in
+  let sum : Same n known.add_mod-sum.result (e + r * d) =
+    same-at n _ _ (known.add_mod-sum.ensures.value ∙ ap (λ m. (known.mod_n.result + known.times_form-rd.result) % m) known.order.ensures.value)
+      ∙ same-rest (known.mod_n.result + known.times_form-rd.result) n
+      ∙ add-at n _ e _ (r * d) (same-at n _ _ known.mod_n.ensures.value ∙ same-rest e n) (same-at n _ _ product ∙ same-rest (r * d) n) in
+  known.times_form.ensures.value ∙ ap (λ k. known.add_mod-sum.result * k % n) known.inverse_form.ensures.value
+    ∙ mul-at n _ (e + r * d) i i sum refl ∙ same-at n ((e + r * d) * i) (i * (e + r * d)) omega
+
+below-n : (t : ℕ) → in_range t ≡ true → t < n
+unfolding in_range
+below-n t h = grind
+
+pub attempt-returns-then-not-in_range {𝓁} : attempt-returns-then-not-in_range-goal {𝓁}
+unfolding attempt
+attempt-returns-then-not-in_range known = sym (rw (sym known.in_range.ensures.value ∙ known.if-not-in_range.is) refl)
+
+pub attempt-s_part-s-requires {𝓁} : attempt-s_part-s-requires-goal {𝓁}
+attempt-s_part-s-requires known =
+  (known.requires, below-n known.args.k.now (sym known.in_range.ensures.value ∙ known.if-not-in_range.is))
+
+-- The code adds the two flags, and the definition has an `or`.
+some-zero : (f g r s : ℕ) → f ≡ cond (eqb r 0) 1 0 → g ≡ cond (eqb s 0) 1 0 → ¬ (f + g ≡ 0) → (eqb r 0 || eqb s 0) ≡ true
+some-zero f g r s ef eg h = grind
+
+no-zero : (f g r s : ℕ) → f ≡ cond (eqb r 0) 1 0 → g ≡ cond (eqb s 0) 1 0 → f + g ≡ 0 → (eqb r 0 || eqb s 0) ≡ false
+no-zero f g r s ef eg h = grind
+
+pub attempt-returns-then-is_zero-ne0 {𝓁} : attempt-returns-then-is_zero-ne0-goal {𝓁}
+unfolding attempt
+attempt-returns-then-is_zero-ne0 known =
+  let d = known.args.d.now in
+  let e = known.args.e.now in
+  let k = known.args.k.now in
+  let is-r : known.x_mod_n-r.result ≡ x_mod_n (point_mul 256 k G) =
+    known.x_mod_n-r.ensures.value ∙ ap x_mod_n known.base_mul.ensures.value in
+  let is-s : known.s_part-s.result ≡ s_part d e k (x_mod_n (point_mul 256 k G)) =
+    known.s_part-s.ensures.value ∙ ap (s_part d e k) is-r in
+  let test = some-zero known.is_zero.result known.is_zero-2.result _ _
+    (known.is_zero.ensures.value ∙ ap (λ z. cond {A = ℕ} (eqb z 0) 1 0) is-r)
+    (known.is_zero-2.ensures.value ∙ ap (λ z. cond {A = ℕ} (eqb z 0) 1 0) is-s) known.if-is_zero-ne0.is in
+  sym (rw (sym known.in_range.ensures.value ∙ known.if-not-in_range.is, test) refl)
+
+pub attempt-returns {𝓁} : attempt-returns-goal {𝓁}
+unfolding attempt
+attempt-returns known =
+  let d = known.args.d.now in
+  let e = known.args.e.now in
+  let k = known.args.k.now in
+  let r : ℕ = x_mod_n (point_mul 256 k G) in
+  let is-r : known.x_mod_n-r.result ≡ r =
+    known.x_mod_n-r.ensures.value ∙ ap x_mod_n known.base_mul.ensures.value in
+  let is-s : known.s_part-s.result ≡ s_part d e k r =
+    known.s_part-s.ensures.value ∙ ap (s_part d e k) is-r in
+  let test = no-zero known.is_zero.result known.is_zero-2.result _ _
+    (known.is_zero.ensures.value ∙ ap (λ z. cond {A = ℕ} (eqb z 0) 1 0) is-r)
+    (known.is_zero-2.ensures.value ∙ ap (λ z. cond {A = ℕ} (eqb z 0) 1 0) is-s) known.if-is_zero-ne0.is in
+  ap some (known.join.ensures.value
+      ∙ ap (λ l. l ++ known.write_number-2.result) (known.write_number.ensures.value ∙ ap (octets 32) is-r)
+      ∙ ap (λ l. octets 32 r ++ l) (known.write_number-2.ensures.value ∙ ap (octets 32) is-s))
+    ∙ sym (rw (sym known.in_range.ensures.value ∙ known.if-not-in_range.is, test) refl)
+
+pub mixed-returns {𝓁} : mixed-returns-goal {𝓁}
+unfolding mixed
+mixed-returns known =
+  let K = known.args.key.now in
+  let V = known.args.value.now in
+  let b = known.args.byte in
+  let X = known.write_number.result in
+  let H = known.write_number-2.result in
+  let fed = known.update-4.ensures.appended K _ (known.update-3.ensures.appended K _
+    (known.update-2.ensures.appended K _ (known.update.ensures.appended K [] known.new-mac.ensures.keyed))) in
+  let order : ((([] ++ V) ++ (b ∷ [])) ++ X) ++ H ≡ V ++ (b ∷ []) ++ X ++ H =
+    refl in
+  known.finish.ensures.value K _ fed ∙ ap (hmac K) order
+    ∙ ap (λ l. hmac K (V ++ (b ∷ []) ++ l ++ H)) known.write_number.ensures.value
+    ∙ ap (λ l. hmac K (V ++ (b ∷ []) ++ octets 32 known.args.d.now ++ l))
+        (known.write_number-2.ensures.value ∙ ap (octets 32) known.mod_n.ensures.value)
+
+pub next_key-returns {𝓁} : next_key-returns-goal {𝓁}
+unfolding next_key
+next_key-returns known =
+  let K = known.args.key.now in
+  known.finish.ensures.value K _
+    (known.update-2.ensures.appended K _ (known.update.ensures.appended K [] known.new-mac.ensures.keyed))
+
+pub sign_digest-returns-then-not-in_range {𝓁} : sign_digest-returns-then-not-in_range-goal {𝓁}
+unfolding sign_digest
+sign_digest-returns-then-not-in_range known =
+  let d = whole-32 known.args.secret.now known.ranges.secret-length in
+  let test : in_range (number known.args.secret.now) ≡ false =
+    sym (known.in_range.ensures.value ∙ ap in_range (known.read_number-d.ensures.value ∙ d)) ∙ known.if-not-in_range.is in
+  sym (rw test refl)
+
+pub sign_digest-loop-left-init {𝓁} : sign_digest-loop-left-init-goal {𝓁}
+unfolding sign_digest start_key start_value first_key first_value replicate
+sign_digest-loop-left-init known =
+  let D = known.read_number-d.result in
+  let E = known.read_number-e.result in
+  let d : ℕ = number known.args.secret.now in
+  let e : ℕ = number (take 32 known.args.digest.now) in
+  let is-d : D ≡ d = known.read_number-d.ensures.value ∙ whole-32 known.args.secret.now known.ranges.secret-length in
+  let is-e : E ≡ e = known.read_number-e.ensures.value in
+  let test : in_range d ≡ true =
+    sym (known.in_range.ensures.value ∙ ap in_range is-d) ∙ known.if-not-in_range.is in
+  let K1 : known.mixed-first_key.result ≡ first_key D E = known.mixed-first_key.ensures.value in
+  let V1 : known.hmac_sha256-first_value.result ≡ first_value D E =
+    known.hmac_sha256-first_value.ensures.value ∙ ap (λ K. hmac K (replicate 32 1)) K1 in
+  let K2 : known.mixed-key.result ≡ start_key D E =
+    known.mixed-key.ensures.value ∙ ap (λ K. mixed K known.hmac_sha256-first_value.result 1 D E) K1
+      ∙ ap (λ V. mixed (first_key D E) V 1 D E) V1 in
+  let V2 : known.hmac_sha256-value.result ≡ start_value D E =
+    known.hmac_sha256-value.ensures.value ∙ ap (λ K. hmac K known.hmac_sha256-first_value.result) K2
+      ∙ ap (hmac (start_key D E)) V1 in
+  (omega,
+    ap (λ K. search 8 D E K known.hmac_sha256-value.result) K2 ∙ ap (search 8 D E (start_key D E)) V2
+      ∙ ap (λ d. search 8 d E (start_key d E) (start_value d E)) is-d
+      ∙ ap (λ e. search 8 d e (start_key d e) (start_value d e)) is-e ∙ sym (rw test refl))
+
+pub sign_digest-attempt-found-requires {𝓁} : sign_digest-attempt-found-requires-goal {𝓁}
+sign_digest-attempt-found-requires known =
+  below-n known.read_number-d.result (sym known.in_range.ensures.value ∙ known.if-not-in_range.is)
+
+pub sign_digest-returns-then-is_some {𝓁} : sign_digest-returns-then-is_some-goal {𝓁}
+sign_digest-returns-then-is_some known =
+  let D = known.read_number-d.result in
+  let E = known.read_number-e.result in
+  let K = known.loop-left.key in
+  let V = known.loop-left.value in
+  let T = known.hmac_sha256-candidate.result in
+  let up : known.loop-left.left ≡ suc known.left.result = omega only (known.loop-left-test.is, known.left.is) in
+  let found : known.attempt-found.result ≡ attempt D E (number (hmac K V)) =
+    known.attempt-found.ensures.value
+      ∙ ap (attempt D E) (known.read_number.ensures.value ∙ whole-32 T known.hmac_sha256-candidate.range-length
+          ∙ ap number known.hmac_sha256-candidate.ensures.value) in
+  kept known.attempt-found.result _ known.is_some.result known.is_some.ensures.value known.if-is_some.is
+    ∙ ap (λ A. or_else A (search known.left.result D E (next_key K (hmac K V)) (hmac (next_key K (hmac K V)) (hmac K V)))) found
+    ∙ one-turn known.loop-left.left known.left.result D E K V up ∙ known.loop-left.invariant.1
+
+pub sign_digest-loop-left-preserved {𝓁} : sign_digest-loop-left-preserved-goal {𝓁}
+sign_digest-loop-left-preserved known =
+  let D = known.read_number-d.result in
+  let E = known.read_number-e.result in
+  let K = known.loop-left.key in
+  let V = known.loop-left.value in
+  let T = known.hmac_sha256-candidate.result in
+  let m = known.left.result in
+  let up : known.loop-left.left ≡ suc m = omega only (known.loop-left-test.is, known.left.is) in
+  let is-T = known.hmac_sha256-candidate.ensures.value in
+  let found : known.attempt-found.result ≡ attempt D E (number (hmac K V)) =
+    known.attempt-found.ensures.value
+      ∙ ap (attempt D E) (known.read_number.ensures.value ∙ whole-32 T known.hmac_sha256-candidate.range-length
+          ∙ ap number is-T) in
+  let K' : known.next_key-key.result ≡ next_key K (hmac K V) = known.next_key-key.ensures.value ∙ ap (next_key K) is-T in
+  let V' : known.hmac_sha256-value-2.result ≡ hmac (next_key K (hmac K V)) (hmac K V) =
+    known.hmac_sha256-value-2.ensures.value ∙ ap (λ k. hmac k T) K' ∙ ap (hmac (next_key K (hmac K V))) is-T in
+  (omega only (known.loop-left.invariant.0, known.left.is),
+    ap (λ k. search m D E k known.hmac_sha256-value-2.result) K' ∙ ap (search m D E (next_key K (hmac K V))) V'
+      ∙ passed known.attempt-found.result _ known.is_some.result known.is_some.ensures.value known.if-is_some.is
+      ∙ ap (λ A. or_else A (search m D E (next_key K (hmac K V)) (hmac (next_key K (hmac K V)) (hmac K V)))) found
+      ∙ one-turn known.loop-left.left m D E K V up ∙ known.loop-left.invariant.1)
+
+pub sign_digest-returns {𝓁} : sign_digest-returns-goal {𝓁}
+unfolding search
+sign_digest-returns known =
+  let over : known.loop-left.left ≡ 0 = omega only (known.loop-left-test.is) in
+  ap (λ k. search k known.read_number-d.result known.read_number-e.result known.loop-left.key known.loop-left.value) (sym over)
+    ∙ known.loop-left.invariant.1
+
+pub sign-returns {𝓁} : sign-returns-goal {𝓁}
+unfolding sign
+sign-returns known = known.sign_digest.ensures.value ∙ ap (sign_digest known.args.secret.now) known.sha256.ensures.value

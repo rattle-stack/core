@@ -1,0 +1,91 @@
+-- Numbers as bytes, the highest first.
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_p256.specs.Defs use number, number_from
+from Rattle.stack_p256ct.specs.Defs use octets
+from native.Bits use bit_and-two-pow-sub-one
+from native.List use drop, drop_left, get_elem?, length, length-append, take, take_left
+from native.Nat use add-mul-div_left, add-mul-mod_self_left, div-div-eq-div-mul, pow-add
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub octets-length : (count x : ℕ) → length (octets count x) ≡ count
+unfolding octets
+octets-length zero x = refl
+octets-length (suc count) x =
+  length-append (octets count (x / 256)) (x % 256 ∷ []) ∙ omega (octets-length count (x / 256))
+
+pub front : (xs ys : List ℕ) (i : ℕ) → i < length xs → get_elem? (xs ++ ys) i ≡ get_elem? xs i
+front [] ys i h = absurd omega
+front (x ∷ xs) ys zero h = refl
+front (x ∷ xs) ys (suc i) h = front xs ys i omega
+
+pub back : (xs ys : List ℕ) (i j : ℕ) → i ≡ length xs + j → get_elem? (xs ++ ys) i ≡ get_elem? ys j
+back [] ys i j h = let e : i ≡ j = omega in ap (get_elem? ys) e
+back (x ∷ xs) ys zero j h = absurd omega
+back (x ∷ xs) ys (suc i) j h = back xs ys i j omega
+
+-- The byte with `place` bytes behind it.
+pub byte-at : (count x i place : ℕ) → i + suc place ≡ count → get_elem? (octets count x) i ≡ some (x / 2 ^ (8 * place) % 256)
+unfolding octets
+byte-at zero x i place e = absurd omega
+byte-at (suc count) x i zero e =
+  let last : i ≡ length (octets count (x / 256)) + 0 = omega (octets-length count (x / 256)) in
+  let whole : x ≡ x / 2 ^ (8 * 0) = omega in
+  back (octets count (x / 256)) (x % 256 ∷ []) i 0 last ∙ ap (λ k. some (k % 256)) whole
+byte-at (suc count) x i (suc place) e =
+  let inside : i < length (octets count (x / 256)) = omega (octets-length count (x / 256)) in
+  let up : 8 + 8 * place ≡ 8 * suc place = omega in
+  front (octets count (x / 256)) (x % 256 ∷ []) i inside ∙ byte-at count (x / 256) i place omega
+    ∙ ap (λ k. some (k % 256)) (div-div-eq-div-mul x (2 ^ 8) (2 ^ (8 * place)) ∙ ap (λ k. x / k) (sym (pow-add 2 8 (8 * place)))
+        ∙ ap (λ k. x / 2 ^ k) up)
+
+-- A byte of a word is a byte of the number.
+pub word-byte : (x j s : ℕ) → s ≤ 56 → bit_and (x / 2 ^ (64 * j) % 2 ^ 64 / 2 ^ s) 255 ≡ x / 2 ^ (64 * j + s) % 256
+word-byte x j s h =
+  let A : ℕ = x / 2 ^ (64 * j) in
+  let L : ℕ = A % 2 ^ 64 in
+  let Q : ℕ = A / 2 ^ 64 in
+  let d : ℕ = 56 - s in
+  let positive : 0 < 2 ^ s = omega in
+  let sum : s + (8 + d) ≡ 64 = omega in
+  let power : 2 ^ 64 ≡ 2 ^ s * (256 * 2 ^ d) =
+    ap (λ k. 2 ^ k) (sym sum) ∙ pow-add 2 s (8 + d) ∙ ap (λ k. 2 ^ s * k) (pow-add 2 8 d) in
+  let whole : A ≡ L + 2 ^ 64 * Q = omega in
+  let moved : A ≡ L + 2 ^ s * (256 * (2 ^ d * Q)) = whole ∙ ap (λ k. L + k * Q) power ∙ omega in
+  let divided : A / 2 ^ s ≡ L / 2 ^ s + 256 * (2 ^ d * Q) =
+    ap (λ k. k / 2 ^ s) moved ∙ add-mul-div_left L (256 * (2 ^ d * Q)) positive in
+  bit_and-two-pow-sub-one 8 (L / 2 ^ s) ∙ sym (ap (λ k. k % 256) divided ∙ add-mul-mod_self_left (L / 2 ^ s) 256 (2 ^ d * Q))
+    ∙ ap (λ k. k % 256) (div-div-eq-div-mul x (2 ^ (64 * j)) (2 ^ s) ∙ ap (λ k. x / k) (sym (pow-add 2 (64 * j) s)))
+
+-- Two numbers of 32 bytes, apart again.
+pub first-32 : (x : ℕ) (ys : List ℕ) → take 32 (octets 32 x ++ ys) ≡ octets 32 x
+first-32 x ys =
+  ap (λ k. take k (octets 32 x ++ ys)) (sym (octets-length 32 x)) ∙ take_left (octets 32 x) ys
+
+pub after-32 : (x : ℕ) (ys : List ℕ) → drop 32 (octets 32 x ++ ys) ≡ ys
+after-32 x ys =
+  ap (λ k. drop k (octets 32 x ++ ys)) (sym (octets-length 32 x)) ∙ drop_left (octets 32 x) ys
+
+-- 256^count, in a form that an induction can follow.
+abbrev places : ℕ → ℕ
+places zero = 1
+places (suc count) = 256 * places count
+
+from-last : (so_far : ℕ) (xs : List ℕ) (v : ℕ) → number_from so_far (xs ++ (v ∷ [])) ≡ 256 * number_from so_far xs + v
+unfolding number_from
+from-last so_far [] v = refl
+from-last so_far (x ∷ xs) v = from-last (256 * so_far + x) xs v
+
+number-places : (count x : ℕ) → x < places count → number (octets count x) ≡ x
+unfolding number number_from octets
+number-places zero x h = omega
+number-places (suc count) x h =
+  let small : x / 256 < places count = omega in
+  let rest : 256 * (x / 256) + x % 256 ≡ x = omega in
+  from-last 0 (octets count (x / 256)) (x % 256) ∙ ap (λ k. 256 * k + x % 256) (number-places count (x / 256) small) ∙ rest
+
+-- Reading the bytes of a number gives the number.
+pub number-octets : (x : ℕ) → x < 2 ^ 256 → number (octets 32 x) ≡ x
+number-octets x h = number-places 32 x h

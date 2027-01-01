@@ -1,0 +1,188 @@
+-- Is each signature of `sign` accepted by `verify` of stack_p256, for the key of `public_key`? This file proves
+-- it: the ranges, the bytes, the arithmetic modulo n, and that the public key is on the curve. That the addition
+-- of points is associative and that [n]G is O comes from stack_p256ct.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from Rattle.stack_hmac.specs.Defs use hmac
+from Rattle.stack_p256.specs.Defs use
+    G, Point, affine, check, in_range, infinity, inverse, is_public_key, matches, n, number, p, point_add, point_mul,
+    sum_point, verify, verify_digest
+from Rattle.stack_p256.specs.Lemmas.Congruence use Same, add-at, mul-at, same-at, same-rest
+from Rattle.stack_p256.specs.Lemmas.Field use inverse-n
+from Rattle.stack_p256sign.specs.Defs use
+    attempt, encode, octets, public_key, s_part, search, sign, sign_digest, start_key, start_value, x_mod_n
+from Rattle.stack_p256ct.specs.Lemmas.Curve use G-valid, On, Valid, multiple-valid, valid-key
+from Rattle.stack_p256ct.specs.Lemmas.Group use Associative, adds
+from Rattle.stack_p256sign.specs.Lemmas.Loop use Signs, later, now, search-signs
+from Rattle.stack_p256ct.specs.Lemmas.Octets use after-32, first-32, number-octets
+from Rattle.stack_sha256.specs.Defs use sha256
+from Rattle.stack_p256ct.specs.Lemmas.Associative use associative
+from native.Bool use eqb, ltb
+from native.List use drop, take
+from native.Nat use mod-eq_of_lt, mod-lt
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, ◌++◌
+from std.Logic use ◌≢◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+nothing : {A : Type 0} (x : A) → none ≡ some x → ⊥
+nothing x e = grind
+
+from-range : (t : ℕ) → in_range t ≡ true → (0 < t) × (t < n)
+unfolding in_range
+from-range t h = (grind, grind)
+
+to-range : (t : ℕ) → t ≢ 0 → t < n → in_range t ≡ true
+unfolding in_range
+to-range t other small =
+  let positive : 0 < t = omega only (other) in
+  let left : ltb 0 t ≡ true = grind only (positive) in
+  let right : ltb t n ≡ true = grind only (small) in
+  rw (left, right) refl
+
+-- The signature comes from one candidate.
+pub one-candidate : (d e : ℕ) (K V signature : List ℕ) → Signs d e K V signature → (k : ℕ) × (attempt d e k ≡ some signature)
+one-candidate d e K V signature (now h) = (number (hmac K V), h)
+one-candidate d e K V signature (later h more) = one-candidate d e _ _ signature more
+
+-- What a candidate that is used says.
+used : (d e k : ℕ) (signature : List ℕ) → attempt d e k ≡ some signature →
+    (in_range k ≡ true) × (x_mod_n (point_mul 256 k G) ≢ 0) × (s_part d e k (x_mod_n (point_mul 256 k G)) ≢ 0)
+      × (octets 32 (x_mod_n (point_mul 256 k G)) ++ octets 32 (s_part d e k (x_mod_n (point_mul 256 k G))) ≡ signature)
+unfolding attempt
+used d e k signature h = pick (in_range k) (eqb r 0) (eqb s 0) refl refl refl h
+  where
+    r : ℕ
+    r = x_mod_n (point_mul 256 k G)
+    s : ℕ
+    s = s_part d e k r
+    bytes : List ℕ
+    bytes = octets 32 r ++ octets 32 s
+    other : (z : ℕ) → eqb z 0 ≡ false → z ≢ 0
+    other z t e = grind
+    pick : (a b c : Bool) → in_range k ≡ a → eqb r 0 ≡ b → eqb s 0 ≡ c →
+        cond a (cond (b || c) none (some bytes)) none ≡ some signature →
+        (in_range k ≡ true) × (r ≢ 0) × (s ≢ 0) × (bytes ≡ signature)
+    pick false b c ea eb ec h = absurd (nothing signature h)
+    pick true true c ea eb ec h = absurd (nothing signature h)
+    pick true false true ea eb ec h = absurd (nothing signature h)
+    pick true false false ea eb ec h = (ea, other r eb, other s ec, some-injective bytes signature h)
+
+matched : (r : ℕ) (P : Point) → r ≡ x_mod_n P → r ≢ 0 → matches r P ≡ true
+unfolding matches x_mod_n
+matched r infinity e h = absurd (h e)
+matched r (affine x y) e h = let same : x % n ≡ r = sym e in grind only (same)
+
+x-below : (P : Point) → x_mod_n P < n
+unfolding x_mod_n
+x-below infinity = omega
+x-below (affine x y) = mod-lt x omega
+
+s-below : (d e k r : ℕ) → s_part d e k r < n
+unfolding s_part
+s-below d e k r = mod-lt (inverse n k * (e + r * d)) omega
+
+-- The verifier's two factors give the nonce back.
+pub nonce-back : (d e k r s : ℕ) → in_range k ≡ true → s ≡ s_part d e k r → s ≢ 0 →
+    (e * inverse n s % n + (r * inverse n s % n) * d) % n ≡ k
+unfolding s_part
+nonce-back d e k r s range-k is other =
+  let K = from-range k range-k in
+  let i : ℕ = inverse n k in
+  let w : ℕ = inverse n s in
+  let t : ℕ = e + r * d in
+  let small : s < n = omega only (is, mod-lt (i * t) {m = n} omega) in
+  let positive : 0 < s = omega only (other) in
+  let product : Same n (k * s) t =
+    mul-at n k k s (i * t) refl (same-at n _ _ is ∙ same-rest (i * t) n) ∙ same-at n (k * (i * t)) (k * i * t) omega
+      ∙ mul-at n (k * i) 1 t t (inverse-n k K.0 K.1) refl ∙ same-at n (1 * t) t omega in
+  add-at n _ (e * w) _ (r * w * d) (same-rest (e * w) n) (mul-at n _ _ d d (same-rest (r * w) n) refl)
+    ∙ same-at n (e * w + r * w * d) (t * w) omega ∙ mul-at n t (k * s) w w (sym product) refl
+    ∙ same-at n (k * s * w) (k * (s * w)) omega ∙ mul-at n k k (s * w) 1 refl (inverse-n s positive small)
+    ∙ same-at n (k * 1) k omega ∙ mod-eq_of_lt K.1
+
+-- A public key is the two coordinates of [d]G.
+pub key-point : (secret key : List ℕ) → public_key secret ≡ some key →
+    (x y : ℕ) × (in_range (number secret) ≡ true) × (point_mul 256 (number secret) G ≡ affine x y)
+      × (octets 32 x ++ octets 32 y ≡ key)
+unfolding public_key
+key-point secret key h = pick (in_range (number secret)) refl h
+  where
+    from : (P : Point) → point_mul 256 (number secret) G ≡ P → in_range (number secret) ≡ true → encode P ≡ some key →
+        (x y : ℕ) × (in_range (number secret) ≡ true) × (point_mul 256 (number secret) G ≡ affine x y)
+          × (octets 32 x ++ octets 32 y ≡ key)
+    from infinity e range h = absurd (nothing key (unfold encode in h))
+    from (affine x y) e range h = (x, y, range, e, some-injective _ key (unfold encode in h))
+    pick : (a : Bool) → in_range (number secret) ≡ a → cond a (encode (point_mul 256 (number secret) G)) none ≡ some key →
+        (x y : ℕ) × (in_range (number secret) ≡ true) × (point_mul 256 (number secret) G ≡ affine x y)
+          × (octets 32 x ++ octets 32 y ≡ key)
+    pick true e h = from (point_mul 256 (number secret) G) refl e h
+    pick false e h = absurd (nothing key h)
+
+-- Without any condition: what `public_key` gives is a valid public key for `verify`.
+pub key-is-valid : (secret key : List ℕ) → public_key secret ≡ some key →
+    is_public_key (number (take 32 key)) (number (drop 32 key)) ≡ true
+key-is-valid secret key h =
+  let f = key-point secret key h in
+  let x : ℕ = f.0 in
+  let y : ℕ = f.1 in
+  let on : On x y = subst Valid f.3 (multiple-valid 256 (number secret) G G-valid) in
+  let first : number (take 32 key) ≡ x =
+    ap (λ l. number (take 32 l)) (sym f.4) ∙ ap number (first-32 x (octets 32 y)) ∙ number-octets x (omega (on.0)) in
+  let second : number (drop 32 key) ≡ y =
+    ap (λ l. number (drop 32 l)) (sym f.4) ∙ ap number (after-32 x (octets 32 y)) ∙ number-octets y (omega (on.1)) in
+  ap (λ k. is_public_key k (number (drop 32 key))) first ∙ ap (is_public_key x) second ∙ valid-key x y on
+
+digest-accepted-if : Associative → (secret digest key signature : List ℕ) → public_key secret ≡ some key →
+    sign_digest secret digest ≡ some signature → verify_digest key digest signature ≡ true
+unfolding sign_digest verify_digest check sum_point
+digest-accepted-if all secret digest key signature hk hs =
+  let f = key-point secret key hk in
+  let d : ℕ = number secret in
+  let e : ℕ = number (take 32 digest) in
+  let x : ℕ = f.0 in
+  let y : ℕ = f.1 in
+  let on : On x y = subst Valid f.3 (multiple-valid 256 d G G-valid) in
+  let found : search 8 d e (start_key d e) (start_value d e) ≡ some signature =
+    sym (ap (λ t. cond t (search 8 d e (start_key d e) (start_value d e)) none) f.2) ∙ hs in
+  let c = one-candidate d e _ _ signature (search-signs 8 d e _ _ signature found) in
+  let k : ℕ = c.0 in
+  let u = used d e k signature c.1 in
+  let r : ℕ = x_mod_n (point_mul 256 k G) in
+  let s : ℕ = s_part d e k r in
+  let w : ℕ = inverse n s in
+  let small-r : r < n = x-below (point_mul 256 k G) in
+  let small-s : s < n = s-below d e k r in
+  let X : number (take 32 key) ≡ x =
+    ap (λ l. number (take 32 l)) (sym f.4) ∙ ap number (first-32 x (octets 32 y)) ∙ number-octets x (omega (on.0)) in
+  let Y : number (drop 32 key) ≡ y =
+    ap (λ l. number (drop 32 l)) (sym f.4) ∙ ap number (after-32 x (octets 32 y)) ∙ number-octets y (omega (on.1)) in
+  let R : number (take 32 signature) ≡ r =
+    ap (λ l. number (take 32 l)) (sym u.3) ∙ ap number (first-32 r (octets 32 s)) ∙ number-octets r (omega (small-r)) in
+  let S : number (drop 32 signature) ≡ s =
+    ap (λ l. number (drop 32 l)) (sym u.3) ∙ ap number (after-32 r (octets 32 s)) ∙ number-octets s (omega (small-s)) in
+  let point : point_add (point_mul 256 (e * w % n) G) (point_mul 256 (r * w % n) (affine x y)) ≡ point_mul 256 k G =
+    adds all (e * w % n) (r * w % n) d x y (mod-lt (e * w) omega) (mod-lt (r * w) omega) f.2 f.3
+      ∙ ap (λ z. point_mul 256 z G) (nonce-back d e k r s u.0 refl u.2) in
+  let last : matches r (point_add (point_mul 256 (e * w % n) G) (point_mul 256 (r * w % n) (affine x y))) ≡ true =
+    ap (matches r) point ∙ matched r (point_mul 256 k G) refl u.1 in
+  ap (λ k. check k (number (drop 32 key)) e (number (take 32 signature)) (number (drop 32 signature))) X
+    ∙ ap (λ k. check x k e (number (take 32 signature)) (number (drop 32 signature))) Y
+    ∙ ap (λ k. check x y e k (number (drop 32 signature))) R ∙ ap (check x y e r) S
+    ∙ rw (valid-key x y on, to-range r u.1 small-r, to-range s u.2 small-s, last) refl
+
+-- Each signature of `sign` is accepted, if the addition is associative.
+accepted-if : Associative → (secret message key signature : List ℕ) → public_key secret ≡ some key →
+    sign secret message ≡ some signature → verify key message signature ≡ true
+unfolding sign verify
+accepted-if all secret message key signature hk hs = digest-accepted-if all secret (sha256 message) key signature hk hs
+
+-- Each signature of `sign_digest` and of `sign` is accepted by `verify`, for the key of `public_key`.
+pub digest-accepted : (secret digest key signature : List ℕ) → public_key secret ≡ some key →
+    sign_digest secret digest ≡ some signature → verify_digest key digest signature ≡ true
+digest-accepted = digest-accepted-if associative
+
+pub accepted : (secret message key signature : List ℕ) → public_key secret ≡ some key →
+    sign secret message ≡ some signature → verify key message signature ≡ true
+accepted = accepted-if associative

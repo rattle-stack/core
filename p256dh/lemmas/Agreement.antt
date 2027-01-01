@@ -1,0 +1,83 @@
+-- Both sides get the same shared secret. No condition is left: stack_p256ct proves that the addition of the points is
+-- associative.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌
+from Rattle.stack_p256.specs.Defs use G, Point, affine, in_range, infinity, n, number, p, point_mul
+from Rattle.stack_p256ct.specs.Defs use octets
+from Rattle.stack_p256ct.specs.Lemmas.Curve use G-valid, On, Valid, multiple-valid
+from Rattle.stack_p256ct.specs.Lemmas.Multiples use commute, never-nothing, never-nothing-twice
+from Rattle.stack_p256dh.specs.Defs use decode_key, key_point, shared_secret, with_key, x_bytes
+from Rattle.stack_p256dh.specs.Lemmas.Keys use
+    nothing, pair, pair-accepted, pair-point, prefixed-accepted, public-point
+from Rattle.stack_p256sign.specs.Defs use encode, public_key
+from native.Bool use ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+small : (d : ℕ) → in_range d ≡ true → d < 2 ^ 256
+unfolding in_range
+small d h = grind
+
+-- What `shared_secret` gives for a key that stands for a point of the curve.
+pub with-point : (secret their_key : List ℕ) (x y : ℕ) → On x y → in_range (number secret) ≡ true →
+    decode_key their_key ≡ some (pair x y) → shared_secret secret their_key ≡ x_bytes (point_mul 256 (number secret) (affine x y))
+unfolding shared_secret with_key
+with-point secret their_key x y on range decoded =
+  ap (λ b. cond b (with_key (number secret) (decode_key their_key)) none) range ∙ ap (with_key (number secret)) decoded
+    ∙ ap (λ P. x_bytes (point_mul 256 (number secret) P)) (pair-point x y on)
+
+finite : (P : Point) → P ≢ infinity → (x y : ℕ) × (P ≡ affine x y)
+finite infinity h = absurd (h refl)
+finite (affine x y) h = (x, y, refl)
+
+-- The public key of a secret in range, with its point.
+pub key-of : (secret : List ℕ) → in_range (number secret) ≡ true →
+    (x y : ℕ) × (On x y) × (point_mul 256 (number secret) G ≡ affine x y) × (public_key secret ≡ some (pair x y))
+key-of secret range =
+  let f = finite (point_mul 256 (number secret) G) (never-nothing (number secret) range) in
+  (f.0, f.1, subst Valid f.2 (multiple-valid 256 (number secret) G G-valid), f.2, public-point secret range f.0 f.1 f.2)
+
+-- Two secrets in the range 1 to n - 1 both have a public key. Each side gets a shared secret from its own secret and the
+-- other side's public key, and it is the same one. So `None` cannot come back here. The key may have either form.
+pub agreement : (a b : List ℕ) → in_range (number a) ≡ true → in_range (number b) ≡ true →
+    (key_a key_b shared : List ℕ) × (public_key a ≡ some key_a) × (public_key b ≡ some key_b)
+      × (shared_secret a key_b ≡ some shared) × (shared_secret b key_a ≡ some shared)
+      × (shared_secret a (4 ∷ key_b) ≡ some shared) × (shared_secret b (4 ∷ key_a) ≡ some shared)
+unfolding x_bytes
+agreement a b range-a range-b =
+  let d : ℕ = number a in
+  let e : ℕ = number b in
+  let A = key-of a range-a in
+  let B = key-of b range-b in
+  let S = finite (point_mul 256 d (point_mul 256 e G)) (never-nothing-twice d e range-a range-b) in
+  let one : x_bytes (point_mul 256 d (affine B.0 B.1)) ≡ some (octets 32 S.0) =
+    ap (λ P. x_bytes (point_mul 256 d P)) (sym B.3) ∙ ap x_bytes S.2 in
+  let other : x_bytes (point_mul 256 e (affine A.0 A.1)) ≡ some (octets 32 S.0) =
+    ap (λ P. x_bytes (point_mul 256 e P)) (sym A.3)
+      ∙ ap x_bytes (commute e d G G-valid (small e range-b) (small d range-a) ∙ S.2) in
+  (pair A.0 A.1, pair B.0 B.1, octets 32 S.0, A.4, B.4,
+    with-point a (pair B.0 B.1) B.0 B.1 B.2 range-a (pair-accepted B.0 B.1 B.2) ∙ one,
+    with-point b (pair A.0 A.1) A.0 A.1 A.2 range-b (pair-accepted A.0 A.1 A.2) ∙ other,
+    with-point a (4 ∷ pair B.0 B.1) B.0 B.1 B.2 range-a (prefixed-accepted B.0 B.1 B.2) ∙ one,
+    with-point b (4 ∷ pair A.0 A.1) A.0 A.1 A.2 range-b (prefixed-accepted A.0 A.1 A.2) ∙ other)
+
+-- A secret out of range has no public key.
+pub has-range : (secret key : List ℕ) → public_key secret ≡ some key → in_range (number secret) ≡ true
+unfolding public_key
+has-range secret key h = pick (in_range (number secret)) refl h
+  where
+    pick : (t : Bool) → in_range (number secret) ≡ t → cond t (encode (point_mul 256 (number secret) G)) none ≡ some key → in_range (number secret) ≡ true
+    pick true is h = is
+    pick false is h = absurd (nothing key h)
+
+-- The same as one equation: shared_secret a (public_key b) = shared_secret b (public_key a).
+pub same-secret : (a b key_a key_b : List ℕ) → public_key a ≡ some key_a → public_key b ≡ some key_b →
+    shared_secret a key_b ≡ shared_secret b key_a
+same-secret a b key_a key_b ha hb =
+  let w = agreement a b (has-range a key_a ha) (has-range b key_b hb) in
+  let ea : w.0 ≡ key_a = some-injective w.0 key_a (sym w.3 ∙ ha) in
+  let eb : w.1 ≡ key_b = some-injective w.1 key_b (sym w.4 ∙ hb) in
+  ap (shared_secret a) (sym eb) ∙ w.5 ∙ sym w.6 ∙ ap (shared_secret b) ea

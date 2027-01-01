@@ -1,0 +1,54 @@
+//! ECDH key agreement on P-256: the shared secret of NIST SP 800-56A section 5.7.1.2, which RFC 5903 and the
+//! ECDH-ES of RFC 7518 use too.
+//!
+//! The secret is multiplied by `stack_p256ct`, in 256 turns with masks. Two tests on the secret are branches on
+//! purpose: whether it is in range, and whether the result is the point at infinity. The other side's key is
+//! public, and its check branches on its bytes. That is how the code is written. The proofs do not cover timing.
+
+use stack_p256::decode_uncompressed;
+use stack_p256ct::{coordinates, from_num, in_range, mul_point, read_number, to_num, write_number};
+
+/// The public key x || y from its two forms: these 64 bytes, or 65 bytes that start with 4. `None` for anything
+/// else, and for a point that is not on the curve. The time depends on the key, which is public.
+#[total]
+fn decode_key(their_key: &[u8]) -> Option<[u8; 64]>
+    ensures value { result ≡ specs.decode_key their_key.now }
+{
+    if their_key.len() != 64 {
+        return decode_uncompressed(their_key);
+    }
+    let mut whole = [0u8; 65];
+    let mut i = 0usize;
+    while i < 65 {
+        let value = if i == 0 { 4 } else { their_key[i - 1] };
+        whole[i] = value;
+        i += 1;
+    }
+    decode_uncompressed(&whole)
+}
+
+/// The shared secret of your secret and the other side's public key: the x-coordinate of [d]Q, as 32 bytes, the
+/// highest first. d is the number that the 32 bytes of `secret` stand for, the highest first. Q is the point of
+/// `their_key`, which is x || y in 64 bytes, or the byte 4 and then x || y.
+///
+/// The result is `None` if d is 0 or not below n, if `their_key` has another form or is not a point of the
+/// curve, and if [d]Q is the point at infinity.
+///
+/// The result is not a key. Put it through a key derivation such as HKDF. It does not say whose key
+/// `their_key` is.
+#[total]
+pub fn shared_secret(secret: &[u8; 32], their_key: &[u8]) -> Option<[u8; 32]>
+    ensures value { result ≡ specs.shared_secret secret.now their_key.now }
+{
+    let d = read_number(secret, 0);
+    if !in_range(&d) {
+        return None;
+    }
+    let key = match decode_key(their_key) { None => return None, Some(key) => key };
+    let x = from_num(&read_number(&key, 0));
+    let y = from_num(&read_number(&key, 32));
+    match coordinates(&mul_point(&d, &x, &y)) {
+        None => None,
+        Some((shared, _)) => Some(write_number(&to_num(&shared))),
+    }
+}

@@ -1,0 +1,100 @@
+-- Single points of the definition: what is refused, and what the smallest secret gives. A mistake that changed both the
+-- definition and the code would break one of these.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.stack_p256.specs.Defs use
+    G, Point, a, affine, b, decode_uncompressed, fadd, fmul, in_range, infinity, is_public_key, n, number, number_from,
+    on_curve, p, point_add, point_mul, valid_key
+from Rattle.stack_p256ct.specs.Defs use octets
+from Rattle.stack_p256ct.specs.Lemmas.Curve use On, Valid
+from Rattle.stack_p256ct.specs.Lemmas.Group use left-nothing, times
+from Rattle.stack_p256ct.specs.Lemmas.Multiples use sum-is
+from Rattle.stack_p256dh.specs.Defs use decode_key, key_point, shared_secret, with_key, x_bytes
+from Rattle.stack_p256dh.specs.Lemmas.Agreement use with-point
+from Rattle.stack_p256dh.specs.Lemmas.Keys use pair, pair-accepted, pair-length, prefixed-accepted
+from native.Bool use eqb, ltb
+from native.List use length, replicate, take, drop
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Any number that is not from 1 to n - 1 is no secret, whatever the other key is.
+pub no-secret : (secret their_key : List ℕ) → in_range (number secret) ≡ false → shared_secret secret their_key ≡ none
+unfolding shared_secret
+no-secret secret their_key h = rw h refl
+
+-- n, written out, and n - 1 if the last byte is 80.
+abbrev pub order_bytes : (last : ℕ) → List ℕ
+order_bytes last =
+    255 ∷ 255 ∷ 255 ∷ 255 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 255
+    ∷ 188 ∷ 230 ∷ 250 ∷ 173 ∷ 167 ∷ 23 ∷ 158 ∷ 132 ∷ 243 ∷ 185 ∷ 202 ∷ 194 ∷ 252 ∷ 99 ∷ 37 ∷ last ∷ []
+
+pub secret-zero : (their_key : List ℕ) → shared_secret (replicate 32 0) their_key ≡ none
+secret-zero their_key = no-secret (replicate 32 0) their_key (unfold replicate number number_from in_range in refl)
+
+pub secret-n : (their_key : List ℕ) → shared_secret (order_bytes 81) their_key ≡ none
+secret-n their_key = no-secret (order_bytes 81) their_key (unfold number number_from in_range in refl)
+
+-- The largest secret is taken.
+pub last-in-range : in_range (number (order_bytes 80)) ≡ true
+last-in-range = unfold number number_from in_range in refl
+
+abbrev pub one_secret : List ℕ
+one_secret = replicate 31 0 ++ (1 ∷ [])
+
+one-point : (P : Point) → Valid P → point_mul 256 1 P ≡ P
+unfolding times
+one-point P h = sum-is 1 P h omega ∙ left-nothing P
+
+-- The secret 1 gives the x-coordinate of the other key, for each point of the curve and for both forms.
+pub secret-one : (x y : ℕ) → On x y →
+    (shared_secret one_secret (octets 32 x ++ octets 32 y) ≡ some (octets 32 x))
+      × (shared_secret one_secret (4 ∷ (octets 32 x ++ octets 32 y)) ≡ some (octets 32 x))
+unfolding x_bytes
+secret-one x y on =
+  let range : in_range (number one_secret) ≡ true = unfold replicate number number_from in_range in refl in
+  let d : number one_secret ≡ 1 = unfold replicate number number_from in refl in
+  let all : x_bytes (point_mul 256 (number one_secret) (affine x y)) ≡ some (octets 32 x) =
+    ap (λ k. x_bytes (point_mul 256 k (affine x y))) d ∙ ap x_bytes (one-point (affine x y) on) in
+  (with-point one_secret (pair x y) x y on range (pair-accepted x y on) ∙ all,
+    with-point one_secret (4 ∷ pair x y) x y on range (prefixed-accepted x y on) ∙ all)
+
+-- A key that does not decode gives nothing, whatever the secret is.
+pub no-key : (secret their_key : List ℕ) → decode_key their_key ≡ none → shared_secret secret their_key ≡ none
+unfolding shared_secret with_key
+no-key secret their_key h = ap (λ k. cond (in_range (number secret)) (with_key (number secret) k) none) h ∙ pick (in_range (number secret))
+  where
+    pick : (t : Bool) → cond {A = Option (List ℕ)} t none none ≡ none
+    pick true = refl
+    pick false = refl
+
+-- A point that is not valid is refused in both forms: a coordinate of p or more, or a point that is not on the curve.
+pub invalid-point : (secret key : List ℕ) → length key ≡ 64 → valid_key key ≡ false →
+    (shared_secret secret key ≡ none) × (shared_secret secret (4 ∷ key) ≡ none)
+unfolding decode_key decode_uncompressed
+invalid-point secret key size bad =
+  let test : eqb (length key) 64 ≡ true = grind only (size) in
+  let longer : eqb (suc (length key)) 64 ≡ false = grind only (size) in
+  (no-key secret key (rw (test, bad) refl), no-key secret (4 ∷ key) (rw (longer, test, bad) refl))
+
+-- Any other length is refused. That covers the 33 bytes of a compressed point and the one byte of O.
+pub other-length : (secret key : List ℕ) → eqb (length key) 64 ≡ false → eqb (length key) 65 ≡ false →
+    shared_secret secret key ≡ none
+other-length secret key not-64 not-65 = no-key secret key (refused key not-64 not-65)
+  where
+    pick : {c : Bool} (t : Bool) → (t && false && c) ≡ false
+    pick true = refl
+    pick false = refl
+    refused : (key : List ℕ) → eqb (length key) 64 ≡ false → eqb (length key) 65 ≡ false → decode_key key ≡ none
+    refused [] h k = unfold decode_key decode_uncompressed in refl
+    refused (form ∷ rest) h k =
+      let short : eqb (length rest) 64 ≡ false = grind only (k) in
+      let blocked : (eqb form 4 && false && valid_key rest) ≡ false = pick (eqb form 4) in
+      unfold decode_key decode_uncompressed in rw (h, short, blocked) refl
+
+-- G with 1 added to y, which is not on the curve, and (p, y) for a y whose point has x = 0.
+pub off-the-curve : is_public_key 48439561293906451759052585252797914202762949526041747995844080717082404635286
+    36134250956749795798585127919587881956611106672985015071877198253568414405110 ≡ false
+unfolding is_public_key on_curve fadd fmul b
+off-the-curve = refl

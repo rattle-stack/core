@@ -1,0 +1,59 @@
+-- The search for a nonce. RFC 6979 section 3.2 has a loop without a limit, and the code stops after 8
+-- candidates. What is found does not depend on the limit, so a signature is the one of the RFC's loop.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌
+from Rattle.stack_hmac.specs.Defs use hmac
+from Rattle.stack_p256.specs.Defs use in_range, number
+from Rattle.stack_p256sign.specs.Defs use attempt, next_key, or_else, search, sign_digest, start_key, start_value
+from native.List use take
+from std.Bool use Bool, false, true
+from std.List use List
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The steps of the loop in the code.
+pub kept : (A later : Option (List ℕ)) (b : Bool) → b ≡ elim A [ some x ↦ true | none ↦ false ] → b ≡ true → A ≡ or_else A later
+unfolding or_else
+kept (some x) later b test is = refl
+kept none later b test is = absurd grind
+
+pub passed : (A later : Option (List ℕ)) (b : Bool) → b ≡ elim A [ some x ↦ true | none ↦ false ] → b ≡ false → later ≡ or_else A later
+unfolding or_else
+passed (some x) later b test is = absurd grind
+passed none later b test is = refl
+
+pub one-turn : (left more d e : ℕ) (K V : List ℕ) → left ≡ suc more →
+    or_else (attempt d e (number (hmac K V)))
+        (search more d e (next_key K (hmac K V)) (hmac (next_key K (hmac K V)) (hmac K V)))
+      ≡ search left d e K V
+unfolding search
+one-turn left more d e K V up = ap (λ k. search k d e K V) (sym up)
+
+-- The RFC's loop, as a statement: K and V are what step h starts with, and the signature comes from the first
+-- candidate that is not refused, whichever that is.
+pub data Signs (d e : ℕ) : (K V signature : List ℕ) → Type 0 where
+  now : {K V signature : List ℕ} → attempt d e (number (hmac K V)) ≡ some signature → Signs d e K V signature
+  later : {K V signature : List ℕ} → attempt d e (number (hmac K V)) ≡ none →
+      Signs d e (next_key K (hmac K V)) (hmac (next_key K (hmac K V)) (hmac K V)) signature → Signs d e K V signature
+
+-- What `search` finds is what the loop without a limit gives.
+pub search-signs : (limit d e : ℕ) (K V signature : List ℕ) → search limit d e K V ≡ some signature → Signs d e K V signature
+unfolding search or_else
+search-signs zero d e K V signature h = absurd grind
+search-signs (suc more) d e K V signature h =
+  decide (search-signs more d e (next_key K (hmac K V)) (hmac (next_key K (hmac K V)) (hmac K V)) signature)
+    (attempt d e (number (hmac K V))) refl
+  where
+    K' : List ℕ
+    K' = next_key K (hmac K V)
+    decide : (search more d e K' (hmac K' (hmac K V)) ≡ some signature → Signs d e K' (hmac K' (hmac K V)) signature) →
+        (A : Option (List ℕ)) → attempt d e (number (hmac K V)) ≡ A → Signs d e K V signature
+    decide again (some x) is = now (is ∙ sym (ap (λ A. or_else A (search more d e K' (hmac K' (hmac K V)))) is) ∙ h)
+    decide again none is = later is (again (sym (ap (λ A. or_else A (search more d e K' (hmac K' (hmac K V)))) is) ∙ h))
+
+-- That loop gives one signature at most.
+pub signs-once : (d e : ℕ) (K V one other : List ℕ) → Signs d e K V one → Signs d e K V other → one ≡ other
+signs-once d e K V one other (now h) (now k) = grind
+signs-once d e K V one other (now h) (later k more) = absurd grind
+signs-once d e K V one other (later h more) (now k) = absurd grind
+signs-once d e K V one other (later h more) (later k more') = signs-once d e _ _ one other more more'

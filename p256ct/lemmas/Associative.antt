@@ -1,0 +1,277 @@
+-- The addition of points of P-256 is associative.
+--
+-- The idea: for three points P, Q and R, the two lines of (P + Q) + R give a function
+-- x^2 + B x + C - G y on the curve that is 0 at P, Q, R and at -((P + Q) + R). The two lines of P + (Q + R)
+-- give such a function too. Two functions of this form with the same zeros P, Q and R are equal, or P, Q
+-- and R lie on one line. If they are equal, their fourth zeros are equal, and these are the two sums.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌
+from Rattle.stack_p256ct.specs.Lemmas.Identities use
+    across-first, across-pairs, across-second, across-sum, across-third, across-triple, along, along-chord,
+    along-tangent, equal-B, equal-C, equal-x, equal-y, flat, flat-two, line-star, meets, meets-two, meets-y, on-line,
+    zero-P, zero-Q, zero-R, zero-U, zero-sum
+from Rattle.stack_p256ct.specs.Lemmas.Lines use
+    Line, Opposite, Sum, add-opposite, cancel, commutative, drop, line-sum, minus, minus-is, minus-valid, not-fixed,
+    opposite?, same-y, sum-of, swapped, turned
+from Rattle.stack_p256.specs.Defs use Point, a, affine, b, fsub, infinity, p, point_add
+from Rattle.stack_p256.specs.Lemmas.Congruence use Same, add-at, mul-at, same-at
+from Rattle.stack_p256.specs.Lemmas.Field use fsub-same, same-is
+from Rattle.stack_p256ct.specs.Lemmas.Curve use On, Valid, add-valid
+from Rattle.stack_p256ct.specs.Lemmas.Group use Associative
+from native.Decide use ℕ_discrete
+from std.Logic use ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The function x^2 + B x + C - G y and its four zeros (x1, y1), (x2, y2), (x3, y3) and (x6, -y6).
+record Zeros (G B C x1 y1 x2 y2 x3 y3 x6 y6 : ℕ) : Type 0 where
+  at-P : Same p (x1 * x1 + B * x1 + C) (G * y1)
+  at-Q : Same p (x2 * x2 + B * x2 + C) (G * y2)
+  at-R : Same p (x3 * x3 + B * x3 + C) (G * y3)
+  at-U : Same p (x6 * x6 + B * x6 + C + G * y6) 0
+  total : Same p (x1 + x2 + x3 + x6 + 2 * B) (G * G)
+
+-- The line through P and Q and the line through P + Q and R give such a function.
+zeros : (s1 m1 s2 m2 x1 y1 x2 y2 x3 y3 x4 y4 x6 y6 : ℕ) → Line s1 m1 x1 y1 x2 y2 x4 y4 → Line s2 m2 x4 y4 x3 y3 x6 y6 →
+    Zeros (s1 + s2) (s1 * s2 + x4) (a + s1 * m2 + s2 * m1 + x4 * (s1 * s2 + x4)) x1 y1 x2 y2 x3 y3 x6 y6
+zeros s1 m1 s2 m2 x1 y1 x2 y2 x3 y3 x4 y4 x6 y6 L K =
+  let G : ℕ = s1 + s2 in
+  let B : ℕ = s1 * s2 + x4 in
+  let C : ℕ = a + s1 * m2 + s2 * m1 + x4 * B in
+  record {
+    at-P = zero-P B C G a b m1 m2 s1 s2 x1 x2 x3 x4 x6 y1 y2 y3 y4 y6 L.first L.second L.third L.total L.pairs L.triple
+      K.first K.second K.third K.total K.pairs K.triple refl refl refl;
+    at-Q = zero-Q B C G a b m1 m2 s1 s2 x1 x2 x3 x4 x6 y1 y2 y3 y4 y6 L.first L.second L.third L.total L.pairs L.triple
+      K.first K.second K.third K.total K.pairs K.triple refl refl refl;
+    at-R = zero-R B C G a b m1 m2 s1 s2 x1 x2 x3 x4 x6 y1 y2 y3 y4 y6 L.first L.second L.third L.total L.pairs L.triple
+      K.first K.second K.third K.total K.pairs K.triple refl refl refl;
+    at-U = zero-U B C G a b m1 m2 s1 s2 x1 x2 x3 x4 x6 y1 y2 y3 y4 y6 L.first L.second L.third L.total L.pairs L.triple
+      K.first K.second K.third K.total K.pairs K.triple refl refl refl;
+    total = zero-sum B C G a b m1 m2 s1 s2 x1 x2 x3 x4 x6 y1 y2 y3 y4 y6 L.first L.second L.third L.total L.pairs L.triple
+      K.first K.second K.third K.total K.pairs K.triple refl refl refl }
+
+-- Two functions with the zeros P, Q and R have one fourth zero. s is the slope of the line through P and Q,
+-- and `f-along` and `g-along` say that both functions are 0 at P and at Q along this line, also for P = Q.
+one-sum : (s m G B C Gk Bk Ck x1 y1 x2 y2 x3 y3 x4 y4 x6 y6 x7 y7 : ℕ) →
+    On x1 y1 → On x2 y2 → On x3 y3 → On x4 y4 → On x6 y6 → On x7 y7 →
+    Line s m x1 y1 x2 y2 x4 y4 → x3 ≢ x1 → x3 ≢ x2 → (Opposite x4 y4 x3 y3 → ⊥) →
+    Zeros G B C x1 y1 x2 y2 x3 y3 x6 y6 →
+    Same p (x1 * x1 + Bk * x1 + Ck) (Gk * y1) → Same p (x3 * x3 + Bk * x3 + Ck) (Gk * y3) →
+    Same p (x7 * x7 + Bk * x7 + Ck + Gk * y7) 0 → Same p (x1 + x2 + x3 + x7 + 2 * Bk) (Gk * Gk) →
+    Same p (x1 + x2 + B) (G * s) → Same p (x1 + x2 + Bk) (Gk * s) → affine x6 y6 ≡ affine x7 y7
+one-sum s m G B C Gk Bk Ck x1 y1 x2 y2 x3 y3 x4 y4 x6 y6 x7 y7 h1 h2 h3 h4 h6 h7 L far1 far2 apart F gP gR gU gT f-along g-along =
+  ap (λ x. affine x y6) (same-is x6 x7 h6.0 h7.0 ex) ∙ ap (affine x7) (same-is y6 y7 h6.1 h7.1 ey)
+  where
+    far1' : Same p x3 x1 → ⊥
+    far1' z = far1 (same-is x3 x1 h3.0 h1.0 z)
+    far2' : Same p x3 x2 → ⊥
+    far2' z = far2 (same-is x3 x2 h3.0 h2.0 z)
+    differ : (Same p G Gk → ⊥) → ⊥
+    differ other =
+      let straight : Same p y3 (s * x3 + m) =
+        drop G Gk y3 (s * x3 + m) other
+          (on-line B Bk C Ck G Gk m s x1 x2 x3 y1 y3 F.at-P gP F.at-R gR f-along g-along L.first) in
+      let two : Same p (x3 * x3 + x2 * x4) ((x2 + x4) * x3) =
+        drop x3 x1 _ _ far1'
+          (meets a b m s x1 x2 x3 x4 y1 y2 y3 y4 L.first L.second L.third L.total L.pairs L.triple straight h3.2) in
+      let one : Same p x3 x4 = drop x3 x2 x3 x4 far2' (meets-two x2 x3 x4 two) in
+      apart (sym (same-is x3 x4 h3.0 h4.0 one), meets-y m s x3 x4 y3 y4 L.third straight one)
+    pick : Dec (Same p G Gk) → Same p G Gk
+    pick (yes e) = e
+    pick (no other) = absurd (differ other)
+    eG : Same p G Gk
+    eG = pick (ℕ_discrete (G % p) (Gk % p))
+    eB : Same p B Bk
+    eB = equal-B B Bk G Gk s x1 x2 f-along g-along eG
+    eC : Same p C Ck
+    eC = equal-C B Bk C Ck G Gk x1 y1 F.at-P gP eG eB
+    ex : Same p x6 x7
+    ex = equal-x B Bk G Gk x1 x2 x3 x6 x7 F.total gT eG eB
+    bent : Same p G 0 → ⊥
+    bent z =
+      far2' (flat-two B G s x1 x2 x3 f-along z
+        (drop x3 x1 (x3 + x1 + B) 0 far1' (flat B C G x1 x3 y1 y3 F.at-P F.at-R z)))
+    ey : Same p y6 y7
+    ey = drop G 0 y6 y7 bent (equal-y B Bk C Ck G Gk x6 x7 y6 y7 F.at-U gU eG eB eC ex)
+
+-- The case that is left when no sum on the way is O and R has another x-coordinate than P and Q.
+apart-case : (x1 y1 x2 y2 x3 y3 : ℕ) → On x1 y1 → On x2 y2 → On x3 y3 → x3 ≢ x1 → x3 ≢ x2 →
+    (S : Sum x1 y1 x2 y2) (T : Sum x2 y2 x3 y3) → (Opposite x1 y1 x2 y2 → ⊥) → (Opposite S.x3 S.y3 x3 y3 → ⊥) →
+    (Opposite T.x3 T.y3 x1 y1 → ⊥) →
+    point_add (affine S.x3 S.y3) (affine x3 y3) ≡ point_add (affine T.x3 T.y3) (affine x1 y1)
+apart-case x1 y1 x2 y2 x3 y3 h1 h2 h3 far1 far2 S T apart nS nT =
+  U.is
+    ∙ one-sum s m (s + U.s) (s * U.s + S.x3) (a + s * U.m + U.s * m + S.x3 * (s * U.s + S.x3)) G B C
+        x1 y1 x2 y2 x3 y3 S.x3 S.y3 U.x3 U.y3 V.x3 V.y3 h1 h2 h3 S.on U.on V.on S.line far1 far2 nS
+        (zeros s m U.s U.m x1 y1 x2 y2 x3 y3 S.x3 S.y3 U.x3 U.y3 S.line U.line) g.at-R g.at-Q g.at-U
+        (same-at p (x1 + x2 + x3 + V.x3 + 2 * B) (x2 + x3 + x1 + V.x3 + 2 * B) omega ∙ g.total)
+        (along (s * U.s + S.x3) (a + s * U.m + U.s * m + S.x3 * (s * U.s + S.x3)) (s + U.s) a b m U.m s U.s x1 x2 x3 S.x3 U.x3
+          y1 y2 y3 S.y3 U.y3 L.first L.second L.third L.total L.pairs L.triple
+          K.first K.second K.third K.total K.pairs K.triple refl refl refl)
+        (g-along (ℕ_discrete x1 x2))
+    ∙ sym V.is
+  where
+    s : ℕ
+    s = S.s
+    m : ℕ
+    m = S.m
+    L : Line S.s S.m x1 y1 x2 y2 S.x3 S.y3
+    L = S.line
+    U : Sum S.x3 S.y3 x3 y3
+    U = sum-of S.x3 S.y3 x3 y3 S.on h3 nS
+    K : Line U.s U.m S.x3 S.y3 x3 y3 U.x3 U.y3
+    K = U.line
+    V : Sum T.x3 T.y3 x1 y1
+    V = sum-of T.x3 T.y3 x1 y1 T.on h1 nT
+    G : ℕ
+    G = T.s + V.s
+    B : ℕ
+    B = T.s * V.s + T.x3
+    C : ℕ
+    C = a + T.s * V.m + V.s * T.m + T.x3 * (T.s * V.s + T.x3)
+    g : Zeros G B C x2 y2 x3 y3 x1 y1 V.x3 V.y3
+    g = zeros T.s T.m V.s V.m x2 y2 x3 y3 x1 y1 T.x3 T.y3 V.x3 V.y3 T.line V.line
+    g-along : Dec (x1 ≡ x2) → Same p (x1 + x2 + B) (G * S.s)
+    g-along (no e) =
+      drop x1 x2 (x1 + x2 + B) (G * S.s) (λ z. e (same-is x1 x2 h1.0 h2.0 z))
+        (along-chord B C G S.m S.s x1 x2 y1 y2 L.first L.second g.at-R g.at-P)
+    g-along (yes e) =
+      let ey : y1 ≡ y2 = same-y x1 y1 x2 y2 h1 h2 e apart in
+      let M : Line T.s T.m x1 y1 x3 y3 T.x3 T.y3 =
+        subst (λ y. Line T.s T.m x1 y x3 y3 T.x3 T.y3) (sym ey)
+          (subst (λ x. Line T.s T.m x y2 x3 y3 T.x3 T.y3) (sym e) T.line) in
+      let N : Line V.s V.m T.x3 T.y3 x1 y1 V.x3 V.y3 = V.line in
+      let steep : Same p (S.s * (y1 + y1)) (x1 * x1 + x1 * x1 + x1 * x1 + a) =
+        same-at p _ _ (ap (λ y. S.s * (y1 + y)) ey)
+          ∙ line-star a b S.m S.s x1 x2 S.x3 y1 y2 S.y3 L.first L.second L.third L.total L.pairs L.triple
+          ∙ same-at p _ _ (ap (λ x. x1 * x1 + x1 * x + x * x + a) (sym e)) in
+      let far : Same p x1 T.x3 → ⊥ = λ z.
+        let ex : T.x3 ≡ x1 = sym (same-is x1 T.x3 h1.0 T.on.0 z) in
+        not-fixed T.s T.m x1 y1 x3 y3 T.x3 T.y3 h1 M (sym z)
+          (same-at p T.y3 y1 (same-y T.x3 T.y3 x1 y1 T.on h1 ex nT)) in
+      same-at p (x1 + x2 + B) (x1 + x1 + B) (ap (λ x. x1 + x + B) (sym e))
+        ∙ drop x1 T.x3 (x1 + x1 + B) (G * S.s) far
+            (along-tangent B G a b T.m V.m S.s T.s V.s x1 x3 T.x3 V.x3 y1 y3 T.y3 V.y3 M.first M.second M.third M.total
+              M.pairs M.triple N.first N.second N.third N.total N.pairs N.triple refl refl steep)
+
+-- If P + Q = -R, then P + (Q + R) = O.
+closed : (x1 y1 x2 y2 x3 y3 : ℕ) → On x1 y1 → On x2 y2 → On x3 y3 → (S : Sum x1 y1 x2 y2) → Opposite S.x3 S.y3 x3 y3 →
+    point_add (affine x1 y1) (point_add (affine x2 y2) (affine x3 y3)) ≡ infinity
+closed x1 y1 x2 y2 x3 y3 h1 h2 h3 S o =
+  ap (point_add (affine x1 y1)) sum
+    ∙ add-opposite x1 y1 x1 k1 h1 (refl, same-at p (y1 + k1) (k1 + y1) omega ∙ fsub-same 0 y1)
+  where
+    k1 : ℕ
+    k1 = fsub 0 y1
+    L : Line S.s S.m x1 y1 x2 y2 S.x3 S.y3
+    L = S.line
+    ek : Same p (k1 + y1) 0
+    ek = fsub-same 0 y1
+    en : Same p (y3 + S.y3) 0
+    en = same-at p (y3 + S.y3) (S.y3 + y3) omega ∙ o.1
+    M : Line S.s S.m x2 y2 S.x3 y3 x1 k1
+    M = record {
+      first = across-first a b S.m S.s x1 x2 S.x3 y1 y2 S.y3 k1 y3 L.first L.second L.third L.total L.pairs L.triple en ek;
+      second = across-second a b S.m S.s x1 x2 S.x3 y1 y2 S.y3 k1 y3 L.first L.second L.third L.total L.pairs L.triple en ek;
+      third = across-third a b S.m S.s x1 x2 S.x3 y1 y2 S.y3 k1 y3 L.first L.second L.third L.total L.pairs L.triple en ek;
+      total = across-sum a b S.m S.s x1 x2 S.x3 y1 y2 S.y3 k1 y3 L.first L.second L.third L.total L.pairs L.triple en ek;
+      pairs = across-pairs a b S.m S.s x1 x2 S.x3 y1 y2 S.y3 k1 y3 L.first L.second L.third L.total L.pairs L.triple en ek;
+      triple = across-triple a b S.m S.s x1 x2 S.x3 y1 y2 S.y3 k1 y3 L.first L.second L.third L.total L.pairs L.triple en ek }
+    level : (y z w : ℕ) → Same p (y + z) 0 → Same p (w + z) 0 → Same p w y
+    level y z w h k = omega
+    never : Opposite x2 y2 x3 y3 → ⊥
+    never q =
+      not-fixed S.s S.m x2 y2 x1 y1 S.x3 S.y3 h2 (swapped S.s S.m x1 y1 x2 y2 S.x3 S.y3 L)
+        (same-at p S.x3 x2 (o.0 ∙ sym q.0)) (level y2 y3 S.y3 q.1 o.1)
+    sum : point_add (affine x2 y2) (affine x3 y3) ≡ affine x1 k1
+    sum =
+      line-sum S.s S.m x2 y2 x3 y3 x1 k1 h2 h3 (minus-valid (affine x1 y1) h1) never
+        (subst (λ x. Line S.s S.m x2 y2 x y3 x1 k1) o.0 M)
+
+-- The whole theorem for the order R, Q, P gives it for P, Q, R.
+mirrored : (P Q R : Point) → Valid P → Valid Q → Valid R →
+    point_add (point_add R Q) P ≡ point_add R (point_add Q P) → point_add (point_add P Q) R ≡ point_add P (point_add Q R)
+mirrored P Q R hP hQ hR e =
+  commutative (point_add P Q) R (add-valid P Q hP hQ) hR ∙ ap (point_add R) (commutative P Q hP hQ) ∙ sym e
+    ∙ commutative (point_add R Q) P (add-valid R Q hR hQ) hP ∙ ap (point_add P) (commutative R Q hR hQ)
+
+-- No point is O, no two neighbours are opposite, and R is not P or -P.
+main-case : (x1 y1 x2 y2 x3 y3 : ℕ) → On x1 y1 → On x2 y2 → On x3 y3 → x3 ≢ x1 → x3 ≢ x2 →
+    (Opposite x1 y1 x2 y2 → ⊥) → (Opposite x2 y2 x3 y3 → ⊥) →
+    point_add (point_add (affine x1 y1) (affine x2 y2)) (affine x3 y3)
+      ≡ point_add (affine x1 y1) (point_add (affine x2 y2) (affine x3 y3))
+main-case x1 y1 x2 y2 x3 y3 h1 h2 h3 far1 far2 n12 n23 =
+  pick (opposite? S.x3 S.y3 x3 y3) (opposite? T.x3 T.y3 x1 y1)
+  where
+    P : Point
+    P = affine x1 y1
+    Q : Point
+    Q = affine x2 y2
+    R : Point
+    R = affine x3 y3
+    S : Sum x1 y1 x2 y2
+    S = sum-of x1 y1 x2 y2 h1 h2 n12
+    T : Sum x2 y2 x3 y3
+    T = sum-of x2 y2 x3 y3 h2 h3 n23
+    Goal : Type 0
+    Goal = point_add (point_add P Q) R ≡ point_add P (point_add Q R)
+    pick : Dec (Opposite S.x3 S.y3 x3 y3) → Dec (Opposite T.x3 T.y3 x1 y1) →
+        point_add (point_add P Q) R ≡ point_add P (point_add Q R)
+    pick (yes o) t =
+      ap (λ W. point_add W R) S.is ∙ add-opposite S.x3 S.y3 x3 y3 S.on o
+        ∙ sym (closed x1 y1 x2 y2 x3 y3 h1 h2 h3 S o)
+    pick (no nS) (yes o) =
+      let n32 : Opposite x3 y3 x2 y2 → ⊥ = λ q. n23 (turned x3 y3 x2 y2 q) in
+      let W : Sum x3 y3 x2 y2 = record {
+        s = T.s; m = T.m; x3 = T.x3; y3 = T.y3; is = commutative R Q h3 h2 ∙ T.is; on = T.on;
+        line = swapped T.s T.m x2 y2 x3 y3 T.x3 T.y3 T.line } in
+      mirrored P Q R h1 h2 h3
+        (ap (λ Z. point_add Z P) W.is ∙ add-opposite T.x3 T.y3 x1 y1 T.on o
+          ∙ sym (closed x3 y3 x2 y2 x1 y1 h3 h2 h1 W o))
+    pick (no nS) (no nT) =
+      ap (λ W. point_add W R) S.is ∙ apart-case x1 y1 x2 y2 x3 y3 h1 h2 h3 far1 far2 S T n12 nS nT
+        ∙ commutative (affine T.x3 T.y3) P T.on h1 ∙ ap (point_add P) (sym T.is)
+
+pub associative : Associative
+unfolding point_add
+associative infinity Q R hP hQ hR = refl
+associative (affine x1 y1) infinity R hP hQ hR = refl
+associative (affine x1 y1) (affine x2 y2) infinity hP hQ hR =
+  commutative (point_add (affine x1 y1) (affine x2 y2)) infinity (add-valid (affine x1 y1) (affine x2 y2) hP hQ) 0
+associative (affine x1 y1) (affine x2 y2) (affine x3 y3) hP hQ hR =
+  first (opposite? x1 y1 x2 y2) (opposite? x2 y2 x3 y3) (opposite? x1 y1 x3 y3) (ℕ_discrete x3 x1) (ℕ_discrete x3 x2)
+  where
+    P : Point
+    P = affine x1 y1
+    Q : Point
+    Q = affine x2 y2
+    R : Point
+    R = affine x3 y3
+    first : Dec (Opposite x1 y1 x2 y2) → Dec (Opposite x2 y2 x3 y3) → Dec (Opposite x1 y1 x3 y3) → Dec (x3 ≡ x1) →
+        Dec (x3 ≡ x2) → point_add (point_add P Q) R ≡ point_add P (point_add Q R)
+    -- Q = -P.
+    first (yes o) n23 n13 e31 e32 =
+      ap (λ W. point_add W R) (add-opposite x1 y1 x2 y2 hP o) ∙ sym (cancel Q R hQ hR)
+        ∙ ap (λ W. point_add W (point_add Q R)) (sym (minus-is x1 y1 x2 y2 hP o))
+    -- R = -Q.
+    first (no n12) (yes o) n13 e31 e32 =
+      mirrored P Q R hP hQ hR
+        (ap (λ W. point_add W P) (add-opposite x3 y3 x2 y2 hR (turned x2 y2 x3 y3 o)) ∙ sym (cancel Q P hQ hP)
+          ∙ ap (λ W. point_add W (point_add Q P)) (sym (minus-is x3 y3 x2 y2 hR (turned x2 y2 x3 y3 o))))
+    -- R = -P.
+    first (no n12) (no n23) (yes o) e31 e32 =
+      commutative (point_add P Q) R (add-valid P Q hP hQ) hR
+        ∙ ap (λ W. point_add W (point_add P Q)) (minus-is x3 y3 x1 y1 hR (turned x1 y1 x3 y3 o)) ∙ cancel P Q hP hQ
+        ∙ sym (ap (point_add P) (commutative Q R hQ hR)
+          ∙ ap (λ W. point_add W (point_add R Q)) (minus-is x1 y1 x3 y3 hP o) ∙ cancel R Q hR hQ)
+    -- R = P.
+    first (no n12) (no n23) (no n13) (yes e) e32 =
+      let ey : y3 ≡ y1 = same-y x3 y3 x1 y1 hR hP e (λ q. n13 (turned x3 y3 x1 y1 q)) in
+      let same : R ≡ P = ap (λ x. affine x y3) e ∙ ap (affine x1) ey in
+      commutative (point_add P Q) R (add-valid P Q hP hQ) hR ∙ ap (λ W. point_add W (point_add P Q)) same
+        ∙ ap (point_add P) (commutative P Q hP hQ ∙ ap (point_add Q) (sym same))
+    -- R = Q, so P is another point than both.
+    first (no n12) (no n23) (no n13) (no far1) (yes e) =
+      mirrored P Q R hP hQ hR
+        (main-case x3 y3 x2 y2 x1 y1 hR hQ hP (λ z. far1 (sym z)) (λ z. far1 (e ∙ sym z))
+          (λ q. n23 (turned x3 y3 x2 y2 q)) (λ q. n12 (turned x2 y2 x1 y1 q)))
+    first (no n12) (no n23) (no n13) (no far1) (no far2) = main-case x1 y1 x2 y2 x3 y3 hP hQ hR far1 far2 n12 n23

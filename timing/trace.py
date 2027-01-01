@@ -42,7 +42,9 @@ def plant(program: bytes, secret: bytes) -> bytes:
         raise ValueError("the marker is missing: the compiler moved it or folded it away")
     planted = program.replace(MARKER, secret)
     for start in range(0, len(MARKER), 8):
-        if MARKER[start:start + 8] in planted:
+        piece = MARKER[start:start + 8]
+        # A compiler may also store the eight bytes in the other order.
+        if piece in planted or piece[::-1] in planted:
             raise ValueError("a piece of the marker is left in the code, so the secret is not whole")
     return planted
 

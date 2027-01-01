@@ -1,0 +1,236 @@
+-- A checker for equations between polynomials modulo a number m. An equation follows from others if the
+-- two sides are equal as polynomials after a multiple of each other equation is added. The caller writes
+-- the multiples, and the checker only multiplies out and compares.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from Rattle.stack_p256.specs.Lemmas.Congruence use Same, add-at, mul-at, same-at, same-cancel, same-rest
+from native.Bool use eqb
+from native.Nat use add-mul-mod_self_right, pow-add, pow-zero, zero-add
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub data Expr : Type 0 where
+  var : ℕ → Expr
+  con : ℕ → Expr
+  sum : Expr → Expr → Expr
+  prod : Expr → Expr → Expr
+
+unfoldable pub look : List ℕ → ℕ → ℕ
+look [] i = 1
+look (x ∷ ρ) zero = x
+look (x ∷ ρ) (suc i) = look ρ i
+
+unfoldable pub ev : List ℕ → Expr → ℕ
+ev ρ (var i) = look ρ i
+ev ρ (con k) = k
+ev ρ (sum e f) = ev ρ e + ev ρ f
+ev ρ (prod e f) = ev ρ e * ev ρ f
+
+-- A monomial is the list of its exponents, and a polynomial is a list of monomials with coefficients.
+unfoldable pub times : List ℕ → List ℕ → List ℕ
+times [] v = v
+times (e ∷ u) [] = e ∷ u
+times (e ∷ u) (f ∷ v) = (e + f) ∷ times u v
+
+unfoldable pub only : ℕ → List ℕ
+only zero = 1 ∷ []
+only (suc i) = 0 ∷ only i
+
+unfoldable pub alike : List ℕ → List ℕ → Bool
+alike [] [] = true
+alike [] (f ∷ v) = false
+alike (e ∷ u) [] = false
+alike (e ∷ u) (f ∷ v) = cond (eqb e f) (alike u v) false
+
+pub data Poly : Type 0 where
+  nil : Poly
+  term : ℕ → List ℕ → Poly → Poly
+
+unfoldable pub insert : (m c : ℕ) → List ℕ → Poly → Poly
+insert m c u nil = term (c % m) u nil
+insert m c u (term d v q) = cond (alike u v) (term ((c + d) % m) u q) (term d v (insert m c u q))
+
+unfoldable pub plus : ℕ → Poly → Poly → Poly
+plus m nil q = q
+plus m (term c u r) q = insert m c u (plus m r q)
+
+unfoldable pub scale : (m c : ℕ) → List ℕ → Poly → Poly
+scale m c u nil = nil
+scale m c u (term d v q) = term (c * d % m) (times u v) (scale m c u q)
+
+unfoldable pub mult : ℕ → Poly → Poly → Poly
+mult m nil q = nil
+mult m (term c u r) q = plus m (scale m c u q) (mult m r q)
+
+unfoldable pub norm : ℕ → Expr → Poly
+norm m (var i) = term 1 (only i) nil
+norm m (con k) = term (k % m) [] nil
+norm m (sum e f) = plus m (norm m e) (norm m f)
+norm m (prod e f) = mult m (norm m e) (norm m f)
+
+unfoldable pub none-left : Poly → Bool
+none-left nil = true
+none-left (term c u q) = cond (eqb c 0) (none-left q) false
+
+-- What the lists stand for.
+mval : List ℕ → List ℕ → ℕ
+mval [] u = 1
+mval (x ∷ ρ) [] = 1
+mval (x ∷ ρ) (e ∷ u) = x ^ e * mval ρ u
+
+pval : List ℕ → Poly → ℕ
+pval ρ nil = 0
+pval ρ (term c u q) = c * mval ρ u + pval ρ q
+
+times-is : (ρ u v : List ℕ) → mval ρ (times u v) ≡ mval ρ u * mval ρ v
+unfolding mval times
+times-is [] u v = refl
+times-is (x ∷ ρ) [] v = omega
+times-is (x ∷ ρ) (e ∷ u) [] = omega
+times-is (x ∷ ρ) (e ∷ u) (f ∷ v) =
+  ap (λ z. z * mval ρ (times u v)) (pow-add x e f) ∙ ap (λ z. x ^ e * x ^ f * z) (times-is ρ u v)
+    ∙ shuffle (x ^ e) (x ^ f) (mval ρ u) (mval ρ v)
+  where
+    shuffle : (a b c d : ℕ) → a * b * (c * d) ≡ a * c * (b * d)
+    shuffle a b c d = omega
+
+one-of : (ρ : List ℕ) → mval ρ [] ≡ 1
+unfolding mval
+one-of [] = refl
+one-of (x ∷ ρ) = refl
+
+only-is : (ρ : List ℕ) (i : ℕ) → mval ρ (only i) ≡ look ρ i
+unfolding mval only look
+only-is [] i = refl
+only-is (x ∷ ρ) zero = ap (λ z. x ^ 1 * z) (one-of ρ) ∙ omega
+only-is (x ∷ ρ) (suc i) = ap (λ z. x ^ 0 * z) (only-is ρ i) ∙ ap (λ z. z * look ρ i) (pow-zero x) ∙ omega
+
+alike-is : (ρ u v : List ℕ) → alike u v ≡ true → mval ρ u ≡ mval ρ v
+unfolding mval alike
+alike-is [] u v h = refl
+alike-is (x ∷ ρ) [] [] h = refl
+alike-is (x ∷ ρ) [] (f ∷ v) h = absurd grind
+alike-is (x ∷ ρ) (e ∷ u) [] h = absurd grind
+alike-is (x ∷ ρ) (e ∷ u) (f ∷ v) h =
+  let same : e ≡ f = grind in
+  let rest : alike u v ≡ true = grind in
+  ap (λ z. x ^ z * mval ρ u) same ∙ ap (λ z. x ^ f * z) (alike-is ρ u v rest)
+
+insert-is : (m : ℕ) (ρ : List ℕ) (c : ℕ) (u : List ℕ) (q : Poly) → Same m (pval ρ (insert m c u q)) (c * mval ρ u + pval ρ q)
+unfolding pval insert
+insert-is m ρ c u nil = add-at m _ _ 0 0 (mul-at m _ _ (mval ρ u) (mval ρ u) (same-rest c m) refl) refl
+insert-is m ρ c u (term d v q) = pick (insert-is m ρ c u q) (alike u v) refl
+  where
+    pick : Same m (pval ρ (insert m c u q)) (c * mval ρ u + pval ρ q) → (t : Bool) → alike u v ≡ t →
+        Same m (pval ρ (cond t (term ((c + d) % m) u q) (term d v (insert m c u q)))) (c * mval ρ u + (d * mval ρ v + pval ρ q))
+    pick later true e =
+      add-at m _ _ (pval ρ q) (pval ρ q) (mul-at m _ _ (mval ρ u) (mval ρ u) (same-rest (c + d) m) refl) refl
+        ∙ same-at m _ _ (join c d (mval ρ u) (mval ρ v) (pval ρ q) (alike-is ρ u v e))
+      where
+        join : (c d x y r : ℕ) → x ≡ y → (c + d) * x + r ≡ c * x + (d * y + r)
+        join c d x y r e = ap (λ z. (c + d) * x + r) e ∙ omega ∙ ap (λ z. c * x + (d * z + r)) e
+    pick later false e =
+      add-at m (d * mval ρ v) (d * mval ρ v) _ _ refl later
+        ∙ same-at m _ _ (swap (d * mval ρ v) (c * mval ρ u) (pval ρ q))
+      where
+        swap : (x y z : ℕ) → x + (y + z) ≡ y + (x + z)
+        swap x y z = omega
+
+plus-is : (m : ℕ) (ρ : List ℕ) (r q : Poly) → Same m (pval ρ (plus m r q)) (pval ρ r + pval ρ q)
+unfolding pval plus
+plus-is m ρ nil q = same-at m _ _ omega
+plus-is m ρ (term c u r) q =
+  insert-is m ρ c u (plus m r q) ∙ add-at m (c * mval ρ u) (c * mval ρ u) _ _ refl (plus-is m ρ r q) ∙ same-at m _ _ omega
+
+scale-is : (m : ℕ) (ρ : List ℕ) (c : ℕ) (u : List ℕ) (q : Poly) → Same m (pval ρ (scale m c u q)) (c * mval ρ u * pval ρ q)
+unfolding pval scale
+scale-is m ρ c u nil = same-at m _ _ omega
+scale-is m ρ c u (term d v q) =
+  add-at m _ _ _ _ (mul-at m _ (c * d) _ (mval ρ u * mval ρ v) (same-rest (c * d) m) (same-at m _ _ (times-is ρ u v)))
+      (scale-is m ρ c u q)
+    ∙ same-at m _ _ (spread c d (mval ρ u) (mval ρ v) (pval ρ q))
+  where
+    spread : (c d x y r : ℕ) → c * d * (x * y) + c * x * r ≡ c * x * (d * y + r)
+    spread c d x y r = omega
+
+mult-is : (m : ℕ) (ρ : List ℕ) (r q : Poly) → Same m (pval ρ (mult m r q)) (pval ρ r * pval ρ q)
+unfolding pval mult
+mult-is m ρ nil q = same-at m _ _ omega
+mult-is m ρ (term c u r) q =
+  plus-is m ρ (scale m c u q) (mult m r q) ∙ add-at m _ _ _ _ (scale-is m ρ c u q) (mult-is m ρ r q)
+    ∙ same-at m _ _ (spread (c * mval ρ u) (pval ρ r) (pval ρ q))
+  where
+    spread : (x y z : ℕ) → x * z + y * z ≡ (x + y) * z
+    spread x y z = omega
+
+norm-is : (m : ℕ) (ρ : List ℕ) (e : Expr) → Same m (pval ρ (norm m e)) (ev ρ e)
+unfolding pval norm ev
+norm-is m ρ (var i) = same-at m _ _ (ap (λ z. 1 * z + 0) (only-is ρ i) ∙ omega)
+norm-is m ρ (con k) =
+  same-at m _ _ (ap (λ z. k % m * z + 0) (one-of ρ) ∙ tidy (k % m)) ∙ same-rest k m
+  where
+    tidy : (x : ℕ) → x * 1 + 0 ≡ x
+    tidy x = omega
+norm-is m ρ (sum e f) = plus-is m ρ (norm m e) (norm m f) ∙ add-at m _ _ _ _ (norm-is m ρ e) (norm-is m ρ f)
+norm-is m ρ (prod e f) = mult-is m ρ (norm m e) (norm m f) ∙ mul-at m _ _ _ _ (norm-is m ρ e) (norm-is m ρ f)
+
+none-left-is : (ρ : List ℕ) (q : Poly) → none-left q ≡ true → pval ρ q ≡ 0
+unfolding pval none-left
+none-left-is ρ nil h = refl
+none-left-is ρ (term c u q) h =
+  let gone : c ≡ 0 = grind in
+  let rest : none-left q ≡ true = grind in
+  ap (λ z. z * mval ρ u + pval ρ q) gone ∙ ap (λ z. 0 * mval ρ u + z) (none-left-is ρ q rest) ∙ omega
+
+-- An equation that is known, with what it is multiplied by.
+pub data Known : Type 0 where
+  known : (by left right : Expr) → Known
+
+abbrev pub Hold : ℕ → List ℕ → List Known → Type 0
+Hold m ρ [] = Unit {0}
+Hold m ρ (known c l r ∷ rest) = (Same m (ev ρ l) (ev ρ r)) × (Hold m ρ rest)
+
+unfoldable pub lefts : Expr → List Known → Expr
+lefts g [] = g
+lefts g (known c l r ∷ rest) = sum (lefts g rest) (prod c l)
+
+unfoldable pub rights : Expr → List Known → Expr
+rights g [] = g
+rights g (known c l r ∷ rest) = sum (rights g rest) (prod c r)
+
+unfoldable pub test : ℕ → Expr → Expr → List Known → Bool
+test m g h ks = none-left (plus m (scale m (m - 1) [] (norm m (rights h ks))) (norm m (lefts g ks)))
+
+-- The same multiples on both sides can be taken away.
+strip : (m : ℕ) (ρ : List ℕ) (g h : Expr) (ks : List Known) → Hold m ρ ks →
+    Same m (ev ρ (lefts g ks)) (ev ρ (rights h ks)) → Same m (ev ρ g) (ev ρ h)
+unfolding lefts rights ev
+strip m ρ g h [] holds e = e
+strip m ρ g h (known c l r ∷ rest) holds e =
+  strip m ρ g h rest holds.1
+    (same-cancel m _ _ (ev ρ c * ev ρ r)
+      (add-at m _ _ _ _ refl (mul-at m (ev ρ c) (ev ρ c) _ _ refl (sym holds.0)) ∙ e))
+
+pub follows : (m : ℕ) (ρ : List ℕ) (g h : Expr) (ks : List Known) → 0 < m → Hold m ρ ks → test m g h ks ≡ true →
+    Same m (ev ρ g) (ev ρ h)
+unfolding test
+follows zero ρ g h ks positive holds t = absurd omega
+follows (suc k) ρ g h ks positive holds t =
+  let m : ℕ = suc k in
+  let L : ℕ = ev ρ (lefts g ks) in
+  let R : ℕ = ev ρ (rights h ks) in
+  let all : Same m ((m - 1) * 1 * R + L) 0 =
+    sym (plus-is m ρ (scale m (m - 1) [] (norm m (rights h ks))) (norm m (lefts g ks))
+      ∙ add-at m _ _ _ _
+          (scale-is m ρ (m - 1) [] (norm m (rights h ks))
+            ∙ mul-at m _ _ _ _ (same-at m _ _ (ap (λ z. (m - 1) * z) (one-of ρ))) (norm-is m ρ (rights h ks)))
+          (norm-is m ρ (lefts g ks)))
+      ∙ same-at m _ _ (none-left-is ρ _ t) in
+  let whole : (m - 1) * 1 * R + L + R ≡ L + R * m = turn k L R in
+  strip m ρ g h ks holds
+    (sym (add-mul-mod_self_right L R m) ∙ same-at m _ _ (sym whole) ∙ add-at m _ 0 R R all refl
+      ∙ same-at m (0 + R) R (zero-add R))
+  where
+    turn : (k L R : ℕ) → (suc k - 1) * 1 * R + L + R ≡ L + R * suc k
+    turn k L R = let e : suc k - 1 ≡ k = omega in ap (λ z. z * 1 * R + L + R) e ∙ omega

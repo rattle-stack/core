@@ -1,0 +1,120 @@
+-- What follows if the addition of points is associative. Here that is a hypothesis. Associative proves it, and
+-- Multiples uses it. The order of G is no condition: the checker computes that [n]G is O.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.stack_p256.specs.Defs use
+    G, Point, a, affine, fadd, fmul, fsub, in_range, infinity, n, p, point_add, point_double, point_mul, third_point
+from Rattle.stack_p256.specs.Lemmas.Powers use fast, odd-factor
+from Rattle.stack_p256ct.specs.Lemmas.Curve use G-valid, Valid, add-valid
+from Rattle.stack_p256ct.specs.Lemmas.Quick use quick, quick-add, quick-double, quick-mul, quick-mul-is
+from native.Bool use eqb, ltb
+from native.Nat use mod-lt, two-pow-succ
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The theorem that Associative proves. It stands here, since the files that lead to it do not need it.
+abbrev pub Associative : Type 0
+Associative = (P Q R : Point) → Valid P → Valid Q → Valid R → point_add (point_add P Q) R ≡ point_add P (point_add Q R)
+
+-- The k-fold sum.
+unfoldable pub times : (k : ℕ) → Point → Point
+times zero P = infinity
+times (suc k) P = point_add (times k P) P
+
+pub times-valid : (k : ℕ) (P : Point) → Valid P → Valid (times k P)
+unfolding times
+times-valid zero P h = 0
+times-valid (suc k) P h = add-valid (times k P) P (times-valid k P h) h
+
+right-nothing : (P : Point) → point_add P infinity ≡ P
+unfolding point_add
+right-nothing infinity = refl
+right-nothing (affine x y) = refl
+
+pub left-nothing : (P : Point) → point_add infinity P ≡ P
+unfolding point_add
+left-nothing P = refl
+
+times-add : Associative → (j k : ℕ) (P : Point) → Valid P → times (j + k) P ≡ point_add (times j P) (times k P)
+unfolding times
+times-add all j zero P h = let e : j + 0 ≡ j = omega in ap (λ i. times i P) e ∙ sym (right-nothing (times j P))
+times-add all j (suc k) P h =
+  let e : j + suc k ≡ suc (j + k) = omega in
+  ap (λ i. times i P) e ∙ ap (λ Q. point_add Q P) (times-add all j k P h)
+    ∙ all (times j P) (times k P) P (times-valid j P h) (times-valid k P h) h
+
+pub times-times : Associative → (v d : ℕ) (P : Point) → Valid P → times v (times d P) ≡ times (v * d) P
+unfolding times
+times-times all zero d P h = let e : 0 ≡ 0 * d = omega in ap (λ i. times i P) e
+times-times all (suc v) d P h =
+  let e : v * d + d ≡ suc v * d = omega in
+  ap (λ Q. point_add Q (times d P)) (times-times all v d P h) ∙ sym (times-add all (v * d) d P h) ∙ ap (λ i. times i P) e
+
+twice : (P : Point) → point_double P ≡ point_add P P
+unfolding point_add point_double
+twice infinity = refl
+twice (affine x y) =
+  let first : eqb x x ≡ true = grind in
+  let second : eqb y y ≡ true = grind in
+  sym (rw (first, second) refl)
+
+-- Doubling and adding gives the k-fold sum.
+pub multiple-is : Associative → (bits k : ℕ) (P : Point) → Valid P → k < 2 ^ bits → point_mul bits k P ≡ times k P
+unfolding point_mul times
+multiple-is all zero k P h small = let e : 0 ≡ k = omega in ap (λ i. times i P) e
+multiple-is all (suc bits) k P h small =
+  let less : k / 2 < 2 ^ bits = omega (two-pow-succ bits) in
+  turn (ap point_double (multiple-is all bits (k / 2) P h less) ∙ twice (times (k / 2) P) ∙ sym (times-add all (k / 2) (k / 2) P h))
+    (eqb (k % 2) 1) refl
+  where
+    half : ℕ
+    half = k / 2
+    turn : point_double (point_mul bits half P) ≡ times (half + half) P → (t : Bool) → eqb (k % 2) 1 ≡ t →
+        cond t (point_add (point_double (point_mul bits half P)) P) (point_double (point_mul bits half P)) ≡ times k P
+    turn e true test =
+      let one : k % 2 ≡ 1 = grind in
+      let whole : suc (half + half) ≡ k = omega in
+      ap (λ Q. point_add Q P) e ∙ ap (λ i. times i P) whole
+    turn e false test =
+      let other : k % 2 ≡ 0 = grind in
+      let whole : half + half ≡ k = omega in
+      e ∙ ap (λ i. times i P) whole
+
+computed : quick-mul 256 n G ≡ infinity
+unfolding quick-mul quick-add quick-double quick fast odd-factor third_point G fadd fsub fmul
+computed = refl
+
+-- [n]G = O, by computing it.
+pub order-of-G : point_mul 256 n G ≡ infinity
+order-of-G = sym (quick-mul-is 256 n G) ∙ computed
+
+pub times-nothing : (c : ℕ) → times c infinity ≡ infinity
+unfolding times
+times-nothing zero = refl
+times-nothing (suc c) = right-nothing (times c infinity) ∙ times-nothing c
+
+times-whole : Associative → (c : ℕ) → times (c * n) G ≡ infinity
+times-whole all c =
+  sym (times-times all c n G G-valid) ∙ ap (times c) (sym (multiple-is all 256 n G G-valid omega) ∙ order-of-G) ∙ times-nothing c
+
+pub times-rest : Associative → (k : ℕ) → times k G ≡ times (k % n) G
+times-rest all k =
+  let split : k ≡ k / n * n + k % n = omega in
+  ap (λ i. times i G) split ∙ times-add all (k / n * n) (k % n) G G-valid
+    ∙ ap (λ P. point_add P (times (k % n) G)) (times-whole all (k / n)) ∙ left-nothing (times (k % n) G)
+
+below-n : (t : ℕ) → in_range t ≡ true → t < n
+unfolding in_range
+below-n t h = grind
+
+-- What the check of an ECDSA signature needs: [u]G + [v]([d]G) = [u + v d mod n]G.
+pub adds : Associative → (u v d x y : ℕ) → u < n → v < n → in_range d ≡ true → point_mul 256 d G ≡ affine x y →
+    point_add (point_mul 256 u G) (point_mul 256 v (affine x y)) ≡ point_mul 256 ((u + v * d) % n) G
+adds all u v d x y hu hv hd e =
+  let small : d < 2 ^ 256 = omega (below-n d hd) in
+  let rest : (u + v * d) % n < 2 ^ 256 = omega (mod-lt (u + v * d) {m = n} omega) in
+  let D : point_mul 256 d G ≡ times d G = multiple-is all 256 d G G-valid small in
+  ap (λ Q. point_add (point_mul 256 u G) (point_mul 256 v Q)) (sym e ∙ D)
+    ∙ ap (λ Q. point_add Q (point_mul 256 v (times d G))) (multiple-is all 256 u G G-valid (omega (hu)))
+    ∙ ap (point_add (times u G)) (multiple-is all 256 v (times d G) (times-valid d G G-valid) (omega (hv)) ∙ times-times all v d G G-valid)
+    ∙ sym (times-add all u (v * d) G G-valid) ∙ times-rest all (u + v * d) ∙ sym (multiple-is all 256 ((u + v * d) % n) G G-valid rest)
