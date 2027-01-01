@@ -1,0 +1,185 @@
+-- Lists that are made from a function of the index, and arrays that a loop fills in place.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_written
+from Rattle.stack_mlkem.specs.Code use small
+from Rattle.stack_mlkem.specs.Defs use part, same, tabulate
+from Rattle.stack_sha3.specs.Lemmas.Blocks use take_less
+from native.Bool use eqb
+from native.List use
+    drop, drop-take, ext_get_or, get_or, get_or-set-ne, get_or-set_same, length, length-set, replicate, set,
+    take, take-suc, take_of_length-le
+from std.Bool use cond, false, true
+from std.List use List, [], append-nil, append_assoc, map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub length-tabulate {ℓ} : {A : Type ℓ} (count : ℕ) (f : ℕ → A) → length (tabulate count f) ≡ count
+length-tabulate zero f = refl
+length-tabulate (suc count) f = ap suc (length-tabulate count (λ i. f (suc i)))
+
+pub get_or-tabulate {ℓ} :
+  {A : Type ℓ} (count : ℕ) (f : ℕ → A) (i : ℕ) (d : A) → i < count → get_or (tabulate count f) i d ≡ f i
+get_or-tabulate zero f i d small = absurd omega
+get_or-tabulate (suc count) f zero d small = refl
+get_or-tabulate (suc count) f (suc i) d small = get_or-tabulate count (λ i. f (suc i)) i d omega
+
+-- Two functions that agree below `count` make one list.
+pub tabulate-same {ℓ} :
+  {A : Type ℓ} (count : ℕ) (f g : ℕ → A) → ((i : ℕ) → i < count → f i ≡ g i) → tabulate count f ≡ tabulate count g
+tabulate-same zero f g same = refl
+tabulate-same (suc count) f g same =
+  ap (λ x. x ∷ tabulate count (λ i. f (suc i))) (same 0 omega)
+    ∙ ap (λ l. g 0 ∷ l) (tabulate-same count (λ i. f (suc i)) (λ i. g (suc i)) (λ i less. same (suc i) omega))
+
+pub map-is-tabulate {ℓ κ} :
+  {A : Type ℓ} {B : Type κ} (f : A → B) (l : List A) (d : A)
+  → map f l ≡ tabulate (length l) (λ i. f (get_or l i d))
+map-is-tabulate f [] d = refl
+map-is-tabulate f (x ∷ l) d = ap (λ r. f x ∷ r) (map-is-tabulate f l d)
+
+pub map-tabulate {ℓ κ} :
+  {A : Type ℓ} {B : Type κ} (g : A → B) (count : ℕ) (f : ℕ → A)
+  → map g (tabulate count f) ≡ tabulate count (λ i. g (f i))
+map-tabulate g zero f = refl
+map-tabulate g (suc count) f = ap (λ r. g (f 0) ∷ r) (map-tabulate g count (λ i. f (suc i)))
+
+pub map-replicate {ℓ κ} :
+  {A : Type ℓ} {B : Type κ} (f : A → B) (count : ℕ) (x : A) → map f (replicate count x) ≡ replicate count (f x)
+unfolding replicate
+map-replicate f zero x = refl
+map-replicate f (suc count) x = ap (λ l. f x ∷ l) (map-replicate f count x)
+
+-- The first n entries are written, entry k with the value f k, and the others are still those of `old`.
+abbrev pub Written : (f : ℕ → ℕ) (n : ℕ) (old now : List ℕ) → Type 0
+Written f n old now =
+  (length now ≡ length old) × ((k : ℕ) → k < n → get_or now k 0 ≡ f k)
+  × ((k : ℕ) → n ≤ k → get_or now k 0 ≡ get_or old k 0)
+
+pub written-none : (f : ℕ → ℕ) (old : List ℕ) → Written f 0 old old
+written-none f old = (refl, (λ k less. absurd omega), λ k more. refl)
+
+pub written-next :
+  (f : ℕ → ℕ) (n n' v : ℕ) (old now : List ℕ) → n' ≡ n + 1 → n < length old → v ≡ f n
+  → Written f n old now → Written f n' old (set now n v)
+written-next f n n' v old now next room is before =
+  ( length-set now n v ∙ before.0
+  , (λ k less.
+      let cases : (k ≡ n) ⊎ (k < n) = omega in
+      elim cases
+        [ inl same ↦
+            ap (λ k. get_or (set now n v) k 0) same ∙ get_or-set_same now n v 0 (omega (room, before.0)) ∙ is
+              ∙ ap f (omega same)
+        | inr low ↦ get_or-set-ne now n k v 0 (λ e. absurd omega) ∙ before.1 k low
+        ])
+  , λ k more. get_or-set-ne now n k v 0 (λ e. absurd omega) ∙ before.2 k omega
+  )
+
+pub written-all :
+  (f : ℕ → ℕ) (n count : ℕ) (old now : List ℕ) → count ≤ n → length old ≡ count → Written f n old now
+  → now ≡ tabulate count f
+written-all f n count old now all size done =
+  let size' : length now ≡ length (tabulate count f) = omega (done.0, size, length-tabulate count f) in
+  ext_get_or 0 now (tabulate count f) size'
+    (λ i less.
+      let low : i < count = omega (less, done.0, size) in
+      done.1 i omega ∙ sym (get_or-tabulate count f i 0 low))
+
+pub tabulate-self {ℓ} : {A : Type ℓ} (l : List A) (d : A) → tabulate (length l) (λ i. get_or l i d) ≡ l
+tabulate-self [] d = refl
+tabulate-self (x ∷ l) d = ap (λ r. x ∷ r) (tabulate-self l d)
+
+-- All 256 entries are written, and entry i is a function of the old one.
+pub mapped :
+  (g : ℕ → ℕ) (n : ℕ) (old now : List ℕ) → 256 ≤ n → length old ≡ 256
+  → Written (λ i. g (get_or old i 0)) n old now → now ≡ map g old
+mapped g n old now all size done =
+  written-all (λ i. g (get_or old i 0)) n 256 old now all size done
+    ∙ ap (λ n. tabulate n (λ i. g (get_or old i 0))) (sym size) ∙ sym (map-is-tabulate g old 0)
+
+pub small-tabulate :
+  (bound count : ℕ) (f : ℕ → ℕ) → 0 < bound → ((i : ℕ) → i < count → f i < bound) → small bound (tabulate count f)
+small-tabulate bound zero f some each i = some
+small-tabulate bound (suc count) f some each zero = each 0 omega
+small-tabulate bound (suc count) f some each (suc i) =
+  small-tabulate bound count (λ i. f (suc i)) some (λ i less. each (suc i) omega) i
+
+pub small-map : (bound : ℕ) (g : ℕ → ℕ) (l : List ℕ) → 0 < bound → ((x : ℕ) → g x < bound) → small bound (map g l)
+small-map bound g [] some each i = some
+small-map bound g (x ∷ l) some each zero = each x
+small-map bound g (x ∷ l) some each (suc i) = small-map bound g l some each i
+
+pub small-less : (a b : ℕ) (l : List ℕ) → a ≤ b → small a l → small b l
+small-less a b l more each i = omega (more, each i)
+
+-- One more entry of `new` goes behind the first p.
+pub grow :
+  (out before new : List ℕ) (start p p' v : ℕ)
+  → p' ≡ p + 1 → start + p < length out → p < length new → v ≡ get_or new p 0
+  → take (start + p) out ≡ before ++ take p new
+  → take (start + p') (set out (start + p) v) ≡ before ++ take p' new
+grow out before new start p p' v next room less is so_far =
+  ap (λ n. take n (set out (start + p) v)) {x = start + p'} {y = suc (start + p)} omega
+    ∙ take_written out (start + p) v room
+    ∙ ap (λ l. l ++ [ v ]) so_far ∙ append_assoc before (take p new) [ v ]
+    ∙ ap (λ v. before ++ (take p new ++ [ v ])) is
+    ∙ ap (λ l. before ++ l) (sym (take-suc new p 0 less))
+    ∙ ap (λ n. before ++ take n new) {x = suc p} {y = p'} omega
+
+-- All entries of `new` are there.
+pub grown :
+  (out before new : List ℕ) (start p count : ℕ)
+  → p ≤ count → count ≤ p → length new ≡ count → take (start + p) out ≡ before ++ take p new
+  → take (start + count) out ≡ before ++ new
+grown out before new start p count low high size so_far =
+  ap (λ n. take (start + n) out) {x = count} {y = p} omega ∙ so_far
+    ∙ ap (λ l. before ++ l) (take_of_length-le new omega)
+
+pub grow-none : (out new : List ℕ) (start : ℕ) → take (start + 0) out ≡ take start out ++ take 0 new
+grow-none out new start = ap (λ n. take n out) {x = start + 0} {y = start} omega ∙ sym (append-nil (take start out))
+
+-- Parts of lists.
+
+pub part-all : (list : List ℕ) (n : ℕ) → length list ≡ n → part 0 n list ≡ list
+part-all list n size = take_of_length-le list (omega size)
+
+-- A part of the first n entries.
+pub part-within :
+  (list : List ℕ) (at count n : ℕ) → at + count ≤ n → part at count (part 0 n list) ≡ part at count list
+part-within list at count n room =
+  ap (take count) (drop-take at n list) ∙ take_less count (n - at) (drop at list) omega
+
+-- The first n entries of a list are `from`'s part, if nothing was there before.
+pub copied :
+  (from before after : List ℕ) (at n : ℕ) → length after ≡ n
+  → take (0 + n) after ≡ take 0 before ++ part at n from → after ≡ part at n from
+copied from before after at n size is =
+  sym (take_of_length-le after {i = 0 + n} (omega size)) ∙ is
+
+pub true_is_not : false ≡ true → ⊥
+true_is_not e = grind
+
+-- `same` decides whether two lists are equal.
+pub same-self : (a : List ℕ) → same a a ≡ true
+same-self [] = refl
+same-self (x ∷ a) = ap (λ b. cond b (same a a) false) (is_itself x) ∙ same-self a
+  where
+    is_itself : (x : ℕ) → eqb x x ≡ true
+    is_itself x = grind
+
+pub same-is : (a b : List ℕ) → same a b ≡ true → a ≡ b
+same-is [] [] is = refl
+same-is [] (y ∷ b) is = absurd (true_is_not is)
+same-is (x ∷ a) [] is = absurd (true_is_not is)
+same-is (x ∷ a) (y ∷ b) is =
+  let cases : (x ≡ y) ⊎ ((x < y) ⊎ (y < x)) = omega in
+  elim cases
+    [ inl e ↦ ap (λ x. x ∷ a) e
+        ∙ ap (λ l. y ∷ l) (same-is a b (sym (ap (λ t. cond t (same a b) false) (equal_is x y e)) ∙ is))
+    | inr less ↦
+        absurd (true_is_not (sym (ap (λ t. cond t (same a b) false) (other x y less)) ∙ is))
+    ]
+  where
+    equal_is : (x y : ℕ) → x ≡ y → eqb x y ≡ true
+    equal_is x y e = grind
+    other : (x y : ℕ) → (x < y) ⊎ (y < x) → eqb x y ≡ false
+    other x y less = grind

@@ -1,0 +1,369 @@
+-- ML-KEM-768 as FIPS 203 (August 2024) defines it, on lists of numbers.
+-- The names and the algorithm numbers are the standard's.
+--
+-- A byte is a natural number below 256, and a bit is 0 or 1. An element of ℤ_q is a natural number
+-- below q. A polynomial of R_q or of T_q is the list of its 256 coefficients, as in section 2.4.4. A vector
+-- of polynomials is a function from an index, which is used below k only.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Rattle.stack_sha3.specs.Defs use sha3_256, sha3_512, shake128, shake256
+from native.Bool use eqb, ltb
+from native.List use drop, get_or, length, replicate, set, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, reverse, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- Section 8, table 2, the row ML-KEM-768. η₁ and η₂ are both 2, and n is 256.
+
+abbrev pub q : ℕ
+q = 3329
+
+abbrev pub k : ℕ
+k = 3
+
+abbrev pub η : ℕ
+η = 2
+
+abbrev pub dᵤ : ℕ
+dᵤ = 10
+
+abbrev pub dᵥ : ℕ
+dᵥ = 4
+
+-- Section 4.3: a primitive 256-th root of unity modulo q.
+abbrev pub ζ : ℕ
+ζ = 17
+
+-- Lists. f 0, f 1, .., f (count - 1).
+abbrev pub tabulate {ℓ} : {A : Type ℓ} (count : ℕ) (f : ℕ → A) → List A
+tabulate zero _ = []
+tabulate (suc count) f = f 0 ∷ tabulate count (λ i. f (suc i))
+
+-- list[at : at + count].
+abbrev pub part : (at count : ℕ) (list : List ℕ) → List ℕ
+part at count list = take count (drop at list)
+
+-- f 0 ‖ f 1 ‖ .. ‖ f (count - 1).
+abbrev pub join : (f : ℕ → List ℕ) (count : ℕ) → List ℕ
+join f zero = []
+join f (suc count) = join f count ++ f count
+
+-- f 0 + f 1 + .. + f (count - 1).
+abbrev pub total : (f : ℕ → ℕ) (count : ℕ) → ℕ
+total f zero = 0
+total f (suc count) = total f count + f count
+
+-- x - y in ℤ_q. Subtraction of natural numbers stops at 0, so q is added first.
+unfoldable pub minus : (x y : ℕ) → ℕ
+minus x y = (x + (q - y % q)) % q
+
+-- Section 2.3: ⌈a/b⌋, the integer nearest to a/b. A half goes up: this is ⌊a/b + 1/2⌋.
+unfoldable pub nearest : (a b : ℕ) → ℕ
+nearest a b = (2 * a + b) / (2 * b)
+
+-- Section 4.1. Lengths are in bytes.
+
+abbrev pub PRF : (η : ℕ) (s : List ℕ) (b : ℕ) → List ℕ
+PRF η s b = shake256 (s ++ [ b ]) (64 * η)
+
+abbrev pub H : (s : List ℕ) → List ℕ
+H s = sha3_256 s
+
+abbrev pub J : (s : List ℕ) → List ℕ
+J s = shake256 s 32
+
+-- G(c) = a ‖ b. These are a and b.
+abbrev pub G₁ : (c : List ℕ) → List ℕ
+G₁ c = part 0 32 (sha3_512 c)
+
+abbrev pub G₂ : (c : List ℕ) → List ℕ
+G₂ c = part 32 32 (sha3_512 c)
+
+-- Section 4.2.1.
+
+-- The integer of a bit string, the lowest bit first: the sum of b[j] * 2^j.
+abbrev pub BitsToInteger : (b : List ℕ) → ℕ
+BitsToInteger [] = 0
+BitsToInteger (bit ∷ rest) = 2 * BitsToInteger rest + bit
+
+-- Algorithm 3. Byte n is the sum of b[i] * 2^(i mod 8) over the bits i with ⌊i/8⌋ = n.
+abbrev pub bytes_of_bits : (count : ℕ) (b : List ℕ) → List ℕ
+bytes_of_bits zero b = []
+bytes_of_bits (suc count) b = BitsToInteger (take 8 b) ∷ bytes_of_bits count (drop 8 b)
+
+unfoldable pub BitsToBytes : (b : List ℕ) → List ℕ
+BitsToBytes b = bytes_of_bits (length b / 8) b
+
+-- Algorithm 4, lines 3 to 6, and algorithm 5, lines 3 to 6: `count` times, a mod 2 is the next bit, and
+-- then a becomes ⌊a/2⌋.
+abbrev pub IntegerToBits : (a count : ℕ) → List ℕ
+IntegerToBits a zero = []
+IntegerToBits a (suc count) = a % 2 ∷ IntegerToBits (a / 2) count
+
+-- Algorithm 4.
+abbrev pub BytesToBits : (B : List ℕ) → List ℕ
+BytesToBits [] = []
+BytesToBits (byte ∷ rest) = IntegerToBits byte 8 ++ BytesToBits rest
+
+-- Equations 4.7 and 4.8.
+unfoldable pub Compress : (d x : ℕ) → ℕ
+Compress d x = nearest (2 ^ d * x) q % 2 ^ d
+
+unfoldable pub Decompress : (d y : ℕ) → ℕ
+Decompress d y = nearest (q * y) (2 ^ d)
+
+-- Algorithm 5, lines 1 to 7: the bits of all coefficients, one after the other.
+abbrev pub coefficient_bits : (d : ℕ) (F : List ℕ) → List ℕ
+coefficient_bits d [] = []
+coefficient_bits d (a ∷ rest) = IntegerToBits a d ++ coefficient_bits d rest
+
+-- Algorithm 5.
+unfoldable pub ByteEncode : (d : ℕ) (F : List ℕ) → List ℕ
+ByteEncode d F = BitsToBytes (coefficient_bits d F)
+
+-- The m of algorithms 5 and 6.
+abbrev pub modulus : (d : ℕ) → ℕ
+modulus d = cond (eqb d 12) q (2 ^ d)
+
+-- Algorithm 6, line 3: the sum of b[i * d + j] * 2^j for j below d, before "mod m".
+unfoldable pub bits_at : (B : List ℕ) (d i : ℕ) → ℕ
+bits_at B d i = BitsToInteger (part (i * d) d (BytesToBits B))
+
+-- Algorithm 6.
+unfoldable pub ByteDecode : (d : ℕ) (B : List ℕ) → List ℕ
+ByteDecode d B = tabulate 256 (λ i. bits_at B d i % modulus d)
+
+-- Section 4.2.2.
+
+-- Algorithm 7 reads the output of SHAKE128 three bytes at a time for as long as it needs more. Here it gets
+-- the first `limit` bytes of the output, and the result is `none` if they are not enough. `Lemmas.Limits`
+-- proves that a larger limit never changes a result other than `none`, so the standard's result is the one
+-- that some limit gives.
+
+-- Lines 8 to 11, and lines 12 to 15. The coefficients in `a` are found, so j is its length. Line 8 does
+-- not test that j < 256, since the loop's own test is just before it.
+abbrev pub keep : (d : ℕ) (a : List ℕ) → List ℕ
+keep d a = cond (ltb d q) (cond (ltb (length a) 256) (a ++ [ d ]) a) a
+
+-- Lines 4 to 17.
+abbrev pub fill : (a s : List ℕ) → Option (List ℕ)
+fill a [] = cond (ltb (length a) 256) none (some a)
+fill a (C₀ ∷ []) = cond (ltb (length a) 256) none (some a)
+fill a (C₀ ∷ C₁ ∷ []) = cond (ltb (length a) 256) none (some a)
+fill a (C₀ ∷ C₁ ∷ C₂ ∷ s) =
+  cond (ltb (length a) 256) (fill (keep (C₁ / 16 + 16 * C₂) (keep (C₀ + 256 * (C₁ % 16)) a)) s) (some a)
+
+unfoldable pub SampleNTT : (limit : ℕ) (B : List ℕ) → Option (List ℕ)
+SampleNTT limit B = fill [] (shake128 B limit)
+
+-- Algorithm 8.
+unfoldable pub SamplePolyCBD : (η : ℕ) (B : List ℕ) → List ℕ
+SamplePolyCBD η B =
+  tabulate 256 (λ i.
+    minus (total (λ j. get_or (BytesToBits B) (2 * i * η + j) 0) η)
+      (total (λ j. get_or (BytesToBits B) (2 * i * η + η + j) 0) η))
+
+-- Section 4.3.
+
+unfoldable pub BitRev₇ : (i : ℕ) → ℕ
+BitRev₇ i = BitsToInteger (reverse (IntegerToBits i 7))
+
+-- Algorithm 9, line 5: ζ^BitRev₇(i) mod q.
+unfoldable pub zetas : (i : ℕ) → ℕ
+zetas i = ζ ^ BitRev₇ i % q
+
+-- Algorithm 11, line 2: ζ^(2 BitRev₇(i) + 1), modulo q.
+unfoldable pub gammas : (i : ℕ) → ℕ
+gammas i = ζ ^ (2 * BitRev₇ i + 1) % q
+
+-- Algorithm 9, lines 8 to 10.
+unfoldable pub butterfly : (zeta len j : ℕ) (f̂ : List ℕ) → List ℕ
+butterfly zeta len j f̂ =
+  let t : ℕ = zeta * get_or f̂ (j + len) 0 % q in
+  let f̂' : List ℕ = set f̂ (j + len) (minus (get_or f̂ j 0) t) in
+  set f̂' j ((get_or f̂' j 0 + t) % q)
+
+-- Algorithm 9, lines 7 to 11, after `count` turns. All `len` of them are the whole loop.
+abbrev pub butterflies : (zeta len start count : ℕ) (f̂ : List ℕ) → List ℕ
+butterflies zeta len start zero f̂ = f̂
+butterflies zeta len start (suc count) f̂ =
+  butterfly zeta len (start + count) (butterflies zeta len start count f̂)
+
+-- Algorithm 9, lines 4 to 12, after `count` turns. Turn n starts with start = 2 * len * n, and the
+-- standard's i is i₀ + n + 1 in it.
+abbrev pub layer : (len i₀ count : ℕ) (f̂ : List ℕ) → List ℕ
+layer len i₀ zero f̂ = f̂
+layer len i₀ (suc count) f̂ =
+  butterflies (zetas (i₀ + suc count)) len (2 * len * count) len (layer len i₀ count f̂)
+
+-- Algorithm 9: the turns for len = 128, 64, 32, 16, 8, 4 and 2. A turn with len has 256 / (2 * len) turns
+-- of the loop inside, and i counts all of them.
+unfoldable pub NTT : (f : List ℕ) → List ℕ
+NTT f =
+  layer 2 63 64 (layer 4 31 32 (layer 8 15 16 (layer 16 7 8 (layer 32 3 4 (layer 64 1 2 (layer 128 0 1 f))))))
+
+-- Algorithm 10, lines 8 to 10.
+unfoldable pub butterfly⁻¹ : (zeta len j : ℕ) (f : List ℕ) → List ℕ
+butterfly⁻¹ zeta len j f =
+  let t : ℕ = get_or f j 0 in
+  let f' : List ℕ = set f j ((t + get_or f (j + len) 0) % q) in
+  set f' (j + len) (zeta * minus (get_or f' (j + len) 0) t % q)
+
+-- Algorithm 10, lines 7 to 11, after `count` turns.
+abbrev pub butterflies⁻¹ : (zeta len start count : ℕ) (f : List ℕ) → List ℕ
+butterflies⁻¹ zeta len start zero f = f
+butterflies⁻¹ zeta len start (suc count) f =
+  butterfly⁻¹ zeta len (start + count) (butterflies⁻¹ zeta len start count f)
+
+-- Algorithm 10, lines 4 to 12, after `count` turns. The standard's i is i₀ - n - 1 in turn n.
+abbrev pub layer⁻¹ : (len i₀ count : ℕ) (f : List ℕ) → List ℕ
+layer⁻¹ len i₀ zero f = f
+layer⁻¹ len i₀ (suc count) f =
+  butterflies⁻¹ (zetas (i₀ - suc count)) len (2 * len * count) len (layer⁻¹ len i₀ count f)
+
+-- Algorithm 10. Lines 3 to 13 are the turns for len = 2, 4, 8, 16, 32, 64 and 128. The first one starts
+-- with i = 127.
+unfoldable pub NTT⁻¹ : (f̂ : List ℕ) → List ℕ
+NTT⁻¹ f̂ =
+  map (λ x. x * 3303 % q)
+    (layer⁻¹ 128 2 1 (layer⁻¹ 64 4 2 (layer⁻¹ 32 8 4 (layer⁻¹ 16 16 8 (layer⁻¹ 8 32 16
+      (layer⁻¹ 4 64 32 (layer⁻¹ 2 128 64 f̂)))))))
+
+-- Algorithm 12: c₀ and c₁.
+abbrev pub BaseCaseMultiply : (a₀ a₁ b₀ b₁ γ : ℕ) → ℕ × ℕ
+BaseCaseMultiply a₀ a₁ b₀ b₁ γ = ((a₀ * b₀ + a₁ * b₁ * γ) % q, (a₀ * b₁ + a₁ * b₀) % q)
+
+-- Algorithm 11. ĥ[2i] is c₀ and ĥ[2i + 1] is c₁, for i = ⌊n/2⌋.
+abbrev pub product_at : (f̂ ĝ : List ℕ) (n : ℕ) → ℕ
+product_at f̂ ĝ n =
+  let i : ℕ = n / 2 in
+  let c : ℕ × ℕ =
+    BaseCaseMultiply (get_or f̂ (2 * i) 0) (get_or f̂ (2 * i + 1) 0) (get_or ĝ (2 * i) 0)
+      (get_or ĝ (2 * i + 1) 0) (gammas i) in
+  cond (eqb (n % 2) 0) c.0 c.1
+
+unfoldable pub MultiplyNTTs : (f̂ ĝ : List ℕ) → List ℕ
+MultiplyNTTs f̂ ĝ = tabulate 256 (product_at f̂ ĝ)
+
+-- Section 2.4.5: sums and differences go coefficient by coefficient, in R_q and in T_q.
+unfoldable pub Add : (f g : List ℕ) → List ℕ
+Add f g = tabulate 256 (λ i. (get_or f i 0 + get_or g i 0) % q)
+
+unfoldable pub Subtract : (f g : List ℕ) → List ℕ
+Subtract f g = tabulate 256 (λ i. minus (get_or f i 0) (get_or g i 0))
+
+-- Section 2.4.7: û[0] ∘ v̂[0] + .. + û[count - 1] ∘ v̂[count - 1].
+abbrev pub dot : (û v̂ : ℕ → List ℕ) (count : ℕ) → List ℕ
+dot û v̂ zero = replicate 256 0
+dot û v̂ (suc count) = Add (dot û v̂ count) (MultiplyNTTs (û count) (v̂ count))
+
+-- Section 5.1. The results of f 0, f 1, .., f (count - 1), if none of them is `none`.
+abbrev pub all_of {ℓ} : {A : Type ℓ} (f : ℕ → Option A) (count : ℕ) → Option (List A)
+all_of f zero = some []
+all_of f (suc count) =
+  elim (all_of f count) [
+    | none ↦ none
+    | some found ↦ elim (f count) [ none ↦ none | some a ↦ some (found ++ [ a ]) ]
+  ]
+
+-- Algorithm 13, lines 3 to 7: 𝐀̂[i, j] is SampleNTT(ρ ‖ j ‖ i). The matrix is one list, row after row.
+unfoldable pub matrix : (limit : ℕ) (ρ : List ℕ) → Option (List (List ℕ))
+matrix limit ρ = all_of (λ n. SampleNTT limit (ρ ++ [ n % k ] ++ [ n / k ])) (k * k)
+
+abbrev pub entry : (𝐀̂ : List (List ℕ)) (i j : ℕ) → List ℕ
+entry 𝐀̂ i j = get_or 𝐀̂ (k * i + j) []
+
+-- Algorithm 13, lines 8 to 15, and algorithm 14, lines 9 to 17: one polynomial of noise.
+abbrev pub noise : (s : List ℕ) (N : ℕ) → List ℕ
+noise s N = SamplePolyCBD η (PRF η s N)
+
+-- Algorithm 13, lines 16 to 20, for the matrix 𝐀̂: ek and dk.
+unfoldable pub K-PKE-KeyGen-with : (𝐀̂ : List (List ℕ)) (ρ σ : List ℕ) → List ℕ × List ℕ
+K-PKE-KeyGen-with 𝐀̂ ρ σ =
+  let ŝ : ℕ → List ℕ = λ i. NTT (noise σ i) in
+  let ê : ℕ → List ℕ = λ i. NTT (noise σ (k + i)) in
+  let t̂ : ℕ → List ℕ = λ i. Add (dot (entry 𝐀̂ i) ŝ k) (ê i) in
+  (join (λ i. ByteEncode 12 (t̂ i)) k ++ ρ, join (λ i. ByteEncode 12 (ŝ i)) k)
+
+-- Algorithm 13. Line 1 is
+--   (ρ, σ) ← G(d‖k)
+-- and its footnote says: "Byte 33 of the input to G is the module dimension k ∈ {2, 3, 4} ⊂ 𝔹."
+unfoldable pub K-PKE-KeyGen : (limit : ℕ) (d : List ℕ) → Option (List ℕ × List ℕ)
+K-PKE-KeyGen limit d =
+  elim (matrix limit (G₁ (d ++ [ k ]))) [
+    | none ↦ none
+    | some 𝐀̂ ↦ some (K-PKE-KeyGen-with 𝐀̂ (G₁ (d ++ [ k ])) (G₂ (d ++ [ k ])))
+  ]
+
+-- Section 5.2. Algorithm 14, lines 2, 9 to 12 and 17 to 24, for the matrix 𝐀̂.
+unfoldable pub K-PKE-Encrypt-with : (𝐀̂ : List (List ℕ)) (ek m r : List ℕ) → List ℕ
+K-PKE-Encrypt-with 𝐀̂ ek m r =
+  let t̂ : ℕ → List ℕ = λ i. ByteDecode 12 (part (384 * i) 384 ek) in
+  let ŷ : ℕ → List ℕ = λ i. NTT (noise r i) in
+  let 𝐞₁ : ℕ → List ℕ = λ i. noise r (k + i) in
+  let e₂ : List ℕ = noise r (2 * k) in
+  let 𝐮 : ℕ → List ℕ = λ i. Add (NTT⁻¹ (dot (λ j. entry 𝐀̂ j i) ŷ k)) (𝐞₁ i) in
+  let μ : List ℕ = map (Decompress 1) (ByteDecode 1 m) in
+  let v : List ℕ = Add (Add (NTT⁻¹ (dot t̂ ŷ k)) e₂) μ in
+  join (λ i. ByteEncode dᵤ (map (Compress dᵤ) (𝐮 i))) k ++ ByteEncode dᵥ (map (Compress dᵥ) v)
+
+-- Algorithm 14. The seed ρ is ek[384k : 384k + 32].
+unfoldable pub K-PKE-Encrypt : (limit : ℕ) (ek m r : List ℕ) → Option (List ℕ)
+K-PKE-Encrypt limit ek m r =
+  elim (matrix limit (part 1152 32 ek)) [ none ↦ none | some 𝐀̂ ↦ some (K-PKE-Encrypt-with 𝐀̂ ek m r) ]
+
+-- Section 5.3, algorithm 15. c₁ is c[0 : 960], and c₂ is c[960 : 1088].
+unfoldable pub K-PKE-Decrypt : (dk c : List ℕ) → List ℕ
+K-PKE-Decrypt dk c =
+  let 𝐮' : ℕ → List ℕ = λ i. map (Decompress dᵤ) (ByteDecode dᵤ (part (320 * i) 320 c)) in
+  let v' : List ℕ = map (Decompress dᵥ) (ByteDecode dᵥ (part 960 128 c)) in
+  let ŝ : ℕ → List ℕ = λ i. ByteDecode 12 (part (384 * i) 384 dk) in
+  let w : List ℕ = Subtract v' (NTT⁻¹ (dot ŝ (λ i. NTT (𝐮' i)) k)) in
+  ByteEncode 1 (map (Compress 1) w)
+
+-- Section 6.1, algorithm 16: ek and dk.
+unfoldable pub KeyGen_internal : (limit : ℕ) (d z : List ℕ) → Option (List ℕ × List ℕ)
+KeyGen_internal limit d z =
+  elim (K-PKE-KeyGen limit d) [
+    | none ↦ none
+    | some pair ↦ some (pair.0, pair.1 ++ pair.0 ++ H pair.0 ++ z)
+  ]
+
+-- Section 6.2, algorithm 17: K and c.
+unfoldable pub Encaps_internal : (limit : ℕ) (ek m : List ℕ) → Option (List ℕ × List ℕ)
+Encaps_internal limit ek m =
+  elim (K-PKE-Encrypt limit ek m (G₂ (m ++ H ek))) [ none ↦ none | some c ↦ some (G₁ (m ++ H ek), c) ]
+
+-- Algorithm 18, line 9: whether two strings are the same. `Lemmas.Lists.same-is` says so.
+abbrev pub same : (a b : List ℕ) → Bool
+same [] [] = true
+same [] (y ∷ b) = false
+same (x ∷ a) [] = false
+same (x ∷ a) (y ∷ b) = cond (eqb x y) (same a b) false
+
+-- Section 6.3, algorithm 18.
+unfoldable pub Decaps_internal : (limit : ℕ) (dk c : List ℕ) → Option (List ℕ)
+Decaps_internal limit dk c =
+  let dk-PKE : List ℕ = part 0 1152 dk in
+  let ek-PKE : List ℕ = part 1152 1184 dk in
+  let h : List ℕ = part 2336 32 dk in
+  let z : List ℕ = part 2368 32 dk in
+  let m' : List ℕ = K-PKE-Decrypt dk-PKE c in
+  let K' : List ℕ = G₁ (m' ++ h) in
+  let r' : List ℕ = G₂ (m' ++ h) in
+  let K̄ : List ℕ = J (z ++ c) in
+  elim (K-PKE-Encrypt limit ek-PKE m' r') [ none ↦ none | some c' ↦ some (cond (same c c') K' K̄) ]
+
+-- Section 7.2, the encapsulation key check, step 2. The types of the Rattle functions are the checks of the
+-- lengths, here and in section 7.3.
+--   test ← ByteEncode₁₂(ByteDecode₁₂(ek[0 : 384k]))
+-- If test ≠ ek[0 : 384k], then input checking failed.
+unfoldable pub EncapsulationKeyCheck : (ek : List ℕ) → Type 0
+EncapsulationKeyCheck ek = join (λ i. ByteEncode 12 (ByteDecode 12 (part (384 * i) 384 ek))) k ≡ part 0 1152 ek
+
+-- Section 7.3, the decapsulation key check, step 3.
+--   test ← H(dk[384k : 768k + 32])
+-- If test ≠ dk[768k + 32 : 768k + 64], then input checking has failed.
+unfoldable pub DecapsulationKeyCheck : (dk : List ℕ) → Type 0
+DecapsulationKeyCheck dk = H (part 1152 1184 dk) ≡ part 2336 32 dk

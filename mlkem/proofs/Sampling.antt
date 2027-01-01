@@ -1,0 +1,106 @@
+-- The turns of the two samplers, stated on plain lists and numbers.
+from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, written_next
+from Rattle.stack_mlkem.crate.proofs.Transform use got
+from Rattle.stack_mlkem.specs.Defs use BytesToBits, fill, keep, part, q
+from Rattle.stack_mlkem.specs.Lemmas.Bits use bit_of
+from native.Bits use bit_and-two-pow-sub-one
+from native.Bool use ltb
+from native.List use
+    drop, drop_of_length-le, get_elem?, get_or, length, length-set, length-take_of_le, set, take,
+    take_of_length-le
+from native.Nat use div-div-eq-div-mul, pow-add
+from std.Bool use cond, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+less : (a b : ℕ) → a < b → ltb a b ≡ true
+less a b h = grind
+
+-- Lines 8 to 15 of algorithm 7, when the number is kept.
+pub kept :
+  (out : List ℕ) (j d : ℕ) → length out ≡ 256 → d < q → j < 256 → take (j + 1) (set out j d) ≡ keep d (take j out)
+kept out j d size low room =
+  let long : length (take j out) < 256 = omega (length-take_of_le j out (omega (room, size))) in
+  written_next out j d (omega (room, size)) ∙ sym (rw (less d q low, less (length (take j out)) 256 long) refl)
+
+-- Three bytes read one after the other.
+three_read :
+  (bytes : List ℕ) (at at' b₀ b₁ b₂ : ℕ) → at' ≡ at + 3
+  → get_elem? bytes at ≡ some b₀ → get_elem? bytes (at + 1) ≡ some b₁ → get_elem? bytes (at + 2) ≡ some b₂
+  → drop at bytes ≡ b₀ ∷ b₁ ∷ b₂ ∷ drop at' bytes
+three_read bytes at at' b₀ b₁ b₂ next h₀ h₁ h₂ =
+  let t₁ : drop (at + 1) bytes ≡ b₁ ∷ drop (at + 2) bytes =
+    drop_next bytes (at + 1) h₁ ∙ ap (λ n. b₁ ∷ drop n bytes) omega in
+  let t₂ : drop (at + 2) bytes ≡ b₂ ∷ drop at' bytes =
+    drop_next bytes (at + 2) h₂ ∙ ap (λ n. b₂ ∷ drop n bytes) (omega next) in
+  drop_next bytes at h₀ ∙ ap (λ l. b₀ ∷ l) (t₁ ∙ ap (λ l. b₁ ∷ l) t₂)
+
+-- Algorithm 7. A turn with three bytes.
+pub fill_turn :
+  (bytes a a₁ a₂ : List ℕ) (at at' b₀ b₁ b₂ d₁ d₂ : ℕ)
+  → at' ≡ at + 3 → length a < 256
+  → get_elem? bytes at ≡ some b₀ → get_elem? bytes (at + 1) ≡ some b₁ → get_elem? bytes (at + 2) ≡ some b₂
+  → d₁ ≡ b₀ + 256 * bit_and b₁ 15 → d₂ ≡ b₁ / 2 ^ 4 + 16 * b₂
+  → a₁ ≡ keep d₁ a → a₂ ≡ keep d₂ a₁
+  → fill a₂ (drop at' bytes) ≡ fill a (drop at bytes)
+fill_turn bytes a a₁ a₂ at at' b₀ b₁ b₂ d₁ d₂ next more h₀ h₁ h₂ d₁_is d₂_is a₁_is a₂_is =
+  let rest : List ℕ = drop at' bytes in
+  let one : d₁ ≡ b₀ + 256 * (b₁ % 16) = d₁_is ∙ ap (λ n. b₀ + 256 * n) (bit_and-two-pow-sub-one 4 b₁) in
+  let result : List ℕ = keep (b₁ / 16 + 16 * b₂) (keep (b₀ + 256 * (b₁ % 16)) a) in
+  let same : a₂ ≡ result =
+    a₂_is ∙ ap (λ d. keep d a₁) d₂_is ∙ ap (keep (b₁ / 16 + 16 * b₂)) (a₁_is ∙ ap (λ d. keep d a) one) in
+  ap (λ a. fill a rest) same
+    ∙ sym (ap (fill a) (three_read bytes at at' b₀ b₁ b₂ next h₀ h₁ h₂)
+        ∙ ap (λ b. cond b (fill result rest) (some a)) (less (length a) 256 more))
+
+-- No byte is left, and not all coefficients are found.
+pub fill_short :
+  (bytes out : List ℕ) (at j : ℕ) → j < 256 → length out ≡ 256 → length bytes ≤ at
+  → fill (take j out) (drop at bytes) ≡ none
+fill_short bytes out at j more size over =
+  let long : length (take j out) < 256 = omega (length-take_of_le j out (omega (more, size))) in
+  ap (fill (take j out)) (drop_of_length-le bytes {i = at} over)
+    ∙ ap (λ b. cond b none (some (take j out))) (less (length (take j out)) 256 long)
+
+-- A text of n bytes and one more.
+pub text_is :
+  (from before after : List ℕ) (n x : ℕ) → length from ≡ n → n < length after
+  → take (0 + n) after ≡ take 0 before ++ part 0 n from → take (n + 1) (set after n x) ≡ from ++ [ x ]
+text_is from before after n x size room copied =
+  written_next after n x room
+    ∙ ap (λ l. l ++ [ x ]) (ap (λ m. take m after) {x = n} {y = 0 + n} omega ∙ copied
+        ∙ take_of_length-le from (omega size))
+
+pub seed_is :
+  (rho before after : List ℕ) (x y : ℕ) → length rho ≡ 32 → length after ≡ 34
+  → take (0 + 32) after ≡ take 0 before ++ part 0 32 rho → set (set after 32 x) 33 y ≡ rho ++ [ x ] ++ [ y ]
+seed_is rho before after x y size size' copied =
+  let one : List ℕ = set after 32 x in
+  let size₁ : length one ≡ 34 = length-set after 32 x ∙ size' in
+  sym (take_of_length-le (set one 33 y) {i = 34} (omega (length-set one 33 y, size₁)))
+    ∙ written_next one 33 y (omega size₁)
+    ∙ ap (λ l. l ++ [ y ]) (text_is rho before after 32 x size (omega size') copied)
+
+pub prf_text :
+  (s before after : List ℕ) (n : ℕ) → length s ≡ 32 → length after ≡ 33
+  → take (0 + 32) after ≡ take 0 before ++ part 0 32 s → set after 32 n ≡ s ++ [ n ]
+prf_text s before after n size size' copied =
+  sym (take_of_length-le (set after 32 n) {i = 33} (omega (length-set after 32 n, size')))
+    ∙ text_is s before after 32 n size (omega size') copied
+
+-- Algorithm 8. Bit m of the four that belong to coefficient i.
+pub coin :
+  (B : List ℕ) (i m four x : ℕ) → m < 4 → get_elem? B (i / 2) ≡ some x → four ≡ x / 2 ^ (4 * (i % 2))
+  → bit_and (four / 2 ^ m) 1 ≡ get_or (BytesToBits B) (4 * i + m) 0
+coin B i m four x low is four_is =
+  let byte : i / 2 ≡ (4 * i + m) / 8 = omega in
+  let place : 4 * (i % 2) + m ≡ (4 * i + m) % 8 = omega in
+  bit_and-two-pow-sub-one 1 (four / 2 ^ m)
+    ∙ ap (λ n. n % 2)
+        (ap (λ n. n / 2 ^ m) four_is ∙ div-div-eq-div-mul x (2 ^ (4 * (i % 2))) (2 ^ m)
+          ∙ ap (λ p. x / p) (sym (pow-add 2 (4 * (i % 2)) m))
+          ∙ ap (λ e. x / 2 ^ e) place
+          ∙ ap (λ x. x / 2 ^ ((4 * i + m) % 8)) (got B (i / 2) is ∙ ap (λ n. get_or B n 0) byte))
+    ∙ sym (bit_of B (4 * i + m))

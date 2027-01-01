@@ -1,0 +1,85 @@
+-- The matrix, from what is known of its rows or of its columns.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌
+from Rattle.stack_mlkem.specs.Code use ColumnFound, ColumnMissing, RowFound, RowMissing, sampled, tried
+from Rattle.stack_mlkem.specs.Defs use all_of, matrix
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
+
+-- g 0, g 1, .., g (count - 1).
+abbrev pub listed {ℓ} : {A : Type ℓ} (g : ℕ → A) (count : ℕ) → List A
+listed g zero = []
+listed g (suc count) = listed g count ++ [ g count ]
+
+-- One step of `all_of`.
+abbrev both {ℓ} : {A : Type ℓ} → Option (List A) → Option A → Option (List A)
+both first last = elim first [ none ↦ none | some found ↦ elim last [ none ↦ none | some a ↦ some (found ++ [ a ]) ] ]
+
+pub all_of-some {ℓ} :
+  {A : Type ℓ} (f : ℕ → Option A) (g : ℕ → A) (count : ℕ) → ((n : ℕ) → n < count → f n ≡ some (g n))
+  → all_of f count ≡ some (listed g count)
+all_of-some f g zero each = refl
+all_of-some f g (suc count) each =
+  ap (λ o. both o (f count)) (all_of-some f g count (λ n low. each n omega))
+    ∙ ap (both (some (listed g count))) (each count omega)
+
+either_none {ℓ} : {A : Type ℓ} (o : Option (List A)) → both o none ≡ none
+either_none none = refl
+either_none (some found) = refl
+
+pub all_of-none {ℓ} :
+  {A : Type ℓ} (f : ℕ → Option A) (count n : ℕ) → n < count → f n ≡ none → all_of f count ≡ none
+all_of-none f zero n low is = absurd omega
+all_of-none f (suc count) n low is =
+  let cases : (n < count) ⊎ (count ≡ n) = omega in
+  elim cases
+    [ inl less ↦ ap (λ o. both o (f count)) (all_of-none f count n less is)
+    | inr same ↦ ap (both (all_of f count)) (ap f same ∙ is) ∙ either_none (all_of f count)
+    ]
+
+abbrev pub sampled_at : (ρ : List ℕ) (n : ℕ) → List ℕ
+sampled_at ρ n = sampled ρ (n % 3) (n / 3)
+
+pub matrix-rows : (ρ : List ℕ) → RowFound ρ 0 → RowFound ρ 1 → RowFound ρ 2 → matrix 1008 ρ ≡ some (listed (sampled_at ρ) 9)
+unfolding matrix
+matrix-rows ρ r₀ r₁ r₂ =
+  all_of-some (λ n. tried ρ (n % 3) (n / 3)) (sampled_at ρ) 9 (λ n low.
+    let j : n % 3 < 3 = omega in
+    let cases : (0 ≡ n / 3) ⊎ ((1 ≡ n / 3) ⊎ (2 ≡ n / 3)) = omega in
+    elim cases
+      [ inl is ↦ subst (λ i. tried ρ (n % 3) i ≡ some (sampled ρ (n % 3) i)) is (r₀ (n % 3) j)
+      | inr more ↦ elim more
+          [ inl is ↦ subst (λ i. tried ρ (n % 3) i ≡ some (sampled ρ (n % 3) i)) is (r₁ (n % 3) j)
+          | inr is ↦ subst (λ i. tried ρ (n % 3) i ≡ some (sampled ρ (n % 3) i)) is (r₂ (n % 3) j)
+          ]
+      ])
+
+pub matrix-columns :
+  (ρ : List ℕ) → ColumnFound ρ 0 → ColumnFound ρ 1 → ColumnFound ρ 2 → matrix 1008 ρ ≡ some (listed (sampled_at ρ) 9)
+unfolding matrix
+matrix-columns ρ c₀ c₁ c₂ =
+  all_of-some (λ n. tried ρ (n % 3) (n / 3)) (sampled_at ρ) 9 (λ n low.
+    let j : n / 3 < 3 = omega in
+    let cases : (0 ≡ n % 3) ⊎ ((1 ≡ n % 3) ⊎ (2 ≡ n % 3)) = omega in
+    elim cases
+      [ inl is ↦ subst (λ i. tried ρ i (n / 3) ≡ some (sampled ρ i (n / 3))) is (c₀ (n / 3) j)
+      | inr more ↦ elim more
+          [ inl is ↦ subst (λ i. tried ρ i (n / 3) ≡ some (sampled ρ i (n / 3))) is (c₁ (n / 3) j)
+          | inr is ↦ subst (λ i. tried ρ i (n / 3) ≡ some (sampled ρ i (n / 3))) is (c₂ (n / 3) j)
+          ]
+      ])
+
+missing : (ρ : List ℕ) (i j : ℕ) → i < 3 → j < 3 → tried ρ j i ≡ none → matrix 1008 ρ ≡ none
+unfolding matrix
+missing ρ i j low_i low_j is =
+  let first : (3 * i + j) % 3 ≡ j = omega in
+  let second : (3 * i + j) / 3 ≡ i = omega in
+  all_of-none (λ n. tried ρ (n % 3) (n / 3)) 9 (3 * i + j) omega
+    (ap (λ x. tried ρ x ((3 * i + j) / 3)) first ∙ ap (tried ρ j) second ∙ is)
+
+pub row-missing : (ρ : List ℕ) (i : ℕ) → i < 3 → RowMissing ρ i → matrix 1008 ρ ≡ none
+row-missing ρ i low lost = missing ρ i lost.0 low lost.1 lost.2
+
+pub column-missing : (ρ : List ℕ) (i : ℕ) → i < 3 → ColumnMissing ρ i → matrix 1008 ρ ≡ none
+column-missing ρ i low lost = missing ρ lost.0 i lost.1 low lost.2

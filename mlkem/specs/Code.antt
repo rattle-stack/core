@@ -1,0 +1,68 @@
+-- What the code's own functions need or compute, where that is not a definition of the standard. The
+-- contracts of private functions name these. The contracts of public functions name `Defs` only.
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌
+from Rattle.stack_mlkem.specs.Defs use
+    Add, ByteDecode, Decompress, NTT, NTT⁻¹, SampleNTT, dot, noise, part
+from native.List use get_or
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- Every entry is below a bound.
+abbrev pub small : (bound : ℕ) (list : List ℕ) → Type 0
+small bound list = (i : ℕ) → get_or list i 0 < bound
+
+-- The numbers of bits that ByteEncode, ByteDecode, Compress and Decompress are used with.
+abbrev pub Width : (d : ℕ) → Type 0
+Width d = (d ≡ 1) ⊎ ((d ≡ 4) ⊎ ((d ≡ 10) ⊎ (d ≡ 12)))
+
+-- The number whose digits in base 2^d are the entries, the lowest first.
+abbrev pub digits : (d : ℕ) (F : List ℕ) → ℕ
+digits d [] = 0
+digits d (a ∷ rest) = a + 2 ^ d * digits d rest
+
+-- What SampleNTT finds in 1008 bytes of SHAKE128's output for the seed ρ ‖ x ‖ y.
+abbrev pub tried : (ρ : List ℕ) (x y : ℕ) → Option (List ℕ)
+tried ρ x y = SampleNTT 1008 (ρ ++ [ x ] ++ [ y ])
+
+-- The polynomial, where the empty list stands for none.
+abbrev pub sampled : (ρ : List ℕ) (x y : ℕ) → List ℕ
+sampled ρ x y = elim (tried ρ x y) [ none ↦ [] | some a ↦ a ]
+
+abbrev pub one_of : (a₀ a₁ a₂ : List ℕ) (i : ℕ) → List ℕ
+one_of a₀ a₁ a₂ zero = a₀
+one_of a₀ a₁ a₂ (suc zero) = a₁
+one_of a₀ a₁ a₂ (suc (suc i)) = a₂
+
+-- Row i of 𝐀̂: entry j has the seed ρ ‖ j ‖ i. Column i of 𝐀̂: entry j has the seed ρ ‖ i ‖ j.
+abbrev pub RowFound : (ρ : List ℕ) (i : ℕ) → Type 0
+RowFound ρ i = (j : ℕ) → j < 3 → tried ρ j i ≡ some (sampled ρ j i)
+
+abbrev pub RowMissing : (ρ : List ℕ) (i : ℕ) → Type 0
+RowMissing ρ i = (j : ℕ) × (j < 3) × (tried ρ j i ≡ none)
+
+abbrev pub ColumnFound : (ρ : List ℕ) (i : ℕ) → Type 0
+ColumnFound ρ i = (j : ℕ) → j < 3 → tried ρ i j ≡ some (sampled ρ i j)
+
+abbrev pub ColumnMissing : (ρ : List ℕ) (i : ℕ) → Type 0
+ColumnMissing ρ i = (j : ℕ) × (j < 3) × (tried ρ i j ≡ none)
+
+-- 𝐭̂[i] in algorithm 13, from the noise seed σ and ŝ.
+abbrev pub key_row : (ρ σ s₀ s₁ s₂ : List ℕ) (i : ℕ) → List ℕ
+key_row ρ σ s₀ s₁ s₂ i = Add (dot (λ j. sampled ρ j i) (one_of s₀ s₁ s₂) 3) (NTT (noise σ (3 + i)))
+
+-- 𝐮[i] in algorithm 14, from the seed r and ŷ.
+abbrev pub cipher_row : (ρ r y₀ y₁ y₂ : List ℕ) (i : ℕ) → List ℕ
+cipher_row ρ r y₀ y₁ y₂ i =
+  Add (NTT⁻¹ (dot (λ j. sampled ρ i j) (one_of y₀ y₁ y₂) 3)) (noise r (3 + i))
+
+-- v in algorithm 14.
+abbrev pub cipher_last : (ek m r y₀ y₁ y₂ : List ℕ) → List ℕ
+cipher_last ek m r y₀ y₁ y₂ =
+  Add (Add (NTT⁻¹ (dot (λ i. ByteDecode 12 (part (384 * i) 384 ek)) (one_of y₀ y₁ y₂) 3)) (noise r 6))
+    (map (Decompress 1) (ByteDecode 1 m))
+
+-- 𝐮'[i] in algorithm 15, in the NTT's domain.
+abbrev pub masked : (c : List ℕ) (i : ℕ) → List ℕ
+masked c i = NTT (map (Decompress 10) (ByteDecode 10 (part (320 * i) 320 c)))

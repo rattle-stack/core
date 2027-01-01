@@ -1,0 +1,235 @@
+-- K-PKE and ML-KEM from the parts that the code computes, stated on plain lists.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌
+from Rattle.stack_mlkem.specs.Code use
+    ColumnFound, ColumnMissing, RowFound, RowMissing, cipher_last, cipher_row, key_row, masked, one_of
+from Rattle.stack_mlkem.specs.Defs use
+    ByteDecode, ByteEncode, Compress, Decaps_internal, Decompress, Encaps_internal, G₁, G₂, H, J,
+    K-PKE-Decrypt, K-PKE-Encrypt, K-PKE-Encrypt-with, K-PKE-KeyGen, K-PKE-KeyGen-with, KeyGen_internal, NTT,
+    NTT⁻¹, Subtract, dot, join, matrix, noise, part, same
+from Rattle.stack_mlkem.specs.Lemmas.Lists use part-within, same-is, same-self
+from Rattle.stack_mlkem.specs.Lemmas.Matrix use
+    column-missing, listed, matrix-columns, matrix-rows, row-missing, sampled_at
+from native.List use length, take, take_of_length-le
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Algorithm 14.
+
+abbrev cipher_part : (ρ r y₀ y₁ y₂ : List ℕ) (i : ℕ) → List ℕ
+cipher_part ρ r y₀ y₁ y₂ i = ByteEncode 10 (map (Compress 10) (cipher_row ρ r y₀ y₁ y₂ i))
+
+abbrev cipher_end : (ek m r y₀ y₁ y₂ : List ℕ) → List ℕ
+cipher_end ek m r y₀ y₁ y₂ = ByteEncode 4 (map (Compress 4) (cipher_last ek m r y₀ y₁ y₂))
+
+encrypted_with :
+  (ek m r : List ℕ)
+  → K-PKE-Encrypt-with (listed (sampled_at (part 1152 32 ek)) 9) ek m r
+    ≡ ((cipher_part (part 1152 32 ek) r (NTT (noise r 0)) (NTT (noise r 1)) (NTT (noise r 2)) 0
+          ++ cipher_part (part 1152 32 ek) r (NTT (noise r 0)) (NTT (noise r 1)) (NTT (noise r 2)) 1)
+        ++ cipher_part (part 1152 32 ek) r (NTT (noise r 0)) (NTT (noise r 1)) (NTT (noise r 2)) 2)
+      ++ cipher_end ek m r (NTT (noise r 0)) (NTT (noise r 1)) (NTT (noise r 2))
+unfolding K-PKE-Encrypt-with
+encrypted_with ek m r = refl
+
+-- Four pieces that the code writes one after the other.
+four_pieces :
+  (c₀ c₁ c₂ c₃ c a b e g : List ℕ) (n₁ n₂ n₃ n : ℕ)
+  → take n₁ c₁ ≡ take 0 c₀ ++ a → take n₂ c₂ ≡ take n₁ c₁ ++ b → take n₃ c₃ ≡ take n₂ c₂ ++ e
+  → take n c ≡ take n₃ c₃ ++ g → take n c ≡ ((a ++ b) ++ e) ++ g
+four_pieces c₀ c₁ c₂ c₃ c a b e g n₁ n₂ n₃ n h₁ h₂ h₃ h₄ =
+  h₄ ∙ ap (λ l. l ++ g) (h₃ ∙ ap (λ l. l ++ e) (h₂ ∙ ap (λ l. l ++ b) h₁))
+
+pub encrypted :
+  (ek m r ρ y₀ y₁ y₂ c₀ c₁ c₂ c₃ c : List ℕ)
+  → ρ ≡ part 1152 32 ek → y₀ ≡ NTT (noise r 0) → y₁ ≡ NTT (noise r 1) → y₂ ≡ NTT (noise r 2)
+  → ColumnFound ρ 0 → ColumnFound ρ 1 → ColumnFound ρ 2
+  → take 320 c₁ ≡ take 0 c₀ ++ cipher_part ρ r y₀ y₁ y₂ 0
+  → take 640 c₂ ≡ take 320 c₁ ++ cipher_part ρ r y₀ y₁ y₂ 1
+  → take 960 c₃ ≡ take 640 c₂ ++ cipher_part ρ r y₀ y₁ y₂ 2
+  → take 1088 c ≡ take 960 c₃ ++ cipher_end ek m r y₀ y₁ y₂
+  → K-PKE-Encrypt 1008 ek m r ≡ some (take 1088 c)
+unfolding K-PKE-Encrypt
+encrypted ek m r ρ y₀ y₁ y₂ c₀ c₁ c₂ c₃ c ρ_is is₀ is₁ is₂ f₀ f₁ f₂ h₁ h₂ h₃ h₄ =
+  let all : (ρ y₀ y₁ y₂ : List ℕ) → List ℕ = λ ρ y₀ y₁ y₂.
+    ((cipher_part ρ r y₀ y₁ y₂ 0 ++ cipher_part ρ r y₀ y₁ y₂ 1) ++ cipher_part ρ r y₀ y₁ y₂ 2)
+      ++ cipher_end ek m r y₀ y₁ y₂ in
+  let found : matrix 1008 (part 1152 32 ek) ≡ some (listed (sampled_at (part 1152 32 ek)) 9) =
+    subst (λ ρ. matrix 1008 ρ ≡ some (listed (sampled_at ρ) 9)) ρ_is (matrix-columns ρ f₀ f₁ f₂) in
+  ap (λ o. elim o [ none ↦ none | some 𝐀̂ ↦ some (K-PKE-Encrypt-with 𝐀̂ ek m r) ]) found
+    ∙ ap some
+        (encrypted_with ek m r
+          ∙ sym (four_pieces c₀ c₁ c₂ c₃ c _ _ _ _ 320 640 960 1088 h₁ h₂ h₃ h₄
+              ∙ ap (λ ρ. all ρ y₀ y₁ y₂) ρ_is ∙ ap (λ y. all (part 1152 32 ek) y y₁ y₂) is₀
+              ∙ ap (λ y. all (part 1152 32 ek) (NTT (noise r 0)) y y₂) is₁
+              ∙ ap (all (part 1152 32 ek) (NTT (noise r 0)) (NTT (noise r 1))) is₂))
+
+pub not_encrypted :
+  (ek m r ρ : List ℕ) (i : ℕ) → ρ ≡ part 1152 32 ek → i < 3 → ColumnMissing ρ i → K-PKE-Encrypt 1008 ek m r ≡ none
+unfolding K-PKE-Encrypt
+not_encrypted ek m r ρ i ρ_is low lost =
+  ap (λ o. elim o [ none ↦ none | some 𝐀̂ ↦ some (K-PKE-Encrypt-with 𝐀̂ ek m r) ])
+    (ap (matrix 1008) (sym ρ_is) ∙ column-missing ρ i low lost)
+
+-- Algorithm 13.
+
+abbrev key_part : (ρ σ s₀ s₁ s₂ : List ℕ) (i : ℕ) → List ℕ
+key_part ρ σ s₀ s₁ s₂ i = ByteEncode 12 (key_row ρ σ s₀ s₁ s₂ i)
+
+made_with :
+  (ρ σ : List ℕ)
+  → K-PKE-KeyGen-with (listed (sampled_at ρ) 9) ρ σ
+    ≡ ( ((key_part ρ σ (NTT (noise σ 0)) (NTT (noise σ 1)) (NTT (noise σ 2)) 0
+            ++ key_part ρ σ (NTT (noise σ 0)) (NTT (noise σ 1)) (NTT (noise σ 2)) 1)
+          ++ key_part ρ σ (NTT (noise σ 0)) (NTT (noise σ 1)) (NTT (noise σ 2)) 2)
+          ++ ρ
+      , (ByteEncode 12 (NTT (noise σ 0)) ++ ByteEncode 12 (NTT (noise σ 1))) ++ ByteEncode 12 (NTT (noise σ 2)))
+unfolding K-PKE-KeyGen-with
+made_with ρ σ = refl
+
+pub made :
+  (d ρ σ s₀ s₁ s₂ e₀ e₁ e₂ e₃ e k₀ k₁ k₂ k₃ : List ℕ)
+  → ρ ≡ G₁ (d ++ [ 3 ]) → σ ≡ G₂ (d ++ [ 3 ])
+  → s₀ ≡ NTT (noise σ 0) → s₁ ≡ NTT (noise σ 1) → s₂ ≡ NTT (noise σ 2)
+  → RowFound ρ 0 → RowFound ρ 1 → RowFound ρ 2
+  → take 384 e₁ ≡ take 0 e₀ ++ key_part ρ σ s₀ s₁ s₂ 0
+  → take 768 e₂ ≡ take 384 e₁ ++ key_part ρ σ s₀ s₁ s₂ 1
+  → take 1152 e₃ ≡ take 768 e₂ ++ key_part ρ σ s₀ s₁ s₂ 2
+  → take 1184 e ≡ take 1152 e₃ ++ ρ
+  → take 384 k₁ ≡ take 0 k₀ ++ ByteEncode 12 s₀
+  → take 768 k₂ ≡ take 384 k₁ ++ ByteEncode 12 s₁
+  → take 1152 k₃ ≡ take 768 k₂ ++ ByteEncode 12 s₂
+  → K-PKE-KeyGen 1008 d ≡ some (take 1184 e, take 1152 k₃)
+unfolding K-PKE-KeyGen
+made d ρ σ s₀ s₁ s₂ e₀ e₁ e₂ e₃ e k₀ k₁ k₂ k₃ ρ_is σ_is is₀ is₁ is₂ f₀ f₁ f₂ h₁ h₂ h₃ h₄ l₁ l₂ l₃ =
+  let public : (s₀ s₁ s₂ : List ℕ) → List ℕ = λ s₀ s₁ s₂.
+    ((key_part ρ σ s₀ s₁ s₂ 0 ++ key_part ρ σ s₀ s₁ s₂ 1) ++ key_part ρ σ s₀ s₁ s₂ 2) ++ ρ in
+  let secret : (s₀ s₁ s₂ : List ℕ) → List ℕ = λ s₀ s₁ s₂.
+    (ByteEncode 12 s₀ ++ ByteEncode 12 s₁) ++ ByteEncode 12 s₂ in
+  let both : (s₀ s₁ s₂ : List ℕ) → List ℕ × List ℕ = λ s₀ s₁ s₂. (public s₀ s₁ s₂, secret s₀ s₁ s₂) in
+  let e_is : take 1184 e ≡ public s₀ s₁ s₂ = four_pieces e₀ e₁ e₂ e₃ e _ _ _ _ 384 768 1152 1184 h₁ h₂ h₃ h₄ in
+  let k_is : take 1152 k₃ ≡ secret s₀ s₁ s₂ =
+    l₃ ∙ ap (λ l. l ++ ByteEncode 12 s₂) (l₂ ∙ ap (λ l. l ++ ByteEncode 12 s₁) l₁) in
+  ap (λ o. elim o [ none ↦ none | some 𝐀̂ ↦ some (K-PKE-KeyGen-with 𝐀̂ (G₁ (d ++ [ 3 ])) (G₂ (d ++ [ 3 ]))) ])
+      (ap (matrix 1008) (sym ρ_is) ∙ matrix-rows ρ f₀ f₁ f₂)
+    ∙ ap some
+        (ap (λ x. K-PKE-KeyGen-with (listed (sampled_at ρ) 9) x (G₂ (d ++ [ 3 ]))) (sym ρ_is)
+          ∙ ap (K-PKE-KeyGen-with (listed (sampled_at ρ) 9) ρ) (sym σ_is) ∙ made_with ρ σ
+          ∙ sym (ap (λ x. (x, take 1152 k₃)) e_is ∙ ap (λ x. (public s₀ s₁ s₂, x)) k_is
+              ∙ ap (λ s. both s s₁ s₂) is₀ ∙ ap (λ s. both (NTT (noise σ 0)) s s₂) is₁
+              ∙ ap (both (NTT (noise σ 0)) (NTT (noise σ 1))) is₂))
+
+pub not_made :
+  (d ρ : List ℕ) (i : ℕ) → ρ ≡ G₁ (d ++ [ 3 ]) → i < 3 → RowMissing ρ i → K-PKE-KeyGen 1008 d ≡ none
+unfolding K-PKE-KeyGen
+not_made d ρ i ρ_is low lost =
+  ap (λ o. elim o [ none ↦ none | some 𝐀̂ ↦ some (K-PKE-KeyGen-with 𝐀̂ (G₁ (d ++ [ 3 ])) (G₂ (d ++ [ 3 ]))) ])
+    (ap (matrix 1008) (sym ρ_is) ∙ row-missing ρ i low lost)
+
+-- Algorithm 16.
+
+pub key_pair :
+  (d z e k dk : List ℕ) → K-PKE-KeyGen 1008 d ≡ some (e, k) → dk ≡ k ++ e ++ H e ++ z
+  → KeyGen_internal 1008 d z ≡ some (e, dk)
+unfolding KeyGen_internal
+key_pair d z e k dk made dk_is =
+  ap (λ o. elim o [ none ↦ none | some pair ↦ some (pair.0, pair.1 ++ pair.0 ++ H pair.0 ++ z) ]) made
+    ∙ ap (λ x. some (e, x)) (sym dk_is)
+
+pub no_key_pair : (d z : List ℕ) → K-PKE-KeyGen 1008 d ≡ none → KeyGen_internal 1008 d z ≡ none
+unfolding KeyGen_internal
+no_key_pair d z nothing =
+  ap (λ o. elim o [ none ↦ none | some pair ↦ some (pair.0, pair.1 ++ pair.0 ++ H pair.0 ++ z) ]) nothing
+
+-- Algorithm 17.
+
+pub encapsulated :
+  (ek m r c : List ℕ) → r ≡ G₂ (m ++ H ek) → K-PKE-Encrypt 1008 ek m r ≡ some c
+  → Encaps_internal 1008 ek m ≡ some (G₁ (m ++ H ek), c)
+unfolding Encaps_internal
+encapsulated ek m r c r_is is =
+  ap (λ o. elim o [ none ↦ none | some c ↦ some (G₁ (m ++ H ek), c) ]) (ap (K-PKE-Encrypt 1008 ek m) (sym r_is) ∙ is)
+
+pub not_encapsulated :
+  (ek m r : List ℕ) → r ≡ G₂ (m ++ H ek) → K-PKE-Encrypt 1008 ek m r ≡ none → Encaps_internal 1008 ek m ≡ none
+unfolding Encaps_internal
+not_encapsulated ek m r r_is is =
+  ap (λ o. elim o [ none ↦ none | some c ↦ some (G₁ (m ++ H ek), c) ]) (ap (K-PKE-Encrypt 1008 ek m) (sym r_is) ∙ is)
+
+-- Algorithm 18.
+
+-- The comparison that the code makes has the standard's answer.
+decided : (b s : Bool) → (b ≡ true → s ≡ true) → (s ≡ true → b ≡ true) → b ≡ s
+decided true s there back = sym (there refl)
+decided false true there back = back refl
+decided false false _ _ = refl
+
+abbrev reply : (dk c m' : List ℕ) → Option (List ℕ) → Option (List ℕ)
+reply dk c m' o =
+  elim o
+    [ none ↦ none
+    | some c' ↦ some (cond (same c c') (G₁ (m' ++ part 2336 32 dk)) (J (part 2368 32 dk ++ c)))
+    ]
+
+pub decapsulated :
+  (dk c ek m r c' key other K : List ℕ) (b : Bool)
+  → ek ≡ part 1152 1184 dk → m ≡ K-PKE-Decrypt (part 0 1152 dk) c → r ≡ G₂ (m ++ part 2336 32 dk)
+  → key ≡ G₁ (m ++ part 2336 32 dk) → other ≡ J (part 2368 32 dk ++ c)
+  → K-PKE-Encrypt 1008 ek m r ≡ some c' → (b ≡ true → c ≡ c') → (c ≡ c' → b ≡ true) → K ≡ cond b key other
+  → Decaps_internal 1008 dk c ≡ some K
+unfolding Decaps_internal
+decapsulated dk c ek m r c' key other K b ek_is m_is r_is key_is other_is is there back K_is =
+  let h : List ℕ = part 2336 32 dk in
+  let answer : b ≡ same c c' =
+    decided b (same c c') (λ t. ap (same c) (sym (there t)) ∙ same-self c) (λ t. back (same-is c c' t)) in
+  sym (ap (λ m. reply dk c m (K-PKE-Encrypt 1008 (part 1152 1184 dk) m (G₂ (m ++ h)))) m_is)
+    ∙ ap (reply dk c m)
+        (ap (λ e. K-PKE-Encrypt 1008 e m (G₂ (m ++ h))) (sym ek_is) ∙ ap (K-PKE-Encrypt 1008 ek m) (sym r_is) ∙ is)
+    ∙ ap some
+        (sym (K_is ∙ ap (λ t. cond t key other) answer ∙ ap (λ k. cond (same c c') k other) key_is
+          ∙ ap (cond (same c c') (G₁ (m ++ h))) other_is))
+
+pub not_decapsulated :
+  (dk c ek m r : List ℕ)
+  → ek ≡ part 1152 1184 dk → m ≡ K-PKE-Decrypt (part 0 1152 dk) c → r ≡ G₂ (m ++ part 2336 32 dk)
+  → K-PKE-Encrypt 1008 ek m r ≡ none → Decaps_internal 1008 dk c ≡ none
+unfolding Decaps_internal
+not_decapsulated dk c ek m r ek_is m_is r_is is =
+  let h : List ℕ = part 2336 32 dk in
+  sym (ap (λ m. reply dk c m (K-PKE-Encrypt 1008 (part 1152 1184 dk) m (G₂ (m ++ h)))) m_is)
+    ∙ ap (reply dk c m)
+        (ap (λ e. K-PKE-Encrypt 1008 e m (G₂ (m ++ h))) (sym ek_is) ∙ ap (K-PKE-Encrypt 1008 ek m) (sym r_is) ∙ is)
+
+-- Section 7.2: what the code compares.
+pub encoded_again :
+  (ek t₀ t₁ t₂ f₀ f₁ f₂ test : List ℕ)
+  → f₀ ≡ ByteDecode 12 (part 0 384 ek) → f₁ ≡ ByteDecode 12 (part 384 384 ek) → f₂ ≡ ByteDecode 12 (part 768 384 ek)
+  → take 384 t₁ ≡ take 0 t₀ ++ ByteEncode 12 f₀ → take 768 t₂ ≡ take 384 t₁ ++ ByteEncode 12 f₁
+  → take 1152 test ≡ take 768 t₂ ++ ByteEncode 12 f₂ → length test ≡ 1152
+  → test ≡ join (λ i. ByteEncode 12 (ByteDecode 12 (part (384 * i) 384 ek))) 3
+encoded_again ek t₀ t₁ t₂ f₀ f₁ f₂ test d₀ d₁ d₂ h₀ h₁ h₂ size =
+  sym (take_of_length-le test {i = 1152} (omega size)) ∙ h₂
+    ∙ ap (λ l. l ++ ByteEncode 12 f₂) (h₁ ∙ ap (λ l. l ++ ByteEncode 12 f₁) h₀)
+    ∙ ap (λ f. (ByteEncode 12 f ++ ByteEncode 12 f₁) ++ ByteEncode 12 f₂) d₀
+    ∙ ap (λ f. (ByteEncode 12 (ByteDecode 12 (part 0 384 ek)) ++ ByteEncode 12 f) ++ ByteEncode 12 f₂) d₁
+    ∙ ap (λ f. (ByteEncode 12 (ByteDecode 12 (part 0 384 ek)) ++ ByteEncode 12 (ByteDecode 12 (part 384 384 ek)))
+        ++ ByteEncode 12 f) d₂
+
+-- Algorithm 15, with the key as the first 1152 bytes of a longer one.
+pub decrypted :
+  (dk c : List ℕ)
+  → K-PKE-Decrypt (part 0 1152 dk) c
+    ≡ ByteEncode 1 (map (Compress 1)
+        (Subtract (map (Decompress 4) (ByteDecode 4 (part 960 128 c)))
+          (NTT⁻¹ (dot (λ i. ByteDecode 12 (part (384 * i) 384 dk)) (masked c) 3))))
+unfolding K-PKE-Decrypt
+decrypted dk c =
+  let v' : List ℕ = map (Decompress 4) (ByteDecode 4 (part 960 128 c)) in
+  let rest : (a b e : List ℕ) → List ℕ = λ a b e.
+    ByteEncode 1 (map (Compress 1)
+      (Subtract v' (NTT⁻¹ (dot (one_of (ByteDecode 12 a) (ByteDecode 12 b) (ByteDecode 12 e)) (masked c) 3)))) in
+  let key : List ℕ = part 0 1152 dk in
+  ap (λ a. rest a (part 384 384 key) (part 768 384 key)) (part-within dk 0 384 1152 omega)
+    ∙ ap (λ b. rest (part 0 384 dk) b (part 768 384 key)) (part-within dk 384 384 1152 omega)
+    ∙ ap (rest (part 0 384 dk) (part 384 384 dk)) (part-within dk 768 384 1152 omega)

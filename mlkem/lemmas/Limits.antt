@@ -1,0 +1,160 @@
+-- The limit of SampleNTT. A larger limit never changes a result other than `none`.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.stack_mlkem.specs.Defs use
+    Decaps_internal, Encaps_internal, G₁, G₂, H, J, K-PKE-Decrypt, K-PKE-Encrypt, K-PKE-Encrypt-with,
+    K-PKE-KeyGen, K-PKE-KeyGen-with, KeyGen_internal, SampleNTT, all_of, fill, k, keep, matrix, part, same
+from Rattle.stack_sha3.specs.Lemmas.Blocks use shake128-prefix
+from Rattle.stack_sha3.specs.Defs use shake128
+from native.Bool use ltb
+from native.List use drop, length, take, take-append-drop
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+less : (a b : ℕ) → a < b → ltb a b ≡ true
+less a b h = grind
+not_less : (a b : ℕ) → b ≤ a → ltb a b ≡ false
+not_less a b h = grind
+
+none_is_not {ℓ} : {A : Type ℓ} {x : A} {o : Option A} → o ≡ none → o ≡ some x → ⊥
+none_is_not nothing thing = grind only (nothing, thing)
+
+-- Once 256 coefficients are found, the bytes that are left do not matter.
+pub fill_done : (a s : List ℕ) → 256 ≤ length a → fill a s ≡ some a
+fill_done a [] all = ap (λ b. cond b none (some a)) (not_less (length a) 256 all)
+fill_done a (b₀ ∷ []) all = ap (λ b. cond b none (some a)) (not_less (length a) 256 all)
+fill_done a (b₀ ∷ b₁ ∷ []) all = ap (λ b. cond b none (some a)) (not_less (length a) 256 all)
+fill_done a (b₀ ∷ b₁ ∷ b₂ ∷ s) all =
+  ap (λ b. cond b (fill (keep (b₁ / 16 + 16 * b₂) (keep (b₀ + 256 * (b₁ % 16)) a)) s) (some a))
+    (not_less (length a) 256 all)
+
+-- The bytes end here with a result, so there are 256 coefficients.
+stops : (a t r : List ℕ) → cond (ltb (length a) 256) none (some a) ≡ some r → fill a t ≡ some r
+stops a t r is =
+  let cases : (length a < 256) ⊎ (256 ≤ length a) = omega in
+  elim cases
+    [ inl short ↦ absurd (none_is_not (ap (λ b. cond b none (some a)) (less (length a) 256 short)) is)
+    | inr all ↦ fill_done a t all ∙ sym (ap (λ b. cond b none (some a)) (not_less (length a) 256 all)) ∙ is
+    ]
+
+pub fill-append : (a s t r : List ℕ) → fill a s ≡ some r → fill a (s ++ t) ≡ some r
+fill-append a [] t r is = stops a t r is
+fill-append a (b₀ ∷ []) t r is = stops a (b₀ ∷ t) r is
+fill-append a (b₀ ∷ b₁ ∷ []) t r is = stops a (b₀ ∷ b₁ ∷ t) r is
+fill-append a (b₀ ∷ b₁ ∷ b₂ ∷ s) t r is =
+  let cases : (length a < 256) ⊎ (256 ≤ length a) = omega in
+  let a' : List ℕ = keep (b₁ / 16 + 16 * b₂) (keep (b₀ + 256 * (b₁ % 16)) a) in
+  elim cases
+    [ inl short ↦
+        let l = less (length a) 256 short in
+        ap (λ b. cond b (fill a' (s ++ t)) (some a)) l
+          ∙ fill-append a' s t r (sym (ap (λ b. cond b (fill a' s) (some a)) l) ∙ is)
+    | inr all ↦ fill_done a (b₀ ∷ b₁ ∷ b₂ ∷ s ++ t) all ∙ sym (fill_done a (b₀ ∷ b₁ ∷ b₂ ∷ s) all) ∙ is
+    ]
+
+pub SampleNTT-larger :
+  (m n : ℕ) (B a : List ℕ) → m ≤ n → SampleNTT m B ≡ some a → SampleNTT n B ≡ some a
+unfolding SampleNTT
+SampleNTT-larger m n B a more is =
+  let whole : shake128 B n ≡ shake128 B m ++ drop m (shake128 B n) =
+    sym (take-append-drop m (shake128 B n)) ∙ ap (λ l. l ++ drop m (shake128 B n)) (shake128-prefix B m n more) in
+  ap (fill []) whole ∙ fill-append [] (shake128 B m) (drop m (shake128 B n)) a is
+
+-- What holds of SampleNTT holds of all that is made from it. First two steps that the definitions share.
+
+next {ℓ ℓ'} :
+  {A : Type ℓ} {B : Type ℓ'} (o o' : Option A) (f : A → B) (b : B) → ((a : A) → o ≡ some a → o' ≡ some a)
+  → elim o [ none ↦ none | some a ↦ some (f a) ] ≡ some b → elim o' [ none ↦ none | some a ↦ some (f a) ] ≡ some b
+next none o' f b more is = absurd (none_is_not refl is)
+next (some a) o' f b more is = ap (λ o. elim o [ none ↦ none | some a ↦ some (f a) ]) (more a refl) ∙ is
+
+-- One step of `all_of`.
+abbrev both {ℓ} : {A : Type ℓ} → Option (List A) → Option A → Option (List A)
+both first last = elim first [ none ↦ none | some found ↦ elim last [ none ↦ none | some a ↦ some (found ++ [ a ]) ] ]
+
+both-next {ℓ} :
+  {A : Type ℓ} (o o' : Option (List A)) (p p' : Option A) (l : List A) → ((x : List A) → o ≡ some x → o' ≡ some x)
+  → ((a : A) → p ≡ some a → p' ≡ some a) → both o p ≡ some l → both o' p' ≡ some l
+both-next none o' p p' l first last is = absurd (none_is_not refl is)
+both-next (some x) o' none p' l first last is = absurd (none_is_not refl is)
+both-next (some x) o' (some a) p' l first last is =
+  ap (λ o. both o p') (first x refl) ∙ ap (both (some x)) (last a refl) ∙ is
+
+all_of-larger {ℓ} :
+  {A : Type ℓ} (f g : ℕ → Option A) (count : ℕ) (l : List A) → ((n : ℕ) (a : A) → f n ≡ some a → g n ≡ some a)
+  → all_of f count ≡ some l → all_of g count ≡ some l
+all_of-larger f g zero l more is = is
+all_of-larger f g (suc count) l more is =
+  both-next (all_of f count) (all_of g count) (f count) (g count) l (λ x. all_of-larger f g count x more) (more count) is
+
+pub matrix-larger :
+  (m n : ℕ) (ρ : List ℕ) (𝐀̂ : List (List ℕ)) → m ≤ n → matrix m ρ ≡ some 𝐀̂ → matrix n ρ ≡ some 𝐀̂
+unfolding matrix
+matrix-larger m n ρ 𝐀̂ more is =
+  all_of-larger (λ i. SampleNTT m (ρ ++ [ i % k ] ++ [ i / k ])) (λ i. SampleNTT n (ρ ++ [ i % k ] ++ [ i / k ])) (k * k)
+    𝐀̂ (λ i a. SampleNTT-larger m n (ρ ++ [ i % k ] ++ [ i / k ]) a more) is
+
+pub KeyGen_internal-larger :
+  (m n : ℕ) (d z : List ℕ) (pair : List ℕ × List ℕ) → m ≤ n → KeyGen_internal m d z ≡ some pair
+  → KeyGen_internal n d z ≡ some pair
+unfolding KeyGen_internal K-PKE-KeyGen
+KeyGen_internal-larger m n d z pair more is =
+  next (K-PKE-KeyGen m d) (K-PKE-KeyGen n d) (λ pair. (pair.0, pair.1 ++ pair.0 ++ H pair.0 ++ z)) pair
+    (λ a. next (matrix m (G₁ (d ++ [ k ]))) (matrix n (G₁ (d ++ [ k ])))
+      (λ 𝐀̂. K-PKE-KeyGen-with 𝐀̂ (G₁ (d ++ [ k ])) (G₂ (d ++ [ k ]))) a
+      (λ 𝐀̂. matrix-larger m n (G₁ (d ++ [ k ])) 𝐀̂ more)) is
+
+pub K-PKE-Encrypt-larger :
+  (m n : ℕ) (ek msg r c : List ℕ) → m ≤ n → K-PKE-Encrypt m ek msg r ≡ some c → K-PKE-Encrypt n ek msg r ≡ some c
+unfolding K-PKE-Encrypt
+K-PKE-Encrypt-larger m n ek msg r c more is =
+  next (matrix m (part 1152 32 ek)) (matrix n (part 1152 32 ek)) (λ 𝐀̂. K-PKE-Encrypt-with 𝐀̂ ek msg r) c
+    (λ 𝐀̂. matrix-larger m n (part 1152 32 ek) 𝐀̂ more) is
+
+pub Encaps_internal-larger :
+  (m n : ℕ) (ek msg : List ℕ) (pair : List ℕ × List ℕ) → m ≤ n → Encaps_internal m ek msg ≡ some pair
+  → Encaps_internal n ek msg ≡ some pair
+unfolding Encaps_internal
+Encaps_internal-larger m n ek msg pair more is =
+  let r : List ℕ = G₂ (msg ++ H ek) in
+  next (K-PKE-Encrypt m ek msg r) (K-PKE-Encrypt n ek msg r) (λ c. (G₁ (msg ++ H ek), c)) pair
+    (λ c. K-PKE-Encrypt-larger m n ek msg r c more) is
+
+pub Decaps_internal-larger :
+  (m n : ℕ) (dk c K : List ℕ) → m ≤ n → Decaps_internal m dk c ≡ some K → Decaps_internal n dk c ≡ some K
+unfolding Decaps_internal
+Decaps_internal-larger m n dk c K more is =
+  let ek : List ℕ = part 1152 1184 dk in
+  let h : List ℕ = part 2336 32 dk in
+  let m' : List ℕ = K-PKE-Decrypt (part 0 1152 dk) c in
+  next (K-PKE-Encrypt m ek m' (G₂ (m' ++ h))) (K-PKE-Encrypt n ek m' (G₂ (m' ++ h)))
+    (λ c'. cond (same c c') (G₁ (m' ++ h)) (J (part 2368 32 dk ++ c))) K
+    (λ c'. K-PKE-Encrypt-larger m n ek m' (G₂ (m' ++ h)) c' more) is
+
+-- Two limits that both give a result give the same one. So there is at most one result, the standard's.
+
+agree {ℓ} :
+  {A : Type ℓ} (f : ℕ → Option A) → ((m n : ℕ) (x : A) → m ≤ n → f m ≡ some x → f n ≡ some x)
+  → (m n : ℕ) (x y : A) → f m ≡ some x → f n ≡ some y → some x ≡ some y
+agree f larger m n x y is is' =
+  let cases : (m ≤ n) ⊎ (n ≤ m) = omega in
+  elim cases
+    [ inl more ↦ sym (larger m n x more is) ∙ is'
+    | inr more ↦ sym is ∙ larger n m y more is'
+    ]
+
+pub KeyGen_internal-agree :
+  (m n : ℕ) (d z : List ℕ) (x y : List ℕ × List ℕ) → KeyGen_internal m d z ≡ some x → KeyGen_internal n d z ≡ some y
+  → some x ≡ some y
+KeyGen_internal-agree m n d z = agree (λ n. KeyGen_internal n d z) (λ m n. KeyGen_internal-larger m n d z) m n
+
+pub Encaps_internal-agree :
+  (m n : ℕ) (ek msg : List ℕ) (x y : List ℕ × List ℕ) → Encaps_internal m ek msg ≡ some x
+  → Encaps_internal n ek msg ≡ some y → some x ≡ some y
+Encaps_internal-agree m n ek msg = agree (λ n. Encaps_internal n ek msg) (λ m n. Encaps_internal-larger m n ek msg) m n
+
+pub Decaps_internal-agree :
+  (m n : ℕ) (dk c x y : List ℕ) → Decaps_internal m dk c ≡ some x → Decaps_internal n dk c ≡ some y → some x ≡ some y
+Decaps_internal-agree m n dk c = agree (λ n. Decaps_internal n dk c) (λ m n. Decaps_internal-larger m n dk c) m n

@@ -1,0 +1,317 @@
+-- Bit strings as numbers, and the numbers of d bits that lie one after the other in a string of bytes.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_mlkem.specs.Code use digits, small
+from Rattle.stack_mlkem.specs.Defs use
+    BitsToBytes, BitsToInteger, ByteEncode, BytesToBits, IntegerToBits, bits_at, bytes_of_bits, coefficient_bits, part
+from native.List use
+    drop, drop-drop, get_or, get_or-append_right, get_or-drop, get_or-eq_default, get_or-take, length, length-append,
+    length-take, take
+from native.Nat use
+    add-mul-div_left, div-add-mod, div-eq_of_lt, div-div-eq-div-mul, mod-eq_of_lt, mod-lt, mod-one, mod-zero, mul-add-mod_self_left,
+    mul_assoc, one-le-pow, pow-add, two-pow-succ, zero-div, zero-mod, add-mul-mod_self_left
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Every entry is a byte.
+abbrev pub Bytes : List ℕ → Type 0
+Bytes v = (i : ℕ) → get_or v i 0 < 256
+
+-- The number whose base-256 digits are the bytes, the lowest first.
+abbrev pub number : List ℕ → ℕ
+number [] = 0
+number (byte ∷ rest) = byte + 256 * number rest
+
+-- Eight bits in front.
+byte-first : (x : ℕ) (rest : List ℕ) → x < 256 →
+  BitsToInteger (IntegerToBits x 8 ++ rest) ≡ x + 256 * BitsToInteger rest
+byte-first x rest low = omega
+
+pub number-of-bits : (v : List ℕ) → Bytes v → BitsToInteger (BytesToBits v) ≡ number v
+number-of-bits [] each = refl
+number-of-bits (x ∷ v) each =
+  byte-first x (BytesToBits v) (each 0) ∙ ap (λ n. x + 256 * n) (number-of-bits v (λ i. each (suc i)))
+
+abbrev Bits : List ℕ → Type 0
+Bits y = (i : ℕ) → get_or y i 0 < 2
+
+bits-append : (x n : ℕ) (rest : List ℕ) → Bits rest → Bits (IntegerToBits x n ++ rest)
+bits-append x zero rest each i = each i
+bits-append x (suc n) rest each zero = omega
+bits-append x (suc n) rest each (suc i) = bits-append (x / 2) n rest each i
+
+bits-of-bytes : (v : List ℕ) → Bits (BytesToBits v)
+bits-of-bytes [] i = omega
+bits-of-bytes (x ∷ v) i = bits-append x 8 (BytesToBits v) (bits-of-bytes v) i
+
+bits-of-coefficients : (d : ℕ) (F : List ℕ) → Bits (coefficient_bits d F)
+bits-of-coefficients d [] i = omega
+bits-of-coefficients d (x ∷ F) i = bits-append x d (coefficient_bits d F) (bits-of-coefficients d F) i
+
+-- Leaving out n bits divides by 2^n, and keeping n of them is the remainder.
+integer-drop : (n : ℕ) (y : List ℕ) → Bits y → BitsToInteger (drop n y) ≡ BitsToInteger y / 2 ^ n
+integer-drop zero y each = omega
+integer-drop (suc n) [] each = sym (zero-div (2 ^ suc n))
+integer-drop (suc n) (b ∷ y) each =
+  let low : b < 2 = each 0 in
+  let half : (2 * BitsToInteger y + b) / 2 ≡ BitsToInteger y = omega in
+  let power : 2 ^ 1 * 2 ^ n ≡ 2 ^ suc n = sym (pow-add 2 1 n) ∙ ap (λ k. 2 ^ k) omega in
+  integer-drop n y (λ i. each (suc i)) ∙ ap (λ k. k / 2 ^ n) (sym half)
+    ∙ div-div-eq-div-mul (2 * BitsToInteger y + b) 2 (2 ^ n) ∙ ap (λ k. (2 * BitsToInteger y + b) / k) power
+
+double-mod : (x b m : ℕ) → b < 2 → 2 * (x % m) + b ≡ (2 * x + b) % (2 * m)
+double-mod x b zero low = ap (λ n. 2 * n + b) (mod-zero x) ∙ sym (mod-zero (2 * x + b))
+double-mod x b (suc m) low =
+  let split : suc m * (x / suc m) + x % suc m ≡ x = div-add-mod x (suc m) in
+  let less : x % suc m < suc m = mod-lt x omega in
+  let whole : 2 * x + b ≡ 2 * suc m * (x / suc m) + (2 * (x % suc m) + b) = omega in
+  let below : 2 * (x % suc m) + b < 2 * suc m = omega in
+  sym (ap (λ n. n % (2 * suc m)) whole ∙ mul-add-mod_self_left (2 * suc m) (x / suc m) (2 * (x % suc m) + b)
+    ∙ mod-eq_of_lt below)
+
+bits-drop : (n : ℕ) (y : List ℕ) → Bits y → Bits (drop n y)
+bits-drop n y each i = rw (get_or-drop n y i 0) (each (n + i))
+
+integer-take : (n : ℕ) (y : List ℕ) → Bits y → BitsToInteger (take n y) ≡ BitsToInteger y % 2 ^ n
+integer-take zero y each = omega
+integer-take (suc n) [] each = sym (zero-mod (2 ^ suc n))
+integer-take (suc n) (b ∷ y) each =
+  let low : b < 2 = each 0 in
+  let power : 2 * 2 ^ n ≡ 2 ^ suc n = omega (two-pow-succ n) in
+  ap (λ k. 2 * k + b) (integer-take n y (λ i. each (suc i))) ∙ double-mod (BitsToInteger y) b (2 ^ n) low
+    ∙ ap (λ k. (2 * BitsToInteger y + b) % k) power
+
+-- n bits from place m on.
+pub integer-part : (m n : ℕ) (y : List ℕ) → Bits y → BitsToInteger (take n (drop m y)) ≡ BitsToInteger y / 2 ^ m % 2 ^ n
+integer-part m n y each =
+  integer-take n (drop m y) (λ k. bits-drop m y each k) ∙ ap (λ x. x % 2 ^ n) (integer-drop m y each)
+
+-- What lies above the bits r to r + c - 1 does not change them.
+pub low_bits : (r c s A B : ℕ) → (A + 2 ^ (r + c + s) * B) / 2 ^ r % 2 ^ c ≡ A / 2 ^ r % 2 ^ c
+low_bits r c s A B =
+  let up : 2 ^ (r + c + s) * B ≡ 2 ^ r * (2 ^ c * (2 ^ s * B)) =
+    ap (λ p. p * B) (pow-add 2 (r + c) s ∙ ap (λ p. p * 2 ^ s) (pow-add 2 r c))
+      ∙ mul_assoc (2 ^ r * 2 ^ c) (2 ^ s) B ∙ mul_assoc (2 ^ r) (2 ^ c) (2 ^ s * B) in
+  ap (λ n. (A + n) / 2 ^ r % 2 ^ c) up
+    ∙ ap (λ n. n % 2 ^ c) (add-mul-div_left A (2 ^ c * (2 ^ s * B)) (one-le-pow r 2 omega))
+    ∙ add-mul-mod_self_left (A / 2 ^ r) (2 ^ c) (2 ^ s * B)
+
+-- Leaving out n bytes divides by 2^(8n).
+number-drop : (n : ℕ) (v : List ℕ) → Bytes v → number (drop n v) ≡ number v / 2 ^ (8 * n)
+number-drop zero v each = omega
+number-drop (suc n) [] each = sym (zero-div (2 ^ (8 * suc n)))
+number-drop (suc n) (b ∷ v) each =
+  let low : b < 256 = each 0 in
+  let up : (b + 256 * number v) / 2 ^ 8 ≡ number v = omega in
+  let e : 8 + 8 * n ≡ 8 * suc n = omega in
+  number-drop n v (λ i. each (suc i)) ∙ ap (λ k. k / 2 ^ (8 * n)) (sym up)
+    ∙ div-div-eq-div-mul (b + 256 * number v) (2 ^ 8) (2 ^ (8 * n))
+    ∙ ap (λ k. (b + 256 * number v) / k) (sym (pow-add 2 8 (8 * n)) ∙ ap (λ k. 2 ^ k) e)
+
+number-first : (v : List ℕ) → number v ≡ get_or v 0 0 + 256 * number (drop 1 v)
+number-first [] = refl
+number-first (b ∷ v) = refl
+
+number-two :
+  (v : List ℕ) (a : ℕ) → number (drop a v) ≡ get_or v a 0 + 256 * (get_or v (a + 1) 0 + 256 * number (drop (a + 2) v))
+number-two v a =
+  let step : (k : ℕ) → number (drop k v) ≡ get_or v k 0 + 256 * number (drop (k + 1) v) =
+    λ k. number-first (drop k v)
+      ∙ ap (λ x. x + 256 * number (drop 1 (drop k v))) (get_or-drop k v 0 0 ∙ ap (λ i. get_or v i 0) omega)
+      ∙ ap (λ l. get_or v k 0 + 256 * number l) (drop-drop 1 k v) in
+  let second = step (a + 1) ∙ ap (λ k. get_or v (a + 1) 0 + 256 * number (drop k v)) omega in
+  step a ∙ ap (λ n. get_or v a 0 + 256 * n) second
+
+-- Number i of d bits starts r bits after the start of byte a, and if r + d ≤ 16 it lies in two bytes.
+pub two_bytes :
+  (v : List ℕ) (d i a r : ℕ) → Bytes v → i * d ≡ 8 * a + r → r + d ≤ 16
+  → bits_at v d i ≡ (get_or v a 0 + 256 * get_or v (a + 1) 0) / 2 ^ r % 2 ^ d
+unfolding bits_at
+two_bytes v d i a r each place room =
+  let b₀ : ℕ = get_or v a 0 in
+  let b₁ : ℕ = get_or v (a + 1) 0 in
+  let more : ℕ = number (drop (a + 2) v) in
+  let s : ℕ = 16 - (r + d) in
+  let top : 2 ^ (r + d + s) ≡ 65536 = ap (λ e. 2 ^ e) {x = r + d + s} {y = 16} omega in
+  let whole : b₀ + 256 * (b₁ + 256 * more) ≡ b₀ + 256 * b₁ + 2 ^ (r + d + s) * more =
+    omega ∙ ap (λ p. b₀ + 256 * b₁ + p * more) (sym top) in
+  integer-part (i * d) d (BytesToBits v) (bits-of-bytes v)
+    ∙ ap (λ n. n / 2 ^ (i * d) % 2 ^ d) (number-of-bits v each)
+    ∙ ap (λ n. n % 2 ^ d)
+        (ap (λ k. number v / 2 ^ k) place ∙ ap (λ k. number v / k) (pow-add 2 (8 * a) r)
+          ∙ sym (div-div-eq-div-mul (number v) (2 ^ (8 * a)) (2 ^ r))
+          ∙ ap (λ n. n / 2 ^ r) (sym (number-drop a v each) ∙ number-two v a ∙ whole))
+    ∙ low_bits r d s (b₀ + 256 * b₁) more
+
+-- The other way: bytes from numbers of d bits.
+
+integer-front : (x n : ℕ) (rest : List ℕ) →
+  BitsToInteger (IntegerToBits x n ++ rest) ≡ x % 2 ^ n + 2 ^ n * BitsToInteger rest
+integer-front x zero rest = omega (mod-one x)
+integer-front x (suc n) rest =
+  let m : ℕ = 2 ^ n in
+  let R : ℕ = BitsToInteger rest in
+  let low : x % 2 < 2 = omega in
+  let halves : 2 * (x / 2) + x % 2 ≡ x = omega in
+  let power : 2 * m ≡ 2 ^ suc n = omega (two-pow-succ n) in
+  let inside : 2 * (x / 2 % m) + x % 2 ≡ x % 2 ^ suc n =
+    double-mod (x / 2) (x % 2) m low ∙ ap (λ n. n % (2 * m)) halves ∙ ap (λ k. x % k) power in
+  let up : 2 * (m * R) ≡ 2 ^ suc n * R = sym (mul_assoc 2 m R) ∙ ap (λ k. k * R) power in
+  ap (λ n. 2 * n + x % 2) (integer-front (x / 2) n rest) ∙ omega only (inside, up)
+
+integer-of-coefficients : (d : ℕ) (F : List ℕ) → small (2 ^ d) F → BitsToInteger (coefficient_bits d F) ≡ digits d F
+integer-of-coefficients d [] each = refl
+integer-of-coefficients d (x ∷ F) each =
+  integer-front x d (coefficient_bits d F)
+    ∙ ap (λ n. n + 2 ^ d * BitsToInteger (coefficient_bits d F)) (mod-eq_of_lt (each 0))
+    ∙ ap (λ n. x + 2 ^ d * n) (integer-of-coefficients d F (λ i. each (suc i)))
+
+digits-drop : (d n : ℕ) (F : List ℕ) → small (2 ^ d) F → digits d (drop n F) ≡ digits d F / 2 ^ (d * n)
+digits-drop d zero F each =
+  let one : digits d F ≡ digits d F / 2 ^ zero = omega in
+  one ∙ ap (λ e. digits d F / 2 ^ e) {x = zero} {y = d * zero} omega
+digits-drop d (suc n) [] each = sym (zero-div (2 ^ (d * suc n)))
+digits-drop d (suc n) (x ∷ F) each =
+  let up : (x + 2 ^ d * digits d F) / 2 ^ d ≡ digits d F =
+    add-mul-div_left x (digits d F) (one-le-pow d 2 omega)
+      ∙ omega only (quotient-zero x (2 ^ d) (each 0)) in
+  let e : d + d * n ≡ d * suc n = omega in
+  digits-drop d n F (λ i. each (suc i)) ∙ ap (λ k. k / 2 ^ (d * n)) (sym up)
+    ∙ div-div-eq-div-mul (x + 2 ^ d * digits d F) (2 ^ d) (2 ^ (d * n))
+    ∙ ap (λ k. (x + 2 ^ d * digits d F) / k) (sym (pow-add 2 d (d * n)) ∙ ap (λ k. 2 ^ k) e)
+  where
+    quotient-zero : (x m : ℕ) → x < m → x / m ≡ 0
+    quotient-zero x m low = div-eq_of_lt low
+
+pub digits-first : (d : ℕ) (F : List ℕ) (k : ℕ) → digits d (drop k F) ≡ get_or F k 0 + 2 ^ d * digits d (drop (k + 1) F)
+digits-first d F k =
+  first (drop k F)
+    ∙ ap (λ x. x + 2 ^ d * digits d (drop 1 (drop k F))) (get_or-drop k F 0 0 ∙ ap (λ i. get_or F i 0) omega)
+    ∙ ap (λ l. get_or F k 0 + 2 ^ d * digits d l) (drop-drop 1 k F)
+  where
+    first : (F : List ℕ) → digits d F ≡ get_or F 0 0 + 2 ^ d * digits d (drop 1 F)
+    first [] = omega
+    first (x ∷ F) = refl
+
+length-integer : (x n : ℕ) → length (IntegerToBits x n) ≡ n
+length-integer x zero = refl
+length-integer x (suc n) = ap suc (length-integer (x / 2) n)
+
+length-coefficients : (d : ℕ) (F : List ℕ) → length (coefficient_bits d F) ≡ d * length F
+length-coefficients d [] = omega
+length-coefficients d (x ∷ F) =
+  let next : d + d * length F ≡ d * suc (length F) = omega in
+  length-append (IntegerToBits x d) (coefficient_bits d F)
+    ∙ ap (λ n. n + length (coefficient_bits d F)) (length-integer x d)
+    ∙ ap (λ n. d + n) (length-coefficients d F) ∙ next
+
+length-bytes : (count : ℕ) (b : List ℕ) → length (bytes_of_bits count b) ≡ count
+length-bytes zero b = refl
+length-bytes (suc count) b = ap suc (length-bytes count (drop 8 b))
+
+eighths : (d : ℕ) (F : List ℕ) → length F ≡ 256 → length (coefficient_bits d F) / 8 ≡ 32 * d
+eighths d F size =
+  let bits : length (coefficient_bits d F) ≡ d * 256 = length-coefficients d F ∙ ap (λ n. d * n) size in
+  omega only (bits)
+
+pub length-ByteEncode : (d : ℕ) (F : List ℕ) → length F ≡ 256 → length (ByteEncode d F) ≡ 32 * d
+unfolding ByteEncode BitsToBytes
+length-ByteEncode d F size = length-bytes _ (coefficient_bits d F) ∙ eighths d F size
+
+byte-at : (count p : ℕ) (b : List ℕ) → p < count → get_or (bytes_of_bits count b) p 0 ≡ BitsToInteger (take 8 (drop (8 * p) b))
+byte-at zero p b less = absurd omega
+byte-at (suc count) zero b less = refl
+byte-at (suc count) (suc p) b less =
+  byte-at count p (drop 8 b) omega ∙ ap (λ l. BitsToInteger (take 8 l)) (drop-drop (8 * p) 8 b)
+    ∙ ap (λ n. BitsToInteger (take 8 (drop n b))) {x = 8 + 8 * p} {y = 8 * suc p} omega
+
+-- Byte p, as eight bits of the number whose digits in base 2^d are the coefficients.
+pub encoded-byte :
+  (d p : ℕ) (F : List ℕ) → length F ≡ 256 → small (2 ^ d) F → p < 32 * d
+  → get_or (ByteEncode d F) p 0 ≡ digits d F / 2 ^ (8 * p) % 2 ^ 8
+unfolding ByteEncode BitsToBytes
+encoded-byte d p F size each less =
+  let b : List ℕ = coefficient_bits d F in
+  byte-at (length b / 8) p b (omega (eighths d F size, less))
+    ∙ integer-part (8 * p) 8 b (bits-of-coefficients d F)
+    ∙ ap (λ n. n / 2 ^ (8 * p) % 2 ^ 8) (integer-of-coefficients d F each)
+
+-- The same, r bits after the start of coefficient a.
+pub window :
+  (d p a r : ℕ) (F : List ℕ) → length F ≡ 256 → small (2 ^ d) F → p < 32 * d → 8 * p ≡ d * a + r
+  → get_or (ByteEncode d F) p 0 ≡ digits d (drop a F) / 2 ^ r % 2 ^ 8
+window d p a r F size each less place =
+  encoded-byte d p F size each less
+    ∙ ap (λ n. n % 2 ^ 8)
+        (ap (λ k. digits d F / 2 ^ k) place ∙ ap (λ k. digits d F / k) (pow-add 2 (d * a) r)
+          ∙ sym (div-div-eq-div-mul (digits d F) (2 ^ (d * a)) (2 ^ r))
+          ∙ ap (λ n. n / 2 ^ r) (sym (digits-drop d a F each)))
+
+-- If r + 8 ≤ 2d, the byte lies in two coefficients.
+pub two_coefficients :
+  (d p a r : ℕ) (F : List ℕ) → length F ≡ 256 → small (2 ^ d) F → p < 32 * d → 8 * p ≡ d * a + r → r + 8 ≤ 2 * d
+  → get_or (ByteEncode d F) p 0 ≡ (get_or F a 0 + get_or F (a + 1) 0 * 2 ^ d) / 2 ^ r % 2 ^ 8
+two_coefficients d p a r F size each less place room =
+  let x : ℕ = get_or F a 0 in
+  let y : ℕ = get_or F (a + 1) 0 in
+  let m : ℕ = 2 ^ d in
+  let more : ℕ = digits d (drop (a + 1 + 1) F) in
+  let s : ℕ = 2 * d - (r + 8) in
+  let top : m * m ≡ 2 ^ (r + 8 + s) = sym (pow-add 2 d d) ∙ ap (λ e. 2 ^ e) {x = d + d} {y = r + 8 + s} omega in
+  let whole : x + m * (y + m * more) ≡ x + y * m + 2 ^ (r + 8 + s) * more =
+    spread x y m more ∙ ap (λ t. x + y * m + t * more) top in
+  window d p a r F size each less place
+    ∙ ap (λ n. n / 2 ^ r % 2 ^ 8)
+        (digits-first d F a ∙ ap (λ n. x + m * n) (digits-first d F (a + 1)) ∙ whole)
+    ∙ low_bits r 8 s (x + y * m) more
+  where
+    spread : (x y m z : ℕ) → x + m * (y + m * z) ≡ x + y * m + m * m * z
+    spread x y m z = omega
+
+-- Places of a part of a list.
+pub get_or-part :
+  (list : List ℕ) (at count k : ℕ) → k < count → get_or (part at count list) k 0 ≡ get_or list (at + k) 0
+get_or-part list at count k low = get_or-take count (drop at list) k 0 low ∙ get_or-drop at list k 0
+
+pub get_or-beyond : (list : List ℕ) (at count k : ℕ) → count ≤ k → get_or (part at count list) k 0 ≡ 0
+get_or-beyond list at count k high =
+  get_or-eq_default (part at count list) 0 {n = k} (omega (length-take count (drop at list), high))
+
+pub bytes-part : (list : List ℕ) (at count : ℕ) → Bytes list → Bytes (part at count list)
+bytes-part list at count each k =
+  let cases : (k < count) ⊎ (count ≤ k) = omega in
+  elim cases
+    [ inl low ↦ omega (get_or-part list at count k low, each (at + k))
+    | inr high ↦ omega (get_or-beyond list at count k high)
+    ]
+
+-- Bit i of a string of bytes.
+bit_in : (x i : ℕ) (rest : List ℕ) → i < 8 → get_or (IntegerToBits x 8 ++ rest) i 0 ≡ x / 2 ^ i % 2
+bit_in x zero rest low = omega
+bit_in x (suc zero) rest low = omega
+bit_in x (suc (suc zero)) rest low = omega
+bit_in x (suc (suc (suc zero))) rest low = omega
+bit_in x (suc (suc (suc (suc zero)))) rest low = omega
+bit_in x (suc (suc (suc (suc (suc zero))))) rest low = omega
+bit_in x (suc (suc (suc (suc (suc (suc zero)))))) rest low = omega
+bit_in x (suc (suc (suc (suc (suc (suc (suc zero))))))) rest low = omega
+bit_in x (suc (suc (suc (suc (suc (suc (suc (suc i)))))))) rest low = absurd omega
+
+pub bit_of : (v : List ℕ) (i : ℕ) → get_or (BytesToBits v) i 0 ≡ get_or v (i / 8) 0 / 2 ^ (i % 8) % 2
+bit_of [] i = sym (ap (λ n. n % 2) (zero-div (2 ^ (i % 8))))
+bit_of (x ∷ v) i =
+  let cases : (i < 8) ⊎ (8 ≤ i) = omega in
+  elim cases
+    [ inl low ↦
+        let quotient : 0 ≡ i / 8 = omega in
+        let rest : i ≡ i % 8 = omega in
+        bit_in x i (BytesToBits v) low ∙ ap (λ k. x / 2 ^ k % 2) rest
+          ∙ ap (λ k. get_or (x ∷ v) k 0 / 2 ^ (i % 8) % 2) quotient
+    | inr high ↦
+        let k : ℕ = i - 8 in
+        let quotient : suc (k / 8) ≡ i / 8 = omega in
+        let rest : k % 8 ≡ i % 8 = omega in
+        get_or-append_right (IntegerToBits x 8) (BytesToBits v) 0 i high
+          ∙ bit_of v k ∙ ap (λ m. get_or v (k / 8) 0 / 2 ^ m % 2) rest
+          ∙ ap (λ m. get_or (x ∷ v) m 0 / 2 ^ (i % 8) % 2) quotient
+    ]

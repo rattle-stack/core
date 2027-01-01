@@ -1,0 +1,78 @@
+//! ML-KEM-768, known answers. The exit code is 0 or the number of the first failing case, or 255.
+#![total]
+
+mod cases;
+
+use stack_mlkem::{decapsulate, encapsulate, keygen, valid_encapsulation_key};
+
+ghost { from Rattle.stack_mlkem.specs.Lemmas.Example use K₂ };
+ghost { from std.Option use some };
+
+/// NIST's case 26 for encapsulation, decapsulated with its key. The contract is proved from the lemmas
+/// `Example.checked-back` and `Example.decapsulated`, so the build itself shows this result.
+fn known_key() -> Option<[u8; 32]>
+    ensures value { result ≡ some K₂ }
+{
+    decapsulate(&cases::ACVP_ENCAP_26_BACK_DK, &cases::ACVP_ENCAP_26_C)
+}
+
+/// Whether two byte strings are equal. Nothing here is secret.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < a.len() && i < b.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether the key is the published one, or there is none where none is published.
+fn same_key(got: Option<[u8; 32]>, want: Option<&[u8; 32]>) -> bool {
+    match got {
+        Some(key) => match want {
+            Some(expected) => same(&key, expected),
+            None => false,
+        },
+        None => match want {
+            Some(_) => false,
+            None => true,
+        },
+    }
+}
+
+fn check_keygen(d: &[u8; 32], z: &[u8; 32], ek: &[u8; 1184], dk: &[u8; 2400]) -> bool {
+    let mut public = [0u8; 1184];
+    let mut secret = [0u8; 2400];
+    keygen(d, z, &mut public, &mut secret) && same(&public, ek) && same(&secret, dk)
+}
+
+/// Without a key, the published answer is that the encapsulation key is not valid, and `ct` stays as it was.
+fn check_encapsulate(ek: &[u8; 1184], m: &[u8; 32], ct: &[u8; 1088], key: Option<&[u8; 32]>) -> bool {
+    let valid = match key {
+        Some(_) => true,
+        None => false,
+    };
+    let mut out = [0u8; 1088];
+    valid_encapsulation_key(ek) == valid && same_key(encapsulate(ek, m, &mut out), key) && same(&out, ct)
+}
+
+fn check_decapsulate(dk: &[u8; 2400], ct: &[u8; 1088], key: Option<&[u8; 32]>) -> bool {
+    same_key(decapsulate(dk, ct), key)
+}
+
+/// Key generation, and then decapsulation with the new key.
+fn check_pair(d: &[u8; 32], z: &[u8; 32], ek: &[u8; 1184], ct: &[u8; 1088], key: Option<&[u8; 32]>) -> bool {
+    let mut public = [0u8; 1184];
+    let mut secret = [0u8; 2400];
+    keygen(d, z, &mut public, &mut secret) && same(&public, ek) && check_decapsulate(&secret, ct, key)
+}
+
+fn main() -> u8 {
+    if !same_key(known_key(), Some(&cases::ACVP_ENCAP_26_K)) { return 255; }
+    cases::run()
+}

@@ -72,6 +72,7 @@ ABOUT = {
     "merkle": "Merkle tree proofs of RFC 9162: an accepted proof means that the entry is in the log, or gives two strings with the same SHA-256",
     "minisig": "minisign keys and signature files, read, verified and written",
     "mldsa": "Check ML-DSA-44, ML-DSA-65 and ML-DSA-87 signatures, the post-quantum standard FIPS 204",
+    "mlkem": "Make, lock and open shared keys with ML-KEM-768, the post-quantum standard FIPS 203",
     "numbers": "Number theory above gcd: lemmas on Bezout's identity, modular inverses and lcm, with proved gcd and lcm functions",
     "otp": "One-time login codes: HOTP (RFC 4226) and TOTP (RFC 6238), with a check that never accepts a counter twice",
     "p256": "Check ECDSA signatures on the curve P-256 with SHA-256",

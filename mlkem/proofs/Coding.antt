@@ -1,0 +1,153 @@
+-- The turns of the loops that compress, encode and decode, stated on plain lists and numbers.
+from Prim.Native.Nat use bit_and, suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_mlkem.crate.proofs.Transform use got
+from Rattle.stack_mlkem.specs.Code use Width, digits, small
+from Rattle.stack_mlkem.specs.Defs use ByteEncode, Compress, Decompress, bits_at, modulus, nearest, part, q
+from Rattle.stack_mlkem.specs.Lemmas.Bits use
+    Bytes, bytes-part, digits-first, get_or-beyond, get_or-part, two_bytes, two_coefficients, window
+from native.Bits use bit_and-two-pow-sub-one
+from native.List use drop, get_elem?, get_or, get_or-eq_default, length
+from native.Nat use div-add-mod, mod-lt, one-le-pow
+from std.Bool use Bool, cond, false, true
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A statement about d, for each width on its own.
+pub by_width : (P : ℕ → Type 0) → P 1 → P 4 → P 10 → P 12 → (d : ℕ) → Width d → P d
+by_width P one four ten twelve d w =
+  elim w
+    [ inl is ↦ subst P (sym is) one
+    | inr rest ↦ elim rest
+        [ inl is ↦ subst P (sym is) four
+        | inr last ↦ elim last [ inl is ↦ subst P (sym is) ten | inr is ↦ subst P (sym is) twelve ]
+        ]
+    ]
+
+pub mask-is : (d mask : ℕ) → Width d → mask ≡ 1 * 2 ^ d % 2 ^ 32 - 1 → mask ≡ 2 ^ d - 1
+mask-is d mask w is = is ∙ by_width (λ d. 1 * 2 ^ d % 2 ^ 32 - 1 ≡ 2 ^ d - 1) omega omega omega omega d w
+
+pub compressed :
+  (d x n mask : ℕ) → Width d → x < 2 ^ 16 → mask ≡ 1 * 2 ^ d % 2 ^ 32 - 1
+  → n ≡ (x * 2 ^ d % 2 ^ 32 + 1664) / q → bit_and n mask ≡ Compress d x
+unfolding Compress nearest
+compressed d x n mask w low mask_is n_is =
+  let value : (x * 2 ^ d % 2 ^ 32 + 1664) / q ≡ (2 * (2 ^ d * x) + q) / (2 * q) =
+    by_width (λ d. (x * 2 ^ d % 2 ^ 32 + 1664) / q ≡ (2 * (2 ^ d * x) + q) / (2 * q)) omega omega omega omega d w in
+  ap (bit_and n) (mask-is d mask w mask_is) ∙ bit_and-two-pow-sub-one d n ∙ ap (λ n. n % 2 ^ d) (n_is ∙ value)
+
+pub compress-small : (d x : ℕ) → Compress d x < 2 ^ d
+unfolding Compress
+compress-small d x = mod-lt (nearest (2 ^ d * x) q) (one-le-pow d 2 omega)
+
+pub decompressed :
+  (d y half : ℕ) → Width d → half ≡ 1 * 2 ^ d % 2 ^ 32 / 2 ^ 1 → (y * 3329 + half) / 2 ^ d ≡ Decompress d y
+unfolding Decompress nearest
+decompressed d y half w is =
+  ap (λ h. (y * 3329 + h) / 2 ^ d) is
+    ∙ by_width (λ d. (y * 3329 + 1 * 2 ^ d % 2 ^ 32 / 2 ^ 1) / 2 ^ d ≡ (2 * (q * y) + 2 ^ d) / (2 * 2 ^ d))
+        omega omega omega omega d w
+
+pub decompress-fits :
+  (d y half : ℕ) → Width d → y < 2 ^ d → half ≡ 1 * 2 ^ d % 2 ^ 32 / 2 ^ 1 → (y * 3329 + half) / 2 ^ d < 2 ^ 16
+decompress-fits d y half w low is =
+  subst (λ h. (y * 3329 + h) / 2 ^ d < 2 ^ 16) (sym is)
+    (by_width (λ d. y < 2 ^ d → (y * 3329 + 1 * 2 ^ d % 2 ^ 32 / 2 ^ 1) / 2 ^ d < 2 ^ 16)
+      (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega) d w low)
+
+-- The second of two neighbours, which the code takes as 0 if it is out of bounds.
+abbrev pub Next : (list : List ℕ) (i bound next : ℕ) → Type 0
+Next list i bound next =
+  ((v : ℕ) × (i < bound) × (get_elem? list i ≡ some v) × (next ≡ v)) ⊎ ((bound ≤ i) × (next ≡ 0))
+
+-- Byte p of an encoding.
+pub encoded :
+  (F : List ℕ) (d p a x next two : ℕ)
+  → length F ≡ 256 → small (2 ^ d) F → Width d → 4 ≤ d → next < 2 ^ 16 → p < 32 * d → a ≡ 8 * p / d
+  → get_elem? F a ≡ some x → Next F (a + 1) 256 next → two ≡ x + next * 2 ^ d % 2 ^ 32
+  → bit_and (two / 2 ^ (8 * p % d)) 255 ≡ get_or (ByteEncode d F) p 0
+encoded F d p a x next two size each w wide fits less place first second sum =
+  let r : ℕ = 8 * p % d in
+  let whole : 8 * p ≡ d * a + r = sym (div-add-mod (8 * p) d) ∙ ap (λ a. d * a + r) (sym place) in
+  let room : r + 8 ≤ 2 * d =
+    by_width (λ d. 4 ≤ d → 8 * p % d + 8 ≤ 2 * d) (λ h. absurd omega) (λ _. omega) (λ _. omega) (λ _. omega) d w wide in
+  let shifted : next * 2 ^ d % 2 ^ 32 ≡ next * 2 ^ d =
+    by_width (λ d. next * 2 ^ d % 2 ^ 32 ≡ next * 2 ^ d) omega omega omega omega d w in
+  let second' : next ≡ get_or F (a + 1) 0 = elim second
+    [ inl there ↦ there.3 ∙ got F (a + 1) there.2
+    | inr out ↦ out.1 ∙ sym (get_or-eq_default F 0 {n = a + 1} (omega (size, out.0)))
+    ] in
+  bit_and-two-pow-sub-one 8 (two / 2 ^ r)
+    ∙ ap (λ n. n / 2 ^ r % 2 ^ 8)
+        (sum ∙ ap (λ n. x + n) shifted ∙ ap (λ n. x + n * 2 ^ d) second'
+          ∙ ap (λ x. x + get_or F (a + 1) 0 * 2 ^ d) (got F a first))
+    ∙ sym (two_coefficients d p a r F size each less whole room)
+
+-- Number i of a decoding.
+pub decoded :
+  (list : List ℕ) (start d i a x next two mask v : ℕ)
+  → Bytes list → Width d → i < 256 → a ≡ d * i / 8
+  → get_elem? list (start + a) ≡ some x → Next list (start + a + 1) (start + 32 * d) next
+  → two ≡ x + 256 * next → mask ≡ 1 * 2 ^ d % 2 ^ 32 - 1
+  → v ≡ bit_and (two / 2 ^ (d * i % 8)) mask % q
+  → v ≡ bits_at (part start (32 * d) list) d i % modulus d
+decoded list start d i a x next two mask v each w less place first second sum mask_is v_is =
+  let r : ℕ = d * i % 8 in
+  let B : List ℕ = part start (32 * d) list in
+  let whole : i * d ≡ 8 * a + r = omega (div-add-mod (d * i) 8, place) in
+  let room : r + d ≤ 16 = by_width (λ d. d * i % 8 + d ≤ 16) omega omega omega omega d w in
+  let low : a < 32 * d = omega only (less, place, by_width (λ d. d * i / 8 < 32 * d) omega omega omega omega d w) in
+  let x_is : x ≡ get_or B a 0 = got list (start + a) first ∙ sym (get_or-part list start (32 * d) a low) in
+  let next_is : next ≡ get_or B (a + 1) 0 = elim second
+    [ inl there ↦ there.3 ∙ got list (start + a + 1) there.2 ∙ ap (λ i. get_or list i 0) omega
+        ∙ sym (get_or-part list start (32 * d) (a + 1) (omega only (there.1)))
+    | inr out ↦ out.1 ∙ sym (get_or-beyond list start (32 * d) (a + 1) (omega only (out.0)))
+    ] in
+  let n : ℕ = (get_or B a 0 + 256 * get_or B (a + 1) 0) / 2 ^ r in
+  let reduced : n % 2 ^ d % q ≡ n % 2 ^ d % modulus d =
+    by_width (λ d. n % 2 ^ d % q ≡ n % 2 ^ d % modulus d) omega omega omega omega d w in
+  v_is
+    ∙ ap (λ n. n % q)
+        (ap (bit_and (two / 2 ^ r)) (mask-is d mask w mask_is) ∙ bit_and-two-pow-sub-one d (two / 2 ^ r)
+          ∙ ap (λ n. n / 2 ^ r % 2 ^ d) (sum ∙ ap (λ x. x + 256 * next) x_is ∙ ap (λ y. get_or B a 0 + 256 * y) next_is))
+    ∙ reduced ∙ ap (λ n. n % modulus d) (sym (two_bytes B d i a r (bytes-part list start (32 * d) each) whole room))
+
+-- Byte p of 256 numbers of one bit.
+pub eight_bits :
+  (F : List ℕ) (p : ℕ) → length F ≡ 256 → small 2 F → p < 32
+  → get_or F (8 * p) 0 + 2 * get_or F (8 * p + 1) 0 + 4 * get_or F (8 * p + 2) 0 + 8 * get_or F (8 * p + 3) 0
+      + 16 * (get_or F (8 * p + 4) 0 + 2 * get_or F (8 * p + 5) 0 + 4 * get_or F (8 * p + 6) 0
+        + 8 * get_or F (8 * p + 7) 0)
+    ≡ get_or (ByteEncode 1 F) p 0
+eight_bits F p size each less =
+  let at : (m : ℕ) → digits 1 (drop (8 * p + m) F) ≡ get_or F (8 * p + m) 0 + 2 * digits 1 (drop (8 * p + suc m) F) =
+    λ m. digits-first 1 F (8 * p + m)
+      ∙ ap (λ n. get_or F (8 * p + m) 0 + 2 * digits 1 (drop n F)) {x = 8 * p + m + 1} {y = 8 * p + suc m} omega in
+  let start : digits 1 (drop (8 * p) F) ≡ get_or F (8 * p) 0 + 2 * digits 1 (drop (8 * p + 1) F) =
+    digits-first 1 F (8 * p) in
+  sym (window 1 p (8 * p) 0 F size each (omega less) omega
+    ∙ omega only
+        ( start, at 1, at 2, at 3, at 4, at 5, at 6, at 7
+        , each (8 * p), each (8 * p + 1), each (8 * p + 2), each (8 * p + 3)
+        , each (8 * p + 4), each (8 * p + 5), each (8 * p + 6), each (8 * p + 7)))
+
+-- One of two bytes, by two masks of which one is 255 and the other is 0.
+pub picked :
+  (same : Bool) (one keep_a keep_b x y : ℕ)
+  → one ≡ cond same 1 0 → (keep_a + one) % 2 ^ 8 ≡ 0 % 2 ^ 8 → (keep_b + 1) % 2 ^ 8 ≡ one % 2 ^ 8
+  → keep_a < 2 ^ 8 → keep_b < 2 ^ 8 → x < 2 ^ 8 → y < 2 ^ 8 → bit_and x keep_a + bit_and y keep_b ≡ cond same x y
+picked true one keep_a keep_b x y is h_a h_b low_a low_b low_x low_y =
+  let a_is : keep_a ≡ 2 ^ 8 - 1 = omega in
+  let b_is : keep_b ≡ 2 ^ 0 - 1 = omega in
+  omega only
+    ( ap (bit_and x) a_is, bit_and-two-pow-sub-one 8 x, ap (bit_and y) b_is, bit_and-two-pow-sub-one 0 y, low_x)
+picked false one keep_a keep_b x y is h_a h_b low_a low_b low_x low_y =
+  let a_is : keep_a ≡ 2 ^ 0 - 1 = omega in
+  let b_is : keep_b ≡ 2 ^ 8 - 1 = omega in
+  omega only
+    ( ap (bit_and x) a_is, bit_and-two-pow-sub-one 0 x, ap (bit_and y) b_is, bit_and-two-pow-sub-one 8 y, low_y)
+
+pub entry_of : (same : Bool) (a b : List ℕ) (i : ℕ) → cond same (get_or a i 0) (get_or b i 0) ≡ get_or (cond same a b) i 0
+entry_of true a b i = refl
+entry_of false a b i = refl

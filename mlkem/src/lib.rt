@@ -1,0 +1,820 @@
+//! ML-KEM-768 (FIPS 203), a post-quantum key exchange.
+
+ghost {
+    from Rattle.stack_mlkem.specs.Code use
+        ColumnFound, ColumnMissing, RowFound, RowMissing, Width, cipher_last, cipher_row, key_row, masked, one_of,
+        sampled, small, tried
+};
+ghost { from native.List use drop, get_or, length, replicate, take };
+ghost { from std.List use List, [], map, ◌++◌ };
+ghost { from std.Bool use cond, false, true };
+ghost { from std.Logic use ◌⊎◌ };
+ghost { from std.Option use none, some };
+
+/// The modulus q.
+const Q: u32 = 3329;
+
+/// Section 4.3 and appendix A: 17^BitRev7(i) mod q. The proof computes the table from the formula.
+const ZETAS: [u16; 128] = [
+    1, 1729, 2580, 3289, 2642, 630, 1897, 848, 1062, 1919, 193, 797, 2786, 3260, 569, 1746,
+    296, 2447, 1339, 1476, 3046, 56, 2240, 1333, 1426, 2094, 535, 2882, 2393, 2879, 1974, 821,
+    289, 331, 3253, 1756, 1197, 2304, 2277, 2055, 650, 1977, 2513, 632, 2865, 33, 1320, 1915,
+    2319, 1435, 807, 452, 1438, 2868, 1534, 2402, 2647, 2617, 1481, 648, 2474, 3110, 1227, 910,
+    17, 2761, 583, 2649, 1637, 723, 2288, 1100, 1409, 2662, 3281, 233, 756, 2156, 3015, 3050,
+    1703, 1651, 2789, 1789, 1847, 952, 1461, 2687, 939, 2308, 2437, 2388, 733, 2337, 268, 641,
+    1584, 2298, 2037, 3220, 375, 2549, 2090, 1645, 1063, 319, 2773, 757, 2099, 561, 2466, 2594,
+    2804, 1092, 403, 1026, 1143, 2150, 2775, 886, 1722, 1212, 1874, 1029, 2110, 2935, 885, 2154,
+];
+
+/// Algorithm 11, line 2: 17^(2 BitRev7(i) + 1) mod q. The proof computes this table too.
+const GAMMAS: [u16; 128] = [
+    17, 3312, 2761, 568, 583, 2746, 2649, 680, 1637, 1692, 723, 2606, 2288, 1041, 1100, 2229,
+    1409, 1920, 2662, 667, 3281, 48, 233, 3096, 756, 2573, 2156, 1173, 3015, 314, 3050, 279,
+    1703, 1626, 1651, 1678, 2789, 540, 1789, 1540, 1847, 1482, 952, 2377, 1461, 1868, 2687, 642,
+    939, 2390, 2308, 1021, 2437, 892, 2388, 941, 733, 2596, 2337, 992, 268, 3061, 641, 2688,
+    1584, 1745, 2298, 1031, 2037, 1292, 3220, 109, 375, 2954, 2549, 780, 2090, 1239, 1645, 1684,
+    1063, 2266, 319, 3010, 2773, 556, 757, 2572, 2099, 1230, 561, 2768, 2466, 863, 2594, 735,
+    2804, 525, 1092, 2237, 403, 2926, 1026, 2303, 1143, 2186, 2150, 1179, 2775, 554, 886, 2443,
+    1722, 1607, 1212, 2117, 1874, 1455, 1029, 2300, 2110, 1219, 2935, 394, 885, 2444, 2154, 1175,
+];
+
+/// x / q, rounded down, without a division: division instructions can take a time that depends on x, and x
+/// is secret in many calls. 41285357 is 2^37 / q rounded down. That it gives the quotient for every x is proved.
+#[total]
+fn quotient(x: u32) -> u32
+    ensures value { result ≡ x / specs.q }
+{
+    (((x as u64 + 1) * 41_285_357) >> 37) as u32
+}
+
+/// x mod q.
+#[total]
+fn reduce(x: u32) -> u16
+    ensures value { result ≡ x % specs.q }
+    ensures small { result < specs.q }
+{
+    (x - quotient(x) * Q) as u16
+}
+
+/// x - y mod q. 66580 is 20 * q, which is more than any y.
+#[total]
+fn subtract(x: u16, y: u16) -> u16
+    ensures value { result ≡ specs.minus x y }
+{
+    reduce(x as u32 + (66_580 - y as u32))
+}
+
+/// Algorithm 9, lines 7 to 11.
+#[total]
+fn butterflies(f: &mut [u16; 256], zeta: u16, len: usize, start: usize)
+    requires { start + 2 * len ≤ 256 }
+    ensures value { f.new ≡ specs.butterflies zeta len start len f.old }
+{
+    let mut n: usize = 0;
+    while n < len {
+        let j = start + n;
+        let t = reduce(zeta as u32 * f[j + len] as u32);
+        f[j + len] = subtract(f[j], t);
+        f[j] = reduce(f[j] as u32 + t as u32);
+        n += 1;
+    }
+}
+
+/// Algorithm 9, lines 4 to 12, for one `len`. `i` is the standard's i before the first turn, less 1.
+#[total]
+fn layer(f: &mut [u16; 256], len: usize, i: usize, count: usize)
+    requires size { 2 * len * count ≤ 256 × 0 < len }
+    requires table { i + count < 128 }
+    ensures value { f.new ≡ specs.layer len i count f.old }
+{
+    let mut n: usize = 0;
+    let mut start: usize = 0;
+    while n < count {
+        butterflies(f, ZETAS[i + n + 1], len, start);
+        start += 2 * len;
+        n += 1;
+    }
+}
+
+/// Algorithm 9, NTT, in place.
+#[total]
+fn ntt(f: &mut [u16; 256])
+    ensures value { f.new ≡ specs.NTT f.old }
+{
+    layer(f, 128, 0, 1);
+    layer(f, 64, 1, 2);
+    layer(f, 32, 3, 4);
+    layer(f, 16, 7, 8);
+    layer(f, 8, 15, 16);
+    layer(f, 4, 31, 32);
+    layer(f, 2, 63, 64);
+}
+
+/// Algorithm 10, lines 7 to 11.
+#[total]
+fn butterflies_inverse(f: &mut [u16; 256], zeta: u16, len: usize, start: usize)
+    requires { start + 2 * len ≤ 256 }
+    ensures value { f.new ≡ specs.butterflies⁻¹ zeta len start len f.old }
+{
+    let mut n: usize = 0;
+    while n < len {
+        let j = start + n;
+        let t = f[j];
+        f[j] = reduce(t as u32 + f[j + len] as u32);
+        let u = subtract(f[j + len], t);
+        f[j + len] = reduce(zeta as u32 * u as u32);
+        n += 1;
+    }
+}
+
+/// Algorithm 10, lines 4 to 12, for one `len`. `i` is the standard's i before the first turn, plus 1.
+#[total]
+fn layer_inverse(f: &mut [u16; 256], len: usize, i: usize, count: usize)
+    requires size { 2 * len * count ≤ 256 × 0 < len }
+    requires table { count ≤ i × i ≤ 128 }
+    ensures value { f.new ≡ specs.layer⁻¹ len i count f.old }
+{
+    let mut n: usize = 0;
+    let mut start: usize = 0;
+    while n < count {
+        butterflies_inverse(f, ZETAS[i - n - 1], len, start);
+        start += 2 * len;
+        n += 1;
+    }
+}
+
+/// Algorithm 10, the inverse of NTT, in place.
+#[total]
+fn ntt_inverse(f: &mut [u16; 256])
+    ensures value { f.new ≡ specs.NTT⁻¹ f.old }
+{
+    layer_inverse(f, 2, 128, 64);
+    layer_inverse(f, 4, 64, 32);
+    layer_inverse(f, 8, 32, 16);
+    layer_inverse(f, 16, 16, 8);
+    layer_inverse(f, 32, 8, 4);
+    layer_inverse(f, 64, 4, 2);
+    layer_inverse(f, 128, 2, 1);
+    let mut j: usize = 0;
+    while j < 256 {
+        f[j] = reduce(f[j] as u32 * 3303);
+        j += 1;
+    }
+}
+
+/// Algorithms 11 and 12: add the product of two polynomials in the NTT's domain to `sum`.
+#[total]
+fn add_product(sum: &mut [u16; 256], a: &[u16; 256], b: &[u16; 256])
+    ensures value { sum.new ≡ specs.Add sum.old (specs.MultiplyNTTs a.now b.now) }
+{
+    let mut i: usize = 0;
+    while i < 128 {
+        let a0 = a[2 * i] as u32;
+        let a1 = a[2 * i + 1] as u32;
+        let b0 = b[2 * i] as u32;
+        let b1 = b[2 * i + 1] as u32;
+        let low = reduce(a0 * b0);
+        let high = reduce(a1 * b1);
+        let c0 = reduce(low as u32 + high as u32 * GAMMAS[i] as u32);
+        let left = reduce(a0 * b1);
+        let right = reduce(a1 * b0);
+        let c1 = reduce(left as u32 + right as u32);
+        sum[2 * i] = reduce(sum[2 * i] as u32 + c0 as u32);
+        sum[2 * i + 1] = reduce(sum[2 * i + 1] as u32 + c1 as u32);
+        i += 1;
+    }
+}
+
+/// Add a polynomial to `sum`.
+#[total]
+fn add(sum: &mut [u16; 256], a: &[u16; 256])
+    ensures value { sum.new ≡ specs.Add sum.old a.now }
+{
+    let mut i: usize = 0;
+    while i < 256 {
+        sum[i] = reduce(sum[i] as u32 + a[i] as u32);
+        i += 1;
+    }
+}
+
+/// Put a - f in the place of f.
+#[total]
+fn subtract_from(f: &mut [u16; 256], a: &[u16; 256])
+    ensures value { f.new ≡ specs.Subtract a.now f.old }
+{
+    let mut i: usize = 0;
+    while i < 256 {
+        f[i] = subtract(a[i], f[i]);
+        i += 1;
+    }
+}
+
+/// Equation 4.7 for every coefficient: x becomes 2^d * x / q, rounded to the nearest integer, modulo 2^d.
+/// There is no division, since x is secret. For odd q, adding (q - 1) / 2 and rounding down is the same
+/// as rounding to the nearest.
+#[total]
+fn compress(f: &mut [u16; 256], d: u32)
+    requires { Width d }
+    ensures value { f.new ≡ map (specs.Compress d) f.old }
+    ensures small { small (2 ^ d) f.new }
+{
+    let mask = (1u32 << d) - 1;
+    let mut i: usize = 0;
+    while i < 256 {
+        let x = f[i] as u32;
+        f[i] = (quotient((x << d) + 1664) & mask) as u16;
+        i += 1;
+    }
+}
+
+/// Equation 4.8 for every coefficient: y becomes q * y / 2^d, rounded to the nearest integer, a half up.
+#[total]
+fn decompress(f: &mut [u16; 256], d: u32)
+    requires width { Width d }
+    requires small { small (2 ^ d) f.old }
+    ensures value { f.new ≡ map (specs.Decompress d) f.old }
+{
+    let half = (1u32 << d) >> 1;
+    let mut i: usize = 0;
+    while i < 256 {
+        let y = f[i] as u32;
+        f[i] = ((y * Q + half) >> d) as u16;
+        i += 1;
+    }
+}
+
+/// Algorithm 5, ByteEncode, for d = 4, 10 or 12. The 32 * d bytes go to `out` from place `start` on. Each
+/// byte lies in at most two coefficients.
+#[total]
+fn encode(f: &[u16; 256], d: usize, out: &mut [u8], start: usize)
+    requires width { Width d × 4 ≤ d }
+    requires small { small (2 ^ d) f.now }
+    requires room { start + 32 * d ≤ length out.old }
+    ensures value { take (start + 32 * d) out.new ≡ take start out.old ++ specs.ByteEncode d f.now }
+{
+    let mut p: usize = 0;
+    while p < 32 * d {
+        let a = 8 * p / d;
+        let next = if a + 1 < 256 { f[a + 1] } else { 0 };
+        let two = f[a] as u32 + ((next as u32) << d);
+        out[start + p] = ((two >> (8 * p % d)) & 0xff) as u8;
+        p += 1;
+    }
+}
+
+/// Algorithm 5, ByteEncode, for d = 1.
+#[total]
+fn encode_bits(f: &[u16; 256]) -> [u8; 32]
+    requires { small 2 f.now }
+    ensures value { result ≡ specs.ByteEncode 1 f.now }
+{
+    let mut out = [0u8; 32];
+    let mut p: usize = 0;
+    while p < 32 {
+        let i = 8 * p;
+        let low = f[i] as u32 + 2 * f[i + 1] as u32 + 4 * f[i + 2] as u32 + 8 * f[i + 3] as u32;
+        let high = f[i + 4] as u32 + 2 * f[i + 5] as u32 + 4 * f[i + 6] as u32 + 8 * f[i + 7] as u32;
+        out[p] = (low + 16 * high) as u8;
+        p += 1;
+    }
+    out
+}
+
+/// Algorithm 6, ByteDecode, for the 32 * d bytes from place `start` on. Each number lies in at most two
+/// bytes.
+#[total]
+fn decode(bytes: &[u8], start: usize, d: usize, out: &mut [u16; 256])
+    requires width { Width d }
+    requires room { start + 32 * d ≤ length bytes.now }
+    ensures value { out.new ≡ specs.ByteDecode d (specs.part start (32 * d) bytes.now) }
+{
+    let mask = (1u32 << d) - 1;
+    let mut i: usize = 0;
+    while i < 256 {
+        let a = d * i / 8;
+        let next = if a + 1 < 32 * d { bytes[start + a + 1] } else { 0 };
+        let two = bytes[start + a] as u32 + 256 * next as u32;
+        // For d below 12 the number is below q already.
+        out[i] = reduce((two >> (d * i % 8)) & mask);
+        i += 1;
+    }
+}
+
+/// Copy `count` bytes of `from`, those from place `at` on, to place `start` of `to`.
+#[total]
+fn copy(from: &[u8], at: usize, count: usize, to: &mut [u8], start: usize)
+    requires { at + count ≤ length from.now × start + count ≤ length to.old }
+    ensures value { take (start + count) to.new ≡ take start to.old ++ specs.part at count from.now }
+{
+    let mut i: usize = 0;
+    while i < count {
+        to[start + i] = from[at + i];
+        i += 1;
+    }
+}
+
+/// Algorithm 7, lines 8 to 11 and 12 to 15: put the number d behind the first j if it is below q and there is
+/// room. The result is the new j.
+#[total]
+fn keep(out: &mut [u16; 256], j: usize, d: u16) -> usize
+    requires { j ≤ 256 }
+    ensures bounds { j ≤ result × result ≤ 256 }
+    ensures value { take result out.new ≡ specs.keep d (take j out.old) }
+{
+    if d < 3329 {
+        if j < 256 {
+            out[j] = d;
+            return j + 1;
+        }
+    }
+    j
+}
+
+/// Algorithm 7, lines 4 to 17, on 1008 bytes of SHAKE128's output: three bytes at a time, two numbers of 12
+/// bits. The result is false if the bytes end before 256 numbers below q are found. The bytes come from the
+/// public seed, so the branches show nothing that is secret.
+#[total]
+fn fill(bytes: &[u8; 1008], out: &mut [u16; 256]) -> bool
+    ensures accepted { result ≡ true → specs.fill [] bytes.now ≡ some out.new }
+    ensures refused { result ≡ false → specs.fill [] bytes.now ≡ none }
+{
+    let mut at: usize = 0;
+    let mut j: usize = 0;
+    while j < 256 {
+        if at >= 1008 {
+            return false;
+        }
+        let c1 = bytes[at + 1] as u16;
+        let d1 = bytes[at] as u16 + 256 * (c1 & 15);
+        let d2 = (c1 >> 4) + 16 * bytes[at + 2] as u16;
+        j = keep(out, j, d1);
+        j = keep(out, j, d2);
+        at += 3;
+    }
+    true
+}
+
+/// Algorithm 7, SampleNTT, for the seed rho and the two bytes x and y. The result is false if 1008 bytes of
+/// SHAKE128's output are not enough.
+#[total]
+fn sample(rho: &[u8; 32], x: u8, y: u8, out: &mut [u16; 256]) -> bool
+    ensures accepted { result ≡ true → specs.SampleNTT 1008 (rho.now ++ [ x ] ++ [ y ]) ≡ some out.new }
+    ensures refused { result ≡ false → specs.SampleNTT 1008 (rho.now ++ [ x ] ++ [ y ]) ≡ none }
+{
+    let mut seed = [0u8; 34];
+    copy(rho, 0, 32, &mut seed, 0);
+    seed[32] = x;
+    seed[33] = y;
+    let mut bytes = [0u8; 1008];
+    stack_sha3::shake128(&seed, &mut bytes);
+    fill(&bytes, out)
+}
+
+/// Algorithm 8, SamplePolyCBD, for eta = 2: four bits make one coefficient.
+#[total]
+fn sample_cbd(bytes: &[u8; 128], out: &mut [u16; 256])
+    ensures value { out.new ≡ specs.SamplePolyCBD 2 bytes.now }
+{
+    let mut i: usize = 0;
+    while i < 256 {
+        let four = bytes[i / 2] >> (4 * (i % 2));
+        let x = (four & 1) + ((four >> 1) & 1);
+        let y = ((four >> 2) & 1) + ((four >> 3) & 1);
+        out[i] = subtract(x as u16, y as u16);
+        i += 1;
+    }
+}
+
+/// One polynomial of noise: PRF (section 4.1) and then algorithm 8.
+#[total]
+fn noise(seed: &[u8; 32], n: u8, out: &mut [u16; 256])
+    ensures value { out.new ≡ specs.noise seed.now n }
+{
+    let mut text = [0u8; 33];
+    copy(seed, 0, 32, &mut text, 0);
+    text[32] = n;
+    let mut bytes = [0u8; 128];
+    stack_sha3::shake256(&text, &mut bytes);
+    sample_cbd(&bytes, out);
+}
+
+/// Add the product of one entry of the matrix and `v` to `sum`. The result is false if the entry needs more
+/// than 1008 bytes of SHAKE128's output.
+#[total]
+fn add_entry(rho: &[u8; 32], x: u8, y: u8, v: &[u16; 256], sum: &mut [u16; 256]) -> bool
+    ensures found { result ≡ true → tried rho.now x y ≡ some (sampled rho.now x y) }
+    ensures value {
+        result ≡ true → sum.new ≡ specs.Add sum.old (specs.MultiplyNTTs (sampled rho.now x y) v.now)
+    }
+    ensures refused { result ≡ false → tried rho.now x y ≡ none }
+{
+    let mut a = [0u16; 256];
+    if !sample(rho, x, y, &mut a) {
+        return false;
+    }
+    add_product(sum, &a, v);
+    true
+}
+
+/// The product of row i of the matrix and a vector, for algorithm 13, line 18. Entry [i, j] has the seed
+/// rho || j || i.
+#[total]
+fn row(
+    rho: &[u8; 32], i: u8, v0: &[u16; 256], v1: &[u16; 256], v2: &[u16; 256], sum: &mut [u16; 256],
+) -> bool
+    requires { sum.old ≡ replicate 256 0 }
+    ensures found { result ≡ true → RowFound rho.now i }
+    ensures value {
+        result ≡ true → sum.new ≡ specs.dot (λ j. sampled rho.now j i) (one_of v0.now v1.now v2.now) 3
+    }
+    ensures refused { result ≡ false → RowMissing rho.now i }
+{
+    if !add_entry(rho, 0, i, v0, sum) {
+        return false;
+    }
+    if !add_entry(rho, 1, i, v1, sum) {
+        return false;
+    }
+    add_entry(rho, 2, i, v2, sum)
+}
+
+/// The product of column i of the matrix and a vector, for algorithm 14, line 19. Entry [j, i] has the seed
+/// rho || i || j.
+#[total]
+fn column(
+    rho: &[u8; 32], i: u8, v0: &[u16; 256], v1: &[u16; 256], v2: &[u16; 256], sum: &mut [u16; 256],
+) -> bool
+    requires { sum.old ≡ replicate 256 0 }
+    ensures found { result ≡ true → ColumnFound rho.now i }
+    ensures value {
+        result ≡ true → sum.new ≡ specs.dot (λ j. sampled rho.now i j) (one_of v0.now v1.now v2.now) 3
+    }
+    ensures refused { result ≡ false → ColumnMissing rho.now i }
+{
+    if !add_entry(rho, i, 0, v0, sum) {
+        return false;
+    }
+    if !add_entry(rho, i, 1, v1, sum) {
+        return false;
+    }
+    add_entry(rho, i, 2, v2, sum)
+}
+
+/// A polynomial of noise in the NTT's domain.
+#[total]
+fn noise_ntt(seed: &[u8; 32], n: u8, out: &mut [u16; 256])
+    ensures value { out.new ≡ specs.NTT (specs.noise seed.now n) }
+{
+    noise(seed, n, out);
+    ntt(out);
+}
+
+/// Algorithm 13, lines 18 and 19, for row i: t[i], encoded in 384 bytes.
+#[total]
+fn keygen_row(
+    rho: &[u8; 32], sigma: &[u8; 32], i: u8, s0: &[u16; 256], s1: &[u16; 256], s2: &[u16; 256], out: &mut [u8],
+) -> bool
+    requires { i < 3 × 1152 ≤ length out.old }
+    ensures found { result ≡ true → RowFound rho.now i }
+    ensures value {
+        result ≡ true → take (384 * i + 384) out.new
+            ≡ take (384 * i) out.old ++ specs.ByteEncode 12 (key_row rho.now sigma.now s0.now s1.now s2.now i)
+    }
+    ensures refused { result ≡ false → RowMissing rho.now i }
+{
+    let mut t = [0u16; 256];
+    if !row(rho, i, s0, s1, s2, &mut t) {
+        return false;
+    }
+    let mut e = [0u16; 256];
+    noise_ntt(sigma, 3 + i, &mut e);
+    add(&mut t, &e);
+    encode(&t, 12, out, 384 * i as usize);
+    true
+}
+
+/// Algorithm 14, lines 19 and 22, for row i: u[i], compressed and encoded in 320 bytes.
+#[total]
+fn encrypt_row(
+    rho: &[u8; 32], r: &[u8; 32], i: u8, y0: &[u16; 256], y1: &[u16; 256], y2: &[u16; 256], out: &mut [u8],
+) -> bool
+    requires { i < 3 × 960 ≤ length out.old }
+    ensures found { result ≡ true → ColumnFound rho.now i }
+    ensures value {
+        result ≡ true → take (320 * i + 320) out.new
+            ≡ take (320 * i) out.old
+                ++ specs.ByteEncode 10 (map (specs.Compress 10) (cipher_row rho.now r.now y0.now y1.now y2.now i))
+    }
+    ensures refused { result ≡ false → ColumnMissing rho.now i }
+{
+    let mut u = [0u16; 256];
+    if !column(rho, i, y0, y1, y2, &mut u) {
+        return false;
+    }
+    ntt_inverse(&mut u);
+    let mut e = [0u16; 256];
+    noise(r, 3 + i, &mut e);
+    add(&mut u, &e);
+    compress(&mut u, 10);
+    encode(&u, 10, out, 320 * i as usize);
+    true
+}
+
+/// Algorithm 14, lines 2, 17, 20, 21 and 23: v, compressed and encoded in 128 bytes.
+#[total]
+fn encrypt_last(
+    ek: &[u8; 1184], m: &[u8; 32], r: &[u8; 32], y0: &[u16; 256], y1: &[u16; 256], y2: &[u16; 256], out: &mut [u8],
+)
+    requires { 1088 ≤ length out.old }
+    ensures value {
+        take 1088 out.new
+            ≡ take 960 out.old
+                ++ specs.ByteEncode 4 (map (specs.Compress 4) (cipher_last ek.now m.now r.now y0.now y1.now y2.now))
+    }
+{
+    let mut v = [0u16; 256];
+    let mut t = [0u16; 256];
+    decode(ek, 0, 12, &mut t);
+    add_product(&mut v, &t, y0);
+    decode(ek, 384, 12, &mut t);
+    add_product(&mut v, &t, y1);
+    decode(ek, 768, 12, &mut t);
+    add_product(&mut v, &t, y2);
+    ntt_inverse(&mut v);
+    noise(r, 6, &mut t);
+    add(&mut v, &t);
+    decode(m, 0, 1, &mut t);
+    decompress(&mut t, 1);
+    add(&mut v, &t);
+    compress(&mut v, 4);
+    encode(&v, 4, out, 960);
+}
+
+/// Algorithm 14, K-PKE.Encrypt. The result is false if an entry of the matrix needs more than 1008 bytes
+/// of SHAKE128's output.
+#[total]
+fn pke_encrypt(ek: &[u8; 1184], m: &[u8; 32], r: &[u8; 32], ct: &mut [u8; 1088]) -> bool
+    ensures accepted { result ≡ true → specs.K-PKE-Encrypt 1008 ek.now m.now r.now ≡ some (take 1088 ct.new) }
+    ensures refused { result ≡ false → specs.K-PKE-Encrypt 1008 ek.now m.now r.now ≡ none }
+{
+    let mut rho = [0u8; 32];
+    copy(ek, 1152, 32, &mut rho, 0);
+    let mut y0 = [0u16; 256];
+    let mut y1 = [0u16; 256];
+    let mut y2 = [0u16; 256];
+    noise_ntt(r, 0, &mut y0);
+    noise_ntt(r, 1, &mut y1);
+    noise_ntt(r, 2, &mut y2);
+    if !encrypt_row(&rho, r, 0, &y0, &y1, &y2, ct) {
+        return false;
+    }
+    if !encrypt_row(&rho, r, 1, &y0, &y1, &y2, ct) {
+        return false;
+    }
+    if !encrypt_row(&rho, r, 2, &y0, &y1, &y2, ct) {
+        return false;
+    }
+    encrypt_last(ek, m, r, &y0, &y1, &y2, ct);
+    true
+}
+
+/// Algorithm 15, lines 3, 5 and 6, for index i: add the product of s[i] and NTT(u'[i]) to `sum`.
+#[total]
+fn decrypt_term(dk: &[u8; 2400], ct: &[u8; 1088], i: usize, sum: &mut [u16; 256])
+    requires { i < 3 }
+    ensures value {
+        sum.new
+            ≡ specs.Add sum.old (specs.MultiplyNTTs (specs.ByteDecode 12 (specs.part (384 * i) 384 dk.now)) (masked ct.now i))
+    }
+{
+    let mut u = [0u16; 256];
+    decode(ct, 320 * i, 10, &mut u);
+    decompress(&mut u, 10);
+    ntt(&mut u);
+    let mut s = [0u16; 256];
+    decode(dk, 384 * i, 12, &mut s);
+    add_product(sum, &s, &u);
+}
+
+/// Algorithm 15, K-PKE.Decrypt, with the first 1152 bytes of a decapsulation key.
+#[total]
+fn pke_decrypt(dk: &[u8; 2400], ct: &[u8; 1088]) -> [u8; 32]
+    ensures value { result ≡ specs.K-PKE-Decrypt (specs.part 0 1152 dk.now) ct.now }
+{
+    let mut w = [0u16; 256];
+    decrypt_term(dk, ct, 0, &mut w);
+    decrypt_term(dk, ct, 1, &mut w);
+    decrypt_term(dk, ct, 2, &mut w);
+    ntt_inverse(&mut w);
+    let mut v = [0u16; 256];
+    decode(ct, 960, 4, &mut v);
+    decompress(&mut v, 4);
+    subtract_from(&mut w, &v);
+    compress(&mut w, 1);
+    encode_bits(&w)
+}
+
+/// Two strings of 32 bytes, one behind the other.
+#[total]
+fn join(a: &[u8; 32], b: &[u8; 32]) -> [u8; 64]
+    ensures value { result ≡ a.now ++ b.now }
+{
+    let mut out = [0u8; 64];
+    copy(a, 0, 32, &mut out, 0);
+    copy(b, 0, 32, &mut out, 32);
+    out
+}
+
+/// 32 bytes from place `at` on.
+#[total]
+fn cut(from: &[u8], at: usize) -> [u8; 32]
+    requires { at + 32 ≤ length from.now }
+    ensures value { result ≡ specs.part at 32 from.now }
+{
+    let mut out = [0u8; 32];
+    copy(from, at, 32, &mut out, 0);
+    out
+}
+
+/// The encapsulation key that a decapsulation key holds.
+#[total]
+fn public_part(dk: &[u8; 2400]) -> [u8; 1184]
+    ensures value { result ≡ specs.part 1152 1184 dk.now }
+{
+    let mut out = [0u8; 1184];
+    copy(dk, 1152, 1184, &mut out, 0);
+    out
+}
+
+/// Algorithm 13, K-PKE.KeyGen. Its decapsulation key goes to the first 1152 bytes of `dk`. The result is
+/// false if an entry of the matrix needs more than 1008 bytes of SHAKE128's output.
+#[total]
+fn pke_keygen(d: &[u8; 32], ek: &mut [u8; 1184], dk: &mut [u8; 2400]) -> bool
+    ensures accepted {
+        result ≡ true → specs.K-PKE-KeyGen 1008 d.now ≡ some (take 1184 ek.new, take 1152 dk.new)
+    }
+    ensures refused { result ≡ false → specs.K-PKE-KeyGen 1008 d.now ≡ none }
+{
+    let mut text = [0u8; 33];
+    copy(d, 0, 32, &mut text, 0);
+    text[32] = 3;
+    let g = stack_sha3::sha3_512(&text);
+    let rho = cut(&g, 0);
+    let sigma = cut(&g, 32);
+    let mut s0 = [0u16; 256];
+    let mut s1 = [0u16; 256];
+    let mut s2 = [0u16; 256];
+    noise_ntt(&sigma, 0, &mut s0);
+    noise_ntt(&sigma, 1, &mut s1);
+    noise_ntt(&sigma, 2, &mut s2);
+    if !keygen_row(&rho, &sigma, 0, &s0, &s1, &s2, ek) {
+        return false;
+    }
+    if !keygen_row(&rho, &sigma, 1, &s0, &s1, &s2, ek) {
+        return false;
+    }
+    if !keygen_row(&rho, &sigma, 2, &s0, &s1, &s2, ek) {
+        return false;
+    }
+    copy(&rho, 0, 32, ek, 1152);
+    encode(&s0, 12, dk, 0);
+    encode(&s1, 12, dk, 384);
+    encode(&s2, 12, dk, 768);
+    true
+}
+
+/// Algorithm 16, ML-KEM.KeyGen_internal: a key pair from the random bytes d and z. The caller must bring
+/// 64 fresh bytes from a generator that is approved for keys, use them once and keep them secret: whoever
+/// knows d and z knows the key.
+///
+/// The result is false, and the keys are as they were, if an entry of the matrix needs more than 1008 bytes
+/// of SHAKE128's output. Then try again with new random bytes.
+#[total]
+pub fn keygen(d: &[u8; 32], z: &[u8; 32], ek: &mut [u8; 1184], dk: &mut [u8; 2400]) -> bool
+    ensures accepted { result ≡ true → specs.KeyGen_internal 1008 d.now z.now ≡ some (ek.new, dk.new) }
+    ensures refused { result ≡ false → specs.KeyGen_internal 1008 d.now z.now ≡ none }
+    ensures kept { result ≡ false → ek.new ≡ ek.old × dk.new ≡ dk.old }
+{
+    let mut public = [0u8; 1184];
+    let mut secret = [0u8; 2400];
+    if !pke_keygen(d, &mut public, &mut secret) {
+        return false;
+    }
+    copy(&public, 0, 1184, &mut secret, 1152);
+    let h = stack_sha3::sha3_256(&public);
+    copy(&h, 0, 32, &mut secret, 2336);
+    copy(z, 0, 32, &mut secret, 2368);
+    *ek = public;
+    *dk = secret;
+    true
+}
+
+/// Section 7.2, the check of an encapsulation key: every coefficient in it is below q. It is the standard's
+/// test, which decodes the key, encodes the result and compares. The key is public.
+#[total]
+pub fn valid_encapsulation_key(ek: &[u8; 1184]) -> bool
+    ensures accepted { result ≡ true → specs.EncapsulationKeyCheck ek.now }
+    ensures complete { specs.EncapsulationKeyCheck ek.now → result ≡ true }
+{
+    let mut test = [0u8; 1152];
+    let mut t = [0u16; 256];
+    decode(ek, 0, 12, &mut t);
+    encode(&t, 12, &mut test, 0);
+    decode(ek, 384, 12, &mut t);
+    encode(&t, 12, &mut test, 384);
+    decode(ek, 768, 12, &mut t);
+    encode(&t, 12, &mut test, 768);
+    let mut given = [0u8; 1152];
+    copy(ek, 0, 1152, &mut given, 0);
+    stack_tagcmp::equal(&test, &given)
+}
+
+/// Section 7.2 and algorithm 17, ML-KEM.Encaps_internal: a shared key and its ciphertext, from an
+/// encapsulation key and the random bytes m. The caller must bring 32 fresh bytes from a generator that is
+/// approved for keys, use them once and keep them secret: whoever knows m knows the shared key.
+///
+/// The result is None, and `ct` is as it was, if the key fails the check, or if an entry of the matrix needs
+/// more than 1008 bytes of SHAKE128's output. The second depends on the key alone, so trying again does not
+/// help: the other side needs a new key.
+#[total]
+pub fn encapsulate(ek: &[u8; 1184], m: &[u8; 32], ct: &mut [u8; 1088]) -> Option<[u8; 32]>
+    ensures accepted {
+        (key : List ℕ) → result ≡ some key
+            → specs.EncapsulationKeyCheck ek.now × specs.Encaps_internal 1008 ek.now m.now ≡ some (key, ct.new)
+    }
+    ensures refused {
+        result ≡ none → (specs.EncapsulationKeyCheck ek.now → ⊥) ⊎ (specs.Encaps_internal 1008 ek.now m.now ≡ none)
+    }
+    ensures kept { result ≡ none → ct.new ≡ ct.old }
+{
+    if !valid_encapsulation_key(ek) {
+        return None;
+    }
+    let g = stack_sha3::sha3_512(&join(m, &stack_sha3::sha3_256(ek)));
+    let key = cut(&g, 0);
+    let r = cut(&g, 32);
+    let mut c = [0u8; 1088];
+    if !pke_encrypt(ek, m, &r, &mut c) {
+        return None;
+    }
+    *ct = c;
+    Some(key)
+}
+
+/// `a` if `same` is true, and `b` if not. There is no branch: every byte of both is read, and a mask of eight
+/// equal bits keeps the one and clears the other.
+#[total]
+fn select(same: bool, a: &[u8; 32], b: &[u8; 32]) -> [u8; 32]
+    ensures value { result ≡ cond same a.now b.now }
+{
+    let one = same as u8;
+    prove! { one ≡ cond same 1 0 };
+    let keep_a = 0u8.wrapping_sub(one);
+    let keep_b = one.wrapping_sub(1);
+    let mut out = [0u8; 32];
+    let mut i: usize = 0;
+    while i < 32 {
+        out[i] = (a[i] & keep_a) + (b[i] & keep_b);
+        i += 1;
+    }
+    out
+}
+
+/// Section 7.3 and algorithm 18, ML-KEM.Decaps_internal: the shared key from a decapsulation key and a
+/// ciphertext. For a ciphertext that encapsulation did not make, the result is a key that depends on the
+/// secret z and the ciphertext. Nothing says that this happened, as the standard demands: the two sides
+/// find out because their keys differ.
+///
+/// The result is None if the hash in the key is wrong, or if an entry of the matrix needs more than 1008
+/// bytes of SHAKE128's output. Both depend on the public part of the key alone.
+#[total]
+pub fn decapsulate(dk: &[u8; 2400], ct: &[u8; 1088]) -> Option<[u8; 32]>
+    ensures accepted {
+        (key : List ℕ) → result ≡ some key
+            → specs.DecapsulationKeyCheck dk.now × specs.Decaps_internal 1008 dk.now ct.now ≡ some key
+    }
+    ensures refused {
+        result ≡ none → (specs.DecapsulationKeyCheck dk.now → ⊥) ⊎ (specs.Decaps_internal 1008 dk.now ct.now ≡ none)
+    }
+{
+    let ek = public_part(dk);
+    let h = cut(dk, 2336);
+    if !stack_tagcmp::equal32(&stack_sha3::sha3_256(&ek), &h) {
+        return None;
+    }
+    let m = pke_decrypt(dk, ct);
+    let g = stack_sha3::sha3_512(&join(&m, &h));
+    let key = cut(&g, 0);
+    let r = cut(&g, 32);
+    let mut text = [0u8; 1120];
+    copy(dk, 2368, 32, &mut text, 0);
+    copy(ct, 0, 1088, &mut text, 32);
+    let mut other = [0u8; 32];
+    stack_sha3::shake256(&text, &mut other);
+    let mut c = [0u8; 1088];
+    if !pke_encrypt(&ek, &m, &r, &mut c) {
+        return None;
+    }
+    let same = stack_tagcmp::equal(ct, &c);
+    Some(select(same, &key, &other))
+}

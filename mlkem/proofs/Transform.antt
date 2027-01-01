@@ -1,0 +1,150 @@
+-- The turns of the loops of NTT, its inverse and the products, stated on plain lists and numbers.
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from Rattle.stack_mlkem.specs.Defs use
+    BaseCaseMultiply, MultiplyNTTs, butterflies, butterflies⁻¹, butterfly, butterfly⁻¹, gammas, layer,
+    layer⁻¹, minus, product_at, q, tabulate, zetas
+from Rattle.stack_mlkem.specs.Lemmas.Lists use get_or-tabulate
+from Rattle.stack_mlkem.specs.Lemmas.Numbers use reduced-product, reduced-sum
+from native.Bool use eqb
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, set
+from native.Nat use mul-le-mul_left
+from std.Bool use Bool, cond
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+-- An index's fact, as `get_or` reads it.
+pub got : (list : List ℕ) (i : ℕ) {v : ℕ} → get_elem? list i ≡ some v → v ≡ get_or list i 0
+got list i is = grind_qf only (is, get_elem?-eq-get_or list 0 (at_bound list i is))
+
+-- The code's tables hold the powers of ζ.
+pub table_at :
+  (f : ℕ → ℕ) (table : List ℕ) (m v : ℕ)
+  → table ≡ tabulate 128 f → m < 128 → get_elem? table m ≡ some v → v ≡ f m
+table_at f table m v same small is =
+  got table m is ∙ ap (λ l. get_or l m 0) same ∙ get_or-tabulate 128 f m 0 small
+
+-- One butterfly of the code.
+pub butterflies_step :
+  (f₀ f : List ℕ) (z len start n n' j a b b' t x y : ℕ)
+  → n' ≡ n + 1 → j ≡ start + n → f ≡ butterflies z len start n f₀
+  → get_elem? f (j + len) ≡ some a → t ≡ z * a % q
+  → get_elem? f j ≡ some b → x ≡ minus b t
+  → get_elem? (set f (j + len) x) j ≡ some b' → y ≡ (b' + t) % q
+  → set (set f (j + len) x) j y ≡ butterflies z len start n' f₀
+unfolding butterfly
+butterflies_step f₀ f z len start n n' j a b b' t x y next place before a_is t_is b_is x_is b'_is y_is =
+  let next' : suc n ≡ n' = omega in
+  let a' = got f (j + len) a_is in
+  let b₁ = got f j b_is in
+  let b₂ = got (set f (j + len) x) j b'_is in
+  let one : set (set f (j + len) x) j y ≡ butterfly z len j f =
+    cc only (a', b₁, b₂, t_is, x_is, y_is) in
+  one ∙ ap (λ j. butterfly z len j f) place ∙ ap (butterfly z len (start + n)) before
+    ∙ ap (λ n. butterflies z len start n f₀) next'
+
+-- One turn of the loop over `start`.
+pub layer_step :
+  (f₀ f f' : List ℕ) (len i n n' start z : ℕ)
+  → n' ≡ n + 1 → start ≡ 2 * len * n → f ≡ layer len i n f₀ → z ≡ zetas (i + n + 1)
+  → f' ≡ butterflies z len start len f → f' ≡ layer len i n' f₀
+layer_step f₀ f f' len i n n' start z next place before z_is is =
+  let next' : suc n ≡ n' = omega in
+  let index : i + n + 1 ≡ i + suc n = omega in
+  is ∙ ap (λ z. butterflies z len start len f) (z_is ∙ ap zetas index)
+    ∙ ap (λ s. butterflies (zetas (i + suc n)) len s len f) place
+    ∙ ap (butterflies (zetas (i + suc n)) len (2 * len * n) len) before
+    ∙ ap (λ n. layer len i n f₀) next'
+
+pub butterflies⁻¹_step :
+  (f₀ f : List ℕ) (z len start n n' j t a b x u v : ℕ)
+  → n' ≡ n + 1 → j ≡ start + n → f ≡ butterflies⁻¹ z len start n f₀
+  → get_elem? f j ≡ some t → get_elem? f (j + len) ≡ some a → x ≡ (t + a) % q
+  → get_elem? (set f j x) (j + len) ≡ some b → u ≡ minus b t → v ≡ z * u % q
+  → set (set f j x) (j + len) v ≡ butterflies⁻¹ z len start n' f₀
+unfolding butterfly⁻¹
+butterflies⁻¹_step f₀ f z len start n n' j t a b x u v next place before t_is a_is x_is b_is u_is v_is =
+  let next' : suc n ≡ n' = omega in
+  let t' = got f j t_is in
+  let a' = got f (j + len) a_is in
+  let b' = got (set f j x) (j + len) b_is in
+  let one : set (set f j x) (j + len) v ≡ butterfly⁻¹ z len j f =
+    cc only (t', a', b', x_is, u_is, v_is) in
+  one ∙ ap (λ j. butterfly⁻¹ z len j f) place ∙ ap (butterfly⁻¹ z len (start + n)) before
+    ∙ ap (λ n. butterflies⁻¹ z len start n f₀) next'
+
+pub layer⁻¹_step :
+  (f₀ f f' : List ℕ) (len i n n' start z : ℕ)
+  → n' ≡ n + 1 → start ≡ 2 * len * n → f ≡ layer⁻¹ len i n f₀ → z ≡ zetas (i - n - 1)
+  → f' ≡ butterflies⁻¹ z len start len f → f' ≡ layer⁻¹ len i n' f₀
+layer⁻¹_step f₀ f f' len i n n' start z next place before z_is is =
+  let next' : suc n ≡ n' = omega in
+  let index : i - n - 1 ≡ i - suc n = omega in
+  is ∙ ap (λ z. butterflies⁻¹ z len start len f) (z_is ∙ ap zetas index)
+    ∙ ap (λ s. butterflies⁻¹ (zetas (i - suc n)) len s len f) place
+    ∙ ap (butterflies⁻¹ (zetas (i - suc n)) len (2 * len * n) len) before
+    ∙ ap (λ n. layer⁻¹ len i n f₀) next'
+
+-- A turn that has room: 2 * len * (n + 1) ≤ 2 * len * count.
+pub room :
+  (len n count start : ℕ) → n < count → start ≡ 2 * len * n → 2 * len * count ≤ 256 → start + 2 * len ≤ 256
+room len n count start less place size =
+  let more : 2 * len * suc n ≤ 2 * len * count = mul-le-mul_left (2 * len) less in
+  let last : 2 * len * suc n ≡ 2 * len * n + 2 * len = omega in
+  omega (more, last, place, size)
+
+pub next_start :
+  (len n n' start start' : ℕ) → n' ≡ n + 1 → start ≡ 2 * len * n → start' ≡ start + 2 * len → start' ≡ 2 * len * n'
+next_start len n n' start start' next place is =
+  let last : 2 * len * suc n ≡ 2 * len * n + 2 * len = omega in
+  let next' : suc n ≡ n' = omega in
+  let sum : start' ≡ 2 * len * suc n = omega only (is, place, last) in
+  sum ∙ ap (λ n. 2 * len * n) next'
+
+-- The two coefficients of algorithm 11 for i.
+abbrev pub pair_at : (f g : List ℕ) (i : ℕ) → ℕ × ℕ
+pair_at f g i =
+  BaseCaseMultiply (get_or f (2 * i) 0) (get_or f (2 * i + 1) 0) (get_or g (2 * i) 0) (get_or g (2 * i + 1) 0)
+    (gammas i)
+
+pub even_at : (f g : List ℕ) (i : ℕ) → i < 128 → get_or (MultiplyNTTs f g) (2 * i) 0 ≡ (pair_at f g i).0
+unfolding MultiplyNTTs
+even_at f g i small =
+  let half : 2 * i / 2 ≡ i = omega in
+  let parity : 2 * i % 2 ≡ 0 = omega in
+  get_or-tabulate 256 (product_at f g) (2 * i) 0 omega
+    ∙ ap (λ p. cond (eqb p 0) (pair_at f g (2 * i / 2)).0 (pair_at f g (2 * i / 2)).1) parity
+    ∙ ap (λ i. (pair_at f g i).0) half
+
+pub odd_at : (f g : List ℕ) (i : ℕ) → i < 128 → get_or (MultiplyNTTs f g) (2 * i + 1) 0 ≡ (pair_at f g i).1
+unfolding MultiplyNTTs
+odd_at f g i small =
+  let half : (2 * i + 1) / 2 ≡ i = omega in
+  let parity : (2 * i + 1) % 2 ≡ 1 = omega in
+  get_or-tabulate 256 (product_at f g) (2 * i + 1) 0 omega
+    ∙ ap (λ p. cond (eqb p 0) (pair_at f g ((2 * i + 1) / 2)).0 (pair_at f g ((2 * i + 1) / 2)).1) parity
+    ∙ ap (λ i. (pair_at f g i).1) half
+
+-- What the code computes for them.
+pub even_is :
+  (f g : List ℕ) (i a₀ a₁ b₀ b₁ γ low high c : ℕ) → i < 128
+  → a₀ ≡ get_or f (2 * i) 0 → a₁ ≡ get_or f (2 * i + 1) 0 → b₀ ≡ get_or g (2 * i) 0 → b₁ ≡ get_or g (2 * i + 1) 0
+  → γ ≡ gammas i → low ≡ a₀ * b₀ % q → high ≡ a₁ * b₁ % q → c ≡ (low + high * γ) % q
+  → c ≡ get_or (MultiplyNTTs f g) (2 * i) 0
+even_is f g i a₀ a₁ b₀ b₁ γ low high c small a₀_is a₁_is b₀_is b₁_is γ_is low_is high_is c_is =
+  c_is ∙ ap (λ l. (l + high * γ) % q) low_is ∙ ap (λ h. (a₀ * b₀ % q + h * γ) % q) high_is
+    ∙ reduced-product (a₀ * b₀) (a₁ * b₁) γ
+    ∙ cc only (a₀_is, a₁_is, b₀_is, b₁_is, γ_is)
+    ∙ sym (even_at f g i small)
+
+pub odd_is :
+  (f g : List ℕ) (i a₀ a₁ b₀ b₁ left right c : ℕ) → i < 128
+  → a₀ ≡ get_or f (2 * i) 0 → a₁ ≡ get_or f (2 * i + 1) 0 → b₀ ≡ get_or g (2 * i) 0 → b₁ ≡ get_or g (2 * i + 1) 0
+  → left ≡ a₀ * b₁ % q → right ≡ a₁ * b₀ % q → c ≡ (left + right) % q
+  → c ≡ get_or (MultiplyNTTs f g) (2 * i + 1) 0
+odd_is f g i a₀ a₁ b₀ b₁ left right c small a₀_is a₁_is b₀_is b₁_is left_is right_is c_is =
+  c_is ∙ ap (λ l. (l + right) % q) left_is ∙ ap (λ r. (a₀ * b₁ % q + r) % q) right_is
+    ∙ reduced-sum (a₀ * b₁) (a₁ * b₀)
+    ∙ cc only (a₀_is, a₁_is, b₀_is, b₁_is)
+    ∙ sym (odd_at f g i small)

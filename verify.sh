@@ -55,6 +55,7 @@ targets=(
     //mldsa:stack_mldsa
     //p256:stack_p256
     //passkey:stack_passkey
+    //mlkem:stack_mlkem
     //examples/roundtrip:roundtrip //examples/frame:frame //examples/cursor:cursor
     //examples/stream:stream //examples/compressed_receiver:compressed_receiver
     //examples/sealed:sealed //examples/minisign:minisign_verify //examples/age:age_decrypt
@@ -114,6 +115,7 @@ executables=(
     //mldsa/tests:mldsa_vectors
     //p256/tests:p256_vectors
     //passkey/tests:passkey_vectors
+    //mlkem/tests:mlkem_vectors
 )
 
 case "${1:-full}" in

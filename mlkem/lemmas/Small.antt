@@ -1,0 +1,82 @@
+-- The values that the encodings get are below 2^d.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_mlkem.specs.Code use small
+from Rattle.stack_mlkem.specs.Defs use
+    Add, ByteDecode, BytesToBits, NTT, PRF, SamplePolyCBD, bits_at, butterflies, butterfly, layer, minus,
+    modulus, noise, q, total, zetas, η
+from Rattle.stack_mlkem.specs.Lemmas.Lists use small-less, small-tabulate
+from native.List use get_or, get_or-set-ne, get_or-set_same, get_or-eq_default, length, length-set, set
+from native.Nat use mod-lt
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ◌≡◌
+
+minus-small : (x y : ℕ) → minus x y < q
+unfolding minus
+minus-small x y = omega
+
+pub Add-small : (f g : List ℕ) → small (2 ^ 12) (Add f g)
+unfolding Add
+Add-small f g = small-tabulate (2 ^ 12) 256 (λ i. (get_or f i 0 + get_or g i 0) % q) omega (λ i _. omega)
+
+pub decoded-bit : (B : List ℕ) → small (2 ^ 1) (ByteDecode 1 B)
+unfolding ByteDecode
+decoded-bit B = small-tabulate (2 ^ 1) 256 (λ i. bits_at B 1 i % modulus 1) omega (λ i _. mod-lt (bits_at B 1 i) omega)
+
+pub decoded-4 : (B : List ℕ) → small (2 ^ 4) (ByteDecode 4 B)
+unfolding ByteDecode
+decoded-4 B = small-tabulate (2 ^ 4) 256 (λ i. bits_at B 4 i % modulus 4) omega (λ i _. mod-lt (bits_at B 4 i) omega)
+
+pub decoded-10 : (B : List ℕ) → small (2 ^ 10) (ByteDecode 10 B)
+unfolding ByteDecode
+decoded-10 B = small-tabulate (2 ^ 10) 256 (λ i. bits_at B 10 i % modulus 10) omega (λ i _. mod-lt (bits_at B 10 i) omega)
+
+small-set : (bound : ℕ) (f : List ℕ) (at v : ℕ) → small bound f → v < bound → small bound (set f at v)
+small-set bound f at v each low i =
+  let cases : (i ≡ at) ⊎ ((i < at) ⊎ (at < i)) = omega in
+  let inside : (at < length f) ⊎ (length f ≤ at) = omega in
+  let other : (i < at) ⊎ (at < i) → get_or (set f at v) i 0 < bound =
+    λ h. omega only (get_or-set-ne f at i v 0 (λ e. elim h [ inl l ↦ absurd omega | inr g ↦ absurd omega ]), each i) in
+  elim cases
+    [ inl is ↦ elim inside
+        [ inl low' ↦ omega only (ap (λ k. get_or (set f at v) k 0) is, get_or-set_same f at v 0 low', low)
+        | inr out ↦ omega only (get_or-eq_default (set f at v) 0 {n = i} (omega (length-set f at v, is, out)), low)
+        ]
+    | inr h ↦ other h
+    ]
+
+butterfly-small : (zeta len j : ℕ) (f : List ℕ) → small q f → small q (butterfly zeta len j f)
+unfolding butterfly
+butterfly-small zeta len j f each =
+  small-set q _ j _ (small-set q f (j + len) _ each (minus-small _ _)) (mod-lt _ omega)
+
+butterflies-small :
+  (zeta len start count : ℕ) (f : List ℕ) → small q f → small q (butterflies zeta len start count f)
+butterflies-small zeta len start zero f each = each
+butterflies-small zeta len start (suc count) f each =
+  butterfly-small zeta len (start + count) _ (butterflies-small zeta len start count f each)
+
+layer-small : (len i₀ count : ℕ) (f : List ℕ) → small q f → small q (layer len i₀ count f)
+layer-small len i₀ zero f each = each
+layer-small len i₀ (suc count) f each =
+  butterflies-small (zetas (i₀ + suc count)) len (2 * len * count) len _ (layer-small len i₀ count f each)
+
+pub NTT-small : (f : List ℕ) → small q f → small q (NTT f)
+unfolding NTT
+NTT-small f each =
+  layer-small 2 63 64 _ (layer-small 4 31 32 _ (layer-small 8 15 16 _ (layer-small 16 7 8 _
+    (layer-small 32 3 4 _ (layer-small 64 1 2 _ (layer-small 128 0 1 f each))))))
+
+noise-small : (s : List ℕ) (n : ℕ) → small q (noise s n)
+unfolding SamplePolyCBD
+noise-small s n =
+  let bit : ℕ → ℕ = λ i. get_or (BytesToBits (PRF η s n)) i 0 in
+  small-tabulate q 256 (λ i. minus (total (λ j. bit (2 * i * η + j)) η) (total (λ j. bit (2 * i * η + η + j)) η)) omega
+    (λ i _. minus-small (total (λ j. bit (2 * i * η + j)) η) (total (λ j. bit (2 * i * η + η + j)) η))
+
+pub secret-small : (s : List ℕ) (n : ℕ) → small (2 ^ 12) (NTT (noise s n))
+secret-small s n = small-less q (2 ^ 12) (NTT (noise s n)) omega (NTT-small (noise s n) (noise-small s n))
+
+pub decoded-12 : (B : List ℕ) → small (2 ^ 12) (ByteDecode 12 B)
+unfolding ByteDecode
+decoded-12 B = small-tabulate (2 ^ 12) 256 (λ i. bits_at B 12 i % modulus 12) omega (λ i _. omega)
