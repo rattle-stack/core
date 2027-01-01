@@ -54,13 +54,13 @@ An age file does not say who made it. Sign it if that matters.
 
 ## Get it
 
-The [0.16.0 release](https://github.com/rattle-stack/core/releases/tag/v0.16.0) has the built program for x86-64
+The [0.17.0 release](https://github.com/rattle-stack/core/releases/tag/v0.17.0) has the built program for x86-64
 Linux on a processor with AVX2. It is one file and needs no library. Core's public checks built it, proved it
 and ran the tests below on that same file.
 
 ```sh
-curl -fLO https://github.com/rattle-stack/core/releases/download/v0.16.0/age_encrypt-x86_64-linux
-curl -fLO https://github.com/rattle-stack/core/releases/download/v0.16.0/SHA256SUMS
+curl -fLO https://github.com/rattle-stack/core/releases/download/v0.17.0/age_encrypt-x86_64-linux
+curl -fLO https://github.com/rattle-stack/core/releases/download/v0.17.0/SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
 chmod +x age_encrypt-x86_64-linux
 ```
