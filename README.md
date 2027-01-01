@@ -56,7 +56,7 @@ A proof is only as good as its contract, so we [attacked our own contracts](docs
 | [ML-DSA](mldsa/) | Check post-quantum signatures of all three sizes (ML-DSA-44, 65 and 87), equal to the procedure of FIPS 204 as long as its two sampling loops end within a fixed limit. Checking only: no keys and no signing. | sha3 |
 | [ML-KEM-768](mlkem/) | Agree on a shared key with the post-quantum standard FIPS 203: make keys, encapsulate and decapsulate. Use it together with X25519, as X-Wing does, and not alone. The caller brings the random bytes. | sha3, tagcmp |
 | [X-Wing](xwing/) | Agree on a shared key with X25519 and ML-KEM-768 together, by version 11 of an Internet-Draft that may still change. The caller brings the random bytes. | mlkem, sha3, x25519 |
-| [minisig](minisig/) | Reads minisign keys and signature files, and accepts exactly the signatures that its written definition does. Signs too, and checks each signature before it is returned. Commands [check](examples/minisign/) and [sign](examples/minisign_sign/) files. | base64, ed25519 |
+| [minisig](minisig/) | Reads minisign keys and signature files, and accepts exactly the signatures that its written definition does. Signs too, also with a key that a password protects, and checks each signature before it is returned. Commands [check](examples/minisign/) and [sign](examples/minisign_sign/) files. | base64, blake2b, ed25519, scrypt, tagcmp |
 | [SSH signatures](sshsig/) | Check and make the signatures of `ssh-keygen -Y sign`, which git uses for signed commits, for `ssh-ed25519` keys. It accepts exactly the files that its written definition allows. | base64, ed25519, sha256, sha512 |
 | [Signed tokens](jws/) | Make and check tokens in the compact form that JSON Web Tokens use, with HS256 or Ed25519, and check those with ES256. The function that you call picks the algorithm, never the token, and each content has one accepted text. It does not read the payload. | ed25519, hmac, p256, sha256 |
 | [JSON Web Tokens](jwt/) | Check a token that is signed with HS256, Ed25519 or ES256: the signature, the header, and the dates, issuer and audience. It accepts a token exactly if its definition holds, and says why it refuses one. | hmac, json, jws |
@@ -123,7 +123,7 @@ A truncated word returns the original cursor, zero and `false`. A zero word can 
 
 [Check a signed download](examples/minisign/) with a command whose whole program is proved. It exits with 0 only if the minisign signature is right for the bytes that it read. Try it on Zig's releases.
 
-[Sign a file](examples/minisign_sign/) for the `minisign` program. The signature is checked before it is written, and the contract says so.
+[Sign a file](examples/minisign_sign/) for the `minisign` program, with a key that has a password or one that has none. The signature is checked before it is written, and the contract says so.
 
 [Check an SSH signature](examples/ssh_verify/) of a file or a git commit with a command whose whole program is proved. It exits with 0 only if the signature is right for the bytes that it read, the key and the namespace.
 

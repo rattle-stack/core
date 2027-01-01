@@ -1,17 +1,21 @@
 -- What the answer of one read or write says.
 
-from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌, ◌^◌
-from Rattle.minisign_sign.specs use HasFailed, ReadsAll, ReadsOn, one_more_read
-from Rattle.std.specs.System.Io use Exchange, Writes, decode
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.minisign_sign.specs use
+    Exits, GivesUp, HasFailed, Fails, Loads, Opens, PasswordText, Quiet, ReadsAll, ReadsOn, Refuses, message, no_memory,
+    no_password, no_read_yet, not_a_key, not_opened, one_more_read, too_expensive, unusable, wrong
+from Rattle.std.specs.System.Io use Exchange, Writes, WritesOn, decode
 from Rattle.std.specs.Lemmas.Io use is_a_write
 from Rattle.std.types use io-Errno
 from RattleGenerated.Prelude use Err, Ok, Result
 from RattleIntegers.Integer use negsuc, pos, ℤ
+from Rattle.stack_minisig.types use SecretKey
 from Rattle.stack_blake2b.specs.Stream use Fits
-from native.List use length
-from std.List use List, [], ◌∷◌
+from native.List use get_elem?, length, take
+from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr
-from std.Path use ap, refl, ◌≡◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 abbrev pub as_result : ℤ → Result ℕ io-Errno
 as_result = decode Ok λ code. Err (record { field-0 = code })
@@ -30,14 +34,14 @@ pub only_reads : {file : ℕ} {before after : List Exchange} {bytes : List ℕ}
 only_reads it = (_, one_more_read it.2 it.3)
 
 pub write_failed :
-  {bytes : List ℕ} {io after : List Exchange} (it : Writes 1 bytes io after) (code : ℕ)
-  → it.call.result ≡ negsuc code → HasFailed after
-write_failed {bytes} {io} it code failed = (io, it.call, it.is_next, inl (code, failed))
+  {file : ℕ} {bytes : List ℕ} {io after : List Exchange} (it : Writes file bytes io after) (code : ℕ)
+  → it.call.result ≡ negsuc code → HasFailed file after
+write_failed {file} {bytes} {io} it code failed = (io, it.call, it.is_next, inl (code, failed))
 
 pub wrote_nothing :
-  {bytes : List ℕ} {io after : List Exchange} (it : Writes 1 bytes io after)
-  → it.call.result ≡ pos 0 → HasFailed after
-wrote_nothing {bytes} {io} it none = (io, it.call, it.is_next, inr (is_a_write it, none))
+  {file : ℕ} {bytes : List ℕ} {io after : List Exchange} (it : Writes file bytes io after)
+  → it.call.result ≡ pos 0 → HasFailed file after
+wrote_nothing {file} {bytes} {io} it none = (io, it.call, it.is_next, inr (is_a_write it, none))
 
 pub is_empty : (list : List ℕ) → length list ≤ 0 → list ≡ []
 is_empty [] _ = refl
@@ -45,3 +49,57 @@ is_empty (_ ∷ _) none = absurd (omega only none)
 
 pub fits : (list : List ℕ) (total : ℕ) → total ≡ length list → total < 2 ^ 64 → Fits [] list
 fits list total is small = omega only (is, small)
+
+pub take_one : (text : List ℕ) (n : ℕ) {c : ℕ} → get_elem? text n ≡ some c → take (n + 1) text ≡ take n text ++ [ c ]
+take_one [] n is = absurd (grind only is)
+take_one (x ∷ text) zero is = grind
+take_one (x ∷ text) (suc n) {c} is =
+  let same : suc n + 1 ≡ suc (n + 1) = omega in
+  let inner : get_elem? text n ≡ some c = is in
+  ap (λ m. take m (x ∷ text)) same ∙ ap (λ l. x ∷ l) (take_one text n inner)
+
+-- Only the key file has been read so far, or that and the password, or the input too.
+pub quiet_first : {calls : List Exchange} {bytes : List ℕ} → ReadsOn 3 [] calls bytes → Quiet calls
+quiet_first {calls} {bytes} reads = (calls, calls, bytes, [], [], reads, no_read_yet, no_read_yet)
+
+pub quiet_second : {one calls : List Exchange} {first second : List ℕ}
+  → ReadsOn 3 [] one first → ReadsOn 4 one calls second → Quiet calls
+quiet_second {one} {calls} {first} {second} a b = (one, calls, first, second, [], a, b, no_read_yet)
+
+pub quiet_third : {one two calls : List Exchange} {first second third : List ℕ}
+  → ReadsOn 3 [] one first → ReadsOn 4 one two second → ReadsOn 0 two calls third → Quiet calls
+quiet_third {one} {two} {calls} {first} {second} {third} a b c = (one, two, first, second, third, a, b, c)
+
+pub loads_reads : {key_text : List ℕ} {before after : List Exchange} {key : SecretKey}
+  → Loads key_text before after key → (typed : List ℕ) × ReadsOn 4 before after typed
+loads_reads {key_text} {before} (inl it) = ([], subst (λ calls. ReadsOn 4 before calls []) it.0 no_read_yet)
+loads_reads (inr it) = only_reads it.2
+
+-- What `load_key` says once it has the password.
+pub loaded : {key_text typed password : List ℕ} {before after : List Exchange}
+  → ReadsAll 4 before after typed → PasswordText password typed → (result : Result SecretKey ℕ)
+  → ((key : SecretKey) → result ≡ Ok key → Opens password key_text key)
+  → ((status : ℕ) → result ≡ Err status → Fails password key_text status)
+  → elim result [
+      | Ok key ↦ Loads key_text before after key
+      | Err status ↦ Refuses key_text before after status
+    ]
+loaded {key_text} {typed} {password} reads is (Ok key) opened _ =
+  inr (password, typed, reads, is, opened key refl)
+loaded reads is (Err status) _ fails =
+  not_opened reads is (fails status refl)
+
+pub never_zero : {key_text : List ℕ} {before after : List Exchange} {status : ℕ}
+  → Refuses key_text before after status → status ≡ 0 → ⊥
+never_zero (not_a_key _) clash = absurd (omega only clash)
+never_zero (no_password _ _ _ _) clash = absurd (omega only clash)
+never_zero (too_expensive _ _ _ _) clash = absurd (omega only clash)
+never_zero (not_opened _ _ (wrong _ _ _)) clash = absurd (omega only clash)
+never_zero (not_opened _ _ no_memory) clash = absurd (omega only clash)
+never_zero (not_opened _ _ unusable) clash = absurd (omega only clash)
+
+pub explained : {arguments : List (List ℕ)} {before calls : List Exchange} {status code : ℕ}
+  → GivesUp arguments before status → (status ≡ 0 → ⊥) → code ≡ status
+  → (left : List ℕ) × WritesOn 2 (message status) before calls left → Exits arguments code calls
+explained {arguments} {before} {calls} {status} {code} why never same said =
+  subst (λ n. Exits arguments n calls) (sym same) (inr (never, (before, said.0, why, said.1)))

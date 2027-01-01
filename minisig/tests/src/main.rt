@@ -1,4 +1,4 @@
-//! Known answers for the minisign reader, verifier and signer. Each failing case returns a distinct process
+//! Known answers for the minisign reader, verifier and signer, and for keys with a password. Each failing case returns a distinct process
 //! exit code.
 #![total]
 
@@ -6,7 +6,8 @@ mod cases;
 
 use stack_blake2b::blake2b512;
 use stack_minisig::{
-    parse_key, parse_secret_key, parse_signature, public_of, sign_hashed, verified_comment, verify_hashed,
+    Unlocked, parse_key, parse_secret_key, parse_signature, public_of, sign_hashed, unlock_secret_key,
+    verified_comment, verify_hashed,
 };
 
 /// What happened to a key, a signature file and a file.
@@ -46,6 +47,53 @@ fn signs(key: &[u8], file: &[u8], comment: &[u8], expected: &[u8]) -> bool {
     same(text, expected) && verify_hashed(&public_of(&key), &signature, &digest)
 }
 
+/// The expected answer for a protected key.
+#[derive(Clone, Copy, PartialEq)]
+enum Told {
+    Opened,
+    NotProtected,
+    Damaged,
+    TooExpensive(u64),
+    NoRoom(u64),
+    WrongPassword,
+    OtherPublicKey,
+}
+
+/// The words that N = 1024 needs, the largest case here. They take 1 MiB of the stack, once: every case uses
+/// the same memory, with what the one before left in it.
+const MEMORY: usize = 262656;
+
+/// Whether the first `words` words of memory give this answer, with this public key if the key opens.
+fn unlocks(
+    memory: &mut [u32], text: &[u8], password: &[u8], most: u64, words: usize, expected: Told, public: &[u8],
+) -> bool {
+    if words > memory.len() {
+        return false;
+    }
+    let told = match unlock_secret_key(text, password, most, memory.split_at_mut(words).0) {
+        Unlocked::Opened(key) => {
+            let Some(right) = parse_key(public) else { return false; };
+            let found = public_of(&key);
+            if !same(&found.id, &right.id) || !same(&found.point, &right.point) {
+                return false;
+            }
+            Told::Opened
+        }
+        Unlocked::NotProtected => Told::NotProtected,
+        Unlocked::Damaged => Told::Damaged,
+        Unlocked::TooExpensive(cost) => Told::TooExpensive(cost),
+        Unlocked::NoRoom(words) => Told::NoRoom(words),
+        Unlocked::WrongPassword => Told::WrongPassword,
+        Unlocked::OtherPublicKey => Told::OtherPublicKey,
+    };
+    told == expected
+}
+
 fn main() -> u8 {
-    cases::run()
+    let failed = cases::run();
+    if failed != 0 {
+        return failed;
+    }
+    let mut memory = [0u32; MEMORY];
+    cases::run_protected(&mut memory)
 }

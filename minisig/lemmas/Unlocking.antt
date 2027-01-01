@@ -1,0 +1,249 @@
+-- What the proofs about protected keys need. A text says one thing at most, and decrypted bytes hold one key at
+-- most. So a program cannot both open and refuse the same arguments.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next, written_next
+from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
+from Rattle.core.specs.Numbers.Unsigned use IsPowerOfTwo
+from Rattle.stack_base64.specs.Defs use encode
+from Rattle.stack_ed25519.specs.Defs use public_key
+from Rattle.stack_minisig.specs.Defs use Ended, SomeBytes
+from Rattle.stack_minisig.specs.Lemmas.Fields use encode-injective, joined, same_parts, same_rest
+from Rattle.stack_minisig.specs.Lemmas.Lines use ended_same, first_line
+from Rattle.stack_minisig.specs.Lemmas.Signing use back, encode_lacks, front
+from Rattle.stack_minisig.specs.Protected use
+    ChecksumRight, Holds, IsLocked, IsUnlocked, KeyFile, PointWrong, checksum, cost_n, cost_p, doubled,
+    few_operations, fields_of, locked_body, operations, with_password, without_password
+from Rattle.stack_minisig.types use SecretKey, protected-Locked
+from Rattle.stack_scrypt.specs.Pbkdf2 use xor
+from RattleGenerated.Prelude use max, min
+from native.Bool use ltb
+from native.List use drop, drop-drop, get_elem?, length, length-append, length-drop, set, take, take-append-drop, take_of_length-le
+from std.Bool use cond, false, true
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- One text
+
+pub body_unique : (text a b : List ℕ) → KeyFile text a → KeyFile text b → a ≡ b
+body_unique text a b one other =
+  let rests = first_line 10 one.first other.first one.rest other.rest one.one_line other.one_line
+    (sym one.lines ∙ other.lines) in
+  let same : encode a ≡ encode b =
+    ended_same other.rest (encode a) (encode b) (subst (λ r. Ended r (encode a)) rests.1 one.second) other.second
+      (encode_lacks a) (encode_lacks b) in
+  encode-injective a b one.size.1 other.size.1 same
+
+-- A number below 256 ^ count is the one that its `count` bytes stand for.
+pub number_of : (count n : ℕ) → n < 256 ^ count → of_little_endian (little_endian count n) ≡ n
+number_of zero n small = omega only small
+number_of (suc count) n small =
+  let rest : n / 256 < 256 ^ count = omega only small in
+  omega only (number_of count (n / 256) rest)
+
+pub number_unique : (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 → little_endian 8 a ≡ little_endian 8 b → a ≡ b
+number_unique a b one other same = sym (number_of 8 a one) ∙ ap of_little_endian same ∙ number_of 8 b other
+
+pub locked_unique : (text : List ℕ) (a b : protected-Locked) → IsLocked text a → IsLocked text b → a ≡ b
+locked_unique text a b one other =
+  let whole = same_rest with_password _ _ (body_unique text (locked_body a) (locked_body b) one.file other.file) in
+  let salt = same_parts a.salt b.salt _ _ (one.salt_size.0 ∙ sym other.salt_size.0) whole in
+  let ops = same_parts (little_endian 8 a.opslimit) (little_endian 8 b.opslimit) _ _ refl salt.1 in
+  let mem = same_parts (little_endian 8 a.memlimit) (little_endian 8 b.memlimit) a.sealed b.sealed refl ops.1 in
+  let ops_is = number_unique a.opslimit b.opslimit one.opslimit_fits other.opslimit_fits ops.0 in
+  let mem_is = number_unique a.memlimit b.memlimit one.memlimit_fits other.memlimit_fits mem.0 in
+  λ i. record { salt = salt.0 i; opslimit = ops_is i; memlimit = mem_is i; sealed = mem.1 i }
+
+-- Where the memlimit is.
+pub memlimit_place :
+  {text : List ℕ} (it : protected-Locked) → IsLocked text it
+  → take 8 (drop 46 (locked_body it)) ≡ little_endian 8 it.memlimit
+memlimit_place it is =
+  let ops = little_endian 8 it.opslimit in
+  let mem = little_endian 8 it.memlimit in
+  let before = with_password ++ (it.salt ++ ops) in
+  let size : length before ≡ 46 =
+    omega only (length-append with_password (it.salt ++ ops), length-append it.salt ops, is.salt_size.0,
+      eight it.opslimit, six) in
+  let group : locked_body it ≡ before ++ (mem ++ it.sealed) =
+    ap (λ l. with_password ++ l) (sym (append_assoc it.salt ops (mem ++ it.sealed)))
+      ∙ sym (append_assoc with_password (it.salt ++ ops) (mem ++ it.sealed)) in
+  ap (λ l. take 8 (drop 46 l)) group ∙ ap (take 8) (back 46 before (mem ++ it.sealed) size)
+    ∙ front 8 mem it.sealed (eight it.memlimit)
+  where
+    eight : (n : ℕ) → length (little_endian 8 n) ≡ 8
+    eight n = refl
+    six : length with_password ≡ 6
+    six = refl
+
+-- No text is both a key file with a password and one without.
+pub not_both : (text : List ℕ) (it : protected-Locked) → IsLocked text it → IsUnlocked text → ⊥
+not_both text it locked unlocked =
+  let heads : with_password ≡ without_password =
+    ap (take 6) (body_unique text (locked_body it) unlocked.0 locked.file unlocked.1) ∙ unlocked.2 in
+  absurd (cc only heads)
+
+-- ---- One key
+
+pub fields_size : (plain : List ℕ) (key : SecretKey) → Holds plain key → length (fields_of key) ≡ 72
+fields_size plain key is =
+  (joined 8 64 key.id _ is.id_size (joined 32 32 key.seed (public_key key.seed) is.seed_size is.point_size)).0
+
+pub holds_front : (plain : List ℕ) (key : SecretKey) → Holds plain key → take 72 plain ≡ fields_of key
+holds_front plain key is =
+  ap (take 72) is.whole ∙ front 72 (fields_of key) (checksum (fields_of key)) (fields_size plain key is)
+
+pub holds_checksum : (plain : List ℕ) (key : SecretKey) → Holds plain key → ChecksumRight plain
+holds_checksum plain key is =
+  ap (drop 72) is.whole ∙ back 72 (fields_of key) (checksum (fields_of key)) (fields_size plain key is)
+    ∙ ap checksum (sym (holds_front plain key is))
+
+pub holds_point : (plain : List ℕ) (key : SecretKey) → Holds plain key → PointWrong plain → ⊥
+holds_point plain key is wrong =
+  let sum = checksum (fields_of key) in
+  let point = public_key key.seed in
+  let one : plain ≡ key.id ++ (key.seed ++ (point ++ sum)) =
+    is.whole ∙ append_assoc key.id (key.seed ++ point) sum ∙ ap (λ l. key.id ++ l) (append_assoc key.seed point sum) in
+  let size : length (key.id ++ key.seed) ≡ 40 = (joined 8 32 key.id key.seed is.id_size is.seed_size).0 in
+  let seed_is : take 32 (drop 8 plain) ≡ key.seed =
+    ap (λ l. take 32 (drop 8 l)) one ∙ ap (take 32) (back 8 key.id _ is.id_size.0)
+      ∙ front 32 key.seed (point ++ sum) is.seed_size.0 in
+  let point_is : take 32 (drop 40 plain) ≡ point =
+    ap (λ l. take 32 (drop 40 l)) (one ∙ sym (append_assoc key.id key.seed (point ++ sum)))
+      ∙ ap (take 32) (back 40 (key.id ++ key.seed) (point ++ sum) size) ∙ front 32 point sum is.point_size.0 in
+  wrong (point_is ∙ ap public_key (sym seed_is))
+
+pub holds_unique : (plain : List ℕ) (a b : SecretKey) → Holds plain a → Holds plain b → a ≡ b
+holds_unique plain a b one other =
+  let fields = sym (holds_front plain a one) ∙ holds_front plain b other in
+  let id = same_parts a.id b.id _ _ (one.id_size.0 ∙ sym other.id_size.0) fields in
+  let seed = same_parts a.seed b.seed _ _ (one.seed_size.0 ∙ sym other.seed_size.0) id.1 in
+  λ i. record { id = id.0 i; seed = seed.0 i }
+
+-- ---- Cutting
+
+-- The 158 bytes of a protected key, cut at their places.
+pub locked_cut :
+  (p : List ℕ) → length p ≡ 158
+  → p ≡ take 6 p ++ (take 32 (drop 6 p) ++ (take 8 (drop 38 p) ++ (take 8 (drop 46 p) ++ take 104 (drop 54 p))))
+locked_cut p size =
+  let cut : (m n : ℕ) → drop n p ≡ take m (drop n p) ++ drop (n + m) p =
+    λ m n. sym (take-append-drop m (drop n p)) ∙ ap (λ l. take m (drop n p) ++ l) (drop-drop m n p) in
+  let few : length (drop 54 p) ≤ 104 = omega only (length-drop 54 p, size) in
+  sym (take-append-drop 6 p)
+    ∙ ap (λ l. take 6 p ++ l) (cut 32 6
+        ∙ ap (λ l. take 32 (drop 6 p) ++ l) (cut 8 38
+          ∙ ap (λ l. take 8 (drop 38 p) ++ l) (cut 8 46
+            ∙ ap (λ l. take 8 (drop 46 p) ++ l) (sym (take_of_length-le (drop 54 p) few)))))
+
+-- The 104 decrypted bytes, cut at theirs.
+pub plain_cut :
+  (p : List ℕ)
+  → p ≡ (take 8 (drop 0 p) ++ (take 32 (drop 8 p) ++ take 32 (drop 40 p))) ++ drop 72 p
+plain_cut p =
+  let cut : (m n : ℕ) → drop n p ≡ take m (drop n p) ++ drop (n + m) p =
+    λ m n. sym (take-append-drop m (drop n p)) ∙ ap (λ l. take m (drop n p) ++ l) (drop-drop m n p) in
+  let a = take 8 p in
+  let b = take 32 (drop 8 p) in
+  let c = take 32 (drop 40 p) in
+  sym (take-append-drop 8 p)
+    ∙ ap (λ l. a ++ l) (cut 32 8 ∙ ap (λ l. b ++ l) (cut 32 40) ∙ sym (append_assoc b c (drop 72 p)))
+    ∙ sym (append_assoc a (b ++ c) (drop 72 p))
+
+-- ---- The xor of two lists, one place at a time
+
+pub xor_end :
+  (a b : List ℕ) (i v w : ℕ) → get_elem? a i ≡ some v → get_elem? b i ≡ some w
+  → xor (take (suc i) a) (take (suc i) b) ≡ xor (take i a) (take i b) ++ [ bit_xor v w ]
+xor_end [] b i v w found _ = absurd (grind only found)
+xor_end (x ∷ a) [] i v w _ found = absurd (grind only found)
+xor_end (x ∷ a) (y ∷ b) zero v w one other =
+  let one' : x ≡ v = cc only one in
+  let other' : y ≡ w = cc only other in
+  λ i. [ bit_xor (one' i) (other' i) ]
+xor_end (x ∷ a) (y ∷ b) (suc i) v w one other = ap (λ l. bit_xor x y ∷ l) (xor_end a b i v w one other)
+
+pub xor_step :
+  (out a b : List ℕ) (i next v w : ℕ) → i < length out → next ≡ i + 1
+  → get_elem? a i ≡ some v → get_elem? b i ≡ some w → take i out ≡ xor (take i a) (take i b)
+  → take next (set out i (bit_xor v w)) ≡ xor (take next a) (take next b)
+xor_step out a b i next v w fits is one other before =
+  let plus : suc i ≡ next = omega only is in
+  ap (λ n. take n (set out i (bit_xor v w))) is ∙ written_next out i (bit_xor v w) fits
+    ∙ ap (λ l. l ++ [ bit_xor v w ]) before ∙ sym (xor_end a b i v w one other)
+    ∙ ap (λ n. xor (take n a) (take n b)) plus
+
+-- ---- The cost
+
+pub stays : (times n half : ℕ) → n ≤ half → doubled (suc times) n half ≡ doubled times (2 * n) half
+unfolding doubled
+stays times n half low =
+  let no : ltb half n ≡ false = grind only low in
+  ap (λ b. cond b n (doubled times (2 * n) half)) no
+
+pub stops : (times n half : ℕ) → half < n → doubled times n half ≡ n
+unfolding doubled
+stops zero n half _ = refl
+stops (suc times) n half above =
+  let yes : ltb half n ≡ true = grind only above in
+  ap (λ b. cond b n (doubled times (2 * n) half)) yes
+
+-- What the loop that doubles n keeps.
+abbrev pub Climbing : (half n : ℕ) → Type 0
+Climbing half n =
+  (times : ℕ) × (doubled times n half ≡ doubled 62 2 half) × (n * 2 ^ times ≡ 2 ^ 63)
+  × IsPowerOfTwo n × (2 ≤ n) × ((n ≡ 2) ⊎ (n ≤ 2 * half))
+
+pub climb_start : (half : ℕ) → Climbing half 2
+climb_start half = (62, refl, refl, (1, refl), omega, inl refl)
+
+pub climb_next :
+  (half n next : ℕ) → half < 2 ^ 58 → n ≤ half → next ≡ n * 2 → Climbing half n → Climbing half next
+climb_next half n next small low is (zero, _, total, _, _, _) = absurd (omega only (small, low, total))
+climb_next half n next small low is (suc times, same, total, power, least, _) =
+  ( times
+  , ap (λ m. doubled times m half) twice ∙ sym (stays times n half low) ∙ same
+  , grind only (is, total)
+  , (suc power.0, omega only (is, power.1))
+  , omega only (is, least)
+  , inr (omega only (is, low)) )
+  where
+    twice : next ≡ 2 * n
+    twice = omega only is
+
+pub climb_done : (half n : ℕ) → half < n → Climbing half n → n ≡ doubled 62 2 half
+climb_done half n above (times, same, _, _, _, _) = sym (stops times n half above) ∙ same
+
+pub n_few :
+  (it : protected-Locked) (o : ℕ) → o ≡ operations it → o < it.memlimit / 32
+  → doubled 62 2 (o / 32 / 2) ≡ cost_n it
+unfolding cost_n
+n_few it o is low =
+  let yes : few_operations it ≡ true = grind only (is, low) in
+  ap (λ m. doubled 62 2 (m / 32 / 2)) is
+    ∙ ap (λ b. doubled 62 2 (cond b (operations it / 32) (it.memlimit / 1024) / 2)) (sym yes)
+
+pub n_many :
+  (it : protected-Locked) (o : ℕ) → o ≡ operations it → it.memlimit / 32 ≤ o
+  → doubled 62 2 (it.memlimit / 1024 / 2) ≡ cost_n it
+unfolding cost_n
+n_many it o is high =
+  let no : few_operations it ≡ false = grind only (is, high) in
+  ap (λ b. doubled 62 2 (cond b (operations it / 32) (it.memlimit / 1024) / 2)) (sym no)
+
+pub p_few : (it : protected-Locked) (o : ℕ) → o ≡ operations it → o < it.memlimit / 32 → 1 ≡ cost_p it
+unfolding cost_p
+p_few it o is low =
+  let yes : few_operations it ≡ true = grind only (is, low) in
+  ap (λ b. cond b 1 (min (operations it / 4 / cost_n it) 0x3fffffff / 8)) (sym yes)
+
+pub p_many :
+  (it : protected-Locked) (o n : ℕ) → o ≡ operations it → it.memlimit / 32 ≤ o → n ≡ cost_n it
+  → min (o / 4 / n) 0x3fffffff / 8 ≡ cost_p it
+unfolding cost_p
+p_many it o n is high n-is =
+  let no : few_operations it ≡ false = grind only (is, high) in
+  (λ i. min (is i / 4 / n-is i) 0x3fffffff / 8)
+    ∙ ap (λ b. cond b 1 (min (operations it / 4 / cost_n it) 0x3fffffff / 8)) (sym no)

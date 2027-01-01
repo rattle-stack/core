@@ -7,8 +7,8 @@ given the file's BLAKE2b-512 hash. Each public function is proved against a
 nothing can panic. Ed25519 comes from [`stack_ed25519`](../ed25519) and Base64 from
 [`stack_base64`](../base64). The program [minisign_verify](../examples/minisign) uses this library.
 
-It also signs, with a secret key that has no password. The program for that is
-[minisign_sign](../examples/minisign_sign).
+It also signs, with a secret key that has no password or with one that
+[a password protects](#keys-with-a-password). The program for that is [minisign_sign](../examples/minisign_sign).
 
 **Read this before use.**
 
@@ -22,7 +22,10 @@ It also signs, with a secret key that has no password. The program for that is
   on all of it. The signer hands the seed to Base64 and Ed25519, and the [timing test](../timing/) runs both
   of those on six secrets. It does not run the signer itself, because that checks its own signature in a time
   that depends on the signature. A signature is public.
-- **Nothing erases the secret key from memory.**
+- **Nothing erases the secret key, the password or scrypt's memory.** They stay in memory until something else
+  overwrites them.
+- **scrypt reads memory at places that depend on the password,** by design. Someone who can watch the memory
+  accesses of your machine can learn about the password. See [`stack_scrypt`](../scrypt/README.md).
 - **The library is not audited.**
 
 ## Use
@@ -49,6 +52,7 @@ For a large file, hash it in pieces with `Blake2b` from [`stack_blake2b`](../bla
 | `verified_comment(key, signature, digest) -> Option<&[u8]>` | `Some` exactly if `specs.Verified key signature digest`, and then it is the trusted comment |
 
 | `parse_secret_key(text: &[u8]) -> Option<SecretKey>` | `Some(key)` only if `specs.IsSecretKey text key`. `None` only if that holds for no key |
+| `unlock_secret_key(text, password, most: u64, memory: &mut [u32]) -> Unlocked` | `Opened(key)` exactly if `specs.IsProtectedKey password text it key` for some `it` with a cost up to `most`, and `memory` is large enough. Each other answer has a clause too, [below](#keys-with-a-password) |
 | `public_of(key: &SecretKey) -> Key` | The public key that belongs to it |
 | `sign_hashed(key, digest, comment, out: &mut [u8; 8454]) -> Option<usize>` | `Some(size)` only if the first `size` bytes of `out` are a text with `specs.Signs key digest comment text`. `None` only if that holds for no text, and then `out` is unchanged |
 
@@ -82,11 +86,56 @@ The first line is always `untrusted comment: signature from minisign secret key`
 | Secret key file | Decision |
 |---|---|
 | Made by `minisign -G -W`, without a password | Read |
-| With a password | Refused. That needs scrypt, which Core does not have |
+| With a password | Refused by `parse_secret_key`, and read by `unlock_secret_key` |
 | Minisign's newer type `SL` (SLH-DSA) | Refused |
 | A public key in it that does not belong to the seed | Refused. Signing with such a file can give the secret away in other programs |
 | The checksum at its end | Not looked at. Minisign does not look at it either if there is no password |
 | The first line | Any text |
+
+## Keys with a password
+
+`minisign -G` protects its secret key with a password unless you give it `-W`. `unlock_secret_key` opens such a
+file. The [definition](specs/Protected.antt) has three parts: the format of the file, the cost that it asks for,
+and the checksum that has to be right after decryption.
+
+```rattle
+use stack_minisig::{Unlocked, unlock_secret_key};
+
+const MOST: u64 = 1048576;                                          // the cost that minisign gives its keys
+match unlock_secret_key(text, password, MOST, &mut []) {            // no memory yet, so this does no work
+    Unlocked::NoRoom(words) => { /* get `words` words of 32 bits, and call it again with them */ }
+    Unlocked::NotProtected => { /* parse_secret_key reads it */ }
+    _ => { /* too expensive or damaged */ }
+}
+```
+
+**A usual key needs about 1 GiB of memory,** 268435968 words. The caller owns that memory. The
+library allocates nothing.
+
+| Answer | What the contract says |
+|---|---|
+| `Opened(key)` | The password opens the file to this key, the cost is within `most` and the memory was enough. If all three hold, the answer is always this one |
+| `NotProtected` | It is a key file without a password |
+| `Damaged` | It is not a key file of either type |
+| `TooExpensive(cost)` | It is a protected key file, and it asks for this cost, which is above `most` |
+| `NoRoom(words)` | The cost is within `most`, but scrypt needs this many words for it, and `memory` is shorter |
+| `WrongPassword` | The checksum is wrong after decryption. Nobody can tell a wrong password from a file damaged in its salt, its limits or its encrypted part |
+| `OtherPublicKey` | The password is right, but the public key in the file does not belong to the seed |
+
+**The cost is checked first.** The file holds two limits, opslimit and memlimit, and libsodium makes scrypt's N, r
+and p from them. N is a power of two, and r is always 8. The cost here is N * p. A file can ask for any cost, so
+the function compares it with `most` before scrypt starts. The contracts cover the answer but not that order,
+since a contract does not speak of time. You can see it in [the code](src/protected.rt): `scrypt` is called after
+both refusals.
+
+| Detail | Decision |
+|---|---|
+| The KDF id is neither `Sc` nor two zeros | `Damaged` |
+| memlimit below 1024 | `Damaged`. The minisign program refuses it too |
+| Any other opslimit and memlimit, also odd ones | Accepted, with the N and p that libsodium computes. libsodium itself refuses an N of 2^32 or more, which is 4 TiB |
+| The checksum | Compared without a branch on its bytes |
+| An empty password | Allowed. `minisign -G` allows it too |
+| The password's newline | The caller has to drop it. Every byte of `password` counts |
 
 ## What is accepted
 
@@ -121,11 +170,15 @@ key or one signature at most. `Lemmas.Lines` has `lines_same`, the same for the 
 `Lemmas.Examples` shows that `IsKey` and `IsSignature` hold for two real pairs of key and signature file.
 The checker computes them.
 
+`Lemmas.Unlocking` has `locked_unique`, `holds_unique` and `not_both`: one text is one protected key file at most,
+one decrypted text holds one key at most, and no text is a key file of both types. `Lemmas.Costs` has the cost of 15 pairs of limits, among them the usual ones.
+The checker computes those too, and they come from the model in Python.
+
 ## Check the examples
 
 From the Core root, run `python3 -B minisig/tests/reference.py`. It needs no Rattle compiler. It checks the
-[generated cases](tests/src/cases.rt) and `lemmas/Examples.antt` against a model that uses Python's `base64`
-and `hashlib` and the Ed25519 model of [`ed25519/tests`](../ed25519/tests/reference.py). The inputs are:
+[generated cases](tests/src/cases.rt), `lemmas/Examples.antt` and `lemmas/Costs.antt` against a model that uses
+Python's `base64` and `hashlib`, its scrypt too, and the Ed25519 model of [`ed25519/tests`](../ed25519/tests/reference.py). The inputs are:
 
 - The [public key of the Zig project](https://ziglang.org/download/) and the signature file of its
   `zig-0.17.1.tar.xz`. The model checks the signature of the trusted comment. The tarball is not in this
@@ -133,7 +186,12 @@ and `hashlib` and the Ed25519 model of [`ed25519/tests`](../ed25519/tests/refere
   [test that too](../examples/minisign/tests/check.py).
 - Two signature files for the file `test`, one hashed and one legacy, from the tests of Frank Denis's
   [rust-minisign-verify](https://github.com/jedisct1/rust-minisign-verify).
+- A secret key with a password, and its public key, from the tests of
+  [aead/minisign](https://github.com/aead/minisign). [VECTORS.txt](tests/VECTORS.txt) has the source and the
+  licence. It has the usual cost, so the script takes 1 GiB for a few seconds to open it. The compiled test does
+  not open it, and uses it only for refusals.
 - Files signed with two test keys. Their seeds are in `reference.py`, so never use them for anything else.
+- Keys with a password that our own model makes, at small costs. They are not published vectors.
 
 On a [Linux proof host](../README.md#build-and-check), run the actual consumer and its negative control.
 
@@ -142,6 +200,9 @@ bazel --ignore_all_rc_files run --override_module="rattle=$RATTLE_HOME/rattle" /
 bash minisig/tests/negative.sh
 ```
 
-The consumer covers the signer too: its output has to be the file that the model makes. It returns zero if every case passes, and otherwise the number of the first that fails. The
-negative control is a verifier that never looks at the signature of the trusted comment. The prover has to
-refuse it, at the clause `comment` and nowhere else.
+The consumer covers the signer too: its output has to be the file that the model makes. It returns zero if every
+case passes, and otherwise the number of the first that fails.
+
+There are two negative controls, and the prover has to refuse each at one clause and nowhere else. One is a
+verifier that never looks at the signature of the trusted comment, refused at the clause `comment`. The other
+checks a decrypted key without its checksum, refused at `checksum_right`.

@@ -1,0 +1,264 @@
+//! Opening a secret key file that a password protects. The definitions are in `specs/Protected.antt`.
+
+use stack_blake2b::blake2b_into;
+use stack_ed25519::public_key;
+use stack_scrypt::scrypt;
+use stack_tagcmp::equal;
+
+use crate::{SecretKey, append, cut, last_line, part, same, unpack};
+
+ghost { from native.List use drop, take };
+ghost { from Rattle.core.specs.Numbers.Unsigned use IsPowerOfTwo };
+ghost { from Rattle.stack_scrypt.specs.Defs use Allowed };
+ghost { from Rattle.stack_scrypt.specs.Defs use scrypt as scrypt_output };
+ghost { from Rattle.stack_scrypt.specs.Pbkdf2 use xor as xored };
+
+/// What a protected key file says before the password is used.
+#[derive(Clone, Copy)]
+struct Locked {
+    salt: [u8; 32],
+    opslimit: u64,
+    memlimit: u64,
+    /// The key id, the seed, the public key and the checksum, encrypted.
+    sealed: [u8; 104],
+}
+
+/// What the text of a secret key file is.
+#[derive(Clone, Copy)]
+enum Shape {
+    WithPassword(Locked),
+    WithoutPassword,
+    Neither,
+}
+
+/// The 158 bytes of a secret key file. None if the text is not two lines with that many.
+#[total]
+fn body(text: &[u8]) -> Option<[u8; 158]>
+    ensures found { (bytes : List ℕ) → result ≡ Some bytes → specs.KeyFile text.now bytes }
+    ensures refused { result ≡ None → (bytes : List ℕ) → specs.KeyFile text.now bytes → ⊥ }
+{
+    let Some((_comment, rest)) = cut(text) else { return None; };
+    let Some(line) = last_line(rest) else { return None; };
+    let mut packed = [0u8; 158];
+    if !unpack(line, &mut packed) {
+        return None;
+    }
+    Some(packed)
+}
+
+/// Read what a key file says.
+#[total]
+fn shape(text: &[u8]) -> Shape
+    ensures locked { (it : types.protected-Locked) → result ≡ types.protected-Shape.WithPassword it → specs.IsLocked text.now it }
+    ensures unlocked { result ≡ types.protected-Shape.WithoutPassword → specs.IsUnlocked text.now }
+    ensures neither {
+        result ≡ types.protected-Shape.Neither
+            → ((it : types.protected-Locked) → specs.IsLocked text.now it → ⊥) × (specs.IsUnlocked text.now → ⊥)
+    }
+{
+    let Some(packed) = body(text) else { return Shape::Neither; };
+    let head = packed.split_at(6).0;
+    if same(head, b"Ed\0\0B2") {
+        return Shape::WithoutPassword;
+    }
+    if !same(head, b"EdScB2") {
+        return Shape::Neither;
+    }
+    let salt: [u8; 32] = part(&packed, 6);
+    let opslimit = u64::from_le_bytes(part(&packed, 38));
+    let memlimit = u64::from_le_bytes(part(&packed, 46));
+    let sealed: [u8; 104] = part(&packed, 54);
+    if memlimit < 1024 {
+        return Shape::Neither;
+    }
+    Shape::WithPassword(Locked { salt, opslimit, memlimit, sealed })
+}
+
+/// The first power of two from 2 on that is above `half`.
+#[total]
+fn power_above(half: u64) -> u64
+    requires { half < 2 ^ 58 }
+    ensures value { result ≡ specs.doubled 62 2 half }
+    ensures power { IsPowerOfTwo result }
+    ensures least { 2 ≤ result }
+    ensures most { (result ≡ 2) ⊎ (result ≤ 2 * half) }
+{
+    let mut n: u64 = 2;
+    while n <= half {
+        n *= 2;
+    }
+    n
+}
+
+/// scrypt's N and p for a key file. They are public.
+#[total]
+fn parameters(it: &Locked) -> (u64, u64)
+    ensures n { result.0 ≡ specs.cost_n it.now }
+    ensures p { result.1 ≡ specs.cost_p it.now }
+    ensures allowed { Allowed result.0 8 result.1 }
+    ensures small { (result.0 ≤ 2 ^ 54) × (result.0 * result.1 ≤ 2 ^ 59) }
+{
+    let operations = if it.opslimit < 32768 { 32768 } else { it.opslimit };
+    if operations < it.memlimit / 32 {
+        return (power_above(operations / 32 / 2), 1);
+    }
+    let n = power_above(it.memlimit / 1024 / 2);
+    let blocks = operations / 4 / n;
+    let blocks = if blocks > 0x3fff_ffff { 0x3fff_ffff } else { blocks };
+    (n, blocks / 8)
+}
+
+/// The xor of two lists of 104 bytes.
+#[total]
+fn xor(one: &[u8; 104], other: &[u8; 104]) -> [u8; 104]
+    ensures value { result ≡ xored one.now other.now }
+{
+    let mut out = [0u8; 104];
+    let mut i: usize = 0;
+    while i < 104 {
+        out[i] = one[i] ^ other[i];
+        i += 1;
+    }
+    out
+}
+
+/// Decrypt the key part. None if scrypt refuses, which the contract rules out.
+#[total]
+fn decrypt(password: &[u8], it: &Locked, n: u64, p: u64, memory: &mut [u32]) -> Option<[u8; 104]>
+    requires n { n ≡ specs.cost_n it.now }
+    requires p { p ≡ specs.cost_p it.now }
+    requires allowed { Allowed n 8 p }
+    requires room { specs.room it.now ≤ length memory.old }
+    ensures value { (plain : List ℕ) → result ≡ Some plain → plain ≡ specs.decrypted password.now it.now }
+    ensures never { result ≡ None → ⊥ }
+{
+    let mut stream = [0u8; 104];
+    if !scrypt(password, &it.salt, n as usize, 8, p as usize, memory, &mut stream) {
+        return None;
+    }
+    Some(xor(&it.sealed, &stream))
+}
+
+/// What the decrypted bytes are.
+#[derive(Drop)]
+enum Inside {
+    Right(SecretKey),
+    WrongChecksum,
+    OtherPublicKey,
+}
+
+/// Check the checksum without an early exit, and then the public key.
+#[total]
+fn inside(plain: &[u8; 104]) -> Inside
+    ensures right { (key : types.SecretKey) → result ≡ types.protected-Inside.Right key → specs.Holds plain.now key }
+    ensures checksum { result ≡ types.protected-Inside.WrongChecksum → specs.ChecksumRight plain.now → ⊥ }
+    ensures point {
+        result ≡ types.protected-Inside.OtherPublicKey
+            → specs.ChecksumRight plain.now × specs.PointWrong plain.now
+    }
+{
+    let mut covered = [0u8; 74];
+    append(&mut covered, 0, b"Ed");
+    append(&mut covered, 2, plain.split_at(72).0);
+    let mut sum = [0u8; 32];
+    if !blake2b_into(&mut sum, &[], &covered) {
+        return Inside::WrongChecksum;
+    }
+    if !equal(plain.split_at(72).1, &sum) {
+        return Inside::WrongChecksum;
+    }
+    let id: [u8; 8] = part(plain, 0);
+    let seed: [u8; 32] = part(plain, 8);
+    let point: [u8; 32] = part(plain, 40);
+    if !same(&point, &public_key(&seed)) {
+        return Inside::OtherPublicKey;
+    }
+    Inside::Right(SecretKey { id, seed })
+}
+
+/// What became of a key file and a password.
+#[derive(Drop)]
+pub enum Unlocked {
+    /// The password opens it.
+    Opened(SecretKey),
+    /// The key file has no password. `parse_secret_key` reads those.
+    NotProtected,
+    /// The text is not a secret key file of a kind that this library reads, or it is damaged.
+    Damaged,
+    /// The file asks for this cost, which is above the limit. scrypt was not started.
+    TooExpensive(u64),
+    /// The memory is too small. scrypt needs this many words of 32 bits. It was not started.
+    NoRoom(u64),
+    /// The checksum is wrong after decryption. The password is wrong, or the encrypted part is damaged.
+    /// Nobody can tell which.
+    WrongPassword,
+    /// The checksum is right, but the public key in the file does not belong to the secret key.
+    OtherPublicKey,
+}
+
+/// Open a secret key file that a password protects, as `minisign -G` makes it.
+///
+/// `most` is the limit to the cost, N * p. The usual key of minisign has N = 2^20 and p = 1, so it needs a
+/// limit of 1048576 at least, and a little over 1 GiB of memory. The cost is checked before scrypt starts.
+/// `memory` needs 256 * (N + 2) words. With an empty one, the answer `NoRoom` says how many. What `memory`
+/// holds afterwards is secret.
+///
+/// Not constant time: which places of `memory` scrypt reads depends on the password, by design.
+#[total]
+pub fn unlock_secret_key(text: &[u8], password: &[u8], most: u64, memory: &mut [u32]) -> Unlocked
+    ensures opened {
+        (key : types.SecretKey) → result ≡ types.protected-Unlocked.Opened key
+            → (it : types.protected-Locked) × specs.IsProtectedKey password.now text.now it key
+                × (specs.cost it ≤ most) × (specs.room it ≤ length memory.old)
+    }
+    ensures complete {
+        (it : types.protected-Locked) (key : types.SecretKey) → specs.IsProtectedKey password.now text.now it key
+            → specs.cost it ≤ most → specs.room it ≤ length memory.old
+            → result ≡ types.protected-Unlocked.Opened key
+    }
+    ensures not_protected { result ≡ types.protected-Unlocked.NotProtected → specs.IsUnlocked text.now }
+    ensures damaged {
+        result ≡ types.protected-Unlocked.Damaged
+            → ((it : types.protected-Locked) → specs.IsLocked text.now it → ⊥) × (specs.IsUnlocked text.now → ⊥)
+    }
+    ensures too_expensive {
+        (asked : ℕ) → result ≡ types.protected-Unlocked.TooExpensive asked
+            → (it : types.protected-Locked) × specs.IsLocked text.now it × (asked ≡ specs.cost it) × (most < asked)
+    }
+    ensures no_room {
+        (words : ℕ) → result ≡ types.protected-Unlocked.NoRoom words
+            → (it : types.protected-Locked) × specs.IsLocked text.now it × (specs.cost it ≤ most)
+                × (words ≡ specs.room it) × (length memory.old < words)
+    }
+    ensures wrong_password {
+        result ≡ types.protected-Unlocked.WrongPassword
+            → (it : types.protected-Locked) × specs.IsLocked text.now it × (specs.cost it ≤ most)
+                × (specs.ChecksumRight (specs.decrypted password.now it) → ⊥)
+    }
+    ensures other_public_key {
+        result ≡ types.protected-Unlocked.OtherPublicKey
+            → (it : types.protected-Locked) × specs.IsLocked text.now it × (specs.cost it ≤ most)
+                × specs.ChecksumRight (specs.decrypted password.now it)
+                × specs.PointWrong (specs.decrypted password.now it)
+    }
+{
+    let it = match shape(text) {
+        Shape::WithPassword(it) => it,
+        Shape::WithoutPassword => return Unlocked::NotProtected,
+        Shape::Neither => return Unlocked::Damaged,
+    };
+    let (n, p) = parameters(&it);
+    if n * p > most {
+        return Unlocked::TooExpensive(n * p);
+    }
+    let words = 256 * (n + 2);
+    if (memory.len() as u64) < words {
+        return Unlocked::NoRoom(words);
+    }
+    let Some(plain) = decrypt(password, &it, n, p, memory) else { return Unlocked::NoRoom(words); };
+    match inside(&plain) {
+        Inside::Right(key) => Unlocked::Opened(key),
+        Inside::WrongChecksum => Unlocked::WrongPassword,
+        Inside::OtherPublicKey => Unlocked::OtherPublicKey,
+    }
+}

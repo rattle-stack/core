@@ -3,7 +3,7 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 
 pub mod Steps
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
 from Rattle.core.specs.Lemmas.Auto use with_elements
 from Rattle.stack_base64.specs.Defs use Bytes, encode
 from Rattle.stack_base64.specs.Lemmas.Canonical use encode-decode
@@ -38,7 +38,7 @@ from Rattle.stack_ed25519.specs.Defs use public_key
 from Rattle.stack_minisig.crate.proofs.Steps use flat, packed_is, secret_fields
 from Rattle.stack_minisig.specs.Defs use IsSecretKey, Signs, Verified, public_of, signed, text_of
 from Rattle.stack_minisig.specs.Lemmas.Signing use
-    bytes-drop, bytes-take, encode_lacks, secret_bytes, secret_line, secret_payload, secret_point, secret_rest, secret_seed, text_well_formed
+    bytes-drop, bytes-take, encode_lacks, front, secret_bytes, secret_line, secret_payload, secret_point, secret_rest, secret_seed, text_well_formed
 from Rattle.stack_minisig.types use SecretKey
 from Rattle.stack_minisig.crate.proofs.Steps use
     appended, copied, cut_at, lacks-end, moved_lines, printable-at, printable-end, three_fields
@@ -47,7 +47,7 @@ from Rattle.stack_minisig.specs.Lemmas.Fields use
     algorithm_bytes, encode-injective, joined, key_payload, payload, same_rest, these_lines
 from Rattle.stack_minisig.specs.Lemmas.Lines use ended_same, first_line, no_line
 from Rattle.stack_minisig.types use Key, Signature
-from RattleGenerated.Prelude use Some
+from RattleGenerated.Prelude use Some, min
 from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
 from native.List use drop, get_elem?, length, length-drop, length-set, length-take, replicate, take, take-append-drop, take_of_length-le
 from std.Bool use false, true
@@ -55,6 +55,36 @@ from std.List use List, [], append-nil, ◌++◌, ◌∷◌
 from std.Logic use inl, inr
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 from text.TextBytes use bytes
+
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.stack_blake2b.specs.Defs use blake2b
+from Rattle.stack_minisig.crate.needs use
+    protected-body-returns-clause-found-goal, protected-body-returns-else-cut-clause-refused-goal,
+    protected-body-returns-else-last_line-clause-refused-goal,
+    protected-body-returns-then-not-unpack-clause-refused-goal, protected-inside-returns-clause-right-goal,
+    protected-inside-returns-then-not-equal-clause-checksum-goal,
+    protected-inside-returns-then-not-same-clause-point-goal, protected-parameters-returns-clause-n-goal,
+    protected-parameters-returns-clause-p-goal,
+    protected-parameters-returns-then-operations-memlimit-clause-n-goal,
+    protected-parameters-returns-then-operations-memlimit-clause-p-goal,
+    protected-power_above-loop-n-init-goal, protected-power_above-loop-n-preserved-goal,
+    protected-power_above-returns-clause-least-goal, protected-power_above-returns-clause-most-goal,
+    protected-power_above-returns-clause-power-goal, protected-power_above-returns-goal,
+    protected-shape-returns-clause-locked-goal, protected-shape-returns-then-memlimit-lt1024-clause-neither-goal,
+    protected-shape-returns-then-not-same-clause-neither-goal,
+    protected-unlock_secret_key-returns-clause-complete-goal,
+    protected-unlock_secret_key-returns-in-WithoutPassword-clause-complete-goal,
+    protected-unlock_secret_key-returns-then-len-words-clause-complete-goal,
+    protected-unlock_secret_key-returns-then-n-most-clause-complete-goal, protected-xor-loop-i-preserved-goal,
+    protected-xor-returns-goal
+from Rattle.stack_minisig.specs.Lemmas.Unlocking use
+    body_unique, climb_done, climb_next, climb_start, holds_checksum, holds_point, holds_unique, locked_cut,
+    locked_unique, memlimit_place, n_few, n_many, not_both, number_unique, p_few, p_many, plain_cut, xor_step
+from Rattle.stack_minisig.specs.Protected use
+    ChecksumRight, Holds, IsLocked, IsProtectedKey, IsUnlocked, KeyFile, PointWrong, checksum, cost, decrypted,
+    fields_of, locked_body, operations, room, with_password, without_password
+from Rattle.stack_minisig.types use protected-Locked, protected-Unlocked
+from Rattle.stack_scrypt.specs.Pbkdf2 use xor
 
 pub ruleset default_tactic = (with_elements)
 
@@ -562,3 +592,322 @@ sign_hashed-returns-clause-signed known size is =
           (known.verify_hashed.ensures.sound known.if-not-verify_hashed.is));
     }
   )
+
+-- ---- Keys with a password
+
+pub protected-body-returns-else-cut-clause-refused {𝓁} : protected-body-returns-else-cut-clause-refused-goal {𝓁}
+protected-body-returns-else-cut-clause-refused known _ bytes is =
+  no_line 10 known.args.text.now is.first is.rest (known.cut-_comment.ensures.missing known.in-None.is) is.lines
+
+-- What follows the first line is the rest of the definition.
+pub body_rest :
+  (text first rest bytes : List ℕ) (is : KeyFile text bytes) → text ≡ first ++ (10 ∷ rest) → Lacks 10 first
+  → Ended rest (encode bytes)
+body_rest text first rest bytes is cut lacks =
+  let same = first_line 10 is.first first is.rest rest is.one_line lacks (sym is.lines ∙ cut) in
+  subst (λ r. Ended r (encode bytes)) same.1 is.second
+
+pub protected-body-returns-else-last_line-clause-refused {𝓁} :
+  protected-body-returns-else-last_line-clause-refused-goal {𝓁}
+protected-body-returns-else-last_line-clause-refused known _ bytes is =
+  let a = known.in-Some.field-0 in
+  let found = known.cut-_comment.ensures.found a.0 a.1 known.in-Some.is in
+  known.last_line-line.ensures.refused known.in-None-last_line.is (encode bytes)
+    (body_rest known.args.text.now a.0.now a.1.now bytes is found.0 found.1) (encode_lacks bytes)
+
+pub protected-body-returns-then-not-unpack-clause-refused {𝓁} :
+  protected-body-returns-then-not-unpack-clause-refused-goal {𝓁}
+unfolding replicate
+protected-body-returns-then-not-unpack-clause-refused known _ bytes is =
+  let a = known.in-Some.field-0 in
+  let line = known.in-Some-last_line.field-0 in
+  let found = known.cut-_comment.ensures.found a.0 a.1 known.in-Some.is in
+  let found' = known.last_line-line.ensures.found line known.in-Some-last_line.is in
+  known.unpack.ensures.refused known.if-not-unpack.is bytes is.size
+    (ended_same a.1.now line.now (encode bytes) found'.0
+      (body_rest known.args.text.now a.0.now a.1.now bytes is found.0 found.1) found'.1 (encode_lacks bytes))
+
+pub protected-body-returns-clause-found {𝓁} : protected-body-returns-clause-found-goal {𝓁}
+protected-body-returns-clause-found known bytes is =
+  let packed = known.borrow-unpack.new in
+  let a = known.in-Some.field-0 in
+  let line = known.in-Some-last_line.field-0 in
+  let found = known.cut-_comment.ensures.found a.0 a.1 known.in-Some.is in
+  let found' = known.last_line-line.ensures.found line known.in-Some-last_line.is in
+  let same : packed ≡ bytes = cc only is in
+  subst (KeyFile known.args.text.now) same
+    (record {
+      first = a.0.now;
+      rest = a.1.now;
+      lines = found.0;
+      one_line = found.1;
+      second = subst (Ended a.1.now) (known.unpack.ensures.value known.if-not-unpack.is) found'.0;
+      size = (known.ranges-returned-packed.packed-length,
+        bytes_from_items packed known.ranges-returned-packed.packed-items);
+    })
+
+pub protected-shape-returns-then-not-same-clause-neither {𝓁} :
+  protected-shape-returns-then-not-same-clause-neither-goal {𝓁}
+protected-shape-returns-then-not-same-clause-neither known _ =
+  let text = known.args.text.now in
+  let packed = known.in-Some.field-0 in
+  let file = known.body-packed.ensures.found packed known.in-Some.is in
+  let head = known.split_at-head.ensures.front in
+  ( (λ it locked. known.same-2.ensures.no known.if-not-same.is
+      (head ∙ ap (take 6) (body_unique text packed (locked_body it) file locked.file)))
+  , (λ unlocked. known.same.ensures.no known.if-same.is
+      (head ∙ ap (take 6) (body_unique text packed unlocked.0 file unlocked.1) ∙ unlocked.2)) )
+
+pub protected-shape-returns-clause-locked {𝓁} : protected-shape-returns-clause-locked-goal {𝓁}
+protected-shape-returns-clause-locked known it is =
+  let text = known.args.text.now in
+  let packed = known.in-Some.field-0 in
+  let file = known.body-packed.ensures.found packed known.in-Some.is in
+  let salt = known.part-salt.result in
+  let sealed = known.part-sealed.result in
+  let opslimit = known.from_le_bytes-opslimit in
+  let memlimit = known.from_le_bytes-memlimit in
+  let made : protected-Locked =
+    record { salt = salt; opslimit = opslimit.result; memlimit = memlimit.result; sealed = sealed } in
+  let same : made ≡ it = cc only is in
+  let head : take 6 packed ≡ with_password =
+    sym known.split_at-head.ensures.front ∙ known.same-2.ensures.yes known.if-not-same.is in
+  let ops = sym known.part.ensures.value ∙ sym opslimit.ensures.value.1 in
+  let mem = sym known.part-2.ensures.value ∙ sym memlimit.ensures.value.1 in
+  let fields : packed ≡ locked_body made =
+    locked_cut packed known.ranges-value-field-0.packed-length
+      ∙ (λ j. head j ++ (sym known.part-salt.ensures.value j ++ (ops j ++ (mem j
+            ++ sym known.part-sealed.ensures.value j)))) in
+  subst (IsLocked text) same
+    (record {
+      file = subst (KeyFile text) fields file;
+      salt_size = (known.part-salt.range-length, bytes_from_items salt known.part-salt.range-items);
+      opslimit_fits = opslimit.range;
+      memlimit_fits = memlimit.range;
+      memlimit_least = known.if-memlimit-lt1024.is;
+      sealed_size = (known.part-sealed.range-length, bytes_from_items sealed known.part-sealed.range-items);
+    })
+
+pub protected-shape-returns-then-memlimit-lt1024-clause-neither {𝓁} :
+  protected-shape-returns-then-memlimit-lt1024-clause-neither-goal {𝓁}
+protected-shape-returns-then-memlimit-lt1024-clause-neither known _ =
+  let text = known.args.text.now in
+  let packed = known.in-Some.field-0 in
+  let file = known.body-packed.ensures.found packed known.in-Some.is in
+  let memlimit = known.from_le_bytes-memlimit in
+  let mem = sym known.part-2.ensures.value ∙ sym memlimit.ensures.value.1 in
+  ( (λ it locked.
+      let whole = body_unique text packed (locked_body it) file locked.file in
+      let bytes_are : little_endian 8 memlimit.result ≡ little_endian 8 it.memlimit =
+        sym mem ∙ ap (λ l. take 8 (drop 46 l)) whole ∙ memlimit_place it locked in
+      let number : memlimit.result ≡ it.memlimit =
+        number_unique memlimit.result it.memlimit memlimit.range locked.memlimit_fits bytes_are in
+      absurd (omega only (number, known.if-memlimit-lt1024.is, locked.memlimit_least)))
+  , (λ unlocked. known.same.ensures.no known.if-same.is
+      (known.split_at-head.ensures.front ∙ ap (take 6) (body_unique text packed unlocked.0 file unlocked.1)
+        ∙ unlocked.2)) )
+
+pub protected-power_above-loop-n-init {𝓁} : protected-power_above-loop-n-init-goal {𝓁}
+protected-power_above-loop-n-init known = climb_start known.args.half
+
+pub protected-power_above-loop-n-preserved {𝓁} : protected-power_above-loop-n-preserved-goal {𝓁}
+protected-power_above-loop-n-preserved known =
+  climb_next known.args.half known.loop-n.n known.n.result known.requires known.loop-n-test.is known.n.is
+    known.loop-n.invariant
+
+pub protected-power_above-returns {𝓁} : protected-power_above-returns-goal {𝓁}
+protected-power_above-returns known =
+  climb_done known.args.half known.loop-n.n known.loop-n-test.is known.loop-n.invariant
+
+pub protected-power_above-returns-clause-power {𝓁} : protected-power_above-returns-clause-power-goal {𝓁}
+protected-power_above-returns-clause-power known = known.loop-n.invariant.3
+
+pub protected-power_above-returns-clause-least {𝓁} : protected-power_above-returns-clause-least-goal {𝓁}
+protected-power_above-returns-clause-least known = known.loop-n.invariant.4
+
+pub protected-power_above-returns-clause-most {𝓁} : protected-power_above-returns-clause-most-goal {𝓁}
+protected-power_above-returns-clause-most known = known.loop-n.invariant.5
+
+pub protected-parameters-returns-then-operations-memlimit-clause-n {𝓁} :
+  protected-parameters-returns-then-operations-memlimit-clause-n-goal {𝓁}
+protected-parameters-returns-then-operations-memlimit-clause-n known =
+  let it = known.args.it.now in
+  let o = known.if-opslimit-lt32768.operations in
+  let o-is : o ≡ operations it = grind only known.if-opslimit-lt32768.branch in
+  known.power_above.ensures.value ∙ n_few it o o-is known.if-operations-memlimit.is
+
+pub protected-parameters-returns-then-operations-memlimit-clause-p {𝓁} :
+  protected-parameters-returns-then-operations-memlimit-clause-p-goal {𝓁}
+protected-parameters-returns-then-operations-memlimit-clause-p known =
+  let it = known.args.it.now in
+  let o = known.if-opslimit-lt32768.operations in
+  let o-is : o ≡ operations it = grind only known.if-opslimit-lt32768.branch in
+  p_few it o o-is known.if-operations-memlimit.is
+
+pub protected-parameters-returns-clause-n {𝓁} : protected-parameters-returns-clause-n-goal {𝓁}
+protected-parameters-returns-clause-n known =
+  let it = known.args.it.now in
+  let o = known.if-opslimit-lt32768.operations in
+  let o-is : o ≡ operations it = grind only known.if-opslimit-lt32768.branch in
+  known.power_above-n.ensures.value ∙ n_many it o o-is known.if-operations-memlimit.is
+
+pub protected-parameters-returns-clause-p {𝓁} : protected-parameters-returns-clause-p-goal {𝓁}
+protected-parameters-returns-clause-p known =
+  let it = known.args.it.now in
+  let o = known.if-opslimit-lt32768.operations in
+  let n = known.power_above-n.result in
+  let o-is : o ≡ operations it = grind only known.if-opslimit-lt32768.branch in
+  let n-is = known.power_above-n.ensures.value ∙ n_many it o o-is known.if-operations-memlimit.is in
+  let blocks-is : known.if-blocks-gt1073741823.blocks ≡ min (o / 4 / n) 0x3fffffff =
+    grind only (known.if-blocks-gt1073741823.branch, known.blocks.is) in
+  ap (λ b. b / 8) blocks-is ∙ p_many it o n o-is known.if-operations-memlimit.is n-is
+
+pub protected-xor-loop-i-preserved {𝓁} : protected-xor-loop-i-preserved-goal {𝓁}
+protected-xor-loop-i-preserved known =
+  let i = known.loop-i.i in
+  let fits : i < length known.loop-i.out = omega only (known.loop-i-test.is, known.ranges-loop-i.out-length) in
+  (omega only (known.i.is, known.loop-i-test.is),
+    xor_step known.loop-i.out known.args.one.now known.args.other.now i known.i.result known.element-one.value
+      known.element-other.value fits known.i.is known.element-one.is known.element-other.is
+      known.loop-i.invariant.1)
+
+pub protected-xor-returns {𝓁} : protected-xor-returns-goal {𝓁}
+protected-xor-returns known =
+  let one = known.args.one.now in
+  let other = known.args.other.now in
+  let end = known.loop-i-test.is in
+  let all : take known.loop-i.i known.loop-i.out ≡ known.loop-i.out =
+    take_of_length-le known.loop-i.out (omega only (end, known.ranges-loop-i.out-length)) in
+  let all_one : take known.loop-i.i one ≡ one =
+    take_of_length-le one (omega only (end, known.ranges.one-length)) in
+  let all_other : take known.loop-i.i other ≡ other =
+    take_of_length-le other (omega only (end, known.ranges.other-length)) in
+  sym all ∙ known.loop-i.invariant.1 ∙ (λ j. xor (all_one j) (all_other j))
+
+-- What the checksum is made for: the two letters and the first 72 bytes.
+pub covered_is :
+  (zeros a b head : List ℕ) → length head ≡ 72 → length b ≡ 74 → take 2 a ≡ take 0 zeros ++ bytes "Ed"
+  → take (2 + length head) b ≡ take 2 a ++ head → b ≡ 69 ∷ 100 ∷ head
+covered_is zeros a b head size whole one two =
+  let full : length b ≤ 2 + length head = omega only (size, whole) in
+  sym (take_of_length-le b full) ∙ two ∙ ap (λ l. l ++ head) one
+
+pub protected-inside-returns-then-not-equal-clause-checksum {𝓁} :
+  protected-inside-returns-then-not-equal-clause-checksum-goal {𝓁}
+unfolding replicate
+protected-inside-returns-then-not-equal-clause-checksum known _ right =
+  let plain = known.args.plain.now in
+  let head = known.split_at.result.0.now in
+  let size : length head ≡ 72 =
+    ap length known.split_at.ensures.front ∙ omega only (length-take 72 plain, known.ranges.plain-length) in
+  let covered = covered_is (replicate 74 0) known.borrow-append.new known.borrow-append-2.new head size
+    known.ranges-returned-covered-2.covered-length known.append.ensures.value known.append-2.ensures.value in
+  let sum : known.borrow-blake2b_into.new ≡ checksum (take 72 plain) =
+    known.blake2b_into.ensures.value known.if-not-blake2b_into.is
+      ∙ ap (blake2b 32 []) (covered ∙ ap (λ l. 69 ∷ 100 ∷ l) known.split_at.ensures.front) in
+  let good = known.equal.ensures.complete (known.split_at-2.ensures.rest ∙ right ∙ sym sum) in
+  absurd (cc only (good, known.if-not-equal.is))
+
+pub protected-inside-returns-then-not-same-clause-point {𝓁} :
+  protected-inside-returns-then-not-same-clause-point-goal {𝓁}
+unfolding replicate
+protected-inside-returns-then-not-same-clause-point known _ =
+  let plain = known.args.plain.now in
+  let head = known.split_at.result.0.now in
+  let size : length head ≡ 72 =
+    ap length known.split_at.ensures.front ∙ omega only (length-take 72 plain, known.ranges.plain-length) in
+  let covered = covered_is (replicate 74 0) known.borrow-append.new known.borrow-append-2.new head size
+    known.ranges-returned-covered-2.covered-length known.append.ensures.value known.append-2.ensures.value in
+  let sum : known.borrow-blake2b_into.new ≡ checksum (take 72 plain) =
+    known.blake2b_into.ensures.value known.if-not-blake2b_into.is
+      ∙ ap (blake2b 32 []) (covered ∙ ap (λ l. 69 ∷ 100 ∷ l) known.split_at.ensures.front) in
+  ( sym known.split_at-2.ensures.rest ∙ known.equal.ensures.accepted known.if-not-equal.is ∙ sum
+  , (λ right. known.same.ensures.no known.if-not-same.is
+      (known.part-point.ensures.value ∙ right
+        ∙ sym (known.public_key.ensures.value ∙ ap public_key known.part-seed.ensures.value))) )
+
+pub protected-inside-returns-clause-right {𝓁} : protected-inside-returns-clause-right-goal {𝓁}
+unfolding replicate
+protected-inside-returns-clause-right known key is =
+  let plain = known.args.plain.now in
+  let head = known.split_at.result.0.now in
+  let id = known.part-id.result in
+  let seed = known.part-seed.result in
+  let point = known.part-point.result in
+  let made : SecretKey = record { id = id; seed = seed } in
+  let same_key : made ≡ key = cc only is in
+  let size : length head ≡ 72 =
+    ap length known.split_at.ensures.front ∙ omega only (length-take 72 plain, known.ranges.plain-length) in
+  let covered = covered_is (replicate 74 0) known.borrow-append.new known.borrow-append-2.new head size
+    known.ranges-returned-covered-2.covered-length known.append.ensures.value known.append-2.ensures.value in
+  let sum : known.borrow-blake2b_into.new ≡ checksum (take 72 plain) =
+    known.blake2b_into.ensures.value known.if-not-blake2b_into.is
+      ∙ ap (blake2b 32 []) (covered ∙ ap (λ l. 69 ∷ 100 ∷ l) known.split_at.ensures.front) in
+  let point_is : point ≡ public_key seed =
+    known.same.ensures.yes known.if-not-same.is ∙ known.public_key.ensures.value in
+  let tail : drop 72 plain ≡ checksum (take 72 plain) =
+    sym known.split_at-2.ensures.rest ∙ known.equal.ensures.accepted known.if-not-equal.is ∙ sum in
+  let id_size : SomeBytes 8 id = (known.part-id.range-length, bytes_from_items id known.part-id.range-items) in
+  let seed_size : SomeBytes 32 seed = (known.part-seed.range-length, bytes_from_items seed known.part-seed.range-items) in
+  let point_size : SomeBytes 32 (public_key seed) = subst (SomeBytes 32) point_is
+    (known.part-point.range-length, bytes_from_items point known.part-point.range-items) in
+  let split : plain ≡ fields_of made ++ drop 72 plain =
+    plain_cut plain
+      ∙ (λ j. (sym known.part-id.ensures.value j ++ (sym known.part-seed.ensures.value j
+            ++ (sym known.part-point.ensures.value ∙ point_is) j)) ++ drop 72 plain) in
+  let fields_length : length (fields_of made) ≡ 72 =
+    (joined 8 64 id _ id_size (joined 32 32 seed (public_key seed) seed_size point_size)).0 in
+  let start : take 72 plain ≡ fields_of made =
+    ap (take 72) split ∙ front 72 (fields_of made) (drop 72 plain) fields_length in
+  subst (Holds plain) same_key
+    (record {
+      whole = split ∙ ap (λ l. fields_of made ++ l) (tail ∙ ap checksum start);
+      id_size = id_size;
+      seed_size = seed_size;
+      point_size = point_size;
+    })
+
+pub protected-unlock_secret_key-returns-in-WithoutPassword-clause-complete {𝓁} :
+  protected-unlock_secret_key-returns-in-WithoutPassword-clause-complete-goal {𝓁}
+protected-unlock_secret_key-returns-in-WithoutPassword-clause-complete known it key is _ _ =
+  absurd (not_both known.args.text.now it is.locked (known.shape.ensures.unlocked known.in-WithoutPassword.is))
+
+pub protected-unlock_secret_key-returns-then-n-most-clause-complete {𝓁} :
+  protected-unlock_secret_key-returns-then-n-most-clause-complete-goal {𝓁}
+protected-unlock_secret_key-returns-then-n-most-clause-complete known it key is within _ =
+  let here = known.in-WithPassword.field-0 in
+  let same : it ≡ here =
+    locked_unique known.args.text.now it here is.locked (known.shape.ensures.locked here known.in-WithPassword.is) in
+  let price : known.parameters-n.result.0 * known.parameters-n.result.1 ≡ cost it =
+    (λ j. known.parameters-n.ensures.n j * known.parameters-n.ensures.p j) ∙ sym (ap cost same) in
+  absurd (omega only (price, within, known.if-n-most.is))
+
+pub protected-unlock_secret_key-returns-then-len-words-clause-complete {𝓁} :
+  protected-unlock_secret_key-returns-then-len-words-clause-complete-goal {𝓁}
+protected-unlock_secret_key-returns-then-len-words-clause-complete known it key is _ fits =
+  let here = known.in-WithPassword.field-0 in
+  let same : it ≡ here =
+    locked_unique known.args.text.now it here is.locked (known.shape.ensures.locked here known.in-WithPassword.is) in
+  let needed : 256 * (known.parameters-n.result.0 + 2) ≡ room it =
+    ap (λ n. 256 * (n + 2)) known.parameters-n.ensures.n ∙ sym (ap room same) in
+  absurd (omega only (needed, fits, known.words.is, known.if-len-words.is, known.len.ensures.value))
+
+pub protected-unlock_secret_key-returns-clause-complete {𝓁} :
+  protected-unlock_secret_key-returns-clause-complete-goal {𝓁}
+protected-unlock_secret_key-returns-clause-complete known it key is _ _ =
+  let here = known.in-WithPassword.field-0 in
+  let plain = known.in-Some.field-0 in
+  let same : it ≡ here =
+    locked_unique known.args.text.now it here is.locked (known.shape.ensures.locked here known.in-WithPassword.is) in
+  let same_plain : decrypted known.args.password.now it ≡ plain =
+    ap (decrypted known.args.password.now) same ∙ sym (known.decrypt-plain.ensures.value plain known.in-Some.is) in
+  let holds : Holds plain key = subst (λ p. Holds p key) same_plain is.opens in
+  elim known.match-inside.branch
+    [ inl way ↦
+        let found = way.in-Right.field-0 in
+        way.value-is ∙ ap protected-Unlocked.Opened
+          (holds_unique plain found key (known.inside.ensures.right found way.in-Right.is) holds)
+    | inr (inl way) ↦
+        absurd (known.inside.ensures.checksum way.in-WrongChecksum.is (holds_checksum plain key holds))
+    | inr (inr way) ↦
+        absurd (holds_point plain key holds (known.inside.ensures.point way.in-OtherPublicKey.is).1) ]

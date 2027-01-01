@@ -3,31 +3,44 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 
 pub mod Events
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
 from Rattle.core.specs.Lemmas.Auto use with_elements
 from Rattle.minisign_sign.crate.needs use
     hash_input-loop-buffer-init-goal, hash_input-loop-buffer-preserved-goal, hash_input-read-always-goal,
     hash_input-returns-in-Err-goal, hash_input-returns-in-None-goal, hash_input-returns-then-count-eq0-goal,
-    main-hash_input-digest-always-goal, main-print-always-goal, main-read_all-key_text-always-goal,
-    main-returns-else-hash_input-goal, main-returns-else-parse_secret_key-goal, main-returns-else-read_all-goal,
-    main-returns-else-request-goal, main-returns-else-sign_hashed-goal, main-returns-goal,
-    print-loop-bytes-init-goal, print-loop-bytes-preserved-goal, print-returns-goal, print-returns-in-Err-goal,
+    load_key-returns-else-parse_secret_key-goal, load_key-returns-else-read_all-goal,
+    load_key-returns-else-read_password-goal, load_key-returns-goal, load_key-returns-in-Damaged-goal,
+    load_key-returns-in-OtherPublicKey-goal, load_key-returns-in-TooExpensive-goal,
+    load_key-returns-in-WrongPassword-goal, main-fail-always-goal, main-fail-else-hash_input-always-goal,
+    main-fail-else-read_all-always-goal, main-fail-else-sign_hashed-always-goal, main-fail-in-Err-always-goal,
+    main-fail-then-not-print-always-goal, main-hash_input-digest-always-goal, main-load_key-always-goal,
+    main-print-always-goal, main-read_all-key_text-always-goal, main-returns-else-hash_input-goal,
+    main-returns-else-read_all-goal, main-returns-else-request-goal, main-returns-else-sign_hashed-goal,
+    main-returns-goal, main-returns-in-Err-goal, main-returns-then-not-print-goal,
+    open-returns-clause-refused-goal, open-returns-else-room-clause-refused-goal,
+    open-returns-then-words-gt4294967295-clause-refused-goal, print-loop-bytes-init-goal,
+    print-loop-bytes-preserved-goal, print-returns-goal, print-returns-in-Err-goal,
     print-returns-then-written-eq0-goal, print-write-always-goal, read_all-loop-file-init-goal,
     read_all-loop-file-preserved-goal, read_all-read-always-goal, read_all-returns-in-Err-goal,
-    read_all-returns-then-count-eq0-goal
+    read_all-returns-then-count-eq0-goal, read_password-returns-clause-read-goal
 from Rattle.minisign_sign.crate.proofs.Events use
-    fits, is_empty, only_reads, was_count, was_error, write_failed, wrote_nothing
-from Rattle.minisign_sign.specs use Asks, ReadsOn, Sending, no_read_yet, one_more_read
+    explained, fits, is_empty, loaded, loads_reads, never_zero, only_reads, quiet_first, quiet_second, quiet_third,
+    take_one, was_count, was_error, write_failed, wrote_nothing
+from Rattle.minisign_sign.specs use
+    Asks, Fails, Loads, PasswordText, ReadsOn, Refuses, Sending, is_line, most, no_memory, no_password, no_read_yet,
+    not_a_key, not_read, not_signed, not_written, one_more_read, refused, too_expensive, unusable, wrong
 from Rattle.stack_blake2b.specs.Stream use Represents
-from Rattle.stack_minisig.specs.Defs use IsSecretKey, Signs
+from Rattle.stack_minisig.specs.Defs use Signs
+from Rattle.stack_minisig.specs.Protected use cost
 from Rattle.std.specs.Lemmas.Claims use only_own
 from Rattle.std.specs.System.Io use Exchange, WritesOn, count_of, no_write_yet, one_more_write
 from RattleIntegers.Integer use pos
 from RattleStatements.Proofs.OwnCalls use own_steps
-from native.List use drop, length, length-append, length-take_of_le, take
+from native.List use drop, get_elem?, length, length-append, length-take_of_le, take, take_of_length-le
 from std.Bool use false, true
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr
+from std.Option use some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 pub ruleset default_tactic = (with_elements)
@@ -97,7 +110,7 @@ print-loop-bytes-preserved known =
   let it = written.0 in
   let waiting = known.loop-bytes.bytes.now in
   let counts = was_count it.call.result _ (sym written.1 ∙ known.in-Ok.is) in
-  subst (WritesOn 1 known.args.text.now known.io.old known.write.io)
+  subst (WritesOn known.args.file known.args.text.now known.io.old known.write.io)
     (ap (λ answer. drop (count_of (record it.call { result = answer })) waiting) counts
       ∙ sym known.split_at-bytes.ensures.rest)
     (one_more_write _ _ waiting known.loop-bytes.invariant it)
@@ -108,7 +121,7 @@ print-returns known =
   let none : length now.bytes.now ≤ 0 = omega only (known.loop-bytes-test.is, known.len.ensures.value) in
   record {
     plain = tt;
-    io = subst (WritesOn 1 known.args.text.now known.io.old now.io) (is_empty now.bytes.now none) now.invariant;
+    io = subst (WritesOn known.args.file known.args.text.now known.io.old now.io) (is_empty now.bytes.now none) now.invariant;
   }
 
 -- ---- Hashing the input
@@ -166,69 +179,214 @@ hash_input-loop-buffer-preserved known =
     known.update.ensures.appended 64 [] seen before.3
       (fits (seen ++ piece) known.in-Some.field-0 size known.ranges-sum.sum))
 
+-- ---- The password and the key
+
+pub read_password-returns-clause-read {𝓁} : read_password-returns-clause-read-goal {𝓁}
+read_password-returns-clause-read known password is =
+  let text = known.args.text.now in
+  let size = known.after-if-size-gt0.size in
+  let found : known.split_at-password.result.0.now ≡ password = cc only is in
+  let front : take size text ≡ password = sym known.split_at-password.ensures.front ∙ found in
+  let some_text : 0 < length password =
+    omega only (known.if-len-eq0.is, known.len.ensures.value, ap length found) in
+  let single : is_line password ≡ true = subst (λ l. is_line l ≡ true) found
+      (grind only (known.loop-c.invariant, known.next.ensures.value, known.in-None.is)) in
+  let all : length text ≡ known.len-size.result = sym known.len-size.ensures.value in
+  (some_text, single, elim known.after-if-size-gt0.branch
+    [ inl way ↦
+        let last : get_elem? text size ≡ some 10 =
+          ap (get_elem? text) (way.size-is ∙ way.size.is) ∙ way.element-text.is ∙ ap some way.if-text-eq10.is in
+        let short : length text ≤ size + 1 = omega only (all, way.size-is, way.size.is, way.if-size-gt0.is) in
+        inr (sym (take_of_length-le text short) ∙ take_one text size last ∙ ap (λ l. l ++ [ 10 ]) front)
+    | inr way ↦
+        let short : length text ≤ size = omega only (all, way.size-is) in
+        inl (sym (take_of_length-le text short) ∙ front) ])
+
+pub open-returns-then-words-gt4294967295-clause-refused {𝓁} : open-returns-then-words-gt4294967295-clause-refused-goal {𝓁}
+open-returns-then-words-gt4294967295-clause-refused known status is =
+  let same : 6 ≡ status = cc only is in
+  subst (Fails known.args.password.now known.args.text.now) same no_memory
+
+pub open-returns-else-room-clause-refused {𝓁} : open-returns-else-room-clause-refused-goal {𝓁}
+open-returns-else-room-clause-refused known status is =
+  let same : 6 ≡ status = cc only is in
+  subst (Fails known.args.password.now known.args.text.now) same no_memory
+
+pub open-returns-clause-refused {𝓁} : open-returns-clause-refused-goal {𝓁}
+open-returns-clause-refused known status is =
+  let fails = Fails known.args.password.now known.args.text.now in
+  elim known.match-unlock_secret_key.branch
+    [ inl way ↦ absurd (cc only (way.value-is, is))
+    | inr (inl way) ↦
+        let same : 4 ≡ status = cc only (way.value-is, is) in
+        let it = known.unlock_secret_key.ensures.wrong_password way.in-WrongPassword.is in
+        subst fails same (wrong it.0 it.1 it.3)
+    | inr (inr (inl way)) ↦
+        let same : 6 ≡ status = cc only (way.value-is, is) in
+        subst fails same no_memory
+    | inr (inr (inr (inl way))) ↦
+        let same : 2 ≡ status = cc only (way.value-is, is) in
+        subst fails same unusable
+    | inr (inr (inr (inr (inl way)))) ↦
+        let same : 2 ≡ status = cc only (way.value-is, is) in
+        subst fails same unusable
+    | inr (inr (inr (inr (inr (inl way))))) ↦
+        let same : 2 ≡ status = cc only (way.value-is, is) in
+        subst fails same unusable
+    | inr (inr (inr (inr (inr (inr way))))) ↦
+        let same : 2 ≡ status = cc only (way.value-is, is) in
+        subst fails same unusable ]
+
+pub load_key-returns-in-TooExpensive {𝓁} : load_key-returns-in-TooExpensive-goal {𝓁}
+load_key-returns-in-TooExpensive known =
+  let it = known.unlock_secret_key.ensures.too_expensive known.in-TooExpensive.field-0 known.in-TooExpensive.is in
+  let more : most < cost it.0 = subst (λ n. most < n) it.2 it.3 in
+  record { plain = tt; io = too_expensive refl it.0 it.1 more }
+
+pub load_key-returns-else-parse_secret_key {𝓁} : load_key-returns-else-parse_secret_key-goal {𝓁}
+load_key-returns-else-parse_secret_key known = record { plain = tt; io = not_a_key refl }
+
+pub load_key-returns-in-Damaged {𝓁} : load_key-returns-in-Damaged-goal {𝓁}
+load_key-returns-in-Damaged known = record { plain = tt; io = not_a_key refl }
+
+pub load_key-returns-in-WrongPassword {𝓁} : load_key-returns-in-WrongPassword-goal {𝓁}
+load_key-returns-in-WrongPassword known = record { plain = tt; io = not_a_key refl }
+
+pub load_key-returns-in-OtherPublicKey {𝓁} : load_key-returns-in-OtherPublicKey-goal {𝓁}
+load_key-returns-in-OtherPublicKey known = record { plain = tt; io = not_a_key refl }
+
+pub load_key-returns-else-read_all {𝓁} : load_key-returns-else-read_all-goal {𝓁}
+load_key-returns-else-read_all known =
+  let it = known.unlock_secret_key.ensures.no_room known.in-NoRoom.field-0 known.in-NoRoom.is in
+  let typed = rw known.in-None-read_all.is at known.read_all-typed.ensures.io in
+  record { plain = tt; io = no_password typed.1 it.0 it.1 it.2 }
+
+pub load_key-returns-else-read_password {𝓁} : load_key-returns-else-read_password-goal {𝓁}
+load_key-returns-else-read_password known =
+  let it = known.unlock_secret_key.ensures.no_room known.in-NoRoom.field-0 known.in-NoRoom.is in
+  let typed = only_reads (rw known.in-Some-read_all.is at known.read_all-typed.ensures.io) in
+  record { plain = tt; io = no_password typed.1 it.0 it.1 it.2 }
+
+pub load_key-returns {𝓁} : load_key-returns-goal {𝓁}
+load_key-returns known =
+  let typed = rw known.in-Some-read_all.is at known.read_all-typed.ensures.io in
+  let password = known.in-Some-read_password.field-0.now in
+  let is : PasswordText password known.in-Some-read_all.field-0 =
+    subst (PasswordText password) known.as_slice.ensures.value
+      (known.read_password-password.ensures.read password known.in-Some-read_password.is) in
+  record { plain = tt; io = loaded typed is known.open.result known.open.ensures.opened known.open.ensures.refused }
+
 -- ---- The program
+
+pub main-fail-always {𝓁} : main-fail-always-goal {𝓁}
+main-fail-always known = own_steps λ now it. inr (inr (2, (_, it.0, not_read (quiet_first no_read_yet), it.1)))
 
 pub main-returns-else-request {𝓁} : main-returns-else-request-goal {𝓁}
 main-returns-else-request known _ ends =
-  rw (only_own ends) (record {
-    plain = tt;
-    io = inr ((λ clash. absurd (omega only clash)), inl (_, [], [], no_read_yet, no_read_yet));
-  })
+  let said = known.fail.ensures in
+  rw (only_own ends) (record { plain = tt; io = explained (not_read (quiet_first no_read_yet)) (λ clash. absurd (omega only clash)) said.plain.code said.io })
 
 pub main-read_all-key_text-always {𝓁} : main-read_all-key_text-always-goal {𝓁}
-main-read_all-key_text-always known = own_steps λ now it. inl (now, it.0, [], it.1, no_read_yet)
+main-read_all-key_text-always known = own_steps λ now it. inl (quiet_first it.1)
+
+pub main-fail-else-read_all-always {𝓁} : main-fail-else-read_all-always-goal {𝓁}
+main-fail-else-read_all-always known =
+  let first = rw known.in-None-read_all.is at known.read_all-key_text.ensures.io in
+  own_steps λ now it. inr (inr (2, (known.read_all-key_text.io, it.0, not_read (quiet_first first.1), it.1)))
 
 pub main-returns-else-read_all {𝓁} : main-returns-else-read_all-goal {𝓁}
 main-returns-else-read_all known _ ends =
-  let it = rw known.in-None-read_all.is at known.read_all-key_text.ensures.io in
-  rw (only_own ends) (record {
-    plain = tt;
-    io = inr ((λ clash. absurd (omega only clash)), inl (_, it.0, [], it.1, no_read_yet));
-  })
+  let first = rw known.in-None-read_all.is at known.read_all-key_text.ensures.io in
+  let said = known.fail-else-read_all.ensures in
+  rw (only_own ends) (record { plain = tt; io = explained (not_read (quiet_first first.1)) (λ clash. absurd (omega only clash)) said.plain.code said.io })
 
-pub main-returns-else-parse_secret_key {𝓁} : main-returns-else-parse_secret_key-goal {𝓁}
-main-returns-else-parse_secret_key known _ ends =
-  let it = only_reads (rw known.in-Some-read_all.is at known.read_all-key_text.ensures.io) in
-  rw (only_own ends) (record {
-    plain = tt;
-    io = inr ((λ clash. absurd (omega only clash)), inl (_, it.0, [], it.1, no_read_yet));
-  })
+pub main-load_key-always {𝓁} : main-load_key-always-goal {𝓁}
+main-load_key-always known =
+  let first = only_reads (rw known.in-Some-read_all.is at known.read_all-key_text.ensures.io) in
+  own_steps λ now it. inl (quiet_second first.1 it.1)
+
+pub main-fail-in-Err-always {𝓁} : main-fail-in-Err-always-goal {𝓁}
+main-fail-in-Err-always known =
+  let whole = rw known.in-Some-read_all.is at known.read_all-key_text.ensures.io in
+  let why : Refuses known.in-Some-read_all.field-0 known.read_all-key_text.io known.load_key.io known.in-Err.field-0 =
+    subst (λ l. Refuses l known.read_all-key_text.io known.load_key.io known.in-Err.field-0) known.as_slice.ensures.value
+      (rw known.in-Err.is at known.load_key.ensures.io) in
+  own_steps λ now it. inr (inr (known.in-Err.field-0, (known.load_key.io, it.0, refused whole why, it.1)))
+
+pub main-returns-in-Err {𝓁} : main-returns-in-Err-goal {𝓁}
+main-returns-in-Err known _ ends =
+  let whole = rw known.in-Some-read_all.is at known.read_all-key_text.ensures.io in
+  let why : Refuses known.in-Some-read_all.field-0 known.read_all-key_text.io known.load_key.io known.in-Err.field-0 =
+    subst (λ l. Refuses l known.read_all-key_text.io known.load_key.io known.in-Err.field-0) known.as_slice.ensures.value
+      (rw known.in-Err.is at known.load_key.ensures.io) in
+  let said = known.fail-in-Err.ensures in
+  rw (only_own ends) (record { plain = tt; io = explained (refused whole why) (never_zero why) said.plain.code said.io })
 
 pub main-hash_input-digest-always {𝓁} : main-hash_input-digest-always-goal {𝓁}
 main-hash_input-digest-always known =
   let first = only_reads (rw known.in-Some-read_all.is at known.read_all-key_text.ensures.io) in
-  own_steps λ now it. inl (_, first.0, it.0, first.1, it.1)
+  let is_loaded : Loads known.in-Some-read_all.field-0 known.read_all-key_text.io known.load_key.io known.in-Ok.field-0 =
+    subst (λ l. Loads l known.read_all-key_text.io known.load_key.io known.in-Ok.field-0) known.as_slice.ensures.value
+      (rw known.in-Ok.is at known.load_key.ensures.io) in
+  let second = loads_reads is_loaded in
+  own_steps λ now it. inl (quiet_third first.1 second.1 it.1)
+
+pub main-fail-else-hash_input-always {𝓁} : main-fail-else-hash_input-always-goal {𝓁}
+main-fail-else-hash_input-always known =
+  let first = only_reads (rw known.in-Some-read_all.is at known.read_all-key_text.ensures.io) in
+  let is_loaded : Loads known.in-Some-read_all.field-0 known.read_all-key_text.io known.load_key.io known.in-Ok.field-0 =
+    subst (λ l. Loads l known.read_all-key_text.io known.load_key.io known.in-Ok.field-0) known.as_slice.ensures.value
+      (rw known.in-Ok.is at known.load_key.ensures.io) in
+  let second = loads_reads is_loaded in
+  let third = rw known.in-None-hash_input.is at known.hash_input-digest.ensures.io in
+  own_steps λ now it. inr (inr (2, (known.hash_input-digest.io, it.0, not_read (quiet_third first.1 second.1 third.1), it.1)))
 
 pub main-returns-else-hash_input {𝓁} : main-returns-else-hash_input-goal {𝓁}
 main-returns-else-hash_input known _ ends =
   let first = only_reads (rw known.in-Some-read_all.is at known.read_all-key_text.ensures.io) in
-  let it = rw known.in-None-hash_input.is at known.hash_input-digest.ensures.io in
-  rw (only_own ends) (record {
-    plain = tt;
-    io = inr ((λ clash. absurd (omega only clash)), inl (_, first.0, it.0, first.1, it.1));
-  })
+  let is_loaded : Loads known.in-Some-read_all.field-0 known.read_all-key_text.io known.load_key.io known.in-Ok.field-0 =
+    subst (λ l. Loads l known.read_all-key_text.io known.load_key.io known.in-Ok.field-0) known.as_slice.ensures.value
+      (rw known.in-Ok.is at known.load_key.ensures.io) in
+  let second = loads_reads is_loaded in
+  let third = rw known.in-None-hash_input.is at known.hash_input-digest.ensures.io in
+  let said = known.fail-else-hash_input.ensures in
+  rw (only_own ends) (record { plain = tt; io = explained (not_read (quiet_third first.1 second.1 third.1)) (λ clash. absurd (omega only clash)) said.plain.code said.io })
+
+pub main-fail-else-sign_hashed-always {𝓁} : main-fail-else-sign_hashed-always-goal {𝓁}
+main-fail-else-sign_hashed-always known =
+  let first = only_reads (rw known.in-Some-read_all.is at known.read_all-key_text.ensures.io) in
+  let is_loaded : Loads known.in-Some-read_all.field-0 known.read_all-key_text.io known.load_key.io known.in-Ok.field-0 =
+    subst (λ l. Loads l known.read_all-key_text.io known.load_key.io known.in-Ok.field-0) known.as_slice.ensures.value
+      (rw known.in-Ok.is at known.load_key.ensures.io) in
+  let second = loads_reads is_loaded in
+  let third = only_reads (rw known.in-Some-hash_input.is at known.hash_input-digest.ensures.io).1 in
+  own_steps λ now it. inr (inr (1, (known.hash_input-digest.io, it.0, not_signed (quiet_third first.1 second.1 third.1), it.1)))
 
 pub main-returns-else-sign_hashed {𝓁} : main-returns-else-sign_hashed-goal {𝓁}
 main-returns-else-sign_hashed known _ ends =
   let first = only_reads (rw known.in-Some-read_all.is at known.read_all-key_text.ensures.io) in
-  let hashed = rw known.in-Some-hash_input.is at known.hash_input-digest.ensures.io in
-  let it = only_reads hashed.1 in
-  rw (only_own ends) (record {
-    plain = tt;
-    io = inr ((λ clash. absurd (omega only clash)), inl (_, first.0, it.0, first.1, it.1));
-  })
+  let is_loaded : Loads known.in-Some-read_all.field-0 known.read_all-key_text.io known.load_key.io known.in-Ok.field-0 =
+    subst (λ l. Loads l known.read_all-key_text.io known.load_key.io known.in-Ok.field-0) known.as_slice.ensures.value
+      (rw known.in-Ok.is at known.load_key.ensures.io) in
+  let second = loads_reads is_loaded in
+  let third = only_reads (rw known.in-Some-hash_input.is at known.hash_input-digest.ensures.io).1 in
+  let said = known.fail-else-sign_hashed.ensures in
+  rw (only_own ends) (record { plain = tt; io = explained (not_signed (quiet_third first.1 second.1 third.1)) (λ clash. absurd (omega only clash)) said.plain.code said.io })
 
 pub main-print-always {𝓁} : main-print-always-goal {𝓁}
 main-print-always known =
+  let is_loaded : Loads known.in-Some-read_all.field-0 known.read_all-key_text.io known.load_key.io known.in-Ok.field-0 =
+    subst (λ l. Loads l known.read_all-key_text.io known.load_key.io known.in-Ok.field-0) known.as_slice.ensures.value
+      (rw known.in-Ok.is at known.load_key.ensures.io) in
   let comment = known.in-Some.field-0 in
-  let key = known.in-Some-parse_secret_key.field-0 in
+  let key = known.in-Ok.field-0 in
   let size = known.in-Some-sign_hashed.field-0 in
   let hashed = rw known.in-Some-hash_input.is at known.hash_input-digest.ensures.io in
   let sending : (calls : List Exchange) (left : List ℕ)
-      → WritesOn 1 known.split_at.result.0.now known.hash_input-digest.io calls left
-      → Sending _ calls left =
+      → WritesOn 1 known.split_at.result.0.now known.hash_input-digest.io calls left → Sending _ calls left =
     λ calls left writes. record {
       middle = known.read_all-key_text.io;
+      loaded = known.load_key.io;
       reads = known.hash_input-digest.io;
       comment = comment.now;
       key_text = known.in-Some-read_all.field-0;
@@ -238,26 +396,93 @@ main-print-always known =
       asks = subst (λ l. Asks l comment.now) known.args-1.ensures.value
         (known.request-comment.ensures.asked comment known.in-Some.is);
       key_read = rw known.in-Some-read_all.is at known.read_all-key_text.ensures.io;
-      key_is = subst (λ l. IsSecretKey l key) known.as_slice.ensures.value
-        (known.parse_secret_key-key.ensures.parsed key known.in-Some-parse_secret_key.is);
+      key_is = is_loaded;
       text_read = hashed.1;
       signs = subst (λ d. Signs key d comment.now (take size known.borrow-sign_hashed.new)) hashed.2
         (known.sign_hashed-size.ensures.signed size known.in-Some-sign_hashed.is).1;
       writes = subst (λ l. WritesOn 1 l known.hash_input-digest.io calls left) known.split_at.ensures.front writes;
     } in
-  own_steps λ now it. inr (it.0, sending now it.0 it.1)
+  own_steps λ now it. inr (inl (it.0, sending now it.0 it.1))
+
+pub main-fail-then-not-print-always {𝓁} : main-fail-then-not-print-always-goal {𝓁}
+main-fail-then-not-print-always known =
+  let is_loaded : Loads known.in-Some-read_all.field-0 known.read_all-key_text.io known.load_key.io known.in-Ok.field-0 =
+    subst (λ l. Loads l known.read_all-key_text.io known.load_key.io known.in-Ok.field-0) known.as_slice.ensures.value
+      (rw known.in-Ok.is at known.load_key.ensures.io) in
+  let comment = known.in-Some.field-0 in
+  let key = known.in-Ok.field-0 in
+  let size = known.in-Some-sign_hashed.field-0 in
+  let hashed = rw known.in-Some-hash_input.is at known.hash_input-digest.ensures.io in
+  let sending : (calls : List Exchange) (left : List ℕ)
+      → WritesOn 1 known.split_at.result.0.now known.hash_input-digest.io calls left → Sending _ calls left =
+    λ calls left writes. record {
+      middle = known.read_all-key_text.io;
+      loaded = known.load_key.io;
+      reads = known.hash_input-digest.io;
+      comment = comment.now;
+      key_text = known.in-Some-read_all.field-0;
+      key = key;
+      text = hashed.0;
+      file = take size known.borrow-sign_hashed.new;
+      asks = subst (λ l. Asks l comment.now) known.args-1.ensures.value
+        (known.request-comment.ensures.asked comment known.in-Some.is);
+      key_read = rw known.in-Some-read_all.is at known.read_all-key_text.ensures.io;
+      key_is = is_loaded;
+      text_read = hashed.1;
+      signs = subst (λ d. Signs key d comment.now (take size known.borrow-sign_hashed.new)) hashed.2
+        (known.sign_hashed-size.ensures.signed size known.in-Some-sign_hashed.is).1;
+      writes = subst (λ l. WritesOn 1 l known.hash_input-digest.io calls left) known.split_at.ensures.front writes;
+    } in
+  let done = rw known.if-not-print.is at known.print.ensures.io in
+  own_steps λ now it. inr (inr (2, (known.print.io, it.0, not_written (sending known.print.io done.0.0 done.0.1) done.1, it.1)))
+
+pub main-returns-then-not-print {𝓁} : main-returns-then-not-print-goal {𝓁}
+main-returns-then-not-print known _ ends =
+  let is_loaded : Loads known.in-Some-read_all.field-0 known.read_all-key_text.io known.load_key.io known.in-Ok.field-0 =
+    subst (λ l. Loads l known.read_all-key_text.io known.load_key.io known.in-Ok.field-0) known.as_slice.ensures.value
+      (rw known.in-Ok.is at known.load_key.ensures.io) in
+  let comment = known.in-Some.field-0 in
+  let key = known.in-Ok.field-0 in
+  let size = known.in-Some-sign_hashed.field-0 in
+  let hashed = rw known.in-Some-hash_input.is at known.hash_input-digest.ensures.io in
+  let sending : (calls : List Exchange) (left : List ℕ)
+      → WritesOn 1 known.split_at.result.0.now known.hash_input-digest.io calls left → Sending _ calls left =
+    λ calls left writes. record {
+      middle = known.read_all-key_text.io;
+      loaded = known.load_key.io;
+      reads = known.hash_input-digest.io;
+      comment = comment.now;
+      key_text = known.in-Some-read_all.field-0;
+      key = key;
+      text = hashed.0;
+      file = take size known.borrow-sign_hashed.new;
+      asks = subst (λ l. Asks l comment.now) known.args-1.ensures.value
+        (known.request-comment.ensures.asked comment known.in-Some.is);
+      key_read = rw known.in-Some-read_all.is at known.read_all-key_text.ensures.io;
+      key_is = is_loaded;
+      text_read = hashed.1;
+      signs = subst (λ d. Signs key d comment.now (take size known.borrow-sign_hashed.new)) hashed.2
+        (known.sign_hashed-size.ensures.signed size known.in-Some-sign_hashed.is).1;
+      writes = subst (λ l. WritesOn 1 l known.hash_input-digest.io calls left) known.split_at.ensures.front writes;
+    } in
+  let done = rw known.if-not-print.is at known.print.ensures.io in
+  let said = known.fail-then-not-print.ensures in
+  rw (only_own ends) (record { plain = tt; io = explained (not_written (sending known.print.io done.0.0 done.0.1) done.1) (λ clash. absurd (omega only clash)) said.plain.code said.io })
 
 pub main-returns {𝓁} : main-returns-goal {𝓁}
 main-returns known _ ends =
+  let is_loaded : Loads known.in-Some-read_all.field-0 known.read_all-key_text.io known.load_key.io known.in-Ok.field-0 =
+    subst (λ l. Loads l known.read_all-key_text.io known.load_key.io known.in-Ok.field-0) known.as_slice.ensures.value
+      (rw known.in-Ok.is at known.load_key.ensures.io) in
   let comment = known.in-Some.field-0 in
-  let key = known.in-Some-parse_secret_key.field-0 in
+  let key = known.in-Ok.field-0 in
   let size = known.in-Some-sign_hashed.field-0 in
   let hashed = rw known.in-Some-hash_input.is at known.hash_input-digest.ensures.io in
   let sending : (calls : List Exchange) (left : List ℕ)
-      → WritesOn 1 known.split_at.result.0.now known.hash_input-digest.io calls left
-      → Sending _ calls left =
+      → WritesOn 1 known.split_at.result.0.now known.hash_input-digest.io calls left → Sending _ calls left =
     λ calls left writes. record {
       middle = known.read_all-key_text.io;
+      loaded = known.load_key.io;
       reads = known.hash_input-digest.io;
       comment = comment.now;
       key_text = known.in-Some-read_all.field-0;
@@ -267,22 +492,13 @@ main-returns known _ ends =
       asks = subst (λ l. Asks l comment.now) known.args-1.ensures.value
         (known.request-comment.ensures.asked comment known.in-Some.is);
       key_read = rw known.in-Some-read_all.is at known.read_all-key_text.ensures.io;
-      key_is = subst (λ l. IsSecretKey l key) known.as_slice.ensures.value
-        (known.parse_secret_key-key.ensures.parsed key known.in-Some-parse_secret_key.is);
+      key_is = is_loaded;
       text_read = hashed.1;
       signs = subst (λ d. Signs key d comment.now (take size known.borrow-sign_hashed.new)) hashed.2
         (known.sign_hashed-size.ensures.signed size known.in-Some-sign_hashed.is).1;
       writes = subst (λ l. WritesOn 1 l known.hash_input-digest.io calls left) known.split_at.ensures.front writes;
     } in
-  rw (only_own ends) (elim known.if-print.branch
-    [ inl way ↦ record {
-        plain = tt;
-        io = inl (way.value-is, sending known.print.io [] (rw way.if-print.is at known.print.ensures.io));
-      }
-    | inr way ↦
-        let it = rw way.if-print.is at known.print.ensures.io in
-        record {
-          plain = tt;
-          io = inr ((λ clash. absurd (omega only (clash, way.value-is))),
-            inr ((it.0.0, sending known.print.io it.0.0 it.0.1), it.1));
-        } ])
+  rw (only_own ends) (record {
+    plain = tt;
+    io = inl (refl, sending known.print.io [] (rw known.if-not-print.is at known.print.ensures.io));
+  })

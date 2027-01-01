@@ -1,16 +1,20 @@
 -- What the program claims.
 
-from Prim.Native.Nat use ℕ
+from Prim.Native.Nat use suc, ℕ, ◌<◌, ◌≤◌
 from Rattle.stack_blake2b.specs.Defs use blake2b
 from Rattle.stack_minisig.specs.Defs use IsSecretKey, Signs
-from Rattle.stack_minisig.types use SecretKey
+from Rattle.stack_minisig.specs.Protected use ChecksumRight, IsLocked, IsProtectedKey, cost, decrypted
+from Rattle.stack_minisig.types use SecretKey, protected-Locked
 pub from Rattle.std.specs.System.Io use Own, all_calls
 from Rattle.std.specs.System.Io use Exchange, Reads, WritesOn, bytes_read, is_transfer
 from RattleIntegers.Integer use negsuc, pos
-from std.Bool use true
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use ◌⊎◌
 from std.Path use ◌≡◌
+from text.TextBytes use bytes
 
 -- The arguments are the program's name and the trusted comment.
 abbrev pub Asks : (arguments : List (List ℕ)) (comment : List ℕ) → Type 0
@@ -31,24 +35,93 @@ ReadsAll file before after bytes =
   (middle : List Exchange) × (size : ℕ) × ReadsOn file before middle bytes
   × (it : Reads file size middle after) × (it.call.result ≡ pos 0)
 
--- The last call gave an error, or was a write that took nothing.
-abbrev pub HasFailed : List Exchange → Type 0
-HasFailed calls =
+-- The last call gave an error, or was a write to `file` that took nothing.
+abbrev pub HasFailed : (file : ℕ) → List Exchange → Type 0
+HasFailed file calls =
   (earlier : List Exchange) × (last : Exchange) × (earlier ++ [ last ] ≡ calls)
   × (((error : ℕ) × (last.result ≡ negsuc error))
-    ⊎ ((is_transfer "write" 1 last ≡ true) × (last.result ≡ pos 0)))
+    ⊎ ((is_transfer "write" file last ≡ true) × (last.result ≡ pos 0)))
 
--- So far the program has only read: first the key file, on descriptor 3, and then its input.
+-- ---- The key
+
+-- The password file holds one line that is not empty, with or without one newline (10) after it. The newline is
+-- not a part of the password. No carriage return (13) may be in it.
+abbrev pub is_line : List ℕ → Bool
+is_line [] = true
+is_line (c ∷ rest) = cond (eqb c 10 || eqb c 13) false (is_line rest)
+
+abbrev pub PasswordText : (password text : List ℕ) → Type 0
+PasswordText password text =
+  (0 < length password) × (is_line password ≡ true)
+  × ((text ≡ password) ⊎ (text ≡ password ++ [ 10 ]))
+
+-- The largest cost that the program accepts.
+abbrev pub most : ℕ
+most = 1048576
+
+-- The key file is protected, its cost is within the limit, and the password opens it to this key.
+abbrev pub Opens : (password key_text : List ℕ) (key : SecretKey) → Type 0
+Opens password key_text key =
+  (it : protected-Locked) × IsProtectedKey password key_text it key × (cost it ≤ most)
+
+-- The key file holds this key. Either it has no password and there was no call, or the calls from `before` to
+-- `after` read all of a password file on descriptor 4, and that password opens it.
+abbrev pub Loads : (key_text : List ℕ) (before after : List Exchange) (key : SecretKey) → Type 0
+Loads key_text before after key =
+  ((before ≡ after) × IsSecretKey key_text key)
+  ⊎ ((password typed : List ℕ) × ReadsAll 4 before after typed × PasswordText password typed
+    × Opens password key_text key)
+
+-- Why a password does not open a key file, by exit code.
+pub data Fails (password key_text : List ℕ) : (status : ℕ) → Type 0 where
+  -- The checksum is wrong after decryption with this password.
+  wrong : (it : protected-Locked) → IsLocked key_text it → (ChecksumRight (decrypted password it) → ⊥)
+      → Fails password key_text 4
+  -- The memory could not be had. The contract says no more about this one.
+  no_memory : Fails password key_text 6
+  -- The public key in the file is of another key. The contract does not say so.
+  unusable : Fails password key_text 2
+
+-- Why a key file is refused, by exit code. The calls from `before` to `after` were reads of descriptor 4, and
+-- there were none if it is not about the password.
+pub data Refuses (key_text : List ℕ) (before after : List Exchange) : (status : ℕ) → Type 0 where
+  -- The contract says no more about this one.
+  not_a_key : before ≡ after → Refuses key_text before after 2
+  -- The key has a password, and its cost is above the limit.
+  too_expensive : before ≡ after → (it : protected-Locked) → IsLocked key_text it → most < cost it
+      → Refuses key_text before after 5
+  -- The key has a password, with a cost within the limit, and descriptor 4 did not give one.
+  no_password : {some_bytes : List ℕ} → ReadsOn 4 before after some_bytes
+      → (it : protected-Locked) → IsLocked key_text it → cost it ≤ most → Refuses key_text before after 3
+  -- Descriptor 4 gave a password, and that does not open the key.
+  not_opened : {password typed : List ℕ} {status : ℕ} → ReadsAll 4 before after typed
+      → PasswordText password typed → Fails password key_text status → Refuses key_text before after status
+
+-- ---- The whole program
+
+-- What goes to standard error, by exit code. Nothing in it comes from a file or an argument.
+abbrev pub message : (status : ℕ) → List ℕ
+message status =
+  cond (eqb status 1) (bytes "This trusted comment cannot be signed: it is too long or has a control character.\n")
+    (cond (eqb status 2) (bytes "The arguments or the key file are wrong, or a read or a write failed.\n")
+      (cond (eqb status 3) (bytes "The key has a password. Descriptor 4 has to give it, on one line.\n")
+        (cond (eqb status 4) (bytes "The password is wrong, or the key file is damaged.\n")
+          (cond (eqb status 5) (bytes "The cost of the key's password is above 2^20, the limit of this program.\n")
+            (bytes "There is not enough memory for the key's password. Most keys need 1 GiB.\n")))))
+
+-- So far the program has only read: first the key file, on descriptor 3, then maybe the password, on
+-- descriptor 4, and then its input.
 abbrev pub Quiet : List Exchange → Type 0
 Quiet calls =
-  (middle : List Exchange) × (some_key some_text : List ℕ)
-  × ReadsOn 3 [] middle some_key × ReadsOn 0 middle calls some_text
+  (one two : List Exchange) × (some_key some_password some_text : List ℕ)
+  × ReadsOn 3 [] one some_key × ReadsOn 4 one two some_password × ReadsOn 0 two calls some_text
 
--- The program has read a secret key file and all its input. `file` is the signature file for that key,
--- that input and the comment, and whoever checks it with the public key of `key` accepts it. Each call
--- since then was a write to standard output of what was left of that file. Now `left` is left.
+-- The program has read a secret key file, its password if it has one, and all its input. `file` is the signature
+-- file for that key, that input and the comment, and whoever checks it with the public key of `key` accepts it.
+-- Each call since then was a write to standard output of what was left of that file. Now `left` is left.
 pub record Sending (arguments : List (List ℕ)) (calls : List Exchange) (left : List ℕ) : Type 0 where
   pub middle : List Exchange
+  pub loaded : List Exchange
   pub reads : List Exchange
   pub comment : List ℕ
   pub key_text : List ℕ
@@ -57,19 +130,36 @@ pub record Sending (arguments : List (List ℕ)) (calls : List Exchange) (left :
   pub file : List ℕ
   pub asks : Asks arguments comment
   pub key_read : ReadsAll 3 [] middle key_text
-  pub key_is : IsSecretKey key_text key
-  pub text_read : ReadsAll 0 middle reads text
+  pub key_is : Loads key_text middle loaded key
+  pub text_read : ReadsAll 0 loaded reads text
   pub signs : Signs key (blake2b 64 [] text) comment file
   pub writes : WritesOn 1 file reads calls left
 
+-- Why the program gives up with an exit code.
+pub data GivesUp (arguments : List (List ℕ)) (calls : List Exchange) : (status : ℕ) → Type 0 where
+  -- The comment cannot be signed. Nothing was written.
+  not_signed : Quiet calls → GivesUp arguments calls 1
+  -- The arguments are wrong or a read failed. Nothing was written.
+  not_read : Quiet calls → GivesUp arguments calls 2
+  -- The key file is refused. Nothing was written, and the input was not read.
+  refused : {middle : List Exchange} {key_text : List ℕ} {status : ℕ}
+      → ReadsAll 3 [] middle key_text → Refuses key_text middle calls status
+      → GivesUp arguments calls status
+  -- A write of the signature file failed.
+  not_written : {left : List ℕ} → Sending arguments calls left → HasFailed 1 calls → GivesUp arguments calls 2
+
+-- It gave up at `before`, and each call since then was a write of the message to standard error.
+abbrev pub Explains : (arguments : List (List ℕ)) (status : ℕ) → List Exchange → Type 0
+Explains arguments status calls =
+  (before : List Exchange) × (left : List ℕ) × GivesUp arguments before status
+  × WritesOn 2 (message status) before calls left
+
 -- At every moment.
 abbrev pub Allowed : (arguments : List (List ℕ)) → List Exchange → Type 0
-Allowed arguments calls = Quiet calls ⊎ ((left : List ℕ) × Sending arguments calls left)
+Allowed arguments calls =
+  Quiet calls ⊎ (((left : List ℕ) × Sending arguments calls left) ⊎ ((status : ℕ) × Explains arguments status calls))
 
--- 0 means that the whole signature file is written. After anything else, either nothing was written, or a
--- write failed.
+-- 0 means that the whole signature file is written. Any other code is explained, by one of the reasons above.
 abbrev pub Exits : (arguments : List (List ℕ)) (status : ℕ) → List Exchange → Type 0
 Exits arguments status calls =
-  ((status ≡ 0) × Sending arguments calls [])
-  ⊎ (((status ≡ 0) → ⊥)
-    × (Quiet calls ⊎ (((left : List ℕ) × Sending arguments calls left) × HasFailed calls)))
+  ((status ≡ 0) × Sending arguments calls []) ⊎ (((status ≡ 0) → ⊥) × Explains arguments status calls)

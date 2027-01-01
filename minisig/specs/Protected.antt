@@ -1,0 +1,129 @@
+-- The format of a minisign secret key that a password protects, and what it means that the password opens it.
+-- Written from two places. The format is on the page https://jedisct1.github.io/minisign/, under "Secret key
+-- format". How the two limits in the file become scrypt's N, r and p is not on that page. It is the rule of
+-- libsodium's `crypto_pwhash_scryptsalsa208sha256`, in the function `pickparams`, which minisign calls.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.stack_base64.specs.Defs use encode
+from Rattle.stack_blake2b.specs.Defs use blake2b
+from Rattle.stack_ed25519.specs.Defs use public_key
+from Rattle.stack_minisig.specs.Defs use Ended, Lacks, SomeBytes
+from Rattle.stack_minisig.types use SecretKey, protected-Locked
+from Rattle.stack_scrypt.specs.Defs use scrypt
+from Rattle.stack_scrypt.specs.Pbkdf2 use xor
+from RattleGenerated.Prelude use max, min
+from native.Bool use ltb
+from native.List use drop, take
+from std.Bool use Bool, cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Path use ◌≡◌
+
+-- ---- The file
+
+-- A secret key file: any first line, and a second line that is the Base64 of these 158 bytes.
+pub record KeyFile (text body : List ℕ) : Type 0 where
+  pub first : List ℕ
+  pub rest : List ℕ
+  pub lines : text ≡ first ++ (10 ∷ rest)
+  pub one_line : Lacks 10 first
+  pub second : Ended rest (encode body)
+  pub size : SomeBytes 158 body
+
+-- <signature_algorithm> || <kdf_algorithm> || <cksum_algorithm>. They are `Ed`, `Sc` for scrypt or two zeros
+-- for no password, and `B2` for BLAKE2b.
+abbrev pub with_password : List ℕ
+with_password = 69 ∷ 100 ∷ 83 ∷ 99 ∷ 66 ∷ 50 ∷ []
+
+abbrev pub without_password : List ℕ
+without_password = 69 ∷ 100 ∷ 0 ∷ 0 ∷ 66 ∷ 50 ∷ []
+
+-- The 158 bytes of a protected key: the algorithms, <kdf_salt> (32), <kdf_opslimit> and <kdf_memlimit> (8 each,
+-- the lowest byte first) and <keynum_sk> (104), which is encrypted.
+abbrev pub locked_body : protected-Locked → List ℕ
+locked_body it =
+  with_password
+    ++ (it.salt ++ (little_endian 8 it.opslimit ++ (little_endian 8 it.memlimit ++ it.sealed)))
+
+-- The text is a protected key file that says this. The minisign program refuses a memlimit below 1024.
+pub record IsLocked (text : List ℕ) (it : protected-Locked) : Type 0 where
+  pub file : KeyFile text (locked_body it)
+  pub salt_size : SomeBytes 32 it.salt
+  pub opslimit_fits : it.opslimit < 2 ^ 64
+  pub memlimit_fits : it.memlimit < 2 ^ 64
+  pub memlimit_least : 1024 ≤ it.memlimit
+  pub sealed_size : SomeBytes 104 it.sealed
+
+-- The text is a key file without a password. Nothing else is asked of it here. `IsSecretKey` asks for more.
+abbrev pub IsUnlocked : (text : List ℕ) → Type 0
+IsUnlocked text = (body : List ℕ) × KeyFile text body × (take 6 body ≡ without_password)
+
+-- ---- The cost
+
+-- The first of n, 2 * n, 4 * n, ... that is above `half`, after at most `times` doublings.
+unfoldable pub doubled : (times n half : ℕ) → ℕ
+doubled zero n half = n
+doubled (suc times) n half = cond (ltb half n) n (doubled times (2 * n) half)
+
+-- libsodium takes an opslimit below 32768 for 32768.
+abbrev pub operations : protected-Locked → ℕ
+operations it = max 32768 it.opslimit
+
+-- Whether opslimit is what bounds N. If not, memlimit does.
+abbrev pub few_operations : protected-Locked → Bool
+few_operations it = ltb (operations it) (it.memlimit / 32)
+
+-- scrypt's r is always 8. N is a power of two: the first from 2 on that is above half of this bound.
+abbrev pub cost_bound : protected-Locked → ℕ
+cost_bound it = cond (few_operations it) (operations it / 32) (it.memlimit / 1024)
+
+unfoldable pub cost_n : protected-Locked → ℕ
+cost_n it = doubled 62 2 (cost_bound it / 2)
+
+-- p is 1 if opslimit bounds N. If not, p uses up the operations that are left. 0x3fffffff is a limit of scrypt.
+unfoldable pub cost_p : protected-Locked → ℕ
+cost_p it = cond (few_operations it) 1 (min (operations it / 4 / cost_n it) 0x3fffffff / 8)
+
+-- The cost of one password: how often scrypt fills or reads a block of 1 KiB, divided by two. The usual key of
+-- minisign has 2 ^ 20. This number is ours, and libsodium has no name for it.
+abbrev pub cost : protected-Locked → ℕ
+cost it = cost_n it * cost_p it
+
+-- The memory that `stack_scrypt` needs for it, in words of 32 bits: a little over N KiB.
+abbrev pub room : protected-Locked → ℕ
+room it = 256 * (cost_n it + 2)
+
+-- ---- The key inside
+
+-- <kdf_output> ^ (<key_id> || <secret_key> || <public_key> || <checksum>), undone.
+abbrev pub decrypted : (password : List ℕ) → protected-Locked → List ℕ
+decrypted password it = xor it.sealed (scrypt password it.salt (cost_n it) 8 (cost_p it) 104)
+
+-- <checksum> is Blake2b-256(<signature_algorithm> || <key_id> || <secret_key> || <public_key>).
+abbrev pub checksum : (fields : List ℕ) → List ℕ
+checksum fields = blake2b 32 [] (69 ∷ 100 ∷ fields)
+
+-- The last 32 of the 104 bytes are the checksum of the others. A wrong password gives bytes without this.
+abbrev pub ChecksumRight : (plain : List ℕ) → Type 0
+ChecksumRight plain = drop 72 plain ≡ checksum (take 72 plain)
+
+-- The public key in those bytes is not the one of the seed in them.
+abbrev pub PointWrong : (plain : List ℕ) → Type 0
+PointWrong plain = take 32 (drop 40 plain) ≢ public_key (take 32 (drop 8 plain))
+
+-- <key_id> || <secret_key> || <public_key>, where the public key is the one of the seed.
+abbrev pub fields_of : SecretKey → List ℕ
+fields_of key = key.id ++ (key.seed ++ public_key key.seed)
+
+-- These 104 bytes are this key and a right checksum.
+pub record Holds (plain : List ℕ) (key : SecretKey) : Type 0 where
+  pub whole : plain ≡ fields_of key ++ checksum (fields_of key)
+  pub id_size : SomeBytes 8 key.id
+  pub seed_size : SomeBytes 32 key.seed
+  pub point_size : SomeBytes 32 (public_key key.seed)
+
+-- The text is a protected key file that says `it`, and the password opens it to `key`.
+pub record IsProtectedKey (password text : List ℕ) (it : protected-Locked) (key : SecretKey) : Type 0 where
+  pub locked : IsLocked text it
+  pub opens : Holds (decrypted password it) key
