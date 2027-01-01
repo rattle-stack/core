@@ -1,0 +1,620 @@
+//! The string that a login server stores for a password, as the Argon2 reference program writes it:
+//! `$argon2id$v=19$m=65536,t=3,p=4$SALT$TAG`. The definitions are in `specs/Defs.antt`, from
+//! https://c2sp.org/phc-strings. Argon2id comes from `stack_argon2`.
+//!
+//! The caller brings the random salt and the working memory. Nothing is allocated.
+//!
+//! The settings, the salt, the lengths and the stored string are treated as public. No branch, index or shift
+//! amount here depends on a password or on a tag that was just computed, except for the one answer whether the
+//! whole tag was equal. Argon2id itself reads memory at places that depend on the password, by design.
+
+use stack_argon2::argon2id;
+use stack_tagcmp::equal;
+
+ghost { from native.List use drop, get_or, take };
+ghost { from std.List use map };
+ghost { from Rattle.stack_argon2.specs.Defs use argon2id as argon2id_tag, blocks };
+
+/// The cost of Argon2id. Each login costs this much. Choose it deliberately: section 4 of RFC 9106 recommends
+/// 2097152 KiB, 1 pass and 4 lanes, or 65536 KiB, 3 passes and 4 lanes if there is less memory.
+#[derive(Clone, Copy)]
+pub struct Settings {
+    /// The memory size m in KiB, at least 8 for each lane.
+    pub memory_kib: u32,
+    /// The number of passes t, at least 1.
+    pub passes: u32,
+    /// The degree of parallelism p, from 1 to 255.
+    pub lanes: u32,
+}
+
+/// What a string says. The salt is the first `salt_size` bytes of `salt`, and the tag is the first `tag_size`
+/// bytes of `tag`.
+#[derive(Clone, Copy)]
+pub struct Parts {
+    pub settings: Settings,
+    pub salt: [u8; 48],
+    pub salt_size: usize,
+    pub tag: [u8; 64],
+    pub tag_size: usize,
+}
+
+/// The answer of `verify`.
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub enum Verdict {
+    /// The password is the one that the string was made from.
+    Right,
+    /// The string is fine, and the password is another one.
+    Wrong,
+    /// The text is no string of this form.
+    NotAHash,
+    /// The string asks for more than the limits allow, or the working memory is too short for it.
+    OverLimit,
+}
+
+// ---- One character of Base64
+
+/// The character for a six-bit value. Each step adds what the alphabet jumps by at that value, and the last
+/// factor gives 0 for 64 and above.
+#[total]
+fn char_of(value: u8) -> u8
+    ensures { result ≡ specs.char value }
+{
+    let v = value as u32;
+    let c = v + 65 + 6 * ((v >= 26) as u32) + 3 * ((v >= 63) as u32)
+        - 75 * ((v >= 52) as u32) - 15 * ((v >= 62) as u32);
+    (c * ((v < 64) as u32)) as u8
+}
+
+/// The six-bit value of a character, with true. Any other byte gives (0, false).
+#[total]
+fn value_of(byte: u8) -> (u8, bool)
+    ensures value { result.0 ≡ specs.value byte }
+    ensures member { result.1 ≡ specs.is_char byte }
+    ensures small { result.0 < 64 }
+{
+    // Each of the five is 1 for a byte in its range and 0 for any other.
+    let b = byte as u32;
+    let upper = ((b >= 65) as u32) - ((b >= 91) as u32);
+    let lower = ((b >= 97) as u32) - ((b >= 123) as u32);
+    let digit = ((b >= 48) as u32) - ((b >= 58) as u32);
+    let plus = ((b >= 43) as u32) - ((b >= 44) as u32);
+    let slash = ((b >= 47) as u32) - ((b >= 48) as u32);
+    let found = upper + lower + digit;
+    let value = b * found + 4 * digit + 62 * plus + 63 * slash - 65 * upper - 71 * lower;
+    (value as u8, found + plus + slash == 1)
+}
+
+// ---- Bytes to characters
+
+/// The byte at `i`, or 0 after the end.
+#[total]
+fn get(input: &[u8], i: usize) -> u8
+    ensures { result ≡ get_or input.now i 0 }
+{
+    if i < input.len() { input[i] } else { 0 }
+}
+
+/// The four characters for the first three bytes, with 0 for a missing byte.
+#[total]
+fn encode_group(input: &[u8]) -> [u8; 4]
+    ensures {
+        result ≡ map specs.char (specs.four (get_or input.now 0 0) (get_or input.now 1 0) (get_or input.now 2 0))
+    }
+{
+    let a = get(input, 0);
+    let b = get(input, 1);
+    let c = get(input, 2);
+    [char_of(a / 4), char_of(a % 4 * 16 + b / 16), char_of(b % 16 * 4 + c / 64), char_of(c % 64)]
+}
+
+/// Store the first `count` items at `at`. Nothing else changes.
+#[total]
+fn write(out: &mut [u8], at: usize, items: &[u8], count: usize)
+    requires small { count ≤ length items.now }
+    requires room { at + count ≤ length out.old }
+    ensures size { length out.new ≡ length out.old }
+    ensures before { take (at + count) out.new ≡ take at out.old ++ take count items.now }
+    ensures after { drop (at + count) out.new ≡ drop (at + count) out.old }
+{
+    let mut i = 0;
+    while i < count {
+        out[at + i] = items[i];
+        i += 1;
+    }
+}
+
+/// Write the text of `input` at `start`, and return where it ends.
+#[total]
+fn encode_at(input: &[u8], out: &mut [u8], start: usize) -> usize
+    requires { start + specs.text_size (length input.now) ≤ length out.old }
+    ensures end { result ≡ start + specs.text_size (length input.now) }
+    ensures size { length out.new ≡ length out.old }
+    ensures text { take result out.new ≡ take start out.old ++ specs.encode input.now }
+    ensures rest { drop result out.new ≡ drop result out.old }
+{
+    let mut at = start;
+    let mut from = 0;
+    while from < input.len() {
+        let left = &input[from..];
+        let n = left.len();
+        let group = encode_group(left);
+        let count = if n >= 3 { 4 } else { n + 1 };
+        write(out, at, &group, count);
+        at += count;
+        from += if n >= 3 { 3 } else { n };
+    }
+    at
+}
+
+// ---- Characters to bytes
+
+/// The lowest `k` bits of a word.
+#[total]
+fn low_bits(x: u32, k: u32) -> u32
+    requires { k < 8 }
+    ensures { result ≡ x % 2 ^ k }
+{
+    x & ((1 << k) - 1)
+}
+
+/// Take in one more six-bit value, when `bits` bits are in `held`. If that makes a byte, store it at `at`.
+/// Returns the new `at`, `held` and `bits`. `bits` only depends on how many values came before.
+#[total]
+fn push(out: &mut [u8], at: usize, held: u32, bits: u32, value: u8) -> (usize, u32, u32)
+    requires bits { bits < 8 }
+    requires held { held < 2 ^ bits }
+    requires value { value < 64 }
+    requires room { 2 ≤ bits → at < length out.old }
+    ensures size { length out.new ≡ length out.old }
+    ensures few { result.2 < 8 }
+    ensures small { result.1 < 2 ^ result.2 }
+    ensures step {
+        (rest : List ℕ) →
+            take result.0 out.new ++ specs.stream result.1 result.2 rest
+                ≡ take at out.old ++ specs.stream held bits (value ∷ rest)
+    }
+    ensures count {
+        (rest : List ℕ) →
+            result.0 + length (specs.stream result.1 result.2 rest)
+                ≡ at + length (specs.stream held bits (value ∷ rest))
+    }
+    ensures onward { at ≤ result.0 }
+    ensures after { drop result.0 out.new ≡ drop result.0 out.old }
+{
+    let word = held * 64 + value as u32;
+    if bits >= 2 {
+        let k = bits - 2;
+        out[at] = (word >> k) as u8;
+        (at + 1, low_bits(word, k), k)
+    } else {
+        (at, word, bits + 6)
+    }
+}
+
+/// Whether `n` characters, the last of which has the value `last`, can end a text: no character is left
+/// over, and the bits that fill no byte are zero.
+#[total]
+fn good_end(n: usize, last: u8) -> bool
+    ensures { result ≡ (ltb (6 * n % 8) 6 && eqb (last % 2 ^ (6 * n % 8)) 0) }
+{
+    let spare = 6 * (n % 4) % 8;
+    if spare >= 6 {
+        return false;
+    }
+    low_bits(last as u32, spare as u32) == 0
+}
+
+/// Whether a text is well formed. It reads every character, also after a bad one.
+#[total]
+fn check_text(text: &[u8]) -> bool
+    ensures { result ≡ specs.valid text.now }
+{
+    let mut good = true;
+    let mut last = 0;
+    for &c in text {
+        let (v, ok) = value_of(c);
+        good = good & ok;
+        last = v;
+    }
+    good & good_end(text.len(), last)
+}
+
+/// Write the bytes of a text, for which there must be room. Returns how many there are.
+#[total]
+fn read_text(text: &[u8], out: &mut [u8]) -> usize
+    requires { length (specs.decode text.now) ≤ length out.old }
+    ensures count { result ≡ length (specs.decode text.now) }
+    ensures size { length out.new ≡ length out.old }
+    ensures bytes { take result out.new ≡ specs.decode text.now }
+    ensures rest { drop result out.new ≡ drop result out.old }
+{
+    let mut at = 0;
+    let mut held = 0;
+    let mut bits = 0;
+    for &c in text {
+        let (v, _) = value_of(c);
+        let (next, kept, more) = push(out, at, held, bits, v);
+        at = next;
+        held = kept;
+        bits = more;
+    }
+    at
+}
+
+/// The number of bytes for `n` characters, rounded down.
+#[total]
+fn bytes_for(n: usize) -> usize
+    ensures { result ≡ 6 * n / 8 }
+{
+    n / 4 * 3 + n % 4 * 3 / 4
+}
+
+/// Write the bytes that a Base64 text without padding stands for at the start of `out`, and return how
+/// many there are. None if `encode` writes this text for no bytes, or if `out` is too short for all of them,
+/// and then `out` is unchanged.
+#[total]
+fn decode(text: &[u8], out: &mut [u8]) -> Option<usize>
+    ensures size { length out.new ≡ length out.old }
+    ensures accepted {
+        (size : ℕ) → result ≡ Some size
+            → (size ≤ length out.old) × specs.Bytes (take size out.new)
+                × (text.now ≡ specs.encode (take size out.new))
+    }
+    ensures complete {
+        (bytes : List ℕ) → specs.Bytes bytes → text.now ≡ specs.encode bytes → length bytes ≤ length out.old
+            → (result ≡ Some (length bytes)) × (take (length bytes) out.new ≡ bytes)
+    }
+    ensures rest { (size : ℕ) → result ≡ Some size → drop size out.new ≡ drop size out.old }
+    ensures kept { result ≡ None → out.new ≡ out.old }
+{
+    if !check_text(text) {
+        return None;
+    }
+    if bytes_for(text.len()) > out.len() {
+        return None;
+    }
+    Some(read_text(text, out))
+}
+
+// ---- Decimal numbers
+
+/// The digits of a number, at the end of the array. They start at the place that is returned with it.
+#[total]
+fn digits_of(n: u32) -> ([u8; 10], usize)
+    ensures small { result.1 ≤ 9 }
+    ensures value { drop result.1 result.0 ≡ specs.decimal n }
+{
+    let mut digits = [0u8; 10];
+    let mut rest = n;
+    let mut i: usize = 9;
+    while rest >= 10 {
+        digits[i] = 48 + (rest % 10) as u8;
+        rest = rest / 10;
+        i -= 1;
+    }
+    digits[i] = 48 + rest as u8;
+    (digits, i)
+}
+
+/// The number that a text stands for, if it is the decimal of a number below 2^32. For any other text the
+/// result is some number that means nothing.
+#[total]
+fn number(text: &[u8]) -> u32
+    ensures { (n : ℕ) → n < 2 ^ 32 → text.now ≡ specs.decimal n → result ≡ n }
+{
+    let mut value: u32 = 0;
+    for &c in text {
+        value = value.wrapping_mul(10).wrapping_add(c.wrapping_sub(48) as u32);
+    }
+    value
+}
+
+// ---- Writing a string
+
+/// Write a list at `at`, and return where it ends.
+#[total]
+fn put(out: &mut [u8], at: usize, list: &[u8]) -> usize
+    requires { at + length list.now ≤ length out.old }
+    ensures end { result ≡ at + length list.now }
+    ensures size { length out.new ≡ length out.old }
+    ensures text { take result out.new ≡ take at out.old ++ list.now }
+{
+    write(out, at, list, list.len());
+    at + list.len()
+}
+
+/// Write a number at `at`, and return where it ends.
+#[total]
+fn put_number(out: &mut [u8], at: usize, n: u32) -> usize
+    requires { at + 10 ≤ length out.old }
+    ensures end { result ≤ at + 10 }
+    ensures size { length out.new ≡ length out.old }
+    ensures text { take result out.new ≡ take at out.old ++ specs.decimal n }
+{
+    let (digits, start) = digits_of(n);
+    put(out, at, &digits[start..])
+}
+
+/// Write the string for these parts, and return its length. 205 bytes are enough for every string.
+#[total]
+fn assemble(settings: Settings, salt: &[u8], tag: &[u8], out: &mut [u8; 205]) -> usize
+    requires salt { length salt.now ≤ 48 }
+    requires tag { length tag.now ≤ 64 }
+    ensures end { result ≤ 205 }
+    ensures text {
+        take result out.new
+            ≡ specs.hash_string settings.memory_kib settings.passes settings.lanes salt.now tag.now
+    }
+{
+    let a = put(out, 0, b"$argon2id$v=19$m=");
+    let b = put_number(out, a, settings.memory_kib);
+    let c = put(out, b, b",t=");
+    let d = put_number(out, c, settings.passes);
+    let e = put(out, d, b",p=");
+    let f = put_number(out, e, settings.lanes);
+    let g = put(out, f, b"$");
+    let h = encode_at(salt, out, g);
+    let i = put(out, h, b"$");
+    encode_at(tag, out, i)
+}
+
+/// Whether a string may have these settings.
+#[total]
+fn good_settings(settings: Settings) -> bool
+    ensures yes {
+        result ≡ true → specs.GoodSettings settings.memory_kib settings.passes settings.lanes
+    }
+    ensures no {
+        result ≡ false → specs.GoodSettings settings.memory_kib settings.passes settings.lanes → ⊥
+    }
+{
+    if settings.lanes == 0 || settings.lanes > 255 || settings.passes == 0 {
+        return false;
+    }
+    settings.memory_kib >= 8 * settings.lanes
+}
+
+/// Write the string for a salt and a tag that were computed elsewhere at the start of `out`, and return its
+/// length. The salt has 8 to 48 bytes and the tag 12 to 64. `hash` does this and computes the tag too.
+///
+/// None if the settings or a length are not allowed in a string, or if `out` is too short. Then `out` is
+/// unchanged.
+#[total]
+pub fn write_hash(settings: Settings, salt: &[u8], tag: &[u8], out: &mut [u8]) -> Option<usize>
+    ensures size { length out.new ≡ length out.old }
+    ensures written {
+        (size : ℕ) → result ≡ Some size
+            → (size ≤ length out.old)
+                × specs.IsHash (take size out.new) settings.memory_kib settings.passes settings.lanes
+                    salt.now tag.now
+    }
+    ensures refused {
+        result ≡ None
+            → specs.Good settings.memory_kib settings.passes settings.lanes salt.now tag.now
+            → length out.old
+                < length (specs.hash_string settings.memory_kib settings.passes settings.lanes salt.now tag.now)
+    }
+    ensures rest { (size : ℕ) → result ≡ Some size → drop size out.new ≡ drop size out.old }
+    ensures kept { result ≡ None → out.new ≡ out.old }
+{
+    if !good_settings(settings) {
+        return None;
+    }
+    if salt.len() < 8 || salt.len() > 48 || tag.len() < 12 || tag.len() > 64 {
+        return None;
+    }
+    let mut buffer = [0u8; 205];
+    let size = assemble(settings, salt, tag, &mut buffer);
+    if size > out.len() {
+        return None;
+    }
+    write(out, 0, &buffer, size);
+    Some(size)
+}
+
+// ---- Reading a string
+
+/// What is before the first `byte` and what is after it. All of the text and nothing if there is none.
+#[total]
+fn cut(text: &[u8], byte: u8) -> (&[u8], &[u8])
+    ensures found {
+        (front rest : List ℕ) → text.now ≡ front ++ (byte ∷ rest) → specs.Lacks byte front
+            → (result.0.now ≡ front) × (result.1.now ≡ rest)
+    }
+{
+    let mut end = 0;
+    while end < text.len() {
+        if text[end] == byte {
+            return (text.split_at(end).0, text.split_at(end + 1).1);
+        }
+        end += 1;
+    }
+    (text, text.split_at(text.len()).1)
+}
+
+/// What is left of a text after its first `n` bytes.
+#[total]
+fn skip(text: &[u8], n: usize) -> &[u8]
+    ensures { result.now ≡ drop n text.now }
+{
+    if n < text.len() { text.split_at(n).1 } else { text.split_at(text.len()).1 }
+}
+
+/// The five fields of a text, each found by counting from the one before. Nothing is checked yet.
+#[derive(Clone, Copy)]
+struct Fields<'a> {
+    memory: &'a [u8],
+    passes: &'a [u8],
+    lanes: &'a [u8],
+    salt: &'a [u8],
+    tag: &'a [u8],
+}
+
+#[total]
+fn split(text: &[u8]) -> Fields<'_>
+    ensures {
+        (m t p : ℕ) (salt tag : List ℕ) → text.now ≡ specs.hash_string m t p salt tag
+            → (result.memory.now ≡ specs.decimal m) × (result.passes.now ≡ specs.decimal t)
+                × (result.lanes.now ≡ specs.decimal p) × (result.salt.now ≡ specs.encode salt)
+                × (result.tag.now ≡ specs.encode tag)
+    }
+{
+    let (memory, a) = cut(skip(text, 17), 44);
+    let (passes, b) = cut(skip(a, 2), 44);
+    let (lanes, c) = cut(skip(b, 2), 36);
+    let (salt, tag) = cut(c, 36);
+    Fields { memory, passes, lanes, salt, tag }
+}
+
+/// What the fields of a text say, read without checking that the text is a string. Only right if it is one.
+#[total]
+fn find_parts(text: &[u8]) -> Option<Parts>
+    ensures sizes {
+        (parts : types.Parts) → result ≡ Some parts → (parts.salt_size ≤ 48) × (parts.tag_size ≤ 64)
+    }
+    ensures found {
+        (parts : types.Parts) → result ≡ Some parts
+            → (m t p : ℕ) (salt tag : List ℕ) → specs.IsHash text.now m t p salt tag
+            → (parts.settings.memory_kib ≡ m) × (parts.settings.passes ≡ t) × (parts.settings.lanes ≡ p)
+                × (take parts.salt_size parts.salt ≡ salt) × (take parts.tag_size parts.tag ≡ tag)
+    }
+    ensures refused { result ≡ None → specs.NotAHash text.now }
+{
+    let fields = split(text);
+    let settings = Settings {
+        memory_kib: number(fields.memory),
+        passes: number(fields.passes),
+        lanes: number(fields.lanes),
+    };
+    let mut salt = [0u8; 48];
+    let Some(salt_size) = decode(fields.salt, &mut salt) else { return None; };
+    let mut tag = [0u8; 64];
+    let Some(tag_size) = decode(fields.tag, &mut tag) else { return None; };
+    Some(Parts { settings, salt, salt_size, tag, tag_size })
+}
+
+/// Read a string. None for any text that is not exactly what `write_hash` writes for some settings, salt and
+/// tag.
+///
+/// It finds the fields, and then writes the string that belongs to them and compares. So a number with a zero
+/// in front, another order, another version or a byte too many cannot get through.
+#[total]
+pub fn read_hash(text: &[u8]) -> Option<Parts>
+    ensures read { (parts : types.Parts) → result ≡ Some parts → specs.Reads text.now parts }
+    ensures refused { result ≡ None → specs.NotAHash text.now }
+{
+    let Some(parts) = find_parts(text) else { return None; };
+    let mut buffer = [0u8; 205];
+    let Some(size) = write_hash(
+        parts.settings, &parts.salt[..parts.salt_size], &parts.tag[..parts.tag_size], &mut buffer,
+    ) else {
+        return None;
+    };
+    if !equal(&buffer[..size], text) {
+        return None;
+    }
+    Some(parts)
+}
+
+// ---- Passwords
+
+/// Make the string to store for a password, with a tag of 32 bytes, at the start of `out`. Returns its length.
+/// 113 bytes are enough for every string that this writes.
+///
+/// `salt` has to be new and random for every string: this crate has no source of randomness. `memory` needs
+/// `stack_argon2::memory_words(memory_kib, lanes)` words. What it holds afterwards comes from the password, so
+/// wipe it.
+///
+/// None if the settings are not allowed, `memory` or `out` is too short, or the password has 2^32 bytes or more.
+/// Then `out` is unchanged. It does not refuse settings that are too cheap to protect a password.
+#[total]
+pub fn hash(
+    password: &[u8], salt: &[u8; 16], settings: Settings, memory: &mut [u64], out: &mut [u8],
+) -> Option<usize>
+    ensures size { length out.new ≡ length out.old }
+    ensures written {
+        (size : ℕ) → result ≡ Some size
+            → (size ≤ length out.old)
+                × specs.IsHash (take size out.new) settings.memory_kib settings.passes settings.lanes salt.now
+                    (argon2id_tag password.now salt.now [] [] settings.lanes 32 settings.memory_kib
+                        settings.passes)
+    }
+    ensures round_trip {
+        (size : ℕ) (limits : types.Settings) (words : ℕ) → result ≡ Some size
+            → specs.Affordable password.now limits words settings.memory_kib settings.passes settings.lanes
+            → specs.Verifies password.now (take size out.new) limits words
+    }
+    ensures refused {
+        result ≡ None → specs.GoodSettings settings.memory_kib settings.passes settings.lanes
+            → 128 * blocks settings.memory_kib settings.lanes ≤ length memory.old
+            → length password.now ≤ 2 ^ 32 - 1
+            → length out.old < 113
+    }
+    ensures rest { (size : ℕ) → result ≡ Some size → drop size out.new ≡ drop size out.old }
+    ensures kept { result ≡ None → out.new ≡ out.old }
+{
+    if !good_settings(settings) {
+        return None;
+    }
+    let mut tag = [0u8; 32];
+    if !argon2id(
+        password, salt, &[], &[], settings.memory_kib, settings.passes, settings.lanes, memory, &mut tag,
+    ) {
+        return None;
+    }
+    write_hash(settings, salt, &tag, out)
+}
+
+/// Check a password against a stored string.
+///
+/// `limits` are the highest memory size, number of passes and number of lanes that you are ready to pay for.
+/// They are checked before any Argon2 work, since the string may come from elsewhere. `memory` needs
+/// `stack_argon2::memory_words` words for the settings in the string. Wipe it afterwards.
+///
+/// `Right` is the only answer that lets somebody in. `NotAHash` and `OverLimit` come back much faster than the
+/// other two, and nothing was compared then.
+#[total]
+pub fn verify(password: &[u8], text: &[u8], limits: Settings, memory: &mut [u64]) -> Verdict
+    ensures right {
+        result ≡ types.Right ↔ specs.Verifies password.now text.now limits (length memory.old)
+    }
+    ensures wrong {
+        result ≡ types.Wrong → specs.WrongPassword password.now text.now limits (length memory.old)
+    }
+    ensures over {
+        result ≡ types.OverLimit → specs.OverLimit password.now text.now limits (length memory.old)
+    }
+    ensures malformed { result ≡ types.NotAHash → specs.NotAHash text.now }
+{
+    let Some(parts) = read_hash(text) else { return Verdict::NotAHash; };
+    let settings = parts.settings;
+    if settings.memory_kib > limits.memory_kib || settings.passes > limits.passes || settings.lanes > limits.lanes {
+        return Verdict::OverLimit;
+    }
+    let mut tag = [0u8; 64];
+    if !argon2id(
+        password, &parts.salt[..parts.salt_size], &[], &[], settings.memory_kib, settings.passes, settings.lanes,
+        memory, &mut tag[..parts.tag_size],
+    ) {
+        return Verdict::OverLimit;
+    }
+    if equal(&tag[..parts.tag_size], &parts.tag[..parts.tag_size]) { Verdict::Right } else { Verdict::Wrong }
+}
+
+/// Whether a stored string should be made anew with these settings. It is false exactly if the text is a string
+/// with these settings, a salt of 16 bytes and a tag of 32 bytes, as `hash` writes them.
+///
+/// Ask this after `verify` has answered `Right`, since only then you have the password to make a new one.
+#[total]
+pub fn needs_rehash(text: &[u8], settings: Settings) -> bool
+    ensures no { result ≡ false → specs.Current text.now settings }
+    ensures yes { result ≡ true → specs.Current text.now settings → ⊥ }
+{
+    let Some(parts) = read_hash(text) else { return true; };
+    if parts.settings.memory_kib != settings.memory_kib || parts.settings.passes != settings.passes
+        || parts.settings.lanes != settings.lanes {
+        return true;
+    }
+    parts.salt_size != 16 || parts.tag_size != 32
+}

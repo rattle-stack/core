@@ -66,6 +66,7 @@ TESTS = [
     ("sshsig/tests", "sshsig_vectors", "sshsig"),
     ("jws/tests", "jws_vectors", "jws"),
     ("json/tests", "json_vectors", "json"),
+    ("phc/tests", "phc_vectors", "phc"),
 ]
 FOLDERS = ("src", "specs", "lemmas", "proofs")
 MODULE = """bazel_dep(name = "rattle")

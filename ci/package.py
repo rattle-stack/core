@@ -47,6 +47,7 @@ TARGETS = {
     "minisig": ["base64", "ed25519"],
     "numbers": [],
     "otp": ["hmac", "sha256"],
+    "phc": ["argon2", "blake2b", "tagcmp"],
     "poly1305": [],
     "queue": [],
     "rle": [],

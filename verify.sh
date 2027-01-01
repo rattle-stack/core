@@ -49,6 +49,7 @@ targets=(
     //sshsig:stack_sshsig
     //jws:stack_jws
     //json:stack_json
+    //phc:stack_phc
     //examples/roundtrip:roundtrip //examples/frame:frame //examples/cursor:cursor
     //examples/stream:stream //examples/compressed_receiver:compressed_receiver
     //examples/sealed:sealed //examples/minisign:minisign_verify //examples/age:age_decrypt
@@ -56,6 +57,7 @@ targets=(
     //examples/age_passphrase_encrypt:age_passphrase_encrypt
     //examples/age_passphrase_decrypt:age_passphrase_decrypt
     //examples/ssh_verify:ssh_verify
+    //examples/log_check:log_check
 )
 executables=(
     //ascii/tests:ascii_vectors //math/tests:rsqrt_vectors //binary/tests:binary_vectors //linear/tests:linear_vectors
@@ -101,6 +103,7 @@ executables=(
     //sshsig/tests:sshsig_vectors
     //jws/tests:jws_vectors
     //json/tests:json_vectors
+    //phc/tests:phc_vectors
 )
 
 case "${1:-full}" in

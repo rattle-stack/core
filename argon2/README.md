@@ -72,10 +72,10 @@ All but the last are the conditions of section 3.1, and `specs.Allowed`
 states them. A short salt and a low cost are allowed there, so nothing
 here refuses them.
 
-Argon2d, Argon2i and version 0x10 are not here. There is no function
-that reads or writes the text form `$argon2id$v=19$...`, and none that
-compares tags. [`tagcmp`](../tagcmp/README.md) compares two tags without
-an early exit.
+Argon2d, Argon2i and version 0x10 are not here. The text
+form `$argon2id$v=19$...`, and the check of a password against it, are in
+[`phc`](../phc/README.md). [`tagcmp`](../tagcmp/README.md) compares two
+tags without an early exit.
 
 ## The steps inside Argon2id
 

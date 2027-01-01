@@ -1,0 +1,141 @@
+-- A string can be read in one way only, and one answer is right for each text.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_phc.specs.B64 use Bytes, Lacks, encode
+from Rattle.stack_phc.specs.Defs use
+    Affordable, Good, IsHash, OverLimit, Verifies, WrongPassword, decimal, hash_string
+from Rattle.stack_phc.specs.Lemmas.Decimals use
+    decimal-injective, digits-decimal, digits-lack, length-decimal, length-three
+from Rattle.stack_phc.types use Settings
+from Rattle.stack_argon2.specs.Defs use argon2id
+from Rattle.stack_phc.specs.Lemmas.RoundTrip use encode-injective, encode-lacks, length-encode
+from native.List use drop, length, length-append
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌, transport
+from text.TextBytes use bytes
+
+-- What is before the first such byte, and what follows it.
+pub first_cut :
+  (byte : ℕ) (a a' b b' : List ℕ) → Lacks byte a → Lacks byte a' → a ++ (byte ∷ b) ≡ a' ++ (byte ∷ b')
+  → (a ≡ a') × (b ≡ b')
+first_cut byte [] [] b b' _ _ same = (refl, ap (drop 1) same)
+first_cut byte [] (x ∷ a') b b' _ lacks same = absurd (lacks.0 (cc only same))
+first_cut byte (x ∷ a) [] b b' lacks _ same = absurd (lacks.0 (cc only same))
+first_cut byte (x ∷ a) (y ∷ a') b b' lacks lacks' same =
+  let tails = first_cut byte a a' b b' lacks.1 lacks'.1 (ap (drop 1) same) in
+  let head : x ≡ y = cc only same in
+  ((λ i. head i ∷ tails.0 i), tails.1)
+
+-- A list without the byte has no such cut.
+pub no_cut : (byte : ℕ) (text a b : List ℕ) → Lacks byte text → text ≡ a ++ (byte ∷ b) → ⊥
+no_cut byte [] [] b _ same = absurd (cc only same)
+no_cut byte [] (x ∷ a) b _ same = absurd (cc only same)
+no_cut byte (y ∷ text) [] b lacks same = lacks.0 (cc only same)
+no_cut byte (y ∷ text) (x ∷ a) b lacks same = no_cut byte text a b lacks.1 (ap (drop 1) same)
+
+pub decimal-lacks : (byte n : ℕ) → byte < 48 → Lacks byte (decimal n)
+decimal-lacks byte n low = digits-lack byte (decimal n) low (digits-decimal n)
+
+-- ---- The fields, one after another
+
+abbrev pub from_memory : (m t p : ℕ) (salt tag : List ℕ) → List ℕ
+from_memory m t p salt tag = drop 17 (hash_string m t p salt tag)
+
+abbrev pub after_lanes : (salt tag : List ℕ) → List ℕ
+after_lanes salt tag = encode salt ++ (36 ∷ encode tag)
+
+abbrev pub after_passes : (p : ℕ) (salt tag : List ℕ) → List ℕ
+after_passes p salt tag = 112 ∷ 61 ∷ (decimal p ++ (36 ∷ after_lanes salt tag))
+
+abbrev pub after_memory : (t p : ℕ) (salt tag : List ℕ) → List ℕ
+after_memory t p salt tag = 116 ∷ 61 ∷ (decimal t ++ (44 ∷ after_passes p salt tag))
+
+pub first_field :
+  (m t p : ℕ) (salt tag : List ℕ) → from_memory m t p salt tag ≡ decimal m ++ (44 ∷ after_memory t p salt tag)
+first_field m t p salt tag = refl
+
+-- One text is the string of one content.
+pub hash-unique :
+  (text : List ℕ) (m t p m' t' p' : ℕ) (salt tag salt' tag' : List ℕ) → IsHash text m t p salt tag
+  → IsHash text m' t' p' salt' tag' → (m ≡ m') × (t ≡ t') × (p ≡ p') × (salt ≡ salt') × (tag ≡ tag')
+hash-unique text m t p m' t' p' salt tag salt' tag' one other =
+  let whole : from_memory m t p salt tag ≡ from_memory m' t' p' salt' tag' =
+    ap (drop 17) (sym one.1 ∙ other.1) in
+  let a =
+    first_cut 44 (decimal m) (decimal m') (after_memory t p salt tag) (after_memory t' p' salt' tag')
+      (decimal-lacks 44 m omega) (decimal-lacks 44 m' omega) whole in
+  let b =
+    first_cut 44 (decimal t) (decimal t') (after_passes p salt tag) (after_passes p' salt' tag')
+      (decimal-lacks 44 t omega) (decimal-lacks 44 t' omega) (ap (drop 2) a.1) in
+  let c =
+    first_cut 36 (decimal p) (decimal p') (after_lanes salt tag) (after_lanes salt' tag')
+      (decimal-lacks 36 p omega) (decimal-lacks 36 p' omega) (ap (drop 2) b.1) in
+  let d =
+    first_cut 36 (encode salt) (encode salt') (encode tag) (encode tag') (encode-lacks salt) (encode-lacks salt')
+      c.1 in
+  let good = one.0 in
+  let good' = other.0 in
+  let fits = good.0 in
+  let fits' = good'.0 in
+  ( decimal-injective m m' (omega only fits.1) (omega only fits'.1) a.0
+  , decimal-injective t t' (omega only fits.3) (omega only fits'.3) b.0
+  , decimal-injective p p' (omega only fits.5) (omega only fits'.5) c.0
+  , encode-injective salt salt' good.1.2 good'.1.2 d.0
+  , encode-injective tag tag' good.2.2 good'.2.2 d.1
+  )
+
+-- ---- Lengths
+
+pub length-string :
+  (m t p : ℕ) (salt tag : List ℕ) →
+  length (hash_string m t p salt tag)
+    ≡ 17 + length (decimal m) + 3 + length (decimal t) + 3 + length (decimal p) + 1 + length (encode salt) + 1
+      + length (encode tag)
+length-string m t p salt tag =
+  omega only
+    ( length-append (decimal m) (44 ∷ after_memory t p salt tag)
+    , length-append (decimal t) (44 ∷ after_passes p salt tag)
+    , length-append (decimal p) (36 ∷ after_lanes salt tag)
+    , length-append (encode salt) (36 ∷ encode tag) )
+
+-- No string has more than 198 characters,
+pub length-good : (m t p : ℕ) (salt tag : List ℕ) → Good m t p salt tag → length (hash_string m t p salt tag) ≤ 198
+length-good m t p salt tag good =
+  omega only
+    ( length-string m t p salt tag, length-decimal m, length-decimal t, length-three p (omega only good.0.5)
+    , length-encode salt, length-encode tag, good.1.1, good.2.1 )
+
+-- and with a salt of 16 bytes and a tag of 32 there are 113 or fewer.
+pub length-usual :
+  (m t p : ℕ) (salt tag : List ℕ) → Good m t p salt tag → length salt ≡ 16 → length tag ≡ 32
+  → length (hash_string m t p salt tag) ≤ 113
+length-usual m t p salt tag good sixteen more =
+  omega only
+    ( length-string m t p salt tag, length-decimal m, length-decimal t, length-three p (omega only good.0.5)
+    , length-encode salt, length-encode tag, sixteen, more )
+
+-- ---- At most one answer is right
+
+pub over-not_right :
+  (password text : List ℕ) (limits : Settings) (words : ℕ) → OverLimit password text limits words
+  → Verifies password text limits words → ⊥
+over-not_right password text limits words (m, t, p, salt, tag, one, over) (m', t', p', salt', tag', other, fine, _) =
+  let same = hash-unique text m t p m' t' p' salt tag salt' tag' one other in
+  over (transport (λ j. Affordable password limits words (sym same.0 j) (sym same.1 j) (sym same.2 j)) fine)
+
+pub wrong-not_right :
+  (password text : List ℕ) (limits : Settings) (words : ℕ) → WrongPassword password text limits words
+  → Verifies password text limits words → ⊥
+wrong-not_right password text limits words (m, t, p, salt, tag, one, _, other_tag)
+    (m', t', p', salt', tag', other, _, right) =
+  let same = hash-unique text m t p m' t' p' salt tag salt' tag' one other in
+  other_tag
+    (same.4 ∙ right
+      ∙ (λ j. argon2id password (sym same.3 j) [] [] (sym same.2 j) (length (sym same.4 j)) (sym same.0 j) (sym same.1 j)))
+
+pub over-not_wrong :
+  (password text : List ℕ) (limits : Settings) (words : ℕ) → OverLimit password text limits words
+  → WrongPassword password text limits words → ⊥
+over-not_wrong password text limits words (m, t, p, salt, tag, one, over) (m', t', p', salt', tag', other, fine, _) =
+  let same = hash-unique text m t p m' t' p' salt tag salt' tag' one other in
+  over (transport (λ j. Affordable password limits words (sym same.0 j) (sym same.1 j) (sym same.2 j)) fine)

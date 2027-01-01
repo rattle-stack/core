@@ -1,0 +1,173 @@
+-- What the program claims of its arguments and its system calls. The format of the proof file is in Defs.
+
+pub mod Defs
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.log_check.types use Ready
+from Rattle.stack_checkpoint.specs.Defs use EntryOf, IsKey, SignedCheckpoint
+from Rattle.stack_checkpoint.types use Checkpoint, Key
+from Rattle.stack_merkle.specs.Defs use MTH, PATH, leaf_hash, root_from_path
+pub from Rattle.log_check.specs.Defs use
+    AllHashes, ExtraLine, IsProof, completed, ends_line, hash_lines, header, joined
+pub from Rattle.std.specs.System.Io use Own, all_calls
+from Rattle.std.specs.System.Io use Exchange, WritesOn, bytes_in, is_transfer
+from RattleIntegers.Integer use negsuc, pos
+from RattleLanguage.Options use all
+from native.Bool use eqb
+from native.List use get_elem?, length, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use some
+from std.Path use ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- The arguments
+
+-- The arguments are the program's name and these three.
+abbrev pub AreArguments : (arguments : List (List ℕ)) → (key_text origin text : List ℕ) → Type 0
+AreArguments arguments key_text origin text =
+  (name : List ℕ) × (arguments ≡ name ∷ key_text ∷ origin ∷ text ∷ [])
+
+-- The first of the three is the text of this key, and the third is a proof file with this index, path and
+-- signed checkpoint. The program takes no more than 131071 bytes, which is all that Linux lets one
+-- argument have.
+abbrev pub Asks : (arguments : List (List ℕ)) → Key → (origin : List ℕ) (index : ℕ) (path note : List ℕ) → Type 0
+Asks arguments key origin index path note =
+  (key_text text : List ℕ) × AreArguments arguments key_text origin text × IsKey key_text key
+  × (length text < 131072) × IsProof (completed text) index path note
+
+-- And the key in the first argument signed this checkpoint, for the log with the origin in the second.
+abbrev pub Shows : (arguments : List (List ℕ)) → Checkpoint → (index : ℕ) (path : List ℕ) → Type 0
+Shows arguments it index path =
+  (key : Key) × (origin note : List ℕ)
+  × Asks arguments key origin index path note × SignedCheckpoint key origin note it
+
+-- ---- The entry
+
+-- The climb of RFC 9162, section 2.1.3.2, goes from the entry along the path to the checkpoint's root. It
+-- starts at the leaf hash, which is the SHA-256 of a byte 0 and the entry.
+abbrev pub Leads : Checkpoint → (index : ℕ) (path entry : List ℕ) → Type 0
+Leads it index path entry = root_from_path (leaf_hash entry) index it.size path ≡ some it.root
+
+-- There is a log with the size and the root of the checkpoint and this entry at this index, and the path is
+-- the one of RFC 9162 for it.
+abbrev pub Honest : Checkpoint → (index : ℕ) (path entry : List ℕ) → Type 0
+Honest it index path entry =
+  (D : List (List ℕ)) × (length D ≡ it.size) × (it.root ≡ MTH D) × (get_elem? D index ≡ some entry)
+  × (path ≡ PATH index D)
+
+-- ---- The calls
+
+abbrev pub has_succeeded : Exchange → Bool
+has_succeeded call = elim call.result [ pos _ ↦ true | negsuc _ ↦ false ]
+
+-- Every call so far is a read of standard input.
+abbrev pub Reading : List Exchange → Type 0
+Reading calls = all (is_transfer "read" 0) calls ≡ true
+
+-- Every call was a read of standard input, none failed, and the last found the end. So the input is
+-- `bytes_in 0 calls`.
+abbrev pub ReadAll : List Exchange → Type 0
+ReadAll calls =
+  Reading calls × (all has_succeeded calls ≡ true)
+  × ((earlier : List Exchange) × (last : Exchange) × (earlier ++ [ last ] ≡ calls)
+    × (is_transfer "read" 0 last ≡ true) × (last.result ≡ pos 0))
+
+-- Every call was a read of standard input, and the last gave an error.
+abbrev pub ReadFailed : List Exchange → Type 0
+ReadFailed calls =
+  Reading calls
+  × ((earlier : List Exchange) × (last : Exchange) × (earlier ++ [ last ] ≡ calls)
+    × (error : ℕ) × (last.result ≡ negsuc error))
+
+-- With the byte 0 before it, the input has 2^61 bytes or more, for which SHA-256 is not defined.
+abbrev pub IsTooLong : List Exchange → Type 0
+IsTooLong calls = Reading calls × (2 ^ 61 ≤ 1 + length (bytes_in 0 calls))
+
+-- ---- The exit codes
+
+-- The program has read all its input and made no other call. The key signed the checkpoint `it`, and every
+-- log with the size and the root of `it` has the input as its entry number `index`, counted from 0. Or else
+-- there are two different strings of bytes with the same SHA-256: both `EntryOf` and that second case are
+-- defined in stack_checkpoint and stack_merkle.
+abbrev pub Accepts : (arguments : List (List ℕ)) → List Exchange → Type 0
+Accepts arguments calls =
+  (it : Checkpoint) × (index : ℕ) × (path : List ℕ)
+  × Shows arguments it index path × ReadAll calls
+  × Leads it index path (bytes_in 0 calls) × EntryOf it index (bytes_in 0 calls)
+
+-- Why the program gives up, by exit code.
+pub data GivesUp (arguments : List (List ℕ)) (calls : List Exchange) : (status : ℕ) → Type 0 where
+  -- All input was read and the checkpoint is signed, but the path does not lead from the input to its root.
+  -- So this is not the path of a log that has the input in this place.
+  not_there : (it : Checkpoint) (index : ℕ) (path : List ℕ)
+      → Shows arguments it index path → ReadAll calls
+      → (Leads it index path (bytes_in 0 calls) → ⊥)
+      → (Honest it index path (bytes_in 0 calls) → ⊥)
+      → GivesUp arguments calls 1
+  -- There are not three arguments. The program has made no call.
+  misused : [] ≡ calls
+      → ((key_text origin text : List ℕ) → AreArguments arguments key_text origin text → ⊥)
+      → GivesUp arguments calls 2
+  not_read : ReadFailed calls ⊎ IsTooLong calls → GivesUp arguments calls 3
+  -- The first argument is the text of no key. The program has made no call.
+  no_key : (key_text origin text : List ℕ)
+      → [] ≡ calls → AreArguments arguments key_text origin text
+      → ((key : Key) → IsKey key_text key → ⊥)
+      → GivesUp arguments calls 4
+  -- The third argument is no proof file, or longer than 131071 bytes. The program has made no call.
+  no_proof : (key_text origin text : List ℕ)
+      → [] ≡ calls → AreArguments arguments key_text origin text
+      → (131072 ≤ length text)
+        ⊎ ((index : ℕ) (path note : List ℕ) → IsProof (completed text) index path note → ⊥)
+      → GivesUp arguments calls 5
+  -- What the proof file has after its empty line is no checkpoint that the key signed for a log with this
+  -- origin. The program has made no call.
+  not_signed : (key : Key) (origin : List ℕ) (index : ℕ) (path note : List ℕ)
+      → [] ≡ calls → Asks arguments key origin index path note
+      → ((it : Checkpoint) → SignedCheckpoint key origin note it → ⊥)
+      → GivesUp arguments calls 6
+
+-- What goes to standard error, by exit code. Nothing in it comes from an argument or the input.
+abbrev pub message : (status : ℕ) → List ℕ
+message status =
+  cond (eqb status 1) (bytes "The proof does not show that this entry is in the log.\n")
+    (cond (eqb status 2) (bytes "Usage: log_check KEY ORIGIN PROOF_TEXT < entry\n")
+      (cond (eqb status 3) (bytes "The entry could not be read.\n")
+        (cond (eqb status 4) (bytes "The first argument is not an Ed25519 verifier key.\n")
+          (cond (eqb status 5) (bytes "The third argument is not a proof file.\n")
+            (bytes "The key did not sign the checkpoint in the proof file for a log with this origin.\n")))))
+
+-- It gave up at `before`, and each call since then was a write of the message to standard error.
+abbrev pub Explains : (arguments : List (List ℕ)) (status : ℕ) → List Exchange → Type 0
+Explains arguments status calls =
+  (before : List Exchange) × (left : List ℕ) × GivesUp arguments before status
+  × WritesOn 2 (message status) before calls left
+
+-- At every moment.
+abbrev pub Allowed : (arguments : List (List ℕ)) → List Exchange → Type 0
+Allowed arguments calls = Reading calls ⊎ ((status : ℕ) × Explains arguments status calls)
+
+-- 0 means that the entry is in the log of the signed checkpoint. Any other code is explained, by one of the
+-- reasons above.
+abbrev pub Exits : (arguments : List (List ℕ)) (status : ℕ) → List Exchange → Type 0
+Exits arguments status calls =
+  ((status ≡ 0) × Accepts arguments calls) ⊎ (((status ≡ 0) → ⊥) × Explains arguments status calls)
+
+-- ---- For the code
+
+-- What the program keeps of its arguments.
+abbrev pub IsReady : (key_text origin text : List ℕ) → Ready → Type 0
+IsReady key_text origin text ready =
+  (key : Key) × (note : List ℕ) × (it : Checkpoint)
+  × IsKey key_text key × (length text < 131072)
+  × IsProof (completed text) ready.index (take ready.used ready.path) note
+  × SignedCheckpoint key origin note it × (it.size ≡ ready.size) × (it.root ≡ ready.root)
+  × (ready.used ≤ 2048)
+
+-- Arguments with which it gives up before it reads anything.
+abbrev pub Refuses : (key_text origin text : List ℕ) (status : ℕ) → Type 0
+Refuses key_text origin text status =
+  ((status ≡ 0) → ⊥)
+  × ((arguments : List (List ℕ)) → AreArguments arguments key_text origin text → GivesUp arguments [] status)

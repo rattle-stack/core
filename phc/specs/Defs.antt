@@ -1,0 +1,121 @@
+-- The string that stands for a password's Argon2id tag, from "PHC Strings", https://c2sp.org/phc-strings, in
+-- the version of 2026-07-28. The quotes are from that page. The Argon2 reference program writes the same
+-- strings (`encode_string` in src/encoding.c). Strings and salts are lists of bytes. B64 is in B64.antt.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_argon2.specs.Defs use argon2id, blocks
+from Rattle.stack_phc.specs.B64 use Bytes, encode
+from Rattle.stack_phc.types use Parts, Settings
+from native.Bool use ltb
+from native.List use length, take
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Path use ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- Decimal Encoding
+
+-- "If x = 0, then its decimal encoding is the single character `0`. If x > 0, then its decimal encoding is the
+-- smallest sequence of ASCII digits that matches its value (i.e. there is no leading zero)."
+-- At most `count` digits are written. The digit d is the byte 48 + d.
+abbrev pub decimal_in : (count n : ℕ) → List ℕ
+decimal_in zero n = []
+decimal_in (suc count) n = cond (ltb n 10) [ 48 + n ] (decimal_in count (n / 10) ++ [ 48 + n % 10 ])
+
+-- "Value is an integer in decimal, over 1 to 10 digits." So n is below 10 ^ 10.
+abbrev pub decimal : ℕ → List ℕ
+decimal n = decimal_in 10 n
+
+-- The page's other description: "a value is a valid decimal for an integer x if and only if" all its characters
+-- are digits, and "If the string consists in more than one character, then the first one cannot be a `0`".
+-- (The sign is for negative numbers, and there are none here.) `decimal-iff` in Lemmas.Decimals proves that
+-- this is the same as `decimal`.
+abbrev pub AllDigits : List ℕ → Type 0
+AllDigits [] = Unit {0}
+AllDigits (d ∷ rest) = ((48 ≤ d) × (d ≤ 57)) × AllDigits rest
+
+abbrev pub NoLeadingZero : List ℕ → Type 0
+NoLeadingZero [] = Unit {0}
+NoLeadingZero (d ∷ []) = Unit {0}
+NoLeadingZero (d ∷ _ ∷ _) = d ≢ 48
+
+-- The number that digits stand for, after digits that stand for `so_far`.
+abbrev pub digits_value : (so_far : ℕ) → List ℕ → ℕ
+digits_value so_far [] = so_far
+digits_value so_far (d ∷ rest) = digits_value (so_far * 10 + (d - 48)) rest
+
+abbrev pub DecimalOf : (n : ℕ) (text : List ℕ) → Type 0
+DecimalOf n text = (1 ≤ length text) × AllDigits text × NoLeadingZero text × (digits_value 0 text ≡ n)
+
+-- ---- Argon2 Encoding
+
+-- "$<id>[$v=<version>][$<param>=<value>(,<param>=<value>)*][$<salt>[$<hash>]]", where "The identifier for
+-- Argon2id is `argon2id`" and "The parameters shall appear in the `m,t,p,keyid,data` order". The version is
+-- always 19, and there is no `keyid` and no `data`.
+abbrev pub hash_string : (m t p : ℕ) (salt tag : List ℕ) → List ℕ
+hash_string m t p salt tag =
+  bytes "$argon2id$v=19$m=" ++ (decimal m ++ (bytes ",t=" ++ (decimal t ++ (bytes ",p=" ++ (decimal p
+    ++ (bytes "$" ++ (encode salt ++ (bytes "$" ++ encode tag))))))))
+
+-- "`m`: Memory size, expressed in kilobytes, between 1 and (2^32)-1", "`t`: Number of iterations, between 1 and
+-- (2^32)-1", "`p`: Degree of parallelism, between 1 and 255". And RFC 9106, section 3.1, wants m to be at least
+-- 8 * p. Without that there is no tag.
+abbrev pub GoodSettings : (m t p : ℕ) → Type 0
+GoodSettings m t p = (8 * p ≤ m) × (m ≤ 2 ^ 32 - 1) × (1 ≤ t) × (t ≤ 2 ^ 32 - 1) × (1 ≤ p) × (p ≤ 255)
+
+-- A list of bytes with a length between the two limits.
+abbrev pub Sized : (low high : ℕ) → List ℕ → Type 0
+Sized low high list = (low ≤ length list) × (length list ≤ high) × Bytes list
+
+-- "The length in bytes of the salt is between 8 and 48 bytes", and of the hash output "between 12 and 64 bytes".
+abbrev pub Good : (m t p : ℕ) (salt tag : List ℕ) → Type 0
+Good m t p salt tag = GoodSettings m t p × Sized 8 48 salt × Sized 12 64 tag
+
+-- The text is the string with this content. No text has two contents (`hash-unique` in Lemmas.Strings).
+abbrev pub IsHash : (text : List ℕ) (m t p : ℕ) (salt tag : List ℕ) → Type 0
+IsHash text m t p salt tag = Good m t p salt tag × (text ≡ hash_string m t p salt tag)
+
+-- The same for what `read_hash` returns.
+abbrev pub Reads : (text : List ℕ) → Parts → Type 0
+Reads text parts =
+  (parts.salt_size ≤ 48) × (parts.tag_size ≤ 64)
+  × IsHash text parts.settings.memory_kib parts.settings.passes parts.settings.lanes
+      (take parts.salt_size parts.salt) (take parts.tag_size parts.tag)
+
+-- ---- Checking a password
+
+-- None of the three numbers is above the caller's limit, the working memory of `words` words of 64 bits is long
+-- enough, and the password is not longer than Argon2 allows.
+abbrev pub Affordable : (password : List ℕ) (limits : Settings) (words m t p : ℕ) → Type 0
+Affordable password limits words m t p =
+  (m ≤ limits.memory_kib) × (t ≤ limits.passes) × (p ≤ limits.lanes)
+  × (128 * blocks m p ≤ words) × (length password ≤ 2 ^ 32 - 1)
+
+-- The four things that can be said of a text. First: it is a string within the limits, and its tag is the
+-- Argon2id tag of the password, with the salt, the settings and the tag length in the string.
+abbrev pub Verifies : (password text : List ℕ) (limits : Settings) (words : ℕ) → Type 0
+Verifies password text limits words =
+  (m t p : ℕ) × (salt tag : List ℕ) × IsHash text m t p salt tag × Affordable password limits words m t p
+  × (tag ≡ argon2id password salt [] [] p (length tag) m t)
+
+-- It is a string within the limits, and its tag is another one.
+abbrev pub WrongPassword : (password text : List ℕ) (limits : Settings) (words : ℕ) → Type 0
+WrongPassword password text limits words =
+  (m t p : ℕ) × (salt tag : List ℕ) × IsHash text m t p salt tag × Affordable password limits words m t p
+  × (tag ≢ argon2id password salt [] [] p (length tag) m t)
+
+-- It is a string that is not within the limits.
+abbrev pub OverLimit : (password text : List ℕ) (limits : Settings) (words : ℕ) → Type 0
+OverLimit password text limits words =
+  (m t p : ℕ) × (salt tag : List ℕ) × IsHash text m t p salt tag × (Affordable password limits words m t p → ⊥)
+
+-- It is no string of this form.
+abbrev pub NotAHash : (text : List ℕ) → Type 0
+NotAHash text = (m t p : ℕ) (salt tag : List ℕ) → IsHash text m t p salt tag → ⊥
+
+-- The string has these settings, a salt of 16 bytes and a tag of 32, as `hash` writes them.
+abbrev pub Current : (text : List ℕ) → Settings → Type 0
+Current text settings =
+  (salt tag : List ℕ) × IsHash text settings.memory_kib settings.passes settings.lanes salt tag
+  × (length salt ≡ 16) × (length tag ≡ 32)

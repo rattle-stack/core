@@ -1,0 +1,100 @@
+-- B64, "the standard Base64 encoding (RFC 4648, section 4) except that the padding `=` signs are omitted, and
+-- extra characters (whitespace) are not allowed". The quotes are from https://c2sp.org/phc-strings, section B64.
+-- Bytes and ASCII codes are both natural numbers here.
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, eqb, false, leb, length, ltb, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌,
+    ◌<◌, ◌≢◌, ◌^◌, ◌||◌, ◌∷◌
+from std.List use map
+
+-- A list of bytes: every item is below 256.
+abbrev pub Bytes : List ℕ → Type 0
+Bytes [] = ⊤
+Bytes (first ∷ rest) = (first < 256) × Bytes rest
+
+-- The byte is nowhere in the list.
+abbrev pub Lacks : (byte : ℕ) → List ℕ → Type 0
+Lacks byte [] = ⊤
+Lacks byte (first ∷ rest) = (first ≢ byte) × Lacks byte rest
+
+-- The character for a six-bit value: "`A`..`Z` = 0 to 25, `a`..`z` = 26 to 51, `0`..`9` = 52 to 61,
+-- `+` = 62, `/` = 63". Values of 64 and above give 0, which is no character.
+abbrev pub char : ℕ → ℕ
+char v =
+    cond (ltb v 26) (v + 65)
+    (cond (ltb v 52) (v + 71)
+    (cond (ltb v 62) (v - 4)
+    (cond (ltb v 63) 43
+    (cond (ltb v 64) 47 0))))
+
+-- Whether a byte is one of the 64 characters.
+abbrev pub is_char : ℕ → Bool
+is_char c =
+    (leb 65 c && leb c 90) || (leb 97 c && leb c 122) || (leb 48 c && leb c 57)
+    || eqb c 43 || eqb c 47
+
+-- The six-bit value of a character, and 0 for any other byte.
+abbrev pub value : ℕ → ℕ
+value c =
+    cond (leb 65 c && leb c 90) (c - 65)
+    (cond (leb 97 c && leb c 122) (c - 71)
+    (cond (leb 48 c && leb c 57) (c + 4)
+    (cond (eqb c 43) 62
+    (cond (eqb c 47) 63 0))))
+
+-- Three bytes are 24 bits, which are cut into four six-bit values, first bits first.
+abbrev pub four : ℕ → ℕ → ℕ → List ℕ
+four a b c = [ a / 4, a % 4 * 16 + b / 16, b % 16 * 4 + c / 64, c % 64 ]
+
+-- The six-bit values of a list of bytes. One or two bytes left at the end are filled up with zero bits
+-- to two or three values.
+abbrev pub sextets : List ℕ → List ℕ
+sextets [] = []
+sextets (a ∷ []) = [ a / 4, a % 4 * 16 ]
+sextets (a ∷ b ∷ []) = [ a / 4, a % 4 * 16 + b / 16, b % 16 * 4 ]
+sextets (a ∷ b ∷ c ∷ rest) = four a b c ++ sextets rest
+
+-- The bytes of a list of six-bit values. Bits that do not fill a byte at the end are dropped.
+abbrev pub octets : List ℕ → List ℕ
+octets [] = []
+octets (p ∷ []) = []
+octets (p ∷ q ∷ []) = [ p * 4 + q / 16 ]
+octets (p ∷ q ∷ r ∷ []) = [ p * 4 + q / 16, q % 16 * 16 + r / 4 ]
+octets (p ∷ q ∷ r ∷ s ∷ rest) = [ p * 4 + q / 16, q % 16 * 16 + r / 4, r % 4 * 64 + s ] ++ octets rest
+
+-- The text of a list of bytes.
+abbrev pub encode : List ℕ → List ℕ
+encode bytes = map char (sextets bytes)
+
+-- The bytes of a text.
+abbrev pub decode : List ℕ → List ℕ
+decode text = octets (map value text)
+
+abbrev pub all_chars : List ℕ → Bool
+all_chars [] = true
+all_chars (c ∷ rest) = is_char c && all_chars rest
+
+-- The last item of a list, or `other` if there is none.
+abbrev pub last_or : ℕ → List ℕ → ℕ
+last_or other [] = other
+last_or other (first ∷ rest) = last_or first rest
+
+-- Whether a text is well formed. Its characters hold 6 * length bits, and 6 * length % 8 of them do not
+-- fill a byte. Those must be fewer than six, or the last character would stand for nothing, and they must
+-- be zero (RFC 4648 section 3.5).
+abbrev pub valid : List ℕ → Bool
+valid text =
+    ltb (6 * length text % 8) 6 && all_chars text
+    && eqb (last_or 0 (map value text) % 2 ^ (6 * length text % 8)) 0
+
+-- The number of characters for n bytes: 4 * n / 3, rounded up.
+abbrev pub text_size : ℕ → ℕ
+text_size n = (4 * n + 2) / 3
+
+-- One value at a time, as the decoder works. `bits` bits that have not filled a byte are in `held`, and
+-- each value adds six.
+abbrev pub stream : ℕ → ℕ → List ℕ → List ℕ
+stream held bits [] = []
+stream held bits (v ∷ rest) =
+    cond (leb 2 bits)
+        ((held * 64 + v) / 2 ^ (bits - 2) ∷ stream ((held * 64 + v) % 2 ^ (bits - 2)) (bits - 2) rest)
+        (stream (held * 64 + v) (bits + 6) rest)

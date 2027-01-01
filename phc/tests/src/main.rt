@@ -1,0 +1,90 @@
+//! Known strings and refused strings. Each failing case returns a distinct process exit code.
+#![total]
+
+mod cases;
+
+use stack_phc::{hash, needs_rehash, read_hash, verify, write_hash, Settings, Verdict};
+
+ghost { from Rattle.stack_argon2.specs.Defs use blocks };
+ghost { from Rattle.stack_phc.specs.Defs use GoodSettings };
+
+/// The words for 800 KiB, the largest case that is computed. They take 800 KiB of the stack.
+const MEMORY: usize = 102400;
+
+/// Make a string for a password and check the same password against it. The contract is proved for every
+/// password, salt and setting: what `hash` writes, `verify` accepts.
+fn remembers(password: &[u8], salt: &[u8; 16], settings: Settings, memory: &mut [u64]) -> bool
+    requires settings { GoodSettings settings.memory_kib settings.passes settings.lanes }
+    requires memory { 128 * blocks settings.memory_kib settings.lanes ≤ length memory.old }
+    requires password { length password.now ≤ 2 ^ 32 - 1 }
+    ensures { result ≡ true }
+{
+    let mut out = [0u8; 113];
+    let Some(size) = hash(password, salt, settings, memory, &mut out) else { return false; };
+    match verify(password, &out[..size], settings, memory) {
+        Verdict::Right => true,
+        Verdict::Wrong => false,
+        Verdict::NotAHash => false,
+        Verdict::OverLimit => false,
+    }
+}
+
+fn same(one: &[u8], other: &[u8]) -> bool {
+    one == other
+}
+
+/// Whether `verify` gives this answer with this many words of memory.
+fn check_verify(
+    password: &[u8], text: &[u8], limits: Settings, memory: &mut [u64], words: usize, expected: Verdict,
+) -> bool {
+    words <= memory.len() && verify(password, text, limits, &mut memory[..words]) == expected
+}
+
+/// Whether `hash` writes this string and nothing after it, also into a buffer of exactly its length, and refuses
+/// one that is a byte shorter. An empty one stands for a refusal.
+fn check_hash(password: &[u8], salt: &[u8; 16], settings: Settings, memory: &mut [u64], expected: &[u8]) -> bool {
+    let mut out = [0x5au8; 120];
+    let size = expected.len();
+    if size > 113 {
+        return false;
+    }
+    let Some(count) = hash(password, salt, settings, memory, &mut out) else {
+        return size == 0 && same(&out, &[0x5au8; 120]);
+    };
+    if count != size || size == 0 || !same(&out[..size], expected) || out[size] != 0x5a {
+        return false;
+    }
+    let mut short = [0x5au8; 120];
+    if hash(password, salt, settings, memory, &mut short[..size - 1]).is_some() || !same(&short, &[0x5au8; 120]) {
+        return false;
+    }
+    hash(password, salt, settings, memory, &mut short[..size]) == Some(size) && same(&short[..size], expected)
+}
+
+/// Whether a string is read as these settings and this salt, and written again as it was.
+fn check_form(text: &[u8], settings: Settings, salt: &[u8]) -> bool {
+    let Some(parts) = read_hash(text) else { return false; };
+    if parts.salt_size > 48 || parts.tag_size > 64 {
+        return false;
+    }
+    if parts.settings.memory_kib != settings.memory_kib || parts.settings.passes != settings.passes
+        || parts.settings.lanes != settings.lanes || !same(&parts.salt[..parts.salt_size], salt) {
+        return false;
+    }
+    let mut out = [0u8; 205];
+    let Some(size) = write_hash(settings, salt, &parts.tag[..parts.tag_size], &mut out) else { return false; };
+    size <= 205 && same(&out[..size], text)
+}
+
+fn check_rehash(text: &[u8], settings: Settings, expected: bool) -> bool {
+    needs_rehash(text, settings) == expected
+}
+
+fn main() -> u8 {
+    let mut memory = [0u64; MEMORY];
+    let cheap = Settings { memory_kib: 32, passes: 2, lanes: 2 };
+    if !remembers(b"correct horse", &[7u8; 16], cheap, &mut memory) {
+        return 1;
+    }
+    cases::run(&mut memory)
+}

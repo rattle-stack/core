@@ -53,7 +53,7 @@ A proof is only as good as its contract, so we [attacked our own contracts](docs
 | [X25519](x25519/) | Agree on a shared secret, equal to the procedure of RFC 7748 for every key. Derive keys from it with HKDF. | None |
 | [Ed25519](ed25519/) | Public keys, signatures and their verification, equal to the procedure of RFC 8032 for every input. The mathematics of the curve is not part of the proof. | sha512 |
 | [minisig](minisig/) | Reads minisign keys and signature files, and accepts exactly the signatures that its written definition does. Signs too, and checks each signature before it is returned. Commands [check](examples/minisign/) and [sign](examples/minisign_sign/) files. | base64, ed25519 |
-| [SSH signatures](sshsig/) | Check and make the signatures of `ssh-keygen -Y sign`, which git uses for signed commits, for `ssh-ed25519` keys. It accepts exactly the files that the written format allows. | base64, ed25519, sha256, sha512 |
+| [SSH signatures](sshsig/) | Check and make the signatures of `ssh-keygen -Y sign`, which git uses for signed commits, for `ssh-ed25519` keys. It accepts exactly the files that its written definition allows. | base64, ed25519, sha256, sha512 |
 | [Signed tokens](jws/) | Make and check tokens in the compact form that JSON Web Tokens use, with HS256 or Ed25519. The function that you call picks the algorithm, never the token, and each content has one accepted text. It does not read the payload. | ed25519, hmac, sha256 |
 | [age](age/) | Reads and writes the files that age encrypts to an X25519 recipient: the keys, the header and each chunk of the payload. The caller puts the chunks together. | aead, base64, hkdf, hmac, x25519 |
 | [Shamir](shamir/) | Split a secret into shares. Any k of them give it back, and fewer say nothing: for every possible secret, exactly one choice of the random bytes gives the same shares. Both are proved for every k. You bring the random bytes. | None |
@@ -61,10 +61,11 @@ A proof is only as good as its contract, so we [attacked our own contracts](docs
 | [checkpoint](checkpoint/) | Checks an entry of a signed public log end to end: the key, the signed note, the checkpoint in it and the path to its root. Tested on a real entry of Go's checksum database, sum.golang.org. | base64, ed25519, hex, merkle, sha256 |
 | [scrypt](scrypt/) | Turn a password into a key with scrypt or PBKDF2-HMAC-SHA-256, proved equal to RFC 7914 and RFC 8018. You bring the memory. scrypt is not constant time, by design. | hmac, sha256 |
 | [Argon2id](argon2/) | Turn a password into a key or a password hash with Argon2id, proved equal to RFC 9106. You bring the memory. Argon2id is not constant time, by design. | blake2b |
+| [Password strings](phc/) | Make and check the `$argon2id$...` string that a login server stores for a password. It accepts a password exactly if the stored tag is right for it, and refuses strings that cost more than your limits. | argon2, blake2b, tagcmp |
 | [Login codes](otp/) | The codes of authenticator apps (HOTP and TOTP, RFC 4226 and RFC 6238). A code is accepted exactly when it is right for a time step in the window that is later than the last one used, so the same step never passes twice. | hmac, sha256 |
 | [agepass](agepass/) | Reads and writes the headers of [age](https://age-encryption.org) files with a passphrase. What it writes is proved to open again with the same passphrase, and it finds every header that the passphrase opens. `age` does the rest of the file. | aead, age, base64, chacha20, hkdf, hmac, poly1305, scrypt, sha256 |
 
-The cryptography libraries are proved equal to their published standards. The proofs do not cover timing, so a separate [timing test](timing/) runs the compiled code with different secrets and fails if any jump, memory address or division depends on them. The test leaves out `scrypt` itself, `agepass`, which calls it, and `argon2id`. `scrypt` and `argon2id` read memory at places that depend on the password by design. It also leaves out `minisig`, `sshsig` and the Ed25519 half of `jws`: their signers hand the secret to `ed25519`, which the test covers, and then check their own signature in a time that depends on that signature, which is public. Nobody has audited these libraries. Do not protect real secrets with them.
+The cryptography libraries are proved equal to their published standards. The proofs do not cover timing, so a separate [timing test](timing/) runs the compiled code with different secrets and fails if any jump, memory address or division depends on them. The test leaves out `scrypt` and `argon2id` themselves, and `agepass` and `phc`, which call them. `scrypt` and `argon2id` read memory at places that depend on the password by design. It also leaves out `minisig`, `sshsig` and the Ed25519 half of `jws`: their signers hand the secret to `ed25519`, which the test covers, and then check their own signature in a time that depends on that signature, which is public. Nobody has audited these libraries. Do not protect real secrets with them.
 
 ## Start a project
 
@@ -116,6 +117,8 @@ A truncated word returns the original cursor, zero and `false`. A zero word can 
 [Sign a file](examples/minisign_sign/) for the `minisign` program. The signature is checked before it is written, and the contract says so.
 
 [Check an SSH signature](examples/ssh_verify/) of a file or a git commit with a command whose whole program is proved. It exits with 0 only if the signature is right for the bytes that it read, the key and the namespace.
+
+[Check a public log](examples/log_check/) for an entry, from a proof file and the log's key, with a command whose whole program is proved. It needs no network.
 
 [Decrypt an age file](examples/age/) with a command whose whole program is proved. It writes nothing unless every byte of the file is right.
 

@@ -1,0 +1,255 @@
+-- The parts of a proof file are determined by its text. And what the climb to the root says of an entry.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.log_check.specs use
+    Accepts, AreArguments, GivesUp, Honest, IsReady, Leads, ReadAll, Shows, not_there
+from Rattle.log_check.specs.Defs use AllHashes, ExtraLine, IsProof, ends_line, hash_lines, header, joined
+from Rattle.log_check.types use Ready
+from Rattle.stack_base64.specs.Defs use Bytes, encode
+from Rattle.stack_base64.specs.Lemmas.RoundTrip use length-encode
+from Rattle.stack_checkpoint.specs.Defs use EntryOf, Lacks, SomeBytes, digits_value
+from Rattle.stack_checkpoint.specs.Lemmas.Names use digits_lack, encode-injective, encode_lacks, first_part, same_rest
+from Rattle.stack_checkpoint.types use Checkpoint
+from Rattle.stack_merkle.specs.Defs use leaf_hash, root_from_path
+from Rattle.stack_merkle.specs.Lemmas.Collisions use all_bytes-take
+from Rattle.stack_merkle.specs.Lemmas.Inclusion use inclusion-complete, inclusion-sound_entry
+from Rattle.stack_sha256.specs.Lemmas.Blocks use AllBytes
+from Rattle.std.specs.System.Io use Exchange, bytes_in
+from native.Bool use eqb
+from native.List use get_elem?, length, take
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- The line with the extra data
+
+clash : (later rest : List ℕ) → bytes "index " ++ later ≡ bytes "extra " ++ rest → ⊥
+clash later rest same = let first : ◌≡◌ {A = ℕ} 105 101 = cc only same in omega only first
+
+pub extra_rest :
+  (rest line later : List ℕ) → ExtraLine line → bytes "extra " ++ rest ≡ line ++ (bytes "index " ++ later)
+  → (data_bytes : List ℕ) × Bytes data_bytes × (rest ≡ encode data_bytes ++ (10 ∷ (bytes "index " ++ later)))
+extra_rest rest line later (inl none) same =
+  absurd (clash later rest (sym (same ∙ ap (λ l. l ++ (bytes "index " ++ later)) none)))
+extra_rest rest line later (inr (content, small, is)) same =
+  let after = bytes "index " ++ later in
+  let whole : bytes "extra " ++ rest ≡ bytes "extra " ++ ((encode content ++ [ 10 ]) ++ after) =
+    same ∙ ap (λ l. l ++ after) is in
+  (content, small,
+    same_rest (bytes "extra ") rest ((encode content ++ [ 10 ]) ++ after) whole
+      ∙ append_assoc (encode content) [ 10 ] after)
+
+-- What follows the extra line, or its place, does not depend on how the text is read.
+pub after_line :
+  (line line' later later' : List ℕ) → ExtraLine line → ExtraLine line'
+  → line ++ (bytes "index " ++ later) ≡ line' ++ (bytes "index " ++ later')
+  → bytes "index " ++ later ≡ bytes "index " ++ later'
+after_line line line' later later' (inl none) (inl none') same =
+  ap (λ l. l ++ (bytes "index " ++ later)) (sym none) ∙ same ∙ ap (λ l. l ++ (bytes "index " ++ later')) none'
+after_line line line' later later' (inl none) (inr (content, small, is)) same =
+  absurd (clash later _ (sym (ap (λ l. l ++ (bytes "index " ++ later)) none) ∙ same
+    ∙ ap (λ l. l ++ (bytes "index " ++ later')) is))
+after_line line line' later later' (inr (content, small, is)) other same =
+  let after = bytes "index " ++ later in
+  let it = extra_rest ((encode content ++ [ 10 ]) ++ after) line' later' other
+    (sym (ap (λ l. l ++ after) is) ∙ same) in
+  (first_part 10 (encode content) (encode it.0) after (bytes "index " ++ later') (encode_lacks content)
+    (encode_lacks it.0) (sym (append_assoc (encode content) [ 10 ] after) ∙ it.2)).1
+
+-- ---- The lines with the hashes
+
+pub long_line : (hash : List ℕ) → SomeBytes 32 hash → length (encode hash) ≡ 44
+long_line hash is = omega only (length-encode hash, is.0)
+
+-- The next line is the empty one, or the one of the next hash.
+abbrev pub NextLine : (line later note : List ℕ) (tail : List (List ℕ)) → Type 0
+NextLine line later note tail =
+  ((line ≡ []) × (later ≡ note) × (joined tail ≡ []))
+  ⊎ ((hash : List ℕ) × (more : List (List ℕ)) × (length tail ≡ 1 + length more) × (line ≡ encode hash)
+    × (later ≡ hash_lines more ++ (10 ∷ note)) × SomeBytes 32 hash)
+
+pub next_line :
+  (rest line later note : List ℕ) (tail : List (List ℕ)) → AllHashes tail
+  → rest ≡ line ++ (10 ∷ later) → Lacks 10 line → rest ≡ hash_lines tail ++ (10 ∷ note)
+  → NextLine line later note tail
+next_line rest line later note [] _ cut lacks is =
+  let same = first_part 10 line [] later note lacks tt (sym cut ∙ is) in inl (same.0, same.1, refl)
+next_line rest line later note (hash ∷ more) all cut lacks is =
+  let same = first_part 10 line (encode hash) later (hash_lines more ++ (10 ∷ note)) lacks (encode_lacks hash)
+    (sym cut ∙ is ∙ append_assoc (encode hash) (10 ∷ hash_lines more) (10 ∷ note)) in
+  inr (hash, more, omega, same.0, same.1, all.0)
+
+-- There always is a next line.
+pub has_line :
+  (rest note : List ℕ) (tail : List (List ℕ)) → rest ≡ hash_lines tail ++ (10 ∷ note)
+  → (front back : List ℕ) × (rest ≡ front ++ (10 ∷ back))
+has_line rest note [] is = ([], note, is)
+has_line rest note (hash ∷ more) is =
+  (encode hash, hash_lines more ++ (10 ∷ note),
+    is ∙ append_assoc (encode hash) (10 ∷ hash_lines more) (10 ∷ note))
+
+-- What is left of the lines after some of them.
+abbrev pub Left : (done hashes : List (List ℕ)) (rest note : List ℕ) → Type 0
+Left done hashes rest note =
+  (tail : List (List ℕ)) × AllHashes tail × (rest ≡ hash_lines tail ++ (10 ∷ note))
+  × (length hashes ≡ length done + length tail) × (joined hashes ≡ joined done ++ joined tail)
+
+pub left_over :
+  (done hashes : List (List ℕ)) (rest note : List ℕ) → AllHashes done → AllHashes hashes
+  → hash_lines done ++ rest ≡ hash_lines hashes ++ (10 ∷ note) → Left done hashes rest note
+left_over [] hashes rest note _ all is = (hashes, all, is, omega, refl)
+left_over (hash ∷ done) [] rest note all _ is =
+  let same = first_part 10 (encode hash) [] (hash_lines done ++ rest) note (encode_lacks hash) tt
+    (sym (append_assoc (encode hash) (10 ∷ hash_lines done) rest) ∙ is) in
+  absurd (omega only (long_line hash all.0, ap length same.0))
+left_over (hash ∷ done) (other ∷ hashes) rest note all all' is =
+  let same = first_part 10 (encode hash) (encode other) (hash_lines done ++ rest) (hash_lines hashes ++ (10 ∷ note))
+    (encode_lacks hash) (encode_lacks other)
+    (sym (append_assoc (encode hash) (10 ∷ hash_lines done) rest) ∙ is
+      ∙ append_assoc (encode other) (10 ∷ hash_lines hashes) (10 ∷ note)) in
+  let one : hash ≡ other = encode-injective hash other (all.0).1 (all'.0).1 same.0 in
+  let more = left_over done hashes rest note all.1 all'.1 same.1 in
+  (more.0, more.1, more.2, omega only more.3,
+    (λ j. sym one j ++ more.4 j) ∙ sym (append_assoc hash (joined done) (joined more.0)))
+
+-- The lines read so far are those of `done`, and their hashes are at the front of the path.
+abbrev pub Progress : (text rest : List ℕ) (size : ℕ) (path : List ℕ) → Type 0
+Progress text rest size path =
+  (done : List (List ℕ)) × AllHashes done × (size ≡ 32 * length done) × (length done ≤ 64)
+  × (text ≡ hash_lines done ++ rest) × (take size path ≡ joined done)
+
+pub all_hashes-end : (done : List (List ℕ)) (hash : List ℕ) → AllHashes done → SomeBytes 32 hash → AllHashes (done ++ [ hash ])
+all_hashes-end [] hash _ one = (one, tt)
+all_hashes-end (x ∷ done) hash all one = (all.0, all_hashes-end done hash all.1 one)
+
+pub hash_lines-end :
+  (done : List (List ℕ)) (hash later : List ℕ)
+  → hash_lines done ++ (encode hash ++ (10 ∷ later)) ≡ hash_lines (done ++ [ hash ]) ++ later
+hash_lines-end [] hash later = sym (append_assoc (encode hash) [ 10 ] later)
+hash_lines-end (x ∷ done) hash later =
+  append_assoc (encode x) (10 ∷ hash_lines done) (encode hash ++ (10 ∷ later))
+    ∙ ap (λ l. encode x ++ (10 ∷ l)) (hash_lines-end done hash later)
+    ∙ sym (append_assoc (encode x) (10 ∷ hash_lines (done ++ [ hash ])) later)
+
+pub joined-end : (done : List (List ℕ)) (hash : List ℕ) → joined done ++ hash ≡ joined (done ++ [ hash ])
+joined-end [] [] = refl
+joined-end [] (x ∷ hash) = ap (λ l. x ∷ l) (joined-end [] hash)
+joined-end (x ∷ done) hash = append_assoc x (joined done) hash ∙ ap (λ l. x ++ l) (joined-end done hash)
+
+pub length-end : (done : List (List ℕ)) (hash : List ℕ) → length (done ++ [ hash ]) ≡ length done + 1
+length-end [] _ = refl
+length-end (x ∷ done) hash = omega only (length-end done hash)
+
+pub one_more :
+  (text rest line later hash path path' : List ℕ) (size next : ℕ) → Progress text rest size path
+  → rest ≡ line ++ (10 ∷ later) → line ≡ encode hash → SomeBytes 32 hash → size < 2048 → next ≡ size + 32
+  → take (size + 32) path' ≡ take size path ++ hash → Progress text later next path'
+one_more text rest line later hash path path' size next before cut is fine room at put =
+  let done = before.0 in
+  let count = length-end done hash in
+  (done ++ [ hash ], all_hashes-end done hash before.1 fine,
+    omega only (at, before.2, count), omega only (room, before.2, count),
+    before.4 ∙ ap (λ l. hash_lines done ++ l) (cut ∙ ap (λ l. l ++ (10 ∷ later)) is) ∙ hash_lines-end done hash later,
+    ap (λ n. take n path') at ∙ put ∙ ap (λ l. l ++ hash) before.5 ∙ joined-end done hash)
+
+-- ---- The newline at the end
+
+pub ends_at : (text : List ℕ) (i x : ℕ) → length text ≡ i + 1 → get_elem? text i ≡ some x → ends_line text ≡ eqb x 10
+ends_at [] i x size _ = absurd (omega only size)
+ends_at (a ∷ []) zero x _ found = let same : a ≡ x = cc only found in ap (λ n. eqb n 10) same
+ends_at (a ∷ []) (suc i) x size _ = absurd (omega only size)
+ends_at (a ∷ b ∷ rest) zero x size _ = absurd (omega only size)
+ends_at (a ∷ b ∷ rest) (suc i) x size found = ends_at (b ∷ rest) i x (omega only size) found
+
+-- ---- The entry
+
+pub entry_shown :
+  (it : Checkpoint) (index : ℕ) (path entry : List ℕ) → AllBytes entry → AllBytes path
+  → Leads it index path entry → EntryOf it index entry
+entry_shown it index path entry small small_path leads =
+  λ D all size top.
+    inclusion-sound_entry D index entry path all small small_path
+      (ap (λ n. root_from_path (leaf_hash entry) index n path) size ∙ leads ∙ ap some top)
+
+pub honest_leads :
+  (it : Checkpoint) (index : ℕ) (path entry : List ℕ) → Honest it index path entry → Leads it index path entry
+honest_leads it index path entry (D, size, top, at, is) =
+  (λ j. root_from_path (leaf_hash entry) index (sym size j) (is j)) ∙ inclusion-complete D index entry at
+    ∙ ap some (sym top)
+
+-- ---- The file as a whole
+
+-- What the text has after `index `.
+pub after_digits_on :
+  {file path note a b c : List ℕ} {index : ℕ} (is : IsProof file index path note)
+  → file ≡ header ++ a
+  → ((line later : List ℕ) → ExtraLine line → a ≡ line ++ (bytes "index " ++ later) → b ≡ bytes "index " ++ later)
+  → b ≡ bytes "index " ++ c
+  → c ≡ is.digits ++ (10 ∷ (hash_lines is.hashes ++ (10 ∷ note)))
+after_digits_on {a = a} {c = c} is front only back =
+  let first = same_rest header a _ (sym front ∙ is.layout) in
+  same_rest (bytes "index ") c _ (sym back ∙ only is.extra _ is.extra_line first)
+
+-- ---- What the exit codes 0 and 1 say
+
+what_is_ready :
+  (arguments : List (List ℕ)) (key_text origin text : List ℕ) (ready : Ready)
+  → AreArguments arguments key_text origin text → (is : IsReady key_text origin text ready)
+  → Shows arguments is.2 ready.index (take ready.used ready.path)
+what_is_ready arguments key_text origin text ready given is =
+  (is.0, origin, is.1, (key_text, text, given, is.3, is.4, is.5), is.6)
+
+-- The climb with what the program keeps is the one with the checkpoint.
+abbrev Climbs : (leaf : List ℕ) → Ready → Type 0
+Climbs leaf ready = root_from_path leaf ready.index ready.size (take ready.used ready.path) ≡ some ready.root
+
+pub shown :
+  (arguments : List (List ℕ)) (key_text origin text : List ℕ) (ready : Ready) (leaf : List ℕ)
+  (calls : List Exchange) → AreArguments arguments key_text origin text → IsReady key_text origin text ready
+  → AllBytes ready.path → ReadAll calls → AllBytes (bytes_in 0 calls) → leaf ≡ leaf_hash (bytes_in 0 calls)
+  → Climbs leaf ready → Accepts arguments calls
+shown arguments key_text origin text ready leaf calls given is small_path read small hashed climbs =
+  let it = is.2 in
+  let path = take ready.used ready.path in
+  let entry = bytes_in 0 calls in
+  let leads : Leads it ready.index path entry =
+    (λ j. root_from_path (sym hashed j) ready.index (is.7 j) path) ∙ climbs ∙ ap some (sym is.8) in
+  (it, ready.index, path, what_is_ready arguments key_text origin text ready given is, read, leads,
+    entry_shown it ready.index path entry small (all_bytes-take ready.used ready.path small_path) leads)
+
+pub not_shown :
+  (arguments : List (List ℕ)) (key_text origin text : List ℕ) (ready : Ready) (leaf : List ℕ)
+  (calls : List Exchange) → AreArguments arguments key_text origin text → IsReady key_text origin text ready
+  → ReadAll calls → leaf ≡ leaf_hash (bytes_in 0 calls) → (Climbs leaf ready → ⊥) → GivesUp arguments calls 1
+not_shown arguments key_text origin text ready leaf calls given is read hashed fails =
+  let it = is.2 in
+  let path = take ready.used ready.path in
+  let entry = bytes_in 0 calls in
+  let none : Leads it ready.index path entry → ⊥ = λ leads.
+    fails ((λ j. root_from_path (hashed j) ready.index (sym is.7 j) path) ∙ leads ∙ ap some is.8) in
+  not_there it ready.index path (what_is_ready arguments key_text origin text ready given is) read none
+    (λ honest. none (honest_leads it ready.index path entry honest))
+
+-- One text is one proof file, so what the exit codes say of an index, a path and a checkpoint is about the only
+-- ones that the third argument can stand for.
+pub proof_unique :
+  (file path path' note note' : List ℕ) (index index' : ℕ)
+  → IsProof file index path note → IsProof file index' path' note'
+  → (index ≡ index') × (path ≡ path') × (note ≡ note')
+proof_unique file path path' note note' index index' one other =
+  let start = same_rest header _ _ (sym one.layout ∙ other.layout) in
+  let third = same_rest (bytes "index ") _ _
+    (after_line one.extra other.extra _ _ one.extra_line other.extra_line start) in
+  let fourth = first_part 10 one.digits other.digits _ _ (digits_lack one.digits (one.index_line.0).1)
+    (digits_lack other.digits (other.index_line.0).1) third in
+  let left = left_over one.hashes other.hashes (10 ∷ note) note' one.all_hashes other.all_hashes fourth.1 in
+  let ends : (path ≡ path') × (note ≡ note') =
+    elim (next_line (10 ∷ note) [] note note' left.0 left.1 refl tt left.2)
+      [ inl last ↦
+          (one.path_is ∙ sym (append-nil (joined one.hashes))
+              ∙ ap (λ l. joined one.hashes ++ l) (sym last.2) ∙ sym left.4 ∙ sym other.path_is,
+            last.1)
+      | inr next ↦ absurd (omega only (long_line next.0 next.5, ap length next.3)) ] in
+  (sym (one.index_line.0).3 ∙ ap (digits_value 0) fourth.0 ∙ (other.index_line.0).3, ends.0, ends.1)

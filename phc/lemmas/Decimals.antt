@@ -1,0 +1,208 @@
+-- Decimal numbers: each number below 10 ^ 10 has one text, and the text says which number it is.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_phc.specs.B64 use Lacks
+from Rattle.stack_phc.specs.Defs use AllDigits, DecimalOf, NoLeadingZero, decimal, decimal_in, digits_value
+from RattleGenerated.Prelude use ◌↔◌
+from native.Bool use ltb
+from native.List use length, length-append
+from std.Bool use cond, false, true
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- One digit more
+
+pub in-small : (count n : ℕ) → n < 10 → decimal_in (suc count) n ≡ [ 48 + n ]
+in-small count n small =
+  let yes : ltb n 10 ≡ true = grind only (small) in
+  ap (λ b. cond b [ 48 + n ] (decimal_in count (n / 10) ++ [ 48 + n % 10 ])) yes
+
+pub in-tens :
+  (count n : ℕ) → 10 ≤ n → decimal_in (suc count) n ≡ decimal_in count (n / 10) ++ [ 48 + n % 10 ]
+in-tens count n large =
+  let no : ltb n 10 ≡ false = grind only (large) in
+  ap (λ b. cond b [ 48 + n ] (decimal_in count (n / 10) ++ [ 48 + n % 10 ])) no
+
+-- A tenth of a number has one digit less.
+pub tenth : (count n : ℕ) → n < 10 ^ suc count → n / 10 < 10 ^ count
+tenth count n small = let more : 10 ^ suc count ≡ 10 * 10 ^ count = omega in omega only (small, more)
+
+-- Room for more digits than there are changes nothing.
+pub more_room : (count n : ℕ) → n < 10 ^ suc count → decimal_in (suc (suc count)) n ≡ decimal_in (suc count) n
+more_room zero n small = in-small 1 n (omega only small) ∙ sym (in-small 0 n (omega only small))
+more_room (suc count) n small =
+  let cases : (n < 10) ⊎ (10 ≤ n) = omega in
+  elim cases
+    [ inl one ↦ in-small (suc (suc count)) n one ∙ sym (in-small (suc count) n one)
+    | inr more ↦
+        in-tens (suc (suc count)) n more
+          ∙ ap (λ l. l ++ [ 48 + n % 10 ]) (more_room count (n / 10) (tenth (suc count) n small))
+          ∙ sym (in-tens (suc count) n more) ]
+
+pub decimal-small : (n : ℕ) → n < 10 → decimal n ≡ [ 48 + n ]
+decimal-small n small = in-small 9 n small
+
+pub decimal-tens : (n : ℕ) → 10 ≤ n → n < 10 ^ 10 → decimal n ≡ decimal (n / 10) ++ [ 48 + n % 10 ]
+decimal-tens n large small =
+  in-tens 9 n large ∙ ap (λ l. l ++ [ 48 + n % 10 ]) (sym (more_room 8 (n / 10) (tenth 9 n small)))
+
+-- ---- The rules hold for `decimal`
+
+digits-end : (v : ℕ) (list : List ℕ) → AllDigits list → (48 ≤ v) × (v ≤ 57) → AllDigits (list ++ [ v ])
+digits-end v [] _ fine = (fine, tt)
+digits-end v (x ∷ list) before fine = (before.0, digits-end v list before.1 fine)
+
+value-end :
+  (so_far v : ℕ) (list : List ℕ) → digits_value so_far (list ++ [ v ]) ≡ digits_value so_far list * 10 + (v - 48)
+value-end so_far v [] = refl
+value-end so_far v (x ∷ list) = value-end (so_far * 10 + (x - 48)) v list
+
+-- The first digit is no zero.
+abbrev Starts : List ℕ → Type 0
+Starts [] = ⊥
+Starts (d ∷ _) = d ≢ 48
+
+starts-end : (v : ℕ) (list : List ℕ) → Starts list → Starts (list ++ [ v ])
+starts-end v [] starts = absurd starts
+starts-end v (x ∷ list) starts = starts
+
+starts-none : (list : List ℕ) → Starts list → NoLeadingZero list
+starts-none [] _ = tt
+starts-none (x ∷ []) _ = tt
+starts-none (x ∷ y ∷ list) starts = starts
+
+in-digits : (count n : ℕ) → AllDigits (decimal_in count n)
+in-digits zero n = tt
+in-digits (suc count) n =
+  let cases : (n < 10) ⊎ (10 ≤ n) = omega in
+  elim cases
+    [ inl one ↦ subst AllDigits (sym (in-small count n one)) ((omega, omega only one), tt)
+    | inr more ↦
+        subst AllDigits (sym (in-tens count n more))
+          (digits-end (48 + n % 10) (decimal_in count (n / 10)) (in-digits count (n / 10)) (omega, omega)) ]
+
+in-value : (count n : ℕ) → n < 10 ^ count → digits_value 0 (decimal_in count n) ≡ n
+in-value zero n small = omega only small
+in-value (suc count) n small =
+  let cases : (n < 10) ⊎ (10 ≤ n) = omega in
+  elim cases
+    [ inl one ↦ ap (digits_value 0) (in-small count n one) ∙ omega
+    | inr more ↦
+        ap (digits_value 0) (in-tens count n more)
+          ∙ value-end 0 (48 + n % 10) (decimal_in count (n / 10))
+          ∙ omega only (in-value count (n / 10) (tenth count n small)) ]
+
+in-starts : (count n : ℕ) → 1 ≤ n → n < 10 ^ count → Starts (decimal_in count n)
+in-starts zero n some small = absurd (omega only (some, small))
+in-starts (suc count) n some small =
+  let cases : (n < 10) ⊎ (10 ≤ n) = omega in
+  elim cases
+    [ inl one ↦ subst Starts (sym (in-small count n one)) (λ is. omega only (is, some))
+    | inr more ↦
+        subst Starts (sym (in-tens count n more))
+          (starts-end (48 + n % 10) (decimal_in count (n / 10))
+            (in-starts count (n / 10) (omega only more) (tenth count n small))) ]
+
+in-length : (count n : ℕ) → length (decimal_in count n) ≤ count
+in-length zero n = omega
+in-length (suc count) n =
+  let cases : (n < 10) ⊎ (10 ≤ n) = omega in
+  elim cases
+    [ inl one ↦ omega only (ap length (in-small count n one))
+    | inr more ↦
+        omega only (ap length (in-tens count n more), length-append (decimal_in count (n / 10)) [ 48 + n % 10 ],
+          in-length count (n / 10)) ]
+
+pub digits-decimal : (n : ℕ) → AllDigits (decimal n)
+digits-decimal n = in-digits 10 n
+
+pub value-decimal : (n : ℕ) → n < 10 ^ 10 → digits_value 0 (decimal n) ≡ n
+value-decimal n small = in-value 10 n small
+
+pub length-decimal : (n : ℕ) → length (decimal n) ≤ 10
+length-decimal n = in-length 10 n
+
+-- A number below 1000 has three digits or fewer.
+pub length-three : (n : ℕ) → n < 1000 → length (decimal n) ≤ 3
+length-three n small =
+  let same : decimal_in 10 n ≡ decimal_in 3 n =
+    more_room 8 n (omega only small) ∙ more_room 7 n (omega only small) ∙ more_room 6 n (omega only small)
+      ∙ more_room 5 n (omega only small) ∙ more_room 4 n (omega only small) ∙ more_room 3 n (omega only small)
+      ∙ more_room 2 n (omega only small) in
+  omega only (ap length same, in-length 3 n)
+
+-- Different numbers have different texts.
+pub decimal-injective : (a b : ℕ) → a < 10 ^ 10 → b < 10 ^ 10 → decimal a ≡ decimal b → a ≡ b
+decimal-injective a b small small' same =
+  sym (value-decimal a small) ∙ ap (digits_value 0) same ∙ value-decimal b small'
+
+-- Digits are neither a comma (44) nor a dollar sign (36).
+pub digits-lack : (byte : ℕ) (list : List ℕ) → byte < 48 → AllDigits list → Lacks byte list
+digits-lack byte [] _ _ = tt
+digits-lack byte (x ∷ list) low all = (λ is. omega only (is, low, all.0.0), digits-lack byte list low all.1)
+
+-- ---- The rules hold for nothing else
+
+-- More digits do not make a number smaller.
+pub value_grows : (so_far : ℕ) (list : List ℕ) → so_far ≤ digits_value so_far list
+value_grows so_far [] = omega
+value_grows so_far (d ∷ rest) = omega only (value_grows (so_far * 10 + (d - 48)) rest)
+
+go_on :
+  (so_far : ℕ) (rest : List ℕ) → 1 ≤ so_far → AllDigits rest → digits_value so_far rest < 10 ^ 10
+  → decimal so_far ++ rest ≡ decimal (digits_value so_far rest)
+go_on so_far [] _ _ _ = append-none (decimal so_far)
+  where
+    append-none : (list : List ℕ) → list ++ [] ≡ list
+    append-none [] = refl
+    append-none (x ∷ list) = ap (λ l. x ∷ l) (append-none list)
+go_on so_far (d ∷ rest) some all small =
+  let next : ℕ = so_far * 10 + (d - 48) in
+  let fits : next < 10 ^ 10 = omega only (value_grows next rest, small) in
+  let front : next / 10 ≡ so_far = omega only all.0 in
+  let last : 48 + next % 10 ≡ d = omega only all.0 in
+  let here : decimal next ≡ decimal so_far ++ [ d ] =
+    decimal-tens next (omega only some) fits ∙ (λ j. decimal (front j) ++ [ last j ]) in
+  sym (append_assoc (decimal so_far) [ d ] rest) ∙ ap (λ l. l ++ rest) (sym here)
+    ∙ go_on next rest (omega only some) all.1 small
+
+only_one : (n : ℕ) (text : List ℕ) → n < 10 ^ 10 → DecimalOf n text → text ≡ decimal n
+only_one n [] _ is = absurd (omega only is.0)
+only_one n (d ∷ []) _ is =
+  let value : d - 48 ≡ n = omega only is.3 in
+  let back : 48 + n ≡ d = omega only (value, is.1.0) in
+  sym (decimal-small n (omega only (value, is.1.0)) ∙ ap (λ c. [ c ]) back)
+only_one n (d ∷ e ∷ rest) small is =
+  let first : ℕ = d - 48 in
+  let some : 1 ≤ first =
+    let cases : (d ≡ 48) ⊎ (1 ≤ first) = omega only is.1.0 in
+    elim cases [ inl zero_digit ↦ absurd (is.2 zero_digit) | inr more ↦ more ] in
+  let back : 48 + first ≡ d = omega only is.1.0 in
+  let one : decimal first ≡ [ d ] = decimal-small first (omega only is.1.0) ∙ ap (λ c. [ c ]) back in
+  let nothing : first ≡ 0 * 10 + (d - 48) = omega in
+  let value : digits_value first (e ∷ rest) ≡ n = ap (λ v. digits_value v (e ∷ rest)) nothing ∙ is.3 in
+  ap (λ l. l ++ (e ∷ rest)) (sym one)
+    ∙ go_on first (e ∷ rest) some is.1.1 (omega only (value, small)) ∙ ap decimal value
+
+long_enough : (n : ℕ) → 1 ≤ length (decimal n)
+long_enough n =
+  let cases : (n < 10) ⊎ (10 ≤ n) = omega in
+  elim cases
+    [ inl one ↦ omega only (ap length (decimal-small n one))
+    | inr more ↦
+        omega only (ap length (in-tens 9 n more), length-append (decimal_in 9 (n / 10)) [ 48 + n % 10 ]) ]
+
+-- The page describes the decimal encoding twice. The two descriptions agree.
+pub decimal-iff : (n : ℕ) (text : List ℕ) → n < 10 ^ 10 → (text ≡ decimal n) ↔ DecimalOf n text
+decimal-iff n text small =
+  ( λ is. subst (DecimalOf n) (sym is) (long_enough n, digits-decimal n, leading, value-decimal n small)
+  , only_one n text small
+  )
+  where
+    leading : NoLeadingZero (decimal n)
+    leading =
+      let cases : (n ≡ 0) ⊎ (1 ≤ n) = omega in
+      elim cases
+        [ inl none ↦ subst (λ k. NoLeadingZero (decimal k)) (sym none) tt
+        | inr some ↦ starts-none (decimal n) (in-starts 10 n some small) ]

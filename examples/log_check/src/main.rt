@@ -1,0 +1,378 @@
+//! log_check KEY ORIGIN PROOF_TEXT < entry
+//!
+//! Exits with 0 if the proof file, in the format of https://c2sp.org/tlog-proof, shows that the entry is in
+//! the log with this key and this origin. Any other exit code comes with a message on standard error. The
+//! contract of `main` says what each one means.
+
+#![never_panics]
+
+use stack_base64::{decode, decoded_len};
+use stack_checkpoint::{open_checkpoint, parse_key};
+use stack_merkle::verify_inclusion;
+use stack_sha256::Sha256;
+use std::env::{self, Args};
+use std::io;
+
+ghost { from Rattle.stack_base64.specs.Defs use encode as base64 };
+ghost { from Rattle.stack_checkpoint.specs.Defs use Decimal, Lacks, SomeBytes };
+ghost { from Rattle.stack_merkle.specs.Defs use leaf_hash, root_from_path };
+ghost { from Rattle.stack_merkle.specs.Claims use Included };
+ghost { from Rattle.stack_sha256.specs.Lemmas.Blocks use AllBytes };
+ghost { from Rattle.std.specs.System.Io use WritesOn, bytes_in };
+ghost { from text.TextBytes use bytes };
+
+const INPUT: u32 = 0;
+const ERRORS: u32 = 2;
+
+/// The three arguments after the program's name.
+fn request(mut arguments: Args) -> Option<(&'static [u8], &'static [u8], &'static [u8])>
+    ensures asked {
+        (key_text origin text : _) → result ≡ Some (key_text, origin, text)
+            → specs.AreArguments arguments key_text.now origin.now text.now
+    }
+    ensures misused {
+        result ≡ None
+            → (key_text origin text : List ℕ) → specs.AreArguments arguments key_text origin text → ⊥
+    }
+{
+    let Some(_name) = arguments.next_bytes() else { return None; };
+    let Some(key_text) = arguments.next_bytes() else { return None; };
+    let Some(origin) = arguments.next_bytes() else { return None; };
+    let Some(text) = arguments.next_bytes() else { return None; };
+    if let Some(_extra) = arguments.next_bytes() {
+        return None;
+    }
+    Some((key_text, origin, text))
+}
+
+// ---- The proof file
+
+/// What is before the first byte of this value and what is after it. None if the text has no such byte.
+fn cut(text: &[u8], byte: u8) -> Option<(&[u8], &[u8])>
+    ensures found {
+        (front rest : _) → result ≡ Some (front, rest)
+            → text.now ≡ front.now ++ (byte ∷ rest.now) × Lacks byte front.now
+    }
+    ensures missing { result ≡ None → Lacks byte text.now }
+{
+    let mut end: usize = 0;
+    while end < text.len() {
+        if text[end] == byte {
+            return Some((text.split_at(end).0, text.split_at(end + 1).1));
+        }
+        end += 1;
+    }
+    None
+}
+
+/// Whether two lists of bytes are equal.
+fn same(one: &[u8], other: &[u8]) -> bool
+    ensures yes { result ≡ true → one.now ≡ other.now }
+    ensures no { result ≡ false → one.now ≡ other.now → ⊥ }
+{
+    one == other
+}
+
+/// What follows a prefix. None if the text does not start with it.
+fn after<'a>(text: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]>
+    ensures found { (rest : _) → result ≡ Some rest → text.now ≡ prefix.now ++ rest.now }
+    ensures refused { result ≡ None → (rest : List ℕ) → text.now ≡ prefix.now ++ rest → ⊥ }
+{
+    if text.len() < prefix.len() {
+        return None;
+    }
+    let (front, rest) = text.split_at(prefix.len());
+    if same(front, prefix) { Some(rest) } else { None }
+}
+
+/// Fill `out` from the Base64 text that stands for exactly as many bytes.
+fn unpack(text: &[u8], out: &mut [u8]) -> bool
+    ensures size { length out.new ≡ length out.old }
+    ensures value { result ≡ true → text.now ≡ base64 out.new }
+    ensures refused {
+        result ≡ false → (list : List ℕ) → SomeBytes (length out.old) list → text.now ≡ base64 list → ⊥
+    }
+{
+    let (count, ok) = decode(text, out);
+    ok && count == out.len()
+}
+
+/// The number that decimal digits stand for. None for an empty text, a leading zero, any other character
+/// and a number from 2^64 on.
+fn decimal(text: &[u8]) -> Option<u64>
+    ensures yes { (n : ℕ) → result ≡ Some n → Decimal text.now n × n < 2 ^ 64 }
+    ensures no { result ≡ None → (n : ℕ) → Decimal text.now n → n < 2 ^ 64 → ⊥ }
+{
+    if text.len() == 0 {
+        return None;
+    }
+    if text.len() > 1 && text[0] == 48 {
+        return None;
+    }
+    let mut n: u64 = 0;
+    let mut i: usize = 0;
+    while i < text.len() {
+        let d = text[i];
+        if d < 48 || d > 57 {
+            return None;
+        }
+        let v = (d - 48) as u64;
+        if n > (18446744073709551615 - v) / 10 {
+            return None;
+        }
+        n = n * 10 + v;
+        i += 1;
+    }
+    Some(n)
+}
+
+/// What follows the line with the extra data, or the whole text if it does not start with one.
+fn after_extra(text: &[u8]) -> Option<&[u8]>
+    ensures found {
+        (rest : _) → result ≡ Some rest → (line : List ℕ) × specs.ExtraLine line × text.now ≡ line ++ rest.now
+    }
+    ensures only {
+        (rest : _) → result ≡ Some rest → (line later : List ℕ) → specs.ExtraLine line
+            → text.now ≡ line ++ (bytes "index " ++ later) → rest.now ≡ bytes "index " ++ later
+    }
+    ensures refused {
+        result ≡ None → (line later : List ℕ) → specs.ExtraLine line
+            → text.now ≡ line ++ (bytes "index " ++ later) → ⊥
+    }
+{
+    let Some(rest) = after(text, b"extra ") else { return Some(text); };
+    let Some((packed, later)) = cut(rest, 10) else { return None; };
+    let (_, ok) = decoded_len(packed);
+    if !ok {
+        return None;
+    }
+    Some(later)
+}
+
+/// Put a hash into the path at a place.
+fn put(path: &mut [u8; 2048], at: usize, hash: &[u8; 32])
+    requires { at + 32 ≤ 2048 }
+    ensures value { take (at + 32) path.new ≡ take at path.old ++ hash.now }
+{
+    let mut i: usize = 0;
+    while i < 32 {
+        path[at + i] = hash[i];
+        i += 1;
+    }
+}
+
+/// Read the lines with the hashes, up to the empty line. The number of bytes that they stand for, which are
+/// then at the front of `path`, and what follows the empty line.
+fn read_hashes<'a>(text: &'a [u8], path: &mut [u8; 2048]) -> Option<(usize, &'a [u8])>
+    ensures found {
+        (size note : _) → result ≡ Some (size, note)
+            → (hashes : List (List ℕ)) × specs.AllHashes hashes × length hashes ≤ 64
+                × text.now ≡ specs.hash_lines hashes ++ (10 ∷ note.now)
+                × take size path.new ≡ specs.joined hashes × size ≤ 2048
+    }
+    ensures refused {
+        result ≡ None → (hashes : List (List ℕ)) (note : List ℕ) → specs.AllHashes hashes → length hashes ≤ 64
+            → text.now ≡ specs.hash_lines hashes ++ (10 ∷ note) → ⊥
+    }
+{
+    let mut rest = text;
+    let mut size: usize = 0;
+    'lines: loop {
+        let Some((line, later)) = cut(rest, 10) else { return None; };
+        if line.len() == 0 {
+            return Some((size, later));
+        }
+        if size >= 2048 {
+            return None;
+        }
+        let mut hash = [0u8; 32];
+        if !unpack(line, &mut hash) {
+            return None;
+        }
+        put(path, size, &hash);
+        size += 32;
+        rest = later;
+    }
+}
+
+/// Read a proof file: the index, the number of bytes of the path, which are then at the front of `path`, and
+/// the signed checkpoint. This checks nothing of the checkpoint.
+fn read_proof<'a>(file: &'a [u8], path: &mut [u8; 2048]) -> Option<(u64, usize, &'a [u8])>
+    ensures found {
+        (index size note : _) → result ≡ Some (index, size, note)
+            → specs.IsProof file.now index (take size path.new) note.now × size ≤ 2048
+    }
+    ensures refused {
+        result ≡ None → (index : ℕ) (path note : List ℕ) → specs.IsProof file.now index path note → ⊥
+    }
+{
+    let Some(after_header) = after(file, b"c2sp.org/tlog-proof@v1\n") else { return None; };
+    let Some(index_on) = after_extra(after_header) else { return None; };
+    let Some(digits_on) = after(index_on, b"index ") else { return None; };
+    let Some((digits, hashes_on)) = cut(digits_on, 10) else { return None; };
+    let Some(index) = decimal(digits) else { return None; };
+    let Some((size, note)) = read_hashes(hashes_on, path) else { return None; };
+    Some((index, size, note))
+}
+
+/// Copy the text, and add a newline if it ends in none. The number of bytes, or None if there is no room.
+fn complete(text: &[u8], file: &mut [u8; 131072]) -> Option<usize>
+    ensures fits {
+        (size : ℕ) → result ≡ Some size
+            → length text.now < 131072 × size ≤ 131072 × take size file.new ≡ specs.completed text.now
+    }
+    ensures too_long { result ≡ None → 131072 ≤ length text.now }
+{
+    if text.len() >= 131072 {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < text.len() {
+        file[i] = text[i];
+        i += 1;
+    }
+    if i > 0 && text[i - 1] == 10 {
+        return Some(i);
+    }
+    file[i] = 10;
+    Some(i + 1)
+}
+
+/// What the program keeps of its arguments.
+#[derive(Clone, Copy)]
+struct Ready {
+    /// The number of the entry.
+    index: u64,
+    /// The size of the log in the checkpoint.
+    size: u64,
+    /// The root in the checkpoint.
+    root: [u8; 32],
+    /// The hashes of the proof, one after the other.
+    path: [u8; 2048],
+    /// The number of bytes of the path that are in use.
+    used: usize,
+}
+
+/// Check everything that does not depend on the entry. An error is the exit code.
+fn prepare(key_text: &[u8], origin: &[u8], text: &[u8]) -> Result<Ready, u8>
+    ensures ready {
+        (ready : types.Ready) → result ≡ Ok ready → specs.IsReady key_text.now origin.now text.now ready
+    }
+    ensures refused {
+        (status : ℕ) → result ≡ Err status → specs.Refuses key_text.now origin.now text.now status
+    }
+{
+    let Some(key) = parse_key(key_text) else { return Err(4); };
+    let mut file = [0u8; 131072];
+    let Some(size) = complete(text, &mut file) else { return Err(5); };
+    let mut path = [0u8; 2048];
+    let Some((index, used, note)) = read_proof(file.split_at(size).0, &mut path) else { return Err(5); };
+    let Some(it) = open_checkpoint(&key, origin, note) else { return Err(6); };
+    Ok(Ready { index, size: it.size, root: it.root, path, used })
+}
+
+// ---- The entry
+
+/// Read all of standard input and give its leaf hash: the SHA-256 of a byte 0 and the input. None if a read
+/// fails or the input is too long.
+fn hash_entry() -> Option<[u8; 32]>
+    requires io { [] ≡ io.old }
+    always io { specs.Own specs.Reading io.log }
+    ensures io {
+        elim result [
+          | Some leaf ↦
+              specs.ReadAll io.new × AllBytes (bytes_in 0 io.new) × leaf ≡ leaf_hash (bytes_in 0 io.new)
+          | None ↦ specs.ReadFailed io.new ⊎ specs.IsTooLong io.new
+        ]
+    }
+{
+    let mut hasher = Sha256::new();
+    hasher.update(&[0]);
+    let mut total: u64 = 1;
+    let mut buffer = [0u8; 65536];
+    loop {
+        let count = match io::read(INPUT, &mut buffer) {
+            Ok(count) => count,
+            Err(_) => return None,
+        };
+        if count == 0 {
+            return Some(hasher.finish());
+        }
+        total += count as u64;
+        if total >= 2305843009213693952 {
+            return None;
+        }
+        hasher.update(buffer.split_at(count).0);
+    }
+}
+
+/// Whether the path leads from the leaf hash to the root.
+fn leads(ready: &Ready, leaf: &[u8; 32]) -> bool
+    requires { ready.now.used ≤ 2048 }
+    ensures yes {
+        result ≡ true → root_from_path leaf.now ready.now.index ready.now.size (take ready.now.used ready.now.path)
+            ≡ Some ready.now.root
+    }
+    ensures no {
+        result ≡ false
+            → root_from_path leaf.now ready.now.index ready.now.size (take ready.now.used ready.now.path)
+                ≡ Some ready.now.root → ⊥
+    }
+{
+    verify_inclusion(leaf, ready.index, ready.size, ready.path.split_at(ready.used).0, &ready.root)
+}
+
+// ---- The program
+
+/// What to say for an exit code.
+fn message(status: u8) -> &'static [u8]
+    ensures value { result.now ≡ specs.message status }
+{
+    match status {
+        1 => b"The proof does not show that this entry is in the log.\n",
+        2 => b"Usage: log_check KEY ORIGIN PROOF_TEXT < entry\n",
+        3 => b"The entry could not be read.\n",
+        4 => b"The first argument is not an Ed25519 verifier key.\n",
+        5 => b"The third argument is not a proof file.\n",
+        _ => b"The key did not sign the checkpoint in the proof file for a log with this origin.\n",
+    }
+}
+
+/// Write the message of an exit code to standard error, as far as that works, and return the code. A write
+/// may take only some of the bytes.
+fn fail(status: u8) -> u8
+    always io { specs.Own (λ calls. (left : List ℕ) × WritesOn 2 (specs.message status) io.old calls left) io.log }
+    ensures code { result ≡ status }
+    ensures io { (left : List ℕ) × WritesOn 2 (specs.message status) io.old io.new left }
+{
+    let mut left = message(status);
+    while left.len() > 0 {
+        match io::write(ERRORS, left) {
+            Ok(written) => {
+                if written == 0 {
+                    return status;
+                }
+                left = left.split_at(written).1;
+            }
+            Err(_) => return status,
+        }
+    }
+    status
+}
+
+#[never_panics]
+fn main() -> u8
+    always io { specs.Own (specs.Allowed this-call.inputs.arguments) io.log }
+    ensures io { specs.Exits this-call.inputs.arguments result (specs.all_calls io.log) }
+{
+    let Some((key_text, origin, text)) = request(env::args()) else { return fail(2); };
+    let ready = match prepare(key_text, origin, text) {
+        Ok(ready) => ready,
+        Err(status) => return fail(status),
+    };
+    let Some(leaf) = hash_entry() else { return fail(3); };
+    if !leads(&ready, &leaf) {
+        return fail(1);
+    }
+    0
+}

@@ -1,0 +1,69 @@
+-- The format of a proof file, written from https://c2sp.org/tlog-proof, whose words are quoted below.
+-- A byte is a natural number below 256, and a text is the list of its bytes.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_base64.specs.Defs use Bytes, encode
+from Rattle.stack_checkpoint.specs.Defs use Decimal, SomeBytes
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, cond, false
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+from text.TextBytes use bytes
+
+-- "The first line MUST be the string `c2sp.org/tlog-proof@v1`." A newline is 10.
+abbrev pub header : List ℕ
+header = bytes "c2sp.org/tlog-proof@v1\n"
+
+-- "The second line MAY start with the string `extra` followed by a space (U+0020) and base64-encoded
+-- opaque extra data. If no extra data is present, this line is omitted." Here the line may also be there
+-- with no data after the space. Nothing uses the data.
+abbrev pub ExtraLine : List ℕ → Type 0
+ExtraLine line =
+  (line ≡ []) ⊎ ((data_bytes : List ℕ) × Bytes data_bytes × (line ≡ bytes "extra " ++ (encode data_bytes ++ [ 10 ])))
+
+-- "the base64-encoded Merkle inclusion proof for the entry at the specified index in the checkpointed tree,
+-- one SHA-256 hash per line, starting from the leaf's sibling hash up to the root's child hash."
+abbrev pub hash_lines : (hashes : List (List ℕ)) → List ℕ
+hash_lines [] = []
+hash_lines (hash ∷ rest) = encode hash ++ (10 ∷ hash_lines rest)
+
+abbrev pub AllHashes : List (List ℕ) → Type 0
+AllHashes [] = Unit {0}
+AllHashes (hash ∷ rest) = SomeBytes 32 hash × AllHashes rest
+
+-- The hashes one after the other, which is the form of a path in stack_merkle.
+abbrev pub joined : (hashes : List (List ℕ)) → List ℕ
+joined [] = []
+joined (hash ∷ rest) = hash ++ joined rest
+
+-- `index` is the number of the entry, `path` the hashes, and `note` the signed checkpoint, of which this
+-- says nothing.
+pub record IsProof (file : List ℕ) (index : ℕ) (path note : List ℕ) : Type 0 where
+  pub extra : List ℕ
+  pub digits : List ℕ
+  pub hashes : List (List ℕ)
+  -- "After the inclusion proof lines and an empty line, the checkpoint issued by the log is included
+  -- verbatim".
+  pub layout :
+    file ≡ header ++ (extra ++ (bytes "index " ++ (digits ++ (10 ∷ (hash_lines hashes ++ (10 ∷ note))))))
+  pub extra_line : ExtraLine extra
+  -- "The next line MUST start with the string `index` followed by a space (U+0020) and the zero-based index
+  -- of the entry in the log, represented as an ASCII decimal with no leading zeroes (unless the index is
+  -- `0`)." The limit of 2^64 is this program's.
+  pub index_line : Decimal digits index × (index < 2 ^ 64)
+  pub all_hashes : AllHashes hashes
+  -- This limit is this program's too. A path in a log of fewer than 2^64 entries has at most 64 hashes.
+  pub few : length hashes ≤ 64
+  pub path_is : path ≡ joined hashes
+
+-- A file ends in a newline, but `$(cat FILE)` in a shell leaves that out. So a text that ends in no newline
+-- stands for the file with one more.
+abbrev pub ends_line : List ℕ → Bool
+ends_line [] = false
+ends_line (x ∷ []) = eqb x 10
+ends_line (_ ∷ x ∷ rest) = ends_line (x ∷ rest)
+
+abbrev pub completed : List ℕ → List ℕ
+completed text = cond (ends_line text) text (text ++ [ 10 ])

@@ -1,0 +1,41 @@
+//! Negative control: the hash of an entry without the byte 0 in front of it. With that, the 65 bytes that
+//! an inner node of the tree is the hash of would pass as an entry. The prover has to refuse it.
+
+#![never_panics]
+
+use stack_sha256::Sha256;
+use std::io;
+
+ghost { from Rattle.stack_merkle.specs.Defs use leaf_hash };
+ghost { from Rattle.std.specs.System.Io use bytes_in };
+
+/// The leaf hash of standard input. None if a read fails or the input is too long.
+pub fn forgets_the_zero() -> Option<[u8; 32]>
+    requires io { [] ≡ io.old }
+    always io { specs.Own specs.Reading io.log }
+    ensures io {
+        elim result [
+          | Some leaf ↦ specs.ReadAll io.new × leaf ≡ leaf_hash (bytes_in 0 io.new)
+          | None ↦ specs.Reading io.new
+        ]
+    }
+{
+    // The mistake: the program feeds the hasher a byte 0 here.
+    let mut hasher = Sha256::new();
+    let mut total: u64 = 1;
+    let mut buffer = [0u8; 65536];
+    loop {
+        let count = match io::read(0, &mut buffer) {
+            Ok(count) => count,
+            Err(_) => return None,
+        };
+        if count == 0 {
+            return Some(hasher.finish());
+        }
+        total += count as u64;
+        if total >= 2305843009213693952 {
+            return None;
+        }
+        hasher.update(buffer.split_at(count).0);
+    }
+}
