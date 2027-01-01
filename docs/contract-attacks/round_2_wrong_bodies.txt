@@ -1,0 +1,225 @@
+@ webhook verify_standard trailing_space | a signature list that ends in a space is accepted
+if signatures.len() > 0 && signatures[signatures.len() - 1] == 32 {
+    return verify_standard(secret, id, timestamp, signatures.split_at(signatures.len() - 1).0, body, now, tolerance);
+}
+verify_standard(secret, id, timestamp, signatures, body, now, tolerance)
+@ webhook verify_standard says_now | returns the server's time in place of the time in the timestamp
+match verify_standard(secret, id, timestamp, signatures, body, now, tolerance) {
+    Ok(_) => Ok(now),
+    Err(why) => Err(why),
+}
+@ webhook verify_standard future_is_old | a timestamp in the future is called too old
+match verify_standard(secret, id, timestamp, signatures, body, now, tolerance) {
+    Ok(time) => Ok(time),
+    Err(why) => if why == Refusal::TooNew { Err(Refusal::TooOld) } else { Err(why) },
+}
+@ webhook verify_standard bad_secret_hidden | an unusable secret is reported as a wrong signature
+match verify_standard(secret, id, timestamp, signatures, body, now, tolerance) {
+    Ok(time) => Ok(time),
+    Err(why) => if why == Refusal::Secret { Err(Refusal::Signature) } else { Err(why) },
+}
+@ webhook verify_github malformed_is_wrong | a header without `sha256=` is reported as a wrong signature
+match verify_github(secret, header, body) {
+    Ok(done) => Ok(done),
+    Err(why) => if why == Refusal::Malformed { Err(Refusal::Signature) } else { Err(why) },
+}
+@ webhook verify_github empty_body | a request without a body needs no right signature
+if body.len() == 0 && secret.len() > 0 && header.len() == 71 { return Ok(()); }
+verify_github(secret, header, body)
+@ webhook verify_stripe two_times | a header with two timestamps is said to have a bad one
+match verify_stripe(secret, header, body, now, tolerance) {
+    Ok(time) => Ok(time),
+    Err(why) => if why == Refusal::Malformed { Err(Refusal::Timestamp) } else { Err(why) },
+}
+@ webhook verify_stripe zero_tolerance | a tolerance of zero turns the check of the time off, as in Stripe's own library
+if tolerance == 0 { return verify_stripe(secret, header, body, now, u64::MAX); }
+verify_stripe(secret, header, body, now, tolerance)
+@ paseto read_footer junk_has_footer | a text that is no token has an empty footer
+match read_footer(token, out) {
+    Some(size) => Some(size),
+    None => if token.len() < 9 { Some(0) } else { None },
+}
+@ paseto read_footer short_is_empty | a footer that does not fit in `out` is reported as no footer
+match read_footer(token, out) {
+    Some(size) => Some(size),
+    None => Some(0),
+}
+@ paseto public_message_len no_such_token | a length that no token has gets a message length
+match public_message_len(token, footer) {
+    Some(size) => Some(size),
+    None => Some(token),
+}
+@ paseto local_work_len too_much | asks for one byte more than it needs
+match local_work_len(message, footer) {
+    Some(size) => size.checked_add(1),
+    None => None,
+}
+@ paseto sign_public empty_message | refuses to sign an empty message
+if message.len() == 0 { return None; }
+sign_public(key, message, footer, implicit, work, out)
+@ paseto verify_public any_footer | a wrong footer is accepted if the token is right for an empty one
+match verify_public(key, token, footer, implicit, work, out) {
+    Some(size) => Some(size),
+    None => verify_public(key, token, &[], implicit, work, out),
+}
+@ paseto verify_public clears_rest | clears the byte of `out` after the message
+match verify_public(key, token, footer, implicit, work, out) {
+    Some(size) => {
+        if size < out.len() { out[size] = 0; }
+        Some(size)
+    }
+    None => None,
+}
+@ paseto encrypt_local leaves_message | leaves a byte of the message in `work`, after the body of the token
+match encrypt_local(key, nonce, message, footer, implicit, work, out) {
+    Some(size) => {
+        if message.len() > 0 && message.len() < work.len() && work.len() - message.len() > 64 {
+            work[message.len() + 64] = message[0];
+        }
+        Some(size)
+    }
+    None => None,
+}
+@ paseto decrypt_local keeps_plaintext | leaves a byte of the decrypted message in `work`
+match decrypt_local(key, token, footer, implicit, work, out) {
+    Some(size) => {
+        if size > 0 && size <= out.len() && work.len() > 0 { work[0] = out[0]; }
+        Some(size)
+    }
+    None => None,
+}
+@ paseto decrypt_local clears_out | clears the first byte of `out` for a wrong token
+match decrypt_local(key, token, footer, implicit, work, out) {
+    Some(size) => Some(size),
+    None => {
+        if out.len() > 0 { out[0] = 0; }
+        None
+    }
+}
+@ enroll verify truncated_format | an attestation object that ends after the name `fmt` is said to name another format
+match verify(policy, algorithms, challenge, client_data, attestation_object) {
+    Ok(found) => Ok(found),
+    Err(why) => {
+        if why == Refusal::AttestationObject && starts_with_fmt(attestation_object) { Err(Refusal::Format) } else { Err(why) }
+    }
+}
+@ enroll verify always_verified | says of every registration that the user was verified
+match verify(policy, algorithms, challenge, client_data, attestation_object) {
+    Ok(found) => Ok(Registration { user_verified: true, ..found }),
+    Err(why) => Err(why),
+}
+@ enroll verify cut_id | a credential id of more than 64 bytes is cut
+match verify(policy, algorithms, challenge, client_data, attestation_object) {
+    Ok(found) => {
+        if found.credential_id.len() > 64 {
+            Ok(Registration { credential_id: found.credential_id.split_at(64).0, ..found })
+        } else { Ok(found) }
+    }
+    Err(why) => Err(why),
+}
+@ enroll verify extension_is_key | a flag for extensions that does not fit is reported as a bad key
+match verify(policy, algorithms, challenge, client_data, attestation_object) {
+    Ok(found) => Ok(found),
+    Err(why) => if why == Refusal::Extensions { Err(Refusal::PublicKey) } else { Err(why) },
+}
+@ enroll verify no_challenge | an empty challenge is refused as too long
+if challenge.len() == 0 { return Err(Refusal::TooLong); }
+verify(policy, algorithms, challenge, client_data, attestation_object)
+@ enroll verify other_algorithm | a key for an algorithm that the server does not allow is accepted
+verify(policy, Algorithms { es256: true, ed25519: true }, challenge, client_data, attestation_object)
+@ passkey verify old_count | the refusal for the sign count carries the stored count
+match verify(key, policy, challenge, stored_count, authenticator_data, client_data, signature) {
+    Ok(login) => Ok(login),
+    Err(Refusal::SignCount(login)) => Err(Refusal::SignCount(Login { sign_count: stored_count, ..login })),
+    Err(why) => Err(why),
+}
+@ passkey verify equal_count | the same sign count as the stored one is accepted
+if stored_count > 0 {
+    return verify(key, policy, challenge, stored_count - 1, authenticator_data, client_data, signature);
+}
+verify(key, policy, challenge, stored_count, authenticator_data, client_data, signature)
+@ passkey verify other_reason | a user who was not verified is said to be not present
+match verify(key, policy, challenge, stored_count, authenticator_data, client_data, signature) {
+    Ok(login) => Ok(login),
+    Err(why) => if why == Refusal::NotVerified { Err(Refusal::NotPresent) } else { Err(why) },
+}
+@ passkey verify unsigned_reason | a wrong signature is reported as a wrong origin
+match verify(key, policy, challenge, stored_count, authenticator_data, client_data, signature) {
+    Ok(login) => Ok(login),
+    Err(why) => if why == Refusal::Signature { Err(Refusal::Origin) } else { Err(why) },
+}
+@ passkey decode_cose_key zero_key | an Ed25519 key that starts with a zero byte is refused
+match decode_cose_key(bytes) {
+    Some(PublicKey::Ed25519(key)) => if key[0] == 0 { None } else { Some(PublicKey::Ed25519(key)) },
+    other => other,
+}
+@ passkey decode_cose_key extra_byte | one byte after the key is ignored
+if bytes.len() == 78 { return decode_cose_key(bytes.split_at(77).0); }
+decode_cose_key(bytes)
+@ jwt verify_hs256 no_dot_no_room | an empty text, which is no token, is said to need a longer buffer
+match verify_hs256(key, token, policy, now, out) {
+    Ok(claims) => Ok(claims),
+    Err(why) => if why == Refusal::Malformed && token.len() == 0 { Err(Refusal::NoRoom) } else { Err(why) },
+}
+@ jwt verify_hs256 early_is_late | a token that is not valid yet is called expired
+match verify_hs256(key, token, policy, now, out) {
+    Ok(claims) => Ok(claims),
+    Err(why) => if why == Refusal::TooEarly { Err(Refusal::Expired) } else { Err(why) },
+}
+@ jwt verify_hs256 no_issue_date | the date of issue is never given
+match verify_hs256(key, token, policy, now, out) {
+    Ok(claims) => Ok(Claims { issued_at: None, ..claims }),
+    Err(why) => Err(why),
+}
+@ jwt verify_ed25519 marks_refusal | writes a zero into `out` when a token is refused
+match verify_ed25519(public_key, token, policy, now, out) {
+    Ok(claims) => Ok(claims),
+    Err(why) => {
+        if out.len() > 0 { out[0] = 0; }
+        Err(why)
+    }
+}
+@ jwt verify_es256 whole_buffer | the length of the payload is the length of `out`
+match verify_es256(public_key, token, policy, now, out) {
+    Ok(claims) => Ok(Claims { length: out.len(), ..claims }),
+    Err(why) => Err(why),
+}
+@ jwt key_id clears_after_id | clears the byte of `out` after the key id
+match key_id(token, out) {
+    Some(size) => {
+        if size < out.len() { out[size] = 0; }
+        Some(size)
+    }
+    None => None,
+}
+@ jwt key_id empty_id | an empty key id counts as none
+match key_id(token, out) {
+    Some(size) => if size == 0 { None } else { Some(size) },
+    None => None,
+}
+@ minisig unlock_secret_key damaged_password | a wrong password is reported as a damaged file
+match unlock_secret_key(text, password, most, memory) {
+    Unlocked::WrongPassword => Unlocked::Damaged,
+    other => other,
+}
+@ minisig unlock_secret_key says_limit | the refusal for the cost gives the limit and not the cost
+match unlock_secret_key(text, password, most, memory) {
+    Unlocked::TooExpensive(_) => Unlocked::TooExpensive(most),
+    other => other,
+}
+@ minisig unlock_secret_key room_in_bytes | the room is given in bytes and not in words
+match unlock_secret_key(text, password, most, memory) {
+    Unlocked::NoRoom(words) => if words < 1000000 { Unlocked::NoRoom(words * 4) } else { Unlocked::NoRoom(words) },
+    other => other,
+}
+@ minisig unlock_secret_key limit_off | a cost of exactly the limit is refused
+if most > 0 { return unlock_secret_key(text, password, most - 1, memory); }
+unlock_secret_key(text, password, most, memory)
+@ minisig unlock_secret_key empty_password | an empty password is refused before it is tried
+if password.len() == 0 { return Unlocked::WrongPassword; }
+unlock_secret_key(text, password, most, memory)
+@ minisig unlock_secret_key foreign_point | a public key that does not fit the seed is reported as a wrong password
+match unlock_secret_key(text, password, most, memory) {
+    Unlocked::OtherPublicKey => Unlocked::WrongPassword,
+    other => other,
+}

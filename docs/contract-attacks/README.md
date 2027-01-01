@@ -7,6 +7,8 @@ valid proof.
 So we wrote wrong programs on purpose, 171 of them, and gave each one the real contract of the function
 that it breaks. The prover refused 158 and accepted 13.
 
+There is also a [second round](round-2.md) on the newer libraries.
+
 None of the 13 is a bug in the released code. Three showed a contract that said too little and four a
 limit that did not need to exist. Those seven are fixed. The other six change something that a contract
 about results cannot see.
