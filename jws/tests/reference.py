@@ -1,11 +1,11 @@
 """Check signed tokens against a model of our own and generate the Rattle cases.
 
 The model reads a token with Python's base64 and string functions and takes HMAC-SHA-256 from hmac and
-hashlib. For Ed25519 it uses the model in ed25519/tests/reference.py, which adds points with the addition
-law of the curve. It needs no other package and no network.
+hashlib. For Ed25519 and P-256 it uses the models in ed25519/tests/reference.py and p256/tests/reference.py,
+which add points with the addition laws of the curves. It needs no other package and no network.
 
-Two tokens come from others, and nothing else does: A1 is the example of RFC 7515 appendix A.1, and A4 is
-the one of RFC 8037 appendix A.4.
+Three tokens come from others, and nothing else does: A1 and A3 are the examples of RFC 7515 appendix A.1 and
+A.3, and A4 is the one of RFC 8037 appendix A.4.
 """
 
 import argparse
@@ -18,9 +18,17 @@ import re
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-spec = importlib.util.spec_from_file_location("ed25519_model", HERE.parents[1] / "ed25519/tests/reference.py")
-ed25519 = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(ed25519)
+
+
+def model(name):
+    """The model of another library."""
+    spec = importlib.util.spec_from_file_location(name + "_model", HERE.parents[1] / name / "tests/reference.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+ed25519, p256 = model("ed25519"), model("p256")
 
 
 # ---- The model
@@ -53,6 +61,22 @@ def sign_ed25519(seed, header, payload):
     return joined(header, payload, ed25519.sign(seed, encode(header) + b"." + encode(payload)))
 
 
+def ecdsa(secret, text):
+    """The signature r || s by FIPS 186-5 section 6.4.1. The nonce comes from a hash of the secret and the text.
+    This is for test keys: it takes care of nothing else."""
+    e = p256.number(hashlib.sha256(text).digest())
+    k = 1 + p256.number(hashlib.sha512(secret.to_bytes(32, "big") + text).digest()) % (p256.N - 1)
+    r = p256.multiply(k, p256.G)[0] % p256.N
+    s = pow(k, -1, p256.N) * (e + r * secret) % p256.N
+    if not r or not s:
+        raise ValueError("Another nonce is needed.")
+    return p256.pair(r, s)
+
+
+def sign_es256(secret, header, payload):
+    return joined(header, payload, ecdsa(secret, encode(header) + b"." + encode(payload)))
+
+
 def check(right, header, token):
     """The payload of a token that is right, or None."""
     parts = token.split(b".")
@@ -74,6 +98,11 @@ def verify_ed25519(public, header, token):
                  header, token)
 
 
+def verify_es256(public, header, token):
+    return check(lambda text, signature: len(signature) == 64
+                 and p256.verify_digest(public, hashlib.sha256(text).digest(), signature), header, token)
+
+
 # ---- The tokens of the RFCs
 
 A1_KEY = decode(b"AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow")
@@ -82,6 +111,12 @@ A1_PAYLOAD = b'{"iss":"joe",\r\n "exp":1300819380,\r\n "http://example.com/is_ro
 A1 = (b"eyJ0eXAiOiJKV1QiLA0KICJhbGciOiJIUzI1NiJ9"
       b".eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ"
       b".dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")
+A3_SECRET = p256.number(decode(b"jpsQnnGQmL-YBIffH1136cspYG6-0iY7X1fCE9-E9LI"))
+A3_PUBLIC = decode(b"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU") + decode(b"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0")
+A3_HEADER = b'{"alg":"ES256"}'
+A3 = (b"eyJhbGciOiJFUzI1NiJ9"
+      b".eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ"
+      b".DtEhU3ljbEg8L38VWAfUAqOyKAM6-Xx-F4GawxaepmXFCgfTjDxw5djxLa8ISlSApmWQxfKTUJqPP3-Kg6NU1Q")
 A4_SEED = decode(b"nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A")
 A4_PUBLIC = decode(b"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo")
 A4_HEADER = b'{"alg":"EdDSA"}'
@@ -93,9 +128,12 @@ A4 = (b"eyJhbGciOiJFZERTQSJ9.RXhhbXBsZSBvZiBFZDI1NTE5IHNpZ25pbmc"
 KEY = hashlib.sha256(b"RattleStack jws TEST KEY 1, not a secret").digest()
 SEED = hashlib.sha256(b"RattleStack jws TEST KEY 2, not a secret").digest()
 PUBLIC = ed25519.public_key(SEED)
+SECRET = p256.number(hashlib.sha256(b"RattleStack jws TEST KEY 3, not a secret").digest()) % p256.N
+POINT = p256.pair(*p256.multiply(SECRET, p256.G))
 
 HS256_JWT = b'{"alg":"HS256","typ":"JWT"}'
 EDDSA_JWT = b'{"alg":"EdDSA","typ":"JWT"}'
+ES256_JWT = b'{"alg":"ES256","typ":"JWT"}'
 CLAIMS = b'{"sub":"42"}'
 
 
@@ -159,6 +197,8 @@ def verifying():
           ("the algorithm none, which the caller expects", KEY, none, joined(none, CLAIMS, b""), False),
           ("a token that Ed25519 signed", KEY, HS256_JWT, sign_ed25519(SEED, EDDSA_JWT, CLAIMS), False),
           ("a token that Ed25519 signed with the header of HS256", KEY, HS256_JWT, sign_ed25519(SEED, HS256_JWT, CLAIMS), False),
+          ("a token that ES256 signed", KEY, HS256_JWT, sign_es256(SECRET, ES256_JWT, CLAIMS), False),
+          ("a token that ES256 signed with the header of HS256", KEY, HS256_JWT, sign_es256(SECRET, HS256_JWT, CLAIMS), False),
           ("an unused bit in the payload, with a right MAC", KEY, HS256_JWT, resigned(HS256_JWT, loose(encode(b"ab"))), False),
           ("padding in the payload, with a right MAC", KEY, HS256_JWT, resigned(HS256_JWT, b"YWI="), False),
           ("a payload of one character, with a right MAC", KEY, HS256_JWT, resigned(HS256_JWT, b"A"), False),
@@ -173,9 +213,54 @@ def verifying():
           ("the algorithm none", PUBLIC, EDDSA_JWT, joined(none, CLAIMS, b""), False),
           ("HS256 with the public key as its key", PUBLIC, EDDSA_JWT, sign_hs256(PUBLIC, HS256_JWT, CLAIMS), False),
           ("HS256 with the public key as its key, which the caller expects", PUBLIC, HS256_JWT, sign_hs256(PUBLIC, HS256_JWT, CLAIMS), False),
-          ("HS256 with the public key as its key and the header of EdDSA", PUBLIC, EDDSA_JWT, sign_hs256(PUBLIC, EDDSA_JWT, CLAIMS), False)]
+          ("HS256 with the public key as its key and the header of EdDSA", PUBLIC, EDDSA_JWT, sign_hs256(PUBLIC, EDDSA_JWT, CLAIMS), False),
+          ("a token that ES256 signed", PUBLIC, EDDSA_JWT, sign_es256(SECRET, ES256_JWT, CLAIMS), False),
+          ("a token that ES256 signed, whose header the caller expects", PUBLIC, ES256_JWT, sign_es256(SECRET, ES256_JWT, CLAIMS), False),
+          ("the first half of a P-256 key as the key", POINT[:32], ES256_JWT, sign_es256(SECRET, ES256_JWT, CLAIMS), False)]
     ed += [(name, PUBLIC, EDDSA_JWT, token, False) for name, token in broken(sign_ed25519(SEED, EDDSA_JWT, b"a token"))]
-    return hs, ed
+    return hs, ed, ecdsa_tokens()
+
+
+def ecdsa_tokens():
+    """The same for ES256."""
+    none = b'{"alg":"none"}'
+    good = sign_es256(SECRET, ES256_JWT, CLAIMS)
+    head, body, tail = good.split(b".")
+    signature = decode(tail)
+    r, s = p256.number(signature[:32]), p256.number(signature[32:])
+
+    def signed(data):
+        return b".".join((head, body, encode(data)))
+
+    top = 2**256 - 1
+    x, y = POINT[:32], POINT[32:]
+    rows = [("RFC 7515 appendix A.3", A3_PUBLIC, A3_HEADER, A3, True),
+            ("a token with the usual header", POINT, ES256_JWT, good, True),
+            ("an empty payload", POINT, ES256_JWT, sign_es256(SECRET, ES256_JWT, b""), True),
+            ("n - s in place of s, which ECDSA accepts too", POINT, ES256_JWT, signed(p256.pair(r, p256.N - s)), True),
+            ("another key", A3_PUBLIC, ES256_JWT, good, False),
+            ("another header", POINT, A3_HEADER, good, False),
+            ("the algorithm none", POINT, ES256_JWT, joined(none, CLAIMS, b""), False),
+            ("the algorithm none, which the caller expects", POINT, none, joined(none, CLAIMS, b""), False),
+            ("HS256 with the public key as its key", POINT, ES256_JWT, sign_hs256(POINT, HS256_JWT, CLAIMS), False),
+            ("HS256 with the public key as its key, which the caller expects", POINT, HS256_JWT, sign_hs256(POINT, HS256_JWT, CLAIMS), False),
+            ("HS256 with the public key as its key and the header of ES256", POINT, ES256_JWT, sign_hs256(POINT, ES256_JWT, CLAIMS), False),
+            ("a token that Ed25519 signed", POINT, ES256_JWT, sign_ed25519(SEED, EDDSA_JWT, CLAIMS), False),
+            ("a token that Ed25519 signed, whose header the caller expects", POINT, EDDSA_JWT, sign_ed25519(SEED, EDDSA_JWT, CLAIMS), False),
+            ("a token that Ed25519 signed with the header of ES256", POINT, ES256_JWT, sign_ed25519(SEED, ES256_JWT, CLAIMS), False),
+            ("the signature in DER", POINT, ES256_JWT, signed(p256.encode_der(signature)), False),
+            ("s before r", POINT, ES256_JWT, signed(p256.pair(s, r)), False),
+            ("r is 0", POINT, ES256_JWT, signed(p256.pair(0, s)), False),
+            ("s is 0", POINT, ES256_JWT, signed(p256.pair(r, 0)), False),
+            ("r and s are 0", POINT, ES256_JWT, signed(bytes(64)), False),
+            ("r is n", POINT, ES256_JWT, signed(p256.pair(p256.N, s)), False),
+            ("s is n", POINT, ES256_JWT, signed(p256.pair(r, p256.N)), False),
+            ("r and s are 2^256 - 1", POINT, ES256_JWT, signed(p256.pair(top, top)), False),
+            ("a zero byte before r and before s", POINT, ES256_JWT, signed(b"\0" + signature[:32] + b"\0" + signature[32:]), False),
+            ("the key with y before x", y + x, ES256_JWT, good, False),
+            ("a key that is not on the curve", flip(POINT, 63), ES256_JWT, good, False),
+            ("a key of 64 zero bytes", bytes(64), ES256_JWT, good, False)]
+    return rows + [(name, POINT, ES256_JWT, token, False) for name, token in broken(sign_es256(SECRET, ES256_JWT, b"a token"))]
 
 
 def resigned(header, body):
@@ -210,9 +295,9 @@ def literal(data):
 
 def cases():
     lines = ["//! Generated by jws/tests/reference.py. The keys here are public: never use them.", "",
-             "use super::{decodes, encodes, reads_ed25519, reads_hs256, signs_ed25519, signs_hs256};", ""]
+             "use super::{decodes, encodes, reads_ed25519, reads_es256, reads_hs256, signs_ed25519, signs_hs256};", ""]
     index = 0
-    calls = {"texts": [], "hs256": [], "ed25519": [], "signing": []}
+    calls = {"texts": [], "hs256": [], "ed25519": [], "es256": [], "signing": []}
 
     def case(group, name, function, arguments):
         nonlocal index
@@ -230,8 +315,8 @@ def cases():
         if decode(text) is not None:
             raise ValueError(f"The model reads {text}.")
         case("texts", "not a text", "decodes", (literal(text), "false", 'b""'))
-    hs, ed = verifying()
-    for group, rows, model in (("hs256", hs, verify_hs256), ("ed25519", ed, verify_ed25519)):
+    hs, ed, es = verifying()
+    for group, rows, model in (("hs256", hs, verify_hs256), ("ed25519", ed, verify_ed25519), ("es256", es, verify_es256)):
         for name, key, header, token, right in rows:
             payload = model(key, header, token)
             if (payload is not None) != right:
@@ -253,6 +338,7 @@ def cases():
     titles = {"texts": "Base64url.",
               "hs256": "HS256: key, expected header, token, whether it is right, and its payload.",
               "ed25519": "Ed25519: public key, expected header, token, whether it is right, and its payload.",
+              "es256": "ES256: public key, expected header, token, whether it is right, and its payload.",
               "signing": "Signing: key or seed, header, payload, and the token, or nothing if refused."}
     for group, rows in calls.items():
         lines += [f"/// {titles[group]}", f"fn {group}() -> u8 {{", *rows, "    0", "}", ""]
@@ -271,9 +357,9 @@ def numbers(data):
 
 
 def examples():
-    lines = ["-- Generated by jws/tests/reference.py. The definitions at work on small texts and on the tokens of the two",
-             "-- RFCs. The checker computes both sides. It does not compute the Ed25519 equation here: the compiled tests",
-             "-- do.", "",
+    lines = ["-- Generated by jws/tests/reference.py. The definitions at work on small texts and on the tokens of the",
+             "-- RFCs. The checker computes both sides. It computes neither the Ed25519 nor the ECDSA equation here: the",
+             "-- compiled tests do.", "",
              "from Rattle.stack_hmac.specs.Defs use hmac",
              "from Rattle.stack_jws.specs.Defs use Bytes, HS256, decode, encode, signing_input, token_of, valid",
              "from Rattle.stack_sha256.specs.Defs use",
@@ -295,6 +381,7 @@ def examples():
         lines += [f"-- {literal(text)[1:]} is not well formed.", f"pub refused-{number} :", "  valid (",
                   numbers(text) + ")", "  ≡ false", f"refused-{number} = refl", ""]
     for name, data in (("a1-key", A1_KEY), ("a1-header", A1_HEADER), ("a1-payload", A1_PAYLOAD), ("a1-token", A1),
+                       ("a3-header", A3_HEADER), ("a3-signature", decode(A3.split(b".")[2])), ("a3-token", A3),
                        ("a4-header", A4_HEADER), ("a4-payload", A4_PAYLOAD), ("a4-signature", decode(A4.split(b".")[2])),
                        ("a4-token", A4)):
         lines += [f"abbrev pub {name} : List ℕ", f"{name} =", numbers(data), ""]
@@ -308,6 +395,8 @@ def examples():
               "-- So the token is right for its key, header and payload.",
               "pub a1-right : HS256 a1-key a1-header a1-payload a1-token", "unfolding small",
               "a1-right = (omega, bytes a1-payload refl, sym a1-text)", "",
+              "-- The token of RFC 7515 appendix A.3 has this header and signature, and the payload of appendix A.1.",
+              "pub a3-text : token_of a3-header a1-payload a3-signature ≡ a3-token", "a3-text = refl", "",
               "-- The token of RFC 8037 appendix A.4 has this header, payload and signature.",
               "pub a4-text : token_of a4-header a4-payload a4-signature ≡ a4-token", "a4-text = refl", ""]
     lines.insert(lines.index("from std.Bool use Bool, ◌&&◌") + 1, "from std.Path use sym")
@@ -319,7 +408,9 @@ def check_model():
         raise ValueError("RFC 7515 appendix A.1 does not pass.")
     if ed25519.public_key(A4_SEED) != A4_PUBLIC or sign_ed25519(A4_SEED, A4_HEADER, A4_PAYLOAD) != A4:
         raise ValueError("RFC 8037 appendix A.4 does not pass.")
-    for data in (HS256_JWT, EDDSA_JWT, A1_HEADER, A4_HEADER, CLAIMS):
+    if p256.pair(*p256.multiply(A3_SECRET, p256.G)) != A3_PUBLIC or verify_es256(A3_PUBLIC, A3_HEADER, A3) != A1_PAYLOAD:
+        raise ValueError("RFC 7515 appendix A.3 does not pass.")
+    for data in (HS256_JWT, EDDSA_JWT, ES256_JWT, A1_HEADER, A3_HEADER, A4_HEADER, CLAIMS):
         json.loads(data)
 
 
@@ -329,6 +420,7 @@ def main():
     cli.add_argument("--emit-examples", action="store_true", help="print lemmas/Examples.antt")
     options = cli.parse_args()
     ed25519.check_model()
+    p256.check_model(None)
     check_model()
     text, count = cases()
     if options.emit:
@@ -341,7 +433,7 @@ def main():
         cli.error("stale jws cases. Review the output of --emit")
     if (HERE.parent / "lemmas/Examples.antt").read_text(encoding="utf-8") != examples():
         cli.error("stale jws examples. Review the output of --emit-examples")
-    print(f"Checked the tokens of 2 RFCs and {count} generated cases. All are current.")
+    print(f"Checked 3 tokens of 2 RFCs and {count} generated cases. All are current.")
 
 
 if __name__ == "__main__":

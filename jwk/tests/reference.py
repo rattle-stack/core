@@ -1,11 +1,12 @@
 """Check JSON Web Keys against a model of our own and generate the Rattle cases.
 
-The model reads JSON, base64url and Ed25519 with the model in jwt/tests/reference.py, which uses Python's json
-and base64 modules, and it takes SHA-256 from hashlib. It needs no other package and no network. Each case
+The model reads JSON, base64url, Ed25519 and P-256 with the model in jwt/tests/reference.py, which uses Python's
+json and base64 modules, and it takes SHA-256 from hashlib. It needs no other package and no network. Each case
 also names the outcome that is expected by hand, and the model has to agree.
 
-The documents of RFC 8037 appendix A.1, A.2 and A.3 and the key set of RFC 7517 appendix A.1 come from others.
-All else is made here.
+The documents of RFC 8037 appendix A.1, A.2 and A.3, the key set of RFC 7517 appendix A.1, the P-256 key of RFC
+7515 appendix A.3, and the one in the examples of RFC 9449 with its thumbprint come from others. All else is made
+here.
 """
 
 import argparse
@@ -19,7 +20,7 @@ HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("jwt_model", HERE.parents[1] / "jwt/tests/reference.py")
 jwt = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(jwt)
-encode, literal = jwt.encode, jwt.literal
+encode, literal, p256 = jwt.encode, jwt.literal, jwt.p256
 
 
 # ---- The model
@@ -30,12 +31,21 @@ def strings(members, name):
     return values[0] if len(values) == 1 and jwt.is_text(values[0]) else None
 
 
-def of_type(members):
-    return strings(members, "kty") == "OKP" and strings(members, "crv") == "Ed25519"
+TYPES = {"Ed25519": ("OKP", ("EdDSA", "Ed25519")), "P-256": ("EC", ("ES256",))}
 
 
-def usable(members):
-    """The 32 bytes, or the reason for a refusal."""
+def of_type(members, curve):
+    return strings(members, "kty") == TYPES[curve][0] and strings(members, "crv") == curve
+
+
+def coordinate(members, name):
+    text = strings(members, name)
+    data = jwt.decode(text.encode()) if text is not None and text.isascii() else None
+    return data if data is not None and len(data) == 32 else None
+
+
+def usable(members, curve):
+    """The bytes of the key, or the reason for a refusal."""
     names = [name for name, _ in members]
     if "d" in names:
         return "Private"
@@ -48,36 +58,39 @@ def usable(members):
             return "Operations"
         if not any(jwt.is_text(item) and item == "verify" for item in listed):
             return "Operations"
-    if "alg" in names and strings(members, "alg") not in ("EdDSA", "Ed25519"):
+    if "alg" in names and strings(members, "alg") not in TYPES[curve][1]:
         return "Algorithm"
-    text = strings(members, "x")
-    key = jwt.decode(text.encode()) if text is not None and text.isascii() else None
-    return key if key is not None and len(key) == 32 else "PublicKey"
+    x, y = coordinate(members, "x"), coordinate(members, "y")
+    if curve == "Ed25519":
+        return x if x is not None else "PublicKey"
+    return x + y if x is not None and y is not None and p256.valid_key(x + y) else "PublicKey"
 
 
-def read(document):
+def read(document, curve="Ed25519"):
     members = jwt.read_object(document)
     if members is None:
         return "Malformed"
-    return usable(members) if of_type(members) else "OtherType"
+    return usable(members, curve) if of_type(members, curve) else "OtherType"
 
 
-def find(document, kid):
+def find(document, kid, curve="Ed25519"):
     members = jwt.read_object(document)
     values = jwt.one(members, "keys") if members is not None else []
     if len(values) != 1 or not isinstance(values[0], list) or isinstance(values[0], jwt.Object):
         return "Malformed"
     found = [item for item in values[0]
-             if isinstance(item, jwt.Object) and of_type(item) and strings(item, "kid") is not None
+             if isinstance(item, jwt.Object) and of_type(item, curve) and strings(item, "kid") is not None
              and jwt.readable(strings(item, "kid")) and strings(item, "kid").encode() == kid]
     if len(found) != 1:
         return "TwoKeys" if found else "NoKey"
-    return usable(found[0])
+    return usable(found[0], curve)
 
 
 def thumbprint(key):
     """RFC 7638: the required members in the order of their names, without white space."""
     members = {"kty": "OKP", "x": encode(key).decode(), "crv": "Ed25519"}
+    if len(key) == 64:
+        members = {"kty": "EC", "y": encode(key[32:]).decode(), "x": encode(key[:32]).decode(), "crv": "P-256"}
     return hashlib.sha256(json.dumps(members, sort_keys=True, separators=(",", ":")).encode()).digest()
 
 
@@ -98,6 +111,18 @@ RSA = ('{"kty":"RSA","n":"0vx7agoebGcQSuuPiLJXZptN9nndrQmbXEps2aiAFbWhM78LhWx4cb
        'ebWKRXjBZCiFV4n3oknjhMstn64tZ_2W-5JsGY4Hc5n9yBXArwl93lqt7_RN5w6Cf0h4QyQ5v-65YGjQR0_FDW2QvzqY368QQMicAtaSqzs8KJZgn'
        'Yb9c7d0zgdAZHzu6qMQvRL5hajrn1n91CbOpbISD08qNLyrdkt-bFTWhAI4vMQFh6WeZu0fM4lFd2NcRwr3XPksINHaQ-G_xBniIqbw0Ls1jF44-'
        'csFCur-kEgU8awapJzKnqDKgw","e":"AQAB","alg":"RS256","kid":"2011-04-29"}')
+# The same EC key without "use" and "kid".
+EC_KEY = bytes.fromhex("30a0424cd21c2944838a2d75c92b37e76ea20d9f00893a3b4eee8a3c0aafec3e"
+                       "e04b65e92456d9888b52b379bdfbd51ee869ef1f0fc65b6659695b6cce081723")
+# RFC 7515 appendix A.3: the key with its private part.
+EC_A3 = ('{"kty":"EC",\n"crv":"P-256",\n"x":"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU",\n'
+         '"y":"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0",\n"d":"jpsQnnGQmL-YBIffH1136cspYG6-0iY7X1fCE9-E9LI"}')
+# RFC 9449 section 4.2 has the key and section 6.1 has its thumbprint.
+DPOP = ('{"kty":"EC","x":"l8tFrhx-34tV3hRICRDY9zCkDlpBhF42UQUfWVAWBFs",'
+        '"y":"9VE4jf_Ok_o64zbTTlcuNJajHmt6v9TDVrU0CdvGRDA","crv":"P-256"}')
+DPOP_KEY = bytes.fromhex("97cb45ae1c7edf8b55de14480910d8f730a40e5a41845e3651051f595016045b"
+                         "f551388dffce93fa3ae336d34e572e3496a31e6b7abfd4c356b53409dbc64430")
+DPOP_TEXT = b"0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I"
 
 
 # ---- Keys and sets of our own
@@ -107,6 +132,20 @@ KEYS = [hashlib.sha256(b"RattleStack jwk test key %d" % i).digest() for i in ran
 
 def key(data, **more):
     members = {"kty": "OKP", "crv": "Ed25519", "x": encode(data).decode(), **more}
+    return json.dumps({name: value for name, value in members.items() if value is not None}, separators=(",", ":"))
+
+
+def point(number):
+    """A P-256 key of our own. Its secret number is public."""
+    secret = p256.number(hashlib.sha256(b"RattleStack jwk P-256 test key %d" % number).digest()) % p256.N
+    return p256.pair(*p256.multiply(secret, p256.G))
+
+
+POINTS = [point(i) for i in range(3)]
+
+
+def ec(data, **more):
+    members = {"kty": "EC", "crv": "P-256", "x": encode(data[:32]).decode(), "y": encode(data[32:]).decode(), **more}
     return json.dumps({name: value for name, value in members.items() if value is not None}, separators=(",", ":"))
 
 
@@ -293,6 +332,101 @@ def mixed():
     return rows
 
 
+def ec_singles():
+    """Single keys for P-256: name, document, outcome."""
+    k = POINTS[0]
+    x, y = encode(k[:32]).decode(), encode(k[32:]).decode()
+    front = '{"kty":"EC","crv":"P-256",'
+    minus = k[:32] + (p256.P - p256.number(k[32:])).to_bytes(32, "big")
+    # A point whose x is small has a second form with x + p, which still fits in 32 bytes.
+    small = next(v for v in range(2 ** 256 - p256.P) if p256.on_curve(v, root(v)))
+    low, high = p256.pair(small, root(small)), p256.pair(small + p256.P, root(small))
+    rows = [
+        ("the EC key of RFC 7517 appendix A.1, which is for encryption", EC, "Use"),
+        ("the same without use", EC.replace('"use":"enc",', ""), EC_KEY),
+        ("RFC 7515 appendix A.3, a private key", EC_A3, "Private"),
+        ("its public key", EC_A3.split(',\n"d"')[0] + "}", jwt.A3_PUBLIC),
+        ("the key of RFC 9449", DPOP, DPOP_KEY),
+        ("a key of our own, with use, key_ops and alg", ec(k, use="sig", key_ops=["verify"], alg="ES256", kid="a"), k),
+        ("escapes in names and values", f'{{"kt\\u0079":"\\u0045C","crv":"P\\u002d256","x":"{x}","\\u0079":"{y}"}}', k),
+        ("the other point with this x", ec(minus), minus),
+        ("use enc", ec(k, use="enc"), "Use"),
+        ("key_ops with sign", ec(k, key_ops=["sign"]), "Operations"),
+        ("alg ES384", ec(k, alg="ES384"), "Algorithm"),
+        ("alg EdDSA", ec(k, alg="EdDSA"), "Algorithm"),
+        ("alg ECDH-ES", ec(k, alg="ECDH-ES"), "Algorithm"),
+        ("alg twice", front + f'"x":"{x}","y":"{y}","alg":"ES256","alg":"ES256"}}', "Algorithm"),
+        ("d null", front + f'"x":"{x}","y":"{y}","d":null}}', "Private"),
+        ("no x", ec(k, x=None), "PublicKey"),
+        ("no y", ec(k, y=None), "PublicKey"),
+        ("y twice", front + f'"x":"{x}","y":"{y}","y":"{y}"}}', "PublicKey"),
+        ("y as a list", ec(k, y=[y]), "PublicKey"),
+        ("x and y swapped", ec(k[32:] + k[:32]), "PublicKey"),
+        ("31 bytes in y", ec(k[:63]), "PublicKey"),
+        ("33 bytes in y", ec(k + b"\0"), "PublicKey"),
+        ("padding after y", ec(k, y=y + "="), "PublicKey"),
+        ("both coordinates in x", ec(k, x=encode(k).decode(), y=None), "PublicKey"),
+        ("a point that is not on the curve", ec(k[:63] + bytes([k[63] ^ 1])), "PublicKey"),
+        ("zero bytes", ec(bytes(64)), "PublicKey"),
+        ("a point with a small x", ec(low), low),
+        ("the same point with x + p", ec(high), "PublicKey"),
+        ("P-384", ec(k, crv="P-384"), "OtherType"),
+        ("secp256k1", ec(k, crv="secp256k1"), "OtherType"),
+        ("no crv", ec(k, crv=None), "OtherType"),
+        ("kty OKP with the curve P-256", ec(k, kty="OKP"), "OtherType"),
+        ("kty EC with the curve Ed25519", ec(k, crv="Ed25519"), "OtherType"),
+        ("a key for Ed25519", key(KEYS[0]), "OtherType"),
+        ("an RSA key", RSA, "OtherType"),
+        ("a list", "[" + ec(k) + "]", "Malformed"),
+    ]
+    return [(name, text.encode(), outcome) for name, text, outcome in rows]
+
+
+def root(x):
+    """A square root of x^3 - 3x + b modulo p if there is one, and else some other number. p is 3 modulo 4."""
+    b = 0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b
+    return pow(x ** 3 - 3 * x + b, (p256.P + 1) // 4, p256.P)
+
+
+def ec_sets():
+    """Key sets with keys for P-256: name, set, key id, outcome."""
+    a, b, c = POINTS
+    good, other = ec(a, kid="a"), ec(b, kid="b", use="sig", alg="ES256")
+    edwards = key(KEYS[0], kid="a")
+    return [
+        ("the set of RFC 7517 appendix A.1", jwks(EC, RSA), b"1", "Use"),
+        ("the key id of its RSA key", jwks(EC, RSA), b"2011-04-29", "NoKey"),
+        ("the second of two", jwks(good, other), b"b", b),
+        ("another key id", jwks(good, other), b"c", "NoKey"),
+        ("the key id of a key for Ed25519 too", jwks(edwards, good), b"a", a),
+        ("the key id of a key for P-384 too", jwks(good, ec(b, kid="a", crv="P-384")), b"a", a),
+        ("only a key for Ed25519", jwks(edwards), b"a", "NoKey"),
+        ("a key id twice", jwks(good, edwards, ec(c, kid="a")), b"a", "TwoKeys"),
+        ("a key id twice, and one of the keys is not on the curve", jwks(good, ec(bytes(64), kid="a")), b"a", "TwoKeys"),
+        ("a key for another algorithm", jwks(ec(a, kid="a", alg="ES384"), other), b"a", "Algorithm"),
+        ("a point that is not on the curve", jwks(ec(a[32:] + a[:32], kid="a"), other), b"a", "PublicKey"),
+        ("a private key", jwks(ec(a, kid="a", d=encode(bytes(32)).decode())), b"a", "Private"),
+        ("no set", good.encode(), b"a", "Malformed"),
+    ]
+
+
+def ec_tokens():
+    """The same as `tokens` for ES256."""
+    payload = b'{"iss":"https://login.example","aud":"api","exp":1000}'
+    header = b'{"alg":"ES256","kid":"2027-01"}'
+    public = ec(jwt.POINT, kid="2027-01", use="sig", alg="ES256")
+    edwards = key(jwt.PUBLIC, kid="2027-01")
+    good = jwt.es256(header, payload)
+    return [
+        ("the key id, the key and the signature are right", good, jwks(edwards, public, RSA), 999, True),
+        ("the same a second later", good, jwks(edwards, public, RSA), 1000, False),
+        ("another key under the same key id", good, jwks(ec(POINTS[0], kid="2027-01")), 999, False),
+        ("only a key for Ed25519 under the key id", good, jwks(edwards), 999, False),
+        ("a token that Ed25519 signed", jwt.eddsa(b'{"alg":"EdDSA","kid":"2027-01"}', payload), jwks(edwards, public), 999,
+         False),
+    ]
+
+
 def tokens():
     """A token, a set, the time, and whether the token passes with the key from the set."""
     payload = b'{"iss":"https://login.example","aud":"api","exp":1000}'
@@ -314,13 +448,14 @@ def tokens():
     ]
 
 
-def passes(token, document, now):
+def passes(token, document, now, curve="Ed25519"):
     kid = jwt.key_id(token)
-    found = find(document, kid) if kid is not None and len(kid) <= 64 else None
+    found = find(document, kid, curve) if kid is not None and len(kid) <= 64 else None
     if not isinstance(found, bytes):
         return False
     expected = jwt.policy(issuer="https://login.example", audience="api")
-    answer, _ = jwt.verify(jwt.right_ed25519, "EdDSA", found, token, expected, now)
+    right, algorithm = (jwt.right_ed25519, "EdDSA") if curve == "Ed25519" else (jwt.right_es256, "ES256")
+    answer, _ = jwt.verify(right, algorithm, found, token, expected, now)
     return not isinstance(answer, str)
 
 
@@ -329,8 +464,11 @@ def passes(token, document, now):
 def cases():
     titles = {"singles": "Single keys: document, outcome.", "sets": "Key sets: set, key id, outcome.",
               "mixed": "Sets of keys of several types, in random order.",
+              "ec_singles": "Single keys for P-256, in the same way.",
+              "ec_sets": "Key sets with keys for P-256, in the same way.",
               "thumbprints": "Thumbprints: key, SHA-256.",
-              "tokens": "Token, set, time, and whether the token passes with the key from the set."}
+              "tokens": "Token, set, time, and whether the token passes with the key from the set.",
+              "ec_tokens": "The same for ES256."}
     calls = {group: [] for group in titles}
     index = 0
 
@@ -351,17 +489,28 @@ def cases():
     for group, rows in (("sets", sets()), ("mixed", mixed())):
         for name, document, kid, outcome in rows:
             case(group, name, "finds", (literal(document), literal(kid), result(name, find(document, kid), outcome)))
+    for name, document, outcome in ec_singles():
+        case("ec_singles", name, "reads_p256", (literal(document), result(name, read(document, "P-256"), outcome)))
+    for name, document, kid, outcome in ec_sets():
+        case("ec_sets", name, "finds_p256",
+             (literal(document), literal(kid), result(name, find(document, kid, "P-256"), outcome)))
     case("thumbprints", "RFC 8037 appendix A.3", "prints", (literal(A2_KEY), "*" + literal(A3_HASH)))
     for data in (*KEYS, bytes(32), b"\xff" * 32):
         case("thumbprints", "a key of our own", "prints", (literal(data), "*" + literal(thumbprint(data))))
-    for name, token, document, now, outcome in tokens():
-        if passes(token, document, now) != outcome:
-            raise ValueError(f"{name}: the model disagrees.")
-        case("tokens", name, "passes", (literal(token), literal(document), now, str(outcome).lower()))
+    case("thumbprints", "RFC 9449 section 6.1", "prints_p256", (literal(DPOP_KEY), "*" + literal(jwt.decode(DPOP_TEXT))))
+    for data in (POINTS[0], b"\xff" * 64):
+        case("thumbprints", "a key of our own for P-256", "prints_p256", (literal(data), "*" + literal(thumbprint(data))))
+    for group, rows, function, curve in (("tokens", tokens(), "passes", "Ed25519"),
+                                         ("ec_tokens", ec_tokens(), "passes_p256", "P-256")):
+        for name, token, document, now, outcome in rows:
+            if passes(token, document, now, curve) != outcome:
+                raise ValueError(f"{name}: the model disagrees.")
+            case(group, name, function, (literal(token), literal(document), now, str(outcome).lower()))
     if index > 254:
         raise ValueError("Too many cases for an exit code.")
     lines = ["//! Generated by jwk/tests/reference.py. The keys here are public: never use them.", "",
-             "use super::{finds, passes, prints, reads};", "use stack_jwk::Refusal;", ""]
+             "use super::{finds, finds_p256, passes, passes_p256, prints, prints_p256, reads, reads_p256};",
+             "use stack_jwk::Refusal;", ""]
     for group, rows in calls.items():
         lines += [f"/// {titles[group]}", f"fn {group}() -> u8 {{", *rows, "    0", "}", ""]
     lines += ["pub(super) fn run() -> u8 {"]
@@ -378,6 +527,8 @@ def check_model():
         raise ValueError("RFC 8037 appendix A.1 does not pass.")
     if hashlib.sha256(A3).digest() != A3_HASH or thumbprint(A2_KEY) != A3_HASH or encode(A3_HASH) != A3_TEXT:
         raise ValueError("RFC 8037 appendix A.3 does not pass.")
+    if encode(thumbprint(DPOP_KEY)) != DPOP_TEXT:
+        raise ValueError("RFC 9449 section 6.1 does not pass.")
 
 
 def main():
@@ -385,6 +536,7 @@ def main():
     cli.add_argument("--emit", action="store_true", help="print the Rattle test cases")
     options = cli.parse_args()
     jwt.ed25519.check_model()
+    p256.check_model(None)
     jwt.check_model()
     check_model()
     text, count = cases()
@@ -393,7 +545,7 @@ def main():
         return
     if (HERE / "src/cases.rt").read_text(encoding="utf-8") != text:
         cli.error("stale jwk cases. Review the output of --emit")
-    print(f"Checked the documents of 2 RFCs and {count} generated cases. All are current.")
+    print(f"Checked the documents of 4 RFCs and {count} generated cases. All are current.")
 
 
 if __name__ == "__main__":

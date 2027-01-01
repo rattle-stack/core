@@ -4,13 +4,13 @@
 
 mod cases;
 
-use stack_jwk::{Refusal, find_ed25519, read_ed25519, thumbprint};
-use stack_jwt::{Claims, Policy, key_id, verify_ed25519};
+use stack_jwk::{Refusal, find_ed25519, find_p256, read_ed25519, read_p256, thumbprint, thumbprint_p256};
+use stack_jwt::{Claims, Policy, key_id, verify_ed25519, verify_es256};
 
 ghost { from native.List use take };
 ghost { use Rattle.stack_jwt.types as jwt };
-ghost { from Rattle.stack_jwt.specs.Defs use AcceptedEdDSA, KeyId };
-ghost { from Rattle.stack_jwk.specs.Defs use KeyFor };
+ghost { from Rattle.stack_jwt.specs.Defs use AcceptedES256, AcceptedEdDSA, KeyId };
+ghost { from Rattle.stack_jwk.specs.Defs use KeyFor, P256For };
 
 /// Check a token with the key that its `kid` names in a key set. What comes back was accepted with the one key
 /// that the set has for it. Proved from the contracts.
@@ -25,6 +25,23 @@ fn check(token: &[u8], set: &[u8], policy: &Policy<'_>, now: u64, out: &mut [u8]
     let Some(size) = key_id(token, &mut name) else { return None; };
     let Ok(key) = find_ed25519(set, name.split_at(size).0) else { return None; };
     match verify_ed25519(&key, token, policy, now, out) {
+        Ok(claims) => Some(claims),
+        Err(_) => None,
+    }
+}
+
+/// The same for a token with ES256.
+fn check_p256(token: &[u8], set: &[u8], policy: &Policy<'_>, now: u64, out: &mut [u8]) -> Option<Claims>
+    ensures accepted {
+        (claims : jwt.Claims) → result ≡ Some claims
+            → (kid : List ℕ) × (key : List ℕ) × KeyId token.now kid × P256For set.now kid key
+                × AcceptedES256 key token.now policy.now now (take claims.length out.new) claims
+    }
+{
+    let mut name = [0u8; 64];
+    let Some(size) = key_id(token, &mut name) else { return None; };
+    let Ok(key) = find_p256(set, name.split_at(size).0) else { return None; };
+    match verify_es256(&key, token, policy, now, out) {
         Ok(claims) => Some(claims),
         Err(_) => None,
     }
@@ -46,6 +63,26 @@ fn reads(document: &[u8], expected: Result<[u8; 32], Refusal>) -> bool {
     same(read_ed25519(document), expected)
 }
 
+fn same_p256(found: Result<[u8; 64], Refusal>, expected: Result<[u8; 64], Refusal>) -> bool {
+    match (found, expected) {
+        (Ok(one), Ok(other)) => one == other,
+        (Err(one), Err(other)) => one == other,
+        _ => false,
+    }
+}
+
+fn finds_p256(set: &[u8], kid: &[u8], expected: Result<[u8; 64], Refusal>) -> bool {
+    same_p256(find_p256(set, kid), expected)
+}
+
+fn reads_p256(document: &[u8], expected: Result<[u8; 64], Refusal>) -> bool {
+    same_p256(read_p256(document), expected)
+}
+
+fn prints_p256(key: &[u8; 64], expected: [u8; 32]) -> bool {
+    thumbprint_p256(key) == expected
+}
+
 fn prints(key: &[u8; 32], expected: [u8; 32]) -> bool {
     thumbprint(key) == expected
 }
@@ -55,6 +92,12 @@ fn passes(token: &[u8], set: &[u8], now: u64, expected: bool) -> bool {
     let mut out = [0u8; 200];
     let policy = Policy::new(Some(b"https://login.example"), Some(b"api"));
     check(token, set, &policy, now, &mut out).is_some() == expected
+}
+
+fn passes_p256(token: &[u8], set: &[u8], now: u64, expected: bool) -> bool {
+    let mut out = [0u8; 200];
+    let policy = Policy::new(Some(b"https://login.example"), Some(b"api"));
+    check_p256(token, set, &policy, now, &mut out).is_some() == expected
 }
 
 fn main() -> u8 {

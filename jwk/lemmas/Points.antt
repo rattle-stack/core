@@ -1,0 +1,53 @@
+-- The bytes of a P-256 point: how the code puts them together, and what decoding them gives.
+
+from Prim.Native.Nat use ℕ, ◌≤◌
+from Rattle.stack_p256.specs.Defs use decode_uncompressed, valid_key
+from native.Bool use eqb
+from native.List use drop, length, length-append, replicate, take, take_of_length-le
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub front-same : (xs ys : List ℕ) (n : ℕ) → length xs ≡ n → take n (xs ++ ys) ≡ xs
+front-same xs ys n is = subst (λ m. take m (xs ++ ys) ≡ xs) is (whole xs ys)
+  where
+    whole : (a b : List ℕ) → take (length a) (a ++ b) ≡ a
+    whole [] b = refl
+    whole (x ∷ a) b = ap (λ l. x ∷ l) (whole a b)
+
+pub back-same : (xs ys : List ℕ) (n : ℕ) → length xs ≡ n → drop n (xs ++ ys) ≡ ys
+back-same xs ys n is = subst (λ m. drop m (xs ++ ys) ≡ ys) is (whole xs ys)
+  where
+    whole : (a b : List ℕ) → drop (length a) (a ++ b) ≡ b
+    whole [] b = refl
+    whole (x ∷ a) b = whole a b
+
+-- The 65 bytes after x is written at 1 and y at 33: the byte 4, x and y.
+point-is :
+  (one two x y : List ℕ) → length two ≡ 65 → take 33 one ≡ take 1 (replicate 65 4) ++ x
+  → take 65 two ≡ take 33 one ++ y → two ≡ 4 ∷ (x ++ y)
+unfolding replicate
+point-is one two x y size first second =
+  let few : length two ≤ 65 = omega only size in
+  sym (take_of_length-le two few) ∙ second ∙ ap (λ l. l ++ y) first
+
+pub point-decoded :
+  (one two x y : List ℕ) → length two ≡ 65 → length x ≡ 32 → length y ≡ 32
+  → take 33 one ≡ take 1 (replicate 65 4) ++ x → take 65 two ≡ take 33 one ++ y
+  → decode_uncompressed two ≡ cond (valid_key (x ++ y)) (some (x ++ y)) none
+unfolding decode_uncompressed
+point-decoded one two x y size size_x size_y first second =
+  let key : List ℕ = x ++ y in
+  let all : length key ≡ 64 = omega only (length-append x y, size_x, size_y) in
+  ap decode_uncompressed (point-is one two x y size first second)
+    ∙ ap (λ n. cond (eqb n 64 && valid_key key) (some key) none) all
+
+pub valid-some : (key found : List ℕ) (valid : Bool) → cond valid (some key) none ≡ some found
+  → (found ≡ key) × (valid ≡ true)
+valid-some key found true is = (cc only is, refl)
+valid-some key found false is = absurd (cc only is)
+
+pub valid-none : (key : List ℕ) (valid : Bool) → cond valid (some key) none ≡ none → valid ≡ false
+valid-none key true is = absurd (cc only is)
+valid-none key false _ = refl

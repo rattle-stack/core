@@ -1,14 +1,16 @@
-//! Reads Ed25519 public keys from JSON Web Keys and JSON Web Key Sets (RFC 7517), where they have the key
-//! type OKP of RFC 8037. The definitions are in `specs/Defs.antt`.
+//! Reads public keys for Ed25519 and for P-256 from JSON Web Keys and JSON Web Key Sets (RFC 7517). The first
+//! have the key type OKP of RFC 8037, and the second the key type EC of RFC 7518 section 6.2. The definitions are
+//! in `specs/Defs.antt`.
 //!
 //! This library fetches nothing. A key set is only as trustworthy as the connection that it came over.
 
 use stack_json::{Elements, Lookup, Value, parse};
+use stack_p256::decode_uncompressed;
 use stack_sha256::Sha256;
 
-ghost { from native.List use take };
-ghost { from Rattle.stack_json.specs.Defs use ElementsLeft, ObjectText, Says };
-ghost { from Rattle.stack_jws.specs.Defs use SomeBytes, encode };
+ghost { from native.List use drop, take };
+ghost { from Rattle.stack_json.specs.Defs use ElementsLeft, JsonOf, ObjectText, Says };
+ghost { from Rattle.stack_p256.specs.Defs use valid_key };
 ghost { from text.TextBytes use bytes };
 
 /// Why there is no key. `specs.BecauseFind` and `specs.BecauseRead` say what each of them means.
@@ -18,11 +20,12 @@ pub enum Refusal {
     /// The set is not a JSON object with one `keys` that is an array. Or the single key is not a JSON
     /// object.
     Malformed,
-    /// No key of the set has this key id and is of type OKP with the curve Ed25519.
+    /// No key of the set has this key id and the type and curve that are wanted: OKP with Ed25519, or EC with
+    /// P-256.
     NoKey,
-    /// Two or more keys of the set have this key id and are of this type.
+    /// Two or more keys of the set have this key id and this type and curve.
     TwoKeys,
-    /// The single key is not of type OKP with the curve Ed25519.
+    /// The single key has another type or curve.
     OtherType,
     /// There is a `d`. That is where a private key stands, so take this as an alarm: if it is one, whoever
     /// could read the document can sign with it.
@@ -31,10 +34,21 @@ pub enum Refusal {
     Use,
     /// There is a `key_ops`, and it is not a list with `verify` in it.
     Operations,
-    /// There is an `alg`, and it is not `EdDSA` or `Ed25519`.
+    /// There is an `alg`, and it is another one. An Ed25519 key may have `EdDSA` or `Ed25519`, and a P-256 key
+    /// `ES256`.
     Algorithm,
-    /// `x` is missing, occurs twice, or is not the base64url text of 32 bytes.
+    /// `x` is missing, occurs twice, or is not the base64url text of 32 bytes. For a P-256 key, this may be so
+    /// for `y`, or x and y are no point on the curve.
     PublicKey,
+}
+
+/// The type and the curve that are wanted.
+#[derive(Clone, Copy)]
+enum Curve {
+    /// `kty` is OKP and `crv` is Ed25519.
+    Ed25519,
+    /// `kty` is EC and `crv` is P-256.
+    P256,
 }
 
 // ---- Members of an object
@@ -118,18 +132,34 @@ fn lists(value: Value<'_>, wanted: &[u8]) -> bool
 
 // ---- One key
 
-/// Whether the object has the type OKP and the curve Ed25519.
+/// Whether `kty` and `crv` are these.
 #[total]
-fn of_type(object: Value<'_>) -> bool
+fn has_type(object: Value<'_>, kty: &[u8], crv: &[u8]) -> bool
     ensures value {
         (members : List (List ℕ)) → ObjectText 127 members object.text.now
-            → specs.Tells result (specs.OfType members)
+            → specs.Tells result
+                (specs.Found (bytes "kty") (λ value. Says value kty.now) members
+                    × specs.Found (bytes "crv") (λ value. Says value crv.now) members)
     }
 {
-    if !says(object, b"kty", b"OKP") {
+    if !says(object, b"kty", kty) {
         return false;
     }
-    says(object, b"crv", b"Ed25519")
+    says(object, b"crv", crv)
+}
+
+/// Whether the object has the type and the curve that are wanted.
+#[total]
+fn of_type(object: Value<'_>, curve: Curve) -> bool
+    ensures value {
+        (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → specs.Tells result (specs.OfTypeOn curve members)
+    }
+{
+    match curve {
+        Curve::Ed25519 => has_type(object, b"OKP", b"Ed25519"),
+        Curve::P256 => has_type(object, b"EC", b"P-256"),
+    }
 }
 
 /// Whether `key_ops` allows to verify, or is not there.
@@ -147,9 +177,9 @@ fn operations_right(object: Value<'_>) -> bool
     }
 }
 
-/// Whether `alg` is one of the two names of the algorithm, or is not there.
+/// Whether `alg` is one of the two names of EdDSA on Ed25519, or is not there.
 #[total]
-fn algorithm_right(object: Value<'_>) -> bool
+fn eddsa_or_absent(object: Value<'_>) -> bool
     ensures value {
         (members : List (List ℕ)) → ObjectText 127 members object.text.now
             → specs.Tells result (specs.AlgorithmRight members)
@@ -159,6 +189,20 @@ fn algorithm_right(object: Value<'_>) -> bool
         return true;
     }
     says_or_absent(object, b"alg", b"Ed25519")
+}
+
+/// Whether `alg` names the algorithm of the curve, or is not there.
+#[total]
+fn algorithm_right(object: Value<'_>, curve: Curve) -> bool
+    ensures value {
+        (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → specs.Tells result (specs.AlgorithmRightOn curve members)
+    }
+{
+    match curve {
+        Curve::Ed25519 => eddsa_or_absent(object),
+        Curve::P256 => says_or_absent(object, b"alg", b"ES256"),
+    }
 }
 
 /// The 32 bytes that a string stands for in base64url.
@@ -178,66 +222,176 @@ fn point(value: Value<'_>) -> Option<[u8; 32]>
     Some(key)
 }
 
-/// The key in `x`.
+/// The 32 bytes in the member with this name.
 #[total]
-fn public_key(object: Value<'_>) -> Option<[u8; 32]>
+fn coordinate(object: Value<'_>, name: &[u8]) -> Option<[u8; 32]>
     ensures found {
         (key : _) → result ≡ Some key → (members : List (List ℕ)) → ObjectText 127 members object.text.now
-            → specs.Found (bytes "x") (specs.IsPoint key) members
+            → specs.Found name.now (specs.IsPoint key) members
     }
     ensures refused {
         result ≡ None → (members : List (List ℕ)) → ObjectText 127 members object.text.now
-            → (key : List ℕ) → specs.Found (bytes "x") (specs.IsPoint key) members → ⊥
+            → (key : List ℕ) → specs.Found name.now (specs.IsPoint key) members → ⊥
     }
 {
-    let Lookup::One(value) = object.get(b"x") else { return None; };
+    let Lookup::One(value) = object.get(name) else { return None; };
     point(value)
 }
 
-/// The key in an object of the right type, if it is usable.
+/// Write 32 bytes into the buffer at `at`. What is before them stays.
 #[total]
-fn usable(object: Value<'_>) -> Result<[u8; 32], Refusal>
+fn put(buffer: &mut [u8; 65], at: usize, list: &[u8; 32])
+    requires { at ≤ 33 }
+    ensures value { take (at + 32) buffer.new ≡ take at buffer.old ++ list.now }
+{
+    let mut i: usize = 0;
+    while i < 32 {
+        buffer[at + i] = list[i];
+        i += 1;
+    }
+}
+
+/// The bytes of x and then y, if they are a point on the curve.
+#[total]
+fn on_curve(x: &[u8; 32], y: &[u8; 32]) -> Option<[u8; 64]>
+    ensures found { (key : _) → result ≡ Some key → (key ≡ x.now ++ y.now) × (valid_key key ≡ true) }
+    ensures refused { result ≡ None → valid_key (x.now ++ y.now) ≡ false }
+{
+    // The uncompressed form of SEC 1 starts with the byte 4.
+    let mut point = [4u8; 65];
+    put(&mut point, 1, x);
+    put(&mut point, 33, y);
+    decode_uncompressed(&point)
+}
+
+/// The key in `x` and `y`.
+#[total]
+fn p256_key(object: Value<'_>) -> Option<[u8; 64]>
+    ensures found {
+        (key : _) → result ≡ Some key → (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → specs.HasKey types.P256 key members
+    }
+    ensures refused {
+        result ≡ None → (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → (key : List ℕ) → specs.HasKey types.P256 key members → ⊥
+    }
+{
+    let Some(x) = coordinate(object, b"x") else { return None; };
+    let Some(y) = coordinate(object, b"y") else { return None; };
+    on_curve(&x, &y)
+}
+
+/// What is wrong with an object of the right type, apart from the bytes of the key. None if nothing is.
+#[total]
+fn fault(object: Value<'_>, curve: Curve) -> Option<Refusal>
     ensures right {
-        (key : _) → result ≡ Ok key → (members : List (List ℕ)) → ObjectText 127 members object.text.now
-            → specs.Usable key members
+        result ≡ None → (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → specs.Absent (bytes "d") members × specs.UseRight members × specs.OperationsRight members
+                × specs.AlgorithmRightOn curve members
     }
     ensures wrong {
-        (why : types.Refusal) → result ≡ Err why → (members : List (List ℕ))
-            → ObjectText 127 members object.text.now → specs.Fault why members
+        (why : types.Refusal) → result ≡ Some why → (members : List (List ℕ))
+            → ObjectText 127 members object.text.now → specs.FaultOn curve why members
     }
 {
     if !absent(object, b"d") {
-        return Err(Refusal::Private);
+        return Some(Refusal::Private);
     }
     if !says_or_absent(object, b"use", b"sig") {
-        return Err(Refusal::Use);
+        return Some(Refusal::Use);
     }
     if !operations_right(object) {
-        return Err(Refusal::Operations);
+        return Some(Refusal::Operations);
     }
-    if !algorithm_right(object) {
-        return Err(Refusal::Algorithm);
+    if !algorithm_right(object, curve) {
+        return Some(Refusal::Algorithm);
     }
-    match public_key(object) {
+    None
+}
+
+/// The key in an object with the type OKP and the curve Ed25519, if it is usable.
+#[total]
+fn usable_ed25519(object: Value<'_>) -> Result<[u8; 32], Refusal>
+    ensures right {
+        (key : _) → result ≡ Ok key → (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → specs.UsableOn types.Ed25519 key members
+    }
+    ensures wrong {
+        (why : types.Refusal) → result ≡ Err why → (members : List (List ℕ))
+            → ObjectText 127 members object.text.now → specs.FaultOn types.Ed25519 why members
+    }
+{
+    if let Some(why) = fault(object, Curve::Ed25519) {
+        return Err(why);
+    }
+    match coordinate(object, b"x") {
         Some(key) => Ok(key),
         None => Err(Refusal::PublicKey),
     }
 }
 
-/// `read_ed25519` without the clause `complete`, which follows from the other two.
+/// The key in an object with the type EC and the curve P-256, if it is usable.
 #[total]
-fn read(document: &[u8]) -> Result<[u8; 32], Refusal>
-    ensures right { (key : _) → result ≡ Ok key → specs.ReadsKey document.now key }
-    ensures wrong { (why : types.Refusal) → result ≡ Err why → specs.BecauseRead why document.now }
+fn usable_p256(object: Value<'_>) -> Result<[u8; 64], Refusal>
+    ensures right {
+        (key : _) → result ≡ Ok key → (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → specs.UsableOn types.P256 key members
+    }
+    ensures wrong {
+        (why : types.Refusal) → result ≡ Err why → (members : List (List ℕ))
+            → ObjectText 127 members object.text.now → specs.FaultOn types.P256 why members
+    }
+{
+    if let Some(why) = fault(object, Curve::P256) {
+        return Err(why);
+    }
+    match p256_key(object) {
+        Some(key) => Ok(key),
+        None => Err(Refusal::PublicKey),
+    }
+}
+
+/// The object that a document is, if it has the type and the curve that are wanted.
+#[total]
+fn one_key(document: &[u8], curve: Curve) -> Result<Value<'_>, Refusal>
+    ensures right {
+        (it : _) → result ≡ Ok it → JsonOf 128 it.text.now document.now
+            × ((members : List (List ℕ)) × ObjectText 127 members it.text.now × specs.OfTypeOn curve members)
+    }
+    ensures wrong { (why : types.Refusal) → result ≡ Err why → specs.BecauseReadOn curve why document.now }
 {
     let Some(object) = parse(document) else { return Err(Refusal::Malformed); };
     if object.members().is_none() {
         return Err(Refusal::Malformed);
     }
-    if !of_type(object) {
+    if !of_type(object, curve) {
         return Err(Refusal::OtherType);
     }
-    usable(object)
+    Ok(object)
+}
+
+/// `read_ed25519` without the clause `complete`, which follows from the other two.
+#[total]
+fn ed25519_in(document: &[u8]) -> Result<[u8; 32], Refusal>
+    ensures right { (key : _) → result ≡ Ok key → specs.ReadsKey document.now key }
+    ensures wrong { (why : types.Refusal) → result ≡ Err why → specs.BecauseRead why document.now }
+{
+    match one_key(document, Curve::Ed25519) {
+        Ok(object) => usable_ed25519(object),
+        Err(why) => Err(why),
+    }
+}
+
+/// `read_p256` without the clause `complete`, which follows from the other two.
+#[total]
+fn p256_in(document: &[u8]) -> Result<[u8; 64], Refusal>
+    ensures right { (key : _) → result ≡ Ok key → specs.ReadsP256 document.now key }
+    ensures wrong { (why : types.Refusal) → result ≡ Err why → specs.BecauseReadP256 why document.now }
+{
+    match one_key(document, Curve::P256) {
+        Ok(object) => usable_p256(object),
+        Err(why) => Err(why),
+    }
 }
 
 /// Read a document that is one JSON Web Key, such as the public key in RFC 8037 appendix A.2. A `kid` in it
@@ -248,39 +402,51 @@ pub fn read_ed25519(document: &[u8]) -> Result<[u8; 32], Refusal>
     ensures complete { (key : List ℕ) → specs.ReadsKey document.now key → result ≡ Ok key }
     ensures wrong { (why : types.Refusal) → result ≡ Err why → specs.BecauseRead why document.now }
 {
-    read(document)
+    ed25519_in(document)
+}
+
+/// Read a document that is one JSON Web Key for P-256. The key is x and then y, each in 32 bytes, the highest
+/// first, as `verify_es256` of `stack_jwt` takes it, and it is a point on the curve. A `kid` in the document has
+/// no effect.
+#[total]
+pub fn read_p256(document: &[u8]) -> Result<[u8; 64], Refusal>
+    ensures right { (key : _) → result ≡ Ok key → specs.ReadsP256 document.now key }
+    ensures complete { (key : List ℕ) → specs.ReadsP256 document.now key → result ≡ Ok key }
+    ensures wrong { (why : types.Refusal) → result ≡ Err why → specs.BecauseReadP256 why document.now }
+{
+    p256_in(document)
 }
 
 // ---- A set of keys
 
 /// Whether an element is an object of the right type with this key id.
 #[total]
-fn matches(element: Value<'_>, kid: &[u8]) -> bool
-    ensures value { specs.Tells result (specs.Candidate kid.now element.text.now) }
+fn matches(element: Value<'_>, kid: &[u8], curve: Curve) -> bool
+    ensures value { specs.Tells result (specs.CandidateOn curve kid.now element.text.now) }
 {
     if !says(element, b"kid", kid) {
         return false;
     }
-    of_type(element)
+    of_type(element, curve)
 }
 
 /// The one candidate among the elements to come. It reads them all.
 #[total]
-fn choose<'a>(start: Elements<'a>, kid: &[u8]) -> Result<Value<'a>, Refusal>
+fn choose<'a>(start: Elements<'a>, kid: &[u8], curve: Curve) -> Result<Value<'a>, Refusal>
     ensures one {
         (it : _) → result ≡ Ok it → (elements : List (List ℕ)) → ElementsLeft elements start.rest.now
-            → specs.Chosen kid.now elements [ it.text.now ]
+            → specs.ChosenOn curve kid.now elements [ it.text.now ]
     }
     ensures wrong {
         (why : types.Refusal) → result ≡ Err why → (elements : List (List ℕ))
-            → ElementsLeft elements start.rest.now → specs.Missed why kid.now elements
+            → ElementsLeft elements start.rest.now → specs.MissedOn curve why kid.now elements
     }
 {
     let mut elements = start;
     let mut found: Option<Value<'a>> = None;
     let mut repeated = false;
     while let Some(element) = elements.next() {
-        if matches(element, kid) {
+        if matches(element, kid, curve) {
             if let Some(_) = found {
                 repeated = true;
             }
@@ -307,15 +473,39 @@ fn keys(set: &[u8]) -> Option<Elements<'_>>
     value.elements()
 }
 
+/// The one candidate in a key set.
+#[total]
+fn only<'a>(set: &'a [u8], kid: &[u8], curve: Curve) -> Result<Value<'a>, Refusal>
+    ensures right {
+        (it : _) → result ≡ Ok it → (elements : List (List ℕ)) × specs.KeysOf set.now elements
+            × specs.ChosenOn curve kid.now elements [ it.text.now ]
+    }
+    ensures wrong { (why : types.Refusal) → result ≡ Err why → specs.BecauseFindOn curve why set.now kid.now }
+{
+    let Some(elements) = keys(set) else { return Err(Refusal::Malformed); };
+    choose(elements, kid, curve)
+}
+
 /// `find_ed25519` without the clause `complete`, which follows from the other two.
 #[total]
-fn find(set: &[u8], kid: &[u8]) -> Result<[u8; 32], Refusal>
+fn ed25519_for(set: &[u8], kid: &[u8]) -> Result<[u8; 32], Refusal>
     ensures right { (key : _) → result ≡ Ok key → specs.KeyFor set.now kid.now key }
     ensures wrong { (why : types.Refusal) → result ≡ Err why → specs.BecauseFind why set.now kid.now }
 {
-    let Some(elements) = keys(set) else { return Err(Refusal::Malformed); };
-    match choose(elements, kid) {
-        Ok(one) => usable(one),
+    match only(set, kid, Curve::Ed25519) {
+        Ok(one) => usable_ed25519(one),
+        Err(why) => Err(why),
+    }
+}
+
+/// `find_p256` without the clause `complete`, which follows from the other two.
+#[total]
+fn p256_for(set: &[u8], kid: &[u8]) -> Result<[u8; 64], Refusal>
+    ensures right { (key : _) → result ≡ Ok key → specs.P256For set.now kid.now key }
+    ensures wrong { (why : types.Refusal) → result ≡ Err why → specs.BecauseFindP256 why set.now kid.now }
+{
+    match only(set, kid, Curve::P256) {
+        Ok(one) => usable_p256(one),
         Err(why) => Err(why),
     }
 }
@@ -331,7 +521,19 @@ pub fn find_ed25519(set: &[u8], kid: &[u8]) -> Result<[u8; 32], Refusal>
     ensures complete { (key : List ℕ) → specs.KeyFor set.now kid.now key → result ≡ Ok key }
     ensures wrong { (why : types.Refusal) → result ≡ Err why → specs.BecauseFind why set.now kid.now }
 {
-    find(set, kid)
+    ed25519_for(set, kid)
+}
+
+/// Find the P-256 public key with this key id in a JSON Web Key Set, for tokens with ES256. The key is x and then
+/// y, each in 32 bytes, the highest first, as `verify_es256` of `stack_jwt` takes it, and it is a point on the
+/// curve. All else is as for `find_ed25519`.
+#[total]
+pub fn find_p256(set: &[u8], kid: &[u8]) -> Result<[u8; 64], Refusal>
+    ensures right { (key : _) → result ≡ Ok key → specs.P256For set.now kid.now key }
+    ensures complete { (key : List ℕ) → specs.P256For set.now kid.now key → result ≡ Ok key }
+    ensures wrong { (why : types.Refusal) → result ≡ Err why → specs.BecauseFindP256 why set.now kid.now }
+{
+    p256_for(set, kid)
 }
 
 // ---- The thumbprint
@@ -347,6 +549,26 @@ pub fn thumbprint(public_key: &[u8; 32]) -> [u8; 32]
     let mut hasher = Sha256::new();
     hasher.update(b"{\"crv\":\"Ed25519\",\"kty\":\"OKP\",\"x\":\"");
     hasher.update(&text);
+    hasher.update(b"\"}");
+    hasher.finish()
+}
+
+/// The SHA-256 thumbprint of a P-256 public key, x and then y, by RFC 7638. It does not check that the key is a
+/// point on the curve. `read_p256` and `find_p256` do.
+#[total]
+pub fn thumbprint_p256(public_key: &[u8; 64]) -> [u8; 32]
+    ensures value { result ≡ specs.p256_thumbprint public_key.now }
+{
+    let (x, y) = public_key.split_at(32);
+    let mut x_text = [0u8; 43];
+    let _ = stack_jws::encode(x, &mut x_text);
+    let mut y_text = [0u8; 43];
+    let _ = stack_jws::encode(y, &mut y_text);
+    let mut hasher = Sha256::new();
+    hasher.update(b"{\"crv\":\"P-256\",\"kty\":\"EC\",\"x\":\"");
+    hasher.update(&x_text);
+    hasher.update(b"\",\"y\":\"");
+    hasher.update(&y_text);
     hasher.update(b"\"}");
     hasher.finish()
 }

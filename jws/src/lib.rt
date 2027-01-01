@@ -1,6 +1,7 @@
 //! Signed tokens in the compact form of RFC 7515, the outer layer of JSON Web Tokens:
-//! `base64url(header).base64url(payload).base64url(signature)`. Two algorithms: HS256, which is HMAC with
-//! SHA-256 (RFC 7518 section 3.2), and EdDSA with Ed25519 (RFC 8037). The definitions are in
+//! `base64url(header).base64url(payload).base64url(signature)`. Three algorithms: HS256, which is HMAC with
+//! SHA-256 (RFC 7518 section 3.2), EdDSA with Ed25519 (RFC 8037), and ES256, which is ECDSA on P-256 with
+//! SHA-256 (RFC 7518 section 3.4). ES256 tokens are only checked, not made. The definitions are in
 //! `specs/Defs.antt`.
 //!
 //! The function that the caller picks decides the algorithm, and nothing in a token does. The caller also
@@ -23,6 +24,9 @@ pub const HS256_JWT: [u8; 27] = *b"{\"alg\":\"HS256\",\"typ\":\"JWT\"}";
 
 /// The header `{"alg":"EdDSA","typ":"JWT"}`.
 pub const EDDSA_JWT: [u8; 27] = *b"{\"alg\":\"EdDSA\",\"typ\":\"JWT\"}";
+
+/// The header `{"alg":"ES256","typ":"JWT"}`.
+pub const ES256_JWT: [u8; 27] = *b"{\"alg\":\"ES256\",\"typ\":\"JWT\"}";
 
 // ---- One character of base64url
 
@@ -578,6 +582,40 @@ pub fn verify_ed25519(public_key: &[u8; 32], header: &[u8], token: &[u8], out: &
     }
     decode(body, out)
 }
+
+// ---- ES256
+
+/// Check an ES256 token with the header that the caller expects. If it is right, writes its payload at the
+/// start of `out` and returns the payload's length. None for every other token, or if `out` is too short for
+/// the payload, and then `out` is unchanged. An `out` as long as the token is always long enough, and
+/// `payload_len` gives the exact length.
+///
+/// The public key is x and then y, each in 32 bytes, the highest first. A key that is not a point on the curve
+/// gives None. The signature in the token has the form of RFC 7518 section 3.4, so one in DER is refused.
+#[total]
+pub fn verify_es256(public_key: &[u8; 64], header: &[u8], token: &[u8], out: &mut [u8]) -> Option<usize>
+    ensures size { length out.new ≡ length out.old }
+    ensures accepted {
+        (size : ℕ) → result ≡ Some size
+            → (size ≤ length out.old) × specs.ES256 public_key.now header.now (take size out.new) token.now
+    }
+    ensures complete {
+        (payload : List ℕ) → specs.ES256 public_key.now header.now payload token.now
+            → length payload ≤ length out.old
+            → (result ≡ Some (length payload)) × (take (length payload) out.new ≡ payload)
+    }
+    ensures rest { (size : ℕ) → result ≡ Some size → drop size out.new ≡ drop size out.old }
+    ensures kept { result ≡ None → out.new ≡ out.old }
+{
+    let mut signature = [0u8; 64];
+    let Some((body, input)) = open(header, token, &mut signature) else { return None; };
+    if !stack_p256::verify(public_key, input, &signature) {
+        return None;
+    }
+    decode(body, out)
+}
+
+// ---- The length of the payload
 
 /// The length of a token's payload in bytes, to make room for it before the check. This says nothing about
 /// whether the token is right. None if there are not two dots in it.

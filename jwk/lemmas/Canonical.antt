@@ -1,15 +1,17 @@
 -- The text that a thumbprint is made of is a usable key with the same bytes. RFC 7638 section 3: "This JSON
 -- object is itself a legal JWK representation of the key."
 
-from Prim.Native.Nat use ℕ, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌≤◌
 from Rattle.stack_json.specs.Defs use
     IsMember, Member, ObjectText, Picks, Says, Sayings, StringText, Unescaped, Value
 from Rattle.stack_json.specs.Lemmas.Sayings use says_same
-from Rattle.stack_jwk.specs.Defs use ReadsKey, key_json
-from Rattle.stack_jws.specs.Defs use SomeBytes, all_chars, encode, is_char
+from Rattle.stack_jwk.specs.Defs use ReadsKey, ReadsP256, key_json, p256_json
+from Rattle.stack_jws.specs.Defs use Bytes, SomeBytes, all_chars, encode, is_char
 from Rattle.stack_jws.specs.Lemmas.RoundTrip use parts, valid-encode
 from Rattle.stack_jwt.specs.Lemmas.Members use says-string
+from Rattle.stack_p256.specs.Defs use valid_key
 from native.Bool use eqb
+from native.List use drop, length, length-drop, length-take_of_le, take
 from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
 from std.List use List, [], append-nil, append_assoc, map, ◌++◌, ◌∷◌
 from std.Logic use inl, inr
@@ -112,7 +114,7 @@ picked : (name : List ℕ) (rows : List Row) → Plain rows → {values : List (
   → Picks name (map text-of rows) values
 picked name rows plain same = subst (Picks name (map text-of rows)) same (picks-named name rows plain)
 
--- ---- The key
+-- ---- The key for Ed25519
 
 abbrev rows-of : (key : List ℕ) → List Row
 rows-of key =
@@ -155,3 +157,77 @@ key_json-reads key fits =
   where
     ends : key_json key ≡ key_json key ++ []
     ends = sym (append-nil (key_json key))
+
+-- ---- The key for P-256
+
+bytes-take : (n : ℕ) (list : List ℕ) → Bytes list → Bytes (take n list)
+bytes-take zero list _ = tt
+bytes-take (suc n) [] _ = tt
+bytes-take (suc n) (_ ∷ rest) (small, more) = (small, bytes-take n rest more)
+
+bytes-drop : (n : ℕ) (list : List ℕ) → Bytes list → Bytes (drop n list)
+bytes-drop zero list fits = fits
+bytes-drop (suc n) [] _ = tt
+bytes-drop (suc n) (_ ∷ rest) (_, more) = bytes-drop n rest more
+
+front-fits : (key : List ℕ) → SomeBytes 64 key → SomeBytes 32 (take 32 key)
+front-fits key (size, fits) = (length-take_of_le 32 key (omega only size), bytes-take 32 key fits)
+
+back-fits : (key : List ℕ) → SomeBytes 64 key → SomeBytes 32 (drop 32 key)
+back-fits key (size, fits) =
+  let left : length (drop 32 key) ≡ 32 = omega only (length-drop 32 key, size) in
+  (left, bytes-drop 32 key fits)
+
+abbrev p256-rows : (key : List ℕ) → List Row
+p256-rows key =
+  (bytes "crv", bytes "P-256") ∷ (bytes "kty", bytes "EC") ∷ (bytes "x", encode (take 32 key))
+    ∷ (bytes "y", encode (drop 32 key)) ∷ []
+
+p256-object : (key : List ℕ) → SomeBytes 64 key → ObjectText 127 (map text-of (p256-rows key)) (p256_json key)
+p256-object key fits =
+  let x : List ℕ = encode (take 32 key) in
+  let y : List ℕ = encode (drop 32 key) in
+  ([], _, whole x y, tt,
+    ([], [], _, refl, is-member (bytes "crv", bytes "P-256") refl refl, tt, tt,
+      ([], [], _, refl, is-member (bytes "kty", bytes "EC") refl refl, tt, tt,
+        ([], [], _, refl, is-member (bytes "x", x) refl (encode-plain (take 32 key) (front-fits key fits)), tt, tt,
+          ([], refl, is-member (bytes "y", y) refl (encode-plain (drop 32 key) (back-fits key fits)), tt)))))
+  where
+    whole : (x y : List ℕ)
+      → bytes "{\"crv\":\"P-256\",\"kty\":\"EC\",\"x\":\"" ++ (x ++ (bytes "\",\"y\":\"" ++ (y ++ bytes "\"}")))
+        ≡ 123 ∷ (text-of (bytes "crv", bytes "P-256") ++ (44 ∷ (text-of (bytes "kty", bytes "EC")
+          ++ (44 ∷ (text-of (bytes "x", x) ++ (44 ∷ (text-of (bytes "y", y) ++ [ 125 ])))))))
+    whole x y =
+      (λ i. bytes "{\"crv\":\"P-256\",\"kty\":\"EC\",\"x\":\""
+        ++ (x ++ (bytes "\",\"y\":\"" ++ sym (append_assoc y [ 34 ] [ 125 ]) i)))
+      ∙ ap (λ t. bytes "{\"crv\":\"P-256\",\"kty\":\"EC\",\"x\":\"" ++ t)
+        (sym (append_assoc x [ 34 ] (44 ∷ (text-of (bytes "y", y) ++ [ 125 ]))))
+
+-- So `read_p256` gives a valid key back from this text, by its clause `complete`.
+pub p256_json-reads : (key : List ℕ) → SomeBytes 64 key → valid_key key ≡ true → ReadsP256 (p256_json key) key
+unfolding same-list
+p256_json-reads key fits valid =
+  let x : List ℕ = take 32 key in
+  let y : List ℕ = drop 32 key in
+  let fits_x : SomeBytes 32 x = front-fits key fits in
+  let fits_y : SomeBytes 32 y = back-fits key fits in
+  let plain_x : all_chars (encode x) ≡ true = encode-plain x fits_x in
+  let plain_y : all_chars (encode y) ≡ true = encode-plain y fits_y in
+  let rows : List Row = p256-rows key in
+  let plain : Plain rows = ((refl, refl), ((refl, refl), ((refl, plain_x), ((refl, plain_y), tt)))) in
+  let object = p256-object key fits in
+  (p256_json key,
+    ([], [], sym (append-nil (p256_json key)), tt, inr (inr (map text-of rows, object)), tt),
+    (map text-of rows, object,
+      ((quoted (bytes "EC"), picked (bytes "kty") rows plain refl, quoted-says (bytes "EC") refl),
+        (quoted (bytes "P-256"), picked (bytes "crv") rows plain refl, quoted-says (bytes "P-256") refl)),
+      record {
+        public = picked (bytes "d") rows plain refl;
+        purpose = inl (picked (bytes "use") rows plain refl);
+        operations = inl (picked (bytes "key_ops") rows plain refl);
+        algorithm = inl (picked (bytes "alg") rows plain refl);
+        point =
+          ((quoted (encode x), picked (bytes "x") rows plain refl, (fits_x, quoted-says (encode x) plain_x)),
+            (quoted (encode y), picked (bytes "y") rows plain refl, (fits_y, quoted-says (encode y) plain_y)),
+            valid);
+      }))

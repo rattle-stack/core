@@ -1,12 +1,12 @@
 """Check JSON Web Tokens against a model of our own and generate the Rattle cases.
 
 The model reads JSON with Python's json module, which is told to keep every member and the text of every
-number, and takes HMAC-SHA-256 from hmac and hashlib. For Ed25519 it uses the model in
-ed25519/tests/reference.py. It needs no other package and no network. Each case also names the outcome that
+number, and takes HMAC-SHA-256 from hmac and hashlib. For Ed25519 and P-256 it uses the models in
+ed25519/tests/reference.py and p256/tests/reference.py. It needs no other package and no network. Each case also names the outcome that
 is expected by hand, and the model has to agree.
 
-Two tokens come from others, and nothing else does: A1 is the example of RFC 7519 section 3.1, which is also
-in RFC 7515 appendix A.1, and A4 is the one of RFC 8037 appendix A.4.
+Three tokens come from others, and nothing else does: A1 is the example of RFC 7519 section 3.1, which is also
+in RFC 7515 appendix A.1, A3 is the one of RFC 7515 appendix A.3, and A4 is the one of RFC 8037 appendix A.4.
 """
 
 import argparse
@@ -19,9 +19,17 @@ import re
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-spec = importlib.util.spec_from_file_location("ed25519_model", HERE.parents[1] / "ed25519/tests/reference.py")
-ed25519 = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(ed25519)
+
+
+def model(name):
+    """The model of another library."""
+    spec = importlib.util.spec_from_file_location(name + "_model", HERE.parents[1] / name / "tests/reference.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+ed25519, p256 = model("ed25519"), model("p256")
 
 TOP = 2**64 - 1
 
@@ -54,12 +62,33 @@ def eddsa(header, payload, seed=None):
     return text + b"." + encode(ed25519.sign(SEED if seed is None else seed, text))
 
 
+def ecdsa(secret, text):
+    """The signature r || s by FIPS 186-5 section 6.4.1. The nonce comes from a hash of the secret and the text.
+    This is for test keys: it takes care of nothing else."""
+    e = p256.number(hashlib.sha256(text).digest())
+    k = 1 + p256.number(hashlib.sha512(secret.to_bytes(32, "big") + text).digest()) % (p256.N - 1)
+    r = p256.multiply(k, p256.G)[0] % p256.N
+    s = pow(k, -1, p256.N) * (e + r * secret) % p256.N
+    if not r or not s:
+        raise ValueError("Another nonce is needed.")
+    return p256.pair(r, s)
+
+
+def es256(header, payload, secret=None):
+    text = encode(header) + b"." + encode(payload)
+    return text + b"." + encode(ecdsa(SECRET if secret is None else secret, text))
+
+
 def right_hs256(key, text, signature):
     return len(key) >= 32 and signature == mac(key, text)
 
 
 def right_ed25519(public, text, signature):
     return len(signature) == 64 and ed25519.verify(public, text, signature)
+
+
+def right_es256(public, text, signature):
+    return len(signature) == 64 and p256.verify_digest(public, hashlib.sha256(text).digest(), signature)
 
 
 # ---- JSON
@@ -214,6 +243,12 @@ A1_PAYLOAD = b'{"iss":"joe",\r\n "exp":1300819380,\r\n "http://example.com/is_ro
 A1 = (b"eyJ0eXAiOiJKV1QiLA0KICJhbGciOiJIUzI1NiJ9"
       b".eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ"
       b".dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")
+A3_SECRET = p256.number(decode(b"jpsQnnGQmL-YBIffH1136cspYG6-0iY7X1fCE9-E9LI"))
+A3_PUBLIC = decode(b"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU") + decode(b"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0")
+A3_HEADER = b'{"alg":"ES256"}'
+A3 = (b"eyJhbGciOiJFUzI1NiJ9"
+      b".eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ"
+      b".DtEhU3ljbEg8L38VWAfUAqOyKAM6-Xx-F4GawxaepmXFCgfTjDxw5djxLa8ISlSApmWQxfKTUJqPP3-Kg6NU1Q")
 A4_SEED = decode(b"nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A")
 A4_PUBLIC = decode(b"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo")
 A4_HEADER = b'{"alg":"EdDSA"}'
@@ -224,9 +259,12 @@ A4 = (b"eyJhbGciOiJFZERTQSJ9.RXhhbXBsZSBvZiBFZDI1NTE5IHNpZ25pbmc"
 KEY = hashlib.sha256(b"RattleStack jwt TEST KEY 1, not a secret").digest()
 SEED = hashlib.sha256(b"RattleStack jwt TEST KEY 2, not a secret").digest()
 PUBLIC = ed25519.public_key(SEED)
+SECRET = p256.number(hashlib.sha256(b"RattleStack jwt TEST KEY 3, not a secret").digest()) % p256.N
+POINT = p256.pair(*p256.multiply(SECRET, p256.G))
 
 HS = b'{"alg":"HS256","typ":"JWT"}'
 ED = b'{"alg":"EdDSA","typ":"JWT"}'
+ES = b'{"alg":"ES256","typ":"JWT"}'
 LIVE = b'{"exp":1000}'
 JOE = 1300819380
 
@@ -269,6 +307,7 @@ def headers():
         ("HS512", b'{"alg":"HS512"}', usual, "Algorithm"),
         ("RS256", b'{"alg":"RS256"}', usual, "Algorithm"),
         ("EdDSA for HS256", ED, usual, "Algorithm"),
+        ("ES256 for HS256", ES, usual, "Algorithm"),
         ("HS256 and a space", b'{"alg":"HS256 "}', usual, "Algorithm"),
         ("HS256 and a zero", b'{"alg":"HS256\\u0000"}', usual, "Algorithm"),
         ("alg null", b'{"alg":null}', usual, "Algorithm"),
@@ -392,6 +431,7 @@ def tokens():
         ("hs256", "two parts", KEY, head + b"." + body, usual, 1, "Signature"),
         ("hs256", "five parts", KEY, good + b"..", usual, 1, "Signature"),
         ("hs256", "a token that Ed25519 signed", KEY, signed, usual, 1, "Signature"),
+        ("hs256", "a token that ES256 signed", KEY, es256(ES, LIVE), usual, 1, "Signature"),
         ("hs256", "one part", KEY, head, usual, 1, "Malformed"),
         ("hs256", "nothing", KEY, b"", usual, 1, "Malformed"),
         ("hs256", "padding after the header", KEY, head + b"=." + body + b"." + tail, usual, 1, "Malformed"),
@@ -408,11 +448,65 @@ def tokens():
         ("ed25519", "alg twice", PUBLIC, eddsa(b'{"alg":"EdDSA","alg":"EdDSA"}', LIVE), usual, 1, "Header"),
         ("ed25519", "crit", PUBLIC, eddsa(b'{"alg":"EdDSA","crit":["exp"]}', LIVE), usual, 1, "Critical"),
         ("ed25519", "no exp", PUBLIC, eddsa(ED, b"{}"), usual, 1, "NoExpiry"),
-    ]
+        ("ed25519", "a token that ES256 signed", PUBLIC, es256(ES, LIVE), usual, 1, "Signature"),
+        ("ed25519", "a token that ES256 signed, whose header says EdDSA", PUBLIC, es256(ED, LIVE), usual, 1, "Signature"),
+        ("ed25519", "a header that says ES256, signed with Ed25519", PUBLIC, eddsa(ES, LIVE), usual, 1, "Algorithm"),
+    ] + ecdsa_tokens()
     rows += [("headers", name, KEY, hs256(header, LIVE), expected, 1, outcome)
              for name, header, expected, outcome in headers()]
     return rows + [("claims", name, KEY, hs256(HS, payload), expected, now, outcome)
                    for name, payload, expected, now, outcome in claims()]
+
+
+def ecdsa_tokens():
+    """The same for ES256."""
+    usual, joe = policy(), policy(issuer="joe")
+    good = es256(ES, LIVE)
+    head, body, tail = good.split(b".")
+    signature = decode(tail)
+    r, s = p256.number(signature[:32]), p256.number(signature[32:])
+
+    def signed(data):
+        return b".".join((head, body, encode(data)))
+
+    rows = [
+        ("RFC 7515 appendix A.3, a second before it expires", A3_PUBLIC, A3, joe, JOE - 1, "Ok"),
+        ("the same a second later", A3_PUBLIC, A3, joe, JOE, "Expired"),
+        ("the same with another key", POINT, A3, joe, 1, "Signature"),
+        ("the usual header", POINT, good, usual, 999, "Ok"),
+        ("the same a second later", POINT, good, usual, 1000, "Expired"),
+        ("a key id in the header", POINT, es256(b'{"kid":"1","typ":"JWT","alg":"ES256"}', LIVE), usual, 1, "Ok"),
+        ("n - s in place of s, which ECDSA accepts too", POINT, signed(p256.pair(r, p256.N - s)), usual, 1, "Ok"),
+        ("another payload", POINT, head + b"." + encode(b'{"exp":9000}') + b"." + tail, usual, 1, "Signature"),
+        ("another header", POINT, encode(A3_HEADER) + b"." + body + b"." + tail, usual, 1, "Signature"),
+        ("no signature", POINT, head + b"." + body + b".", usual, 1, "Signature"),
+        ("the algorithm none without a signature", POINT, encode(b'{"alg":"none"}') + b"." + body + b".", usual, 1, "Signature"),
+        ("the signature in DER", POINT, signed(p256.encode_der(signature)), usual, 1, "Signature"),
+        ("r is 0", POINT, signed(p256.pair(0, s)), usual, 1, "Signature"),
+        ("s is 0", POINT, signed(p256.pair(r, 0)), usual, 1, "Signature"),
+        ("r is n", POINT, signed(p256.pair(p256.N, s)), usual, 1, "Signature"),
+        ("s is n", POINT, signed(p256.pair(r, p256.N)), usual, 1, "Signature"),
+        ("a key that is not on the curve", POINT[:63] + bytes([POINT[63] ^ 1]), good, usual, 1, "Signature"),
+        ("HS256 with the public key as its key", POINT, hs256(HS, LIVE, POINT), usual, 1, "Signature"),
+        ("HS256 with the public key as its key and a header that says ES256", POINT, hs256(ES, LIVE, POINT), usual, 1, "Signature"),
+        ("a token that Ed25519 signed", POINT, eddsa(ED, LIVE), usual, 1, "Signature"),
+        ("a token that Ed25519 signed, whose header says ES256", POINT, eddsa(ES, LIVE), usual, 1, "Signature"),
+        ("no exp", POINT, es256(ES, b"{}"), usual, 1, "NoExpiry"),
+        ("another issuer", POINT, es256(ES, b'{"exp":1000,"iss":"eve"}'), joe, 1, "Issuer"),
+        ("a payload that is no JSON", POINT, es256(ES, b"exp"), usual, 1, "Payload"),
+        ("one part", POINT, head, usual, 1, "Malformed"),
+    ]
+    rows += [(name, POINT, es256(header, LIVE), usual, 1, outcome) for name, header, outcome in (
+        ("a header that says HS256, signed with ES256", HS, "Algorithm"),
+        ("a header that says EdDSA, signed with ES256", ED, "Algorithm"),
+        ("a header that says ES384", b'{"alg":"ES384"}', "Algorithm"),
+        ("a header that says ES256K", b'{"alg":"ES256K"}', "Algorithm"),
+        ("es256 in small letters", b'{"alg":"es256"}', "Algorithm"),
+        ("the algorithm none, signed with ES256", b'{"alg":"none"}', "Algorithm"),
+        ("alg twice", b'{"alg":"ES256","alg":"ES256"}', "Header"),
+        ("crit", b'{"alg":"ES256","crit":["exp"]}', "Critical"),
+        ("another typ", b'{"alg":"ES256","typ":"at+jwt"}', "Typ"))]
+    return [("es256", *row) for row in rows]
 
 
 KEY_IDS = (
@@ -453,7 +547,8 @@ def policy_text(expected):
 
 def cases():
     titles = {"hs256": "HS256: key, token, policy, time, outcome, and the payload if its signature is right.",
-              "ed25519": "Ed25519, in the same way.", "headers": "Headers, all with a right signature.",
+              "ed25519": "Ed25519, in the same way.", "es256": "ES256, in the same way.",
+              "headers": "Headers, all with a right signature.",
               "claims": "Claims, all with a right signature and header.", "key_ids": "Key ids, before any check."}
     calls = {group: [] for group in titles}
     index = 0
@@ -466,9 +561,9 @@ def cases():
         calls[group] += [f"    ) {{ return {index}; }}"]
 
     for group, name, key, token, expected, now, outcome in tokens():
-        ed = group == "ed25519"
-        found, payload = verify(right_ed25519 if ed else right_hs256, "EdDSA" if ed else "HS256", key, token,
-                                expected, now)
+        method, right, algorithm = {"ed25519": ("ed25519", right_ed25519, "EdDSA"), "es256": ("es256", right_es256, "ES256")
+                                    }.get(group, ("hs256", right_hs256, "HS256"))
+        found, payload = verify(right, algorithm, key, token, expected, now)
         if (found if isinstance(found, str) else "Ok") != outcome:
             raise ValueError(f"{group}, {name}: the model says {found}.")
         if isinstance(found, str):
@@ -476,7 +571,7 @@ def cases():
         else:
             result = (f"Ok(Claims {{ length: {len(payload)}, expires: {option(found[0])}, "
                       f"not_before: {option(found[1])}, issued_at: {option(found[2])} }})")
-        case(group, name, "reads_ed25519" if ed else "reads_hs256",
+        case(group, name, "reads_" + method,
              (literal(key), literal(token), policy_text(expected), now, result, literal(payload)))
     for name, header, expected in KEY_IDS:
         token = hs256(header, LIVE)
@@ -487,7 +582,7 @@ def cases():
     if index > 254:
         raise ValueError("Too many cases for an exit code.")
     lines = ["//! Generated by jwt/tests/reference.py. The keys here are public: never use them.", "",
-             "use super::{finds_key, policy, reads_ed25519, reads_hs256};", "use stack_jwt::{Claims, Refusal};", ""]
+             "use super::{finds_key, policy, reads_ed25519, reads_es256, reads_hs256};", "use stack_jwt::{Claims, Refusal};", ""]
     for group, rows in calls.items():
         lines += [f"/// {titles[group]}", f"fn {group}() -> u8 {{", *rows, "    0", "}", ""]
     lines += ["pub(super) fn run() -> u8 {"]
@@ -501,6 +596,8 @@ def check_model():
         raise ValueError("RFC 7519 section 3.1 does not pass.")
     if ed25519.public_key(A4_SEED) != A4_PUBLIC or eddsa(A4_HEADER, b"Example of Ed25519 signing", A4_SEED) != A4:
         raise ValueError("RFC 8037 appendix A.4 does not pass.")
+    if p256.pair(*p256.multiply(A3_SECRET, p256.G)) != A3_PUBLIC or A3.split(b".")[0] != encode(A3_HEADER):
+        raise ValueError("RFC 7515 appendix A.3 does not pass.")
 
 
 def main():
@@ -508,6 +605,7 @@ def main():
     cli.add_argument("--emit", action="store_true", help="print the Rattle test cases")
     options = cli.parse_args()
     ed25519.check_model()
+    p256.check_model(None)
     check_model()
     text, count = cases()
     if options.emit:
@@ -515,7 +613,7 @@ def main():
         return
     if (HERE / "src/cases.rt").read_text(encoding="utf-8") != text:
         cli.error("stale jwt cases. Review the output of --emit")
-    print(f"Checked the tokens of 2 RFCs and {count} generated cases. All are current.")
+    print(f"Checked 3 tokens of 3 RFCs and {count} generated cases. All are current.")
 
 
 if __name__ == "__main__":

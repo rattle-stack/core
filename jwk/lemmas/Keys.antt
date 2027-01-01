@@ -6,16 +6,18 @@ from Rattle.stack_json.specs.Defs use ArrayText, ObjectText
 from Rattle.stack_json.specs.Lemmas.Cursor use group-same
 from Rattle.stack_json.specs.Lemmas.Sayings use says_same
 from Rattle.stack_jwk.specs.Defs use
-    BecauseFind, BecauseRead, Candidate, Chosen, Fault, Flawed, IsPoint, KeyFor, KeyText, KeysOf, OfType,
-    ReadsKey, Spoiled, Usable
+    BecauseFind, BecauseFindOn, BecauseFindP256, BecauseRead, BecauseReadOn, BecauseReadP256, Candidate, CandidateOn,
+    Chosen, ChosenOn, Fault, FaultOn, FlawedOn, HasKey, IsPoint, KeyFor, KeyForOn, KeyText, KeyTextOn, KeysOf,
+    OfTypeOn, P256For, ReadsKey, ReadsKeyOn, ReadsP256, SpoiledOn, Usable, UsableOn
 from Rattle.stack_jwk.types use
-    Algorithm, Malformed, NoKey, Operations, OtherType, Private, PublicKey, Refusal, TwoKeys, Use
+    Algorithm, Curve, Ed25519, Malformed, NoKey, Operations, OtherType, P256, Private, PublicKey, Refusal, TwoKeys, Use
 from Rattle.stack_jws.specs.Defs use encode
 from Rattle.stack_jws.specs.Lemmas.RoundTrip use encode-injective
 from Rattle.stack_jwt.specs.Defs use Found
 from Rattle.stack_jwt.specs.Lemmas.Members use found-value, members-once, value-once
 from RattleGenerated.Prelude use Err, Ok, Result, false, true
-from std.List use List, [], ◌∷◌
+from native.List use drop, take, take-append-drop
+from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 from text.TextBytes use bytes
@@ -34,49 +36,69 @@ pub point-once : (value one other : List ℕ) → IsPoint one value → IsPoint 
 point-once value one other ((_, fits), says) ((_, fits'), says') =
   encode-injective one other fits fits' (says_same value (encode one) (encode other) says says')
 
-pub usable-once : (members : List (List ℕ)) (one other : List ℕ) → Usable one members → Usable other members
+-- The members of one name give one list of 32 bytes at most.
+pub place-once : (name : List ℕ) (members : List (List ℕ)) (one other : List ℕ) → Found name (IsPoint one) members
+  → Found name (IsPoint other) members → one ≡ other
+place-once name members one other (value, picks, point) that =
+  point-once value one other point (found-value name members (IsPoint other) value picks that)
+
+-- The members have one key at most.
+pub has-once : (curve : Curve) (members : List (List ℕ)) (one other : List ℕ) → HasKey curve one members
+  → HasKey curve other members → one ≡ other
+has-once Ed25519 members one other is that = place-once (bytes "x") members one other is that
+has-once P256 members one other (x, y, _) (x', y', _) =
+  let front : take 32 one ≡ take 32 other = place-once (bytes "x") members (take 32 one) (take 32 other) x x' in
+  let back : drop 32 one ≡ drop 32 other = place-once (bytes "y") members (drop 32 one) (drop 32 other) y y' in
+  sym (take-append-drop 32 one) ∙ (λ i. front i ++ back i) ∙ take-append-drop 32 other
+
+pub usable-once-on : (curve : Curve) (members : List (List ℕ)) (one other : List ℕ) → UsableOn curve one members
+  → UsableOn curve other members → one ≡ other
+usable-once-on curve members one other is that = has-once curve members one other is.point that.point
+
+pub key-once-on : (curve : Curve) (text one other : List ℕ) → KeyTextOn curve text one → KeyTextOn curve text other
   → one ≡ other
-usable-once members one other is that =
-  let (value, picks, point) = is.point in
-  point-once value one other point (found-value (bytes "x") members (IsPoint other) value picks that.point)
+key-once-on curve text one other (members, object, _, is) (members', object', _, is') =
+  usable-once-on curve members one other is
+    (subst (UsableOn curve other) (object-once text members' members object' object) is')
 
-pub key-once : (text one other : List ℕ) → KeyText text one → KeyText text other → one ≡ other
-key-once text one other (members, object, _, is) (members', object', _, is') =
-  usable-once members one other is (subst (Usable other) (object-once text members' members object' object) is')
-
-pub reads-once : (document one other : List ℕ) → ReadsKey document one → ReadsKey document other → one ≡ other
-reads-once document one other (value, is, key) (value', is', key') =
-  key-once value one other key (subst (λ v. KeyText v other) (value-once document value' value is' is) key')
+pub reads-once-on : (curve : Curve) (document one other : List ℕ) → ReadsKeyOn curve document one
+  → ReadsKeyOn curve document other → one ≡ other
+reads-once-on curve document one other (value, is, key) (value', is', key') =
+  key-once-on curve value one other key
+    (subst (λ v. KeyTextOn curve v other) (value-once document value' value is' is) key')
 
 -- What is usable has no fault.
-pub usable-faultless : (why : Refusal) (key : List ℕ) (members : List (List ℕ)) → Usable key members
-  → Fault why members → ⊥
-usable-faultless Malformed key members is fault = fault
-usable-faultless NoKey key members is fault = fault
-usable-faultless TwoKeys key members is fault = fault
-usable-faultless OtherType key members is fault = fault
-usable-faultless Private key members is fault = fault is.public
-usable-faultless Use key members is fault = fault is.purpose
-usable-faultless Operations key members is fault = fault is.operations
-usable-faultless Algorithm key members is fault = fault is.algorithm
-usable-faultless PublicKey key members is fault = fault key is.point
+pub usable-faultless-on : (curve : Curve) (why : Refusal) (key : List ℕ) (members : List (List ℕ))
+  → UsableOn curve key members
+  → FaultOn curve why members → ⊥
+usable-faultless-on curve Malformed key members is fault = fault
+usable-faultless-on curve NoKey key members is fault = fault
+usable-faultless-on curve TwoKeys key members is fault = fault
+usable-faultless-on curve OtherType key members is fault = fault
+usable-faultless-on curve Private key members is fault = fault is.public
+usable-faultless-on curve Use key members is fault = fault is.purpose
+usable-faultless-on curve Operations key members is fault = fault is.operations
+usable-faultless-on curve Algorithm key members is fault = fault is.algorithm
+usable-faultless-on curve PublicKey key members is fault = fault key is.point
 
-flawed-not : (why : Refusal) (document key : List ℕ) → ReadsKey document key → Flawed why document → ⊥
-flawed-not why document key (value, is, (members, object, _, good)) (members', object', _, fault) =
-  usable-faultless why key members good
-    (subst (Fault why) (members-once document members' members object' (value, is, object)) fault)
+flawed-not-on : (curve : Curve) (why : Refusal) (document key : List ℕ) → ReadsKeyOn curve document key
+  → FlawedOn curve why document → ⊥
+flawed-not-on curve why document key (value, is, (members, object, _, good)) (members', object', _, fault) =
+  usable-faultless-on curve why key members good
+    (subst (FaultOn curve why) (members-once document members' members object' (value, is, object)) fault)
 
-pub reads-faultless : (why : Refusal) (document key : List ℕ) → ReadsKey document key → BecauseRead why document → ⊥
-reads-faultless Malformed document key (value, is, (members, object, _, _)) bad = bad members (value, is, object)
-reads-faultless NoKey document key is bad = bad
-reads-faultless TwoKeys document key is bad = bad
-reads-faultless OtherType document key (value, is, (members, object, kind, _)) (members', object', bad) =
-  bad (subst OfType (members-once document members members' (value, is, object) object') kind)
-reads-faultless Private document key is bad = flawed-not Private document key is bad
-reads-faultless Use document key is bad = flawed-not Use document key is bad
-reads-faultless Operations document key is bad = flawed-not Operations document key is bad
-reads-faultless Algorithm document key is bad = flawed-not Algorithm document key is bad
-reads-faultless PublicKey document key is bad = flawed-not PublicKey document key is bad
+pub reads-faultless-on : (curve : Curve) (why : Refusal) (document key : List ℕ) → ReadsKeyOn curve document key
+  → BecauseReadOn curve why document → ⊥
+reads-faultless-on curve Malformed document key (value, is, (members, object, _, _)) bad = bad members (value, is, object)
+reads-faultless-on curve NoKey document key is bad = bad
+reads-faultless-on curve TwoKeys document key is bad = bad
+reads-faultless-on curve OtherType document key (value, is, (members, object, kind, _)) (members', object', bad) =
+  bad (subst (OfTypeOn curve) (members-once document members members' (value, is, object) object') kind)
+reads-faultless-on curve Private document key is bad = flawed-not-on curve Private document key is bad
+reads-faultless-on curve Use document key is bad = flawed-not-on curve Use document key is bad
+reads-faultless-on curve Operations document key is bad = flawed-not-on curve Operations document key is bad
+reads-faultless-on curve Algorithm document key is bad = flawed-not-on curve Algorithm document key is bad
+reads-faultless-on curve PublicKey document key is bad = flawed-not-on curve PublicKey document key is bad
 
 -- ---- A set of keys
 
@@ -86,58 +108,122 @@ keys-once set one other (members, object, (value, picks, array)) (members', obje
     subst (Found (bytes "keys") (ArrayText 127 other)) (members-once set members' members object' object) found' in
   array-once value one other array (found-value (bytes "keys") members (ArrayText 127 other) value picks found)
 
-pub chosen-once : (kid : List ℕ) (elements one other : List (List ℕ)) → Chosen kid elements one
-  → Chosen kid elements other → one ≡ other
-chosen-once kid [] one other is that = is ∙ sym that
-chosen-once kid (e ∷ more) one other (inl (rest, _, is, left)) (inl (rest', _, is', left')) =
-  is ∙ ap (λ l. e ∷ l) (chosen-once kid more rest rest' left left') ∙ sym is'
-chosen-once kid (e ∷ more) one other (inl (_, yes', _, _)) (inr (no', _)) = absurd (no' yes')
-chosen-once kid (e ∷ more) one other (inr (no', _)) (inl (_, yes', _, _)) = absurd (no' yes')
-chosen-once kid (e ∷ more) one other (inr (_, left)) (inr (_, left')) = chosen-once kid more one other left left'
+pub chosen-once-on : (curve : Curve) (kid : List ℕ) (elements one other : List (List ℕ))
+  → ChosenOn curve kid elements one
+  → ChosenOn curve kid elements other → one ≡ other
+chosen-once-on curve kid [] one other is that = is ∙ sym that
+chosen-once-on curve kid (e ∷ more) one other (inl (rest, _, is, left)) (inl (rest', _, is', left')) =
+  is ∙ ap (λ l. e ∷ l) (chosen-once-on curve kid more rest rest' left left') ∙ sym is'
+chosen-once-on curve kid (e ∷ more) one other (inl (_, yes', _, _)) (inr (no', _)) = absurd (no' yes')
+chosen-once-on curve kid (e ∷ more) one other (inr (no', _)) (inl (_, yes', _, _)) = absurd (no' yes')
+chosen-once-on curve kid (e ∷ more) one other (inr (_, left)) (inr (_, left')) =
+  chosen-once-on curve kid more one other left left'
 
 -- The one that is chosen is a candidate.
-pub chosen-candidate : (kid : List ℕ) (elements : List (List ℕ)) (one : List ℕ) → Chosen kid elements [ one ]
-  → Candidate kid one
-chosen-candidate kid [] one is = absurd (cc only is)
-chosen-candidate kid (e ∷ more) one (inl (rest, good, is, _)) =
-  let same : e ≡ one = cc only is in subst (Candidate kid) same good
-chosen-candidate kid (e ∷ more) one (inr (_, left)) = chosen-candidate kid more one left
+pub chosen-candidate-on : (curve : Curve) (kid : List ℕ) (elements : List (List ℕ)) (one : List ℕ)
+  → ChosenOn curve kid elements [ one ]
+  → CandidateOn curve kid one
+chosen-candidate-on curve kid [] one is = absurd (cc only is)
+chosen-candidate-on curve kid (e ∷ more) one (inl (rest, good, is, _)) =
+  let same : e ≡ one = cc only is in subst (CandidateOn curve kid) same good
+chosen-candidate-on curve kid (e ∷ more) one (inr (_, left)) = chosen-candidate-on curve kid more one left
 
 -- The same element, in any two readings of a set.
-pub element-once : (set kid : List ℕ) (elements elements' : List (List ℕ)) (one other : List ℕ)
-  → KeysOf set elements → KeysOf set elements' → Chosen kid elements [ one ] → Chosen kid elements' [ other ]
+pub element-once-on : (curve : Curve) (set kid : List ℕ) (elements elements' : List (List ℕ)) (one other : List ℕ)
+  → KeysOf set elements → KeysOf set elements' → ChosenOn curve kid elements [ one ]
+  → ChosenOn curve kid elements' [ other ]
   → one ≡ other
-element-once set kid elements elements' one other is is' chosen chosen' =
-  let same = chosen-once kid elements [ one ] [ other ] chosen
-    (subst (λ l. Chosen kid l [ other ]) (keys-once set elements' elements is' is) chosen') in
+element-once-on curve set kid elements elements' one other is is' chosen chosen' =
+  let same = chosen-once-on curve kid elements [ one ] [ other ] chosen
+    (subst (λ l. ChosenOn curve kid l [ other ]) (keys-once set elements' elements is' is) chosen') in
   cc only same
 
 -- A set has one key at most for a key id.
-pub find-once : (set kid one other : List ℕ) → KeyFor set kid one → KeyFor set kid other → one ≡ other
-find-once set kid one other (elements, e, is, chosen, key) (elements', e', is', chosen', key') =
-  key-once e one other key
-    (subst (λ t. KeyText t other) (element-once set kid elements' elements e' e is' is chosen' chosen) key')
+pub find-once-on : (curve : Curve) (set kid one other : List ℕ) → KeyForOn curve set kid one
+  → KeyForOn curve set kid other → one ≡ other
+find-once-on curve set kid one other (elements, e, is, chosen, key) (elements', e', is', chosen', key') =
+  key-once-on curve e one other key
+    (subst (λ t. KeyTextOn curve t other)
+      (element-once-on curve set kid elements' elements e' e is' is chosen' chosen) key')
 
-spoiled-not : (why : Refusal) (set kid key : List ℕ) → KeyFor set kid key → Spoiled why set kid → ⊥
-spoiled-not why set kid key (elements, e, is, chosen, (members, object, _, good)) (elements', e', is', chosen', (members', object', fault)) =
-  let same = element-once set kid elements' elements e' e is' is chosen' chosen in
-  usable-faultless why key members good
-    (subst (Fault why) (object-once e members' members (subst (ObjectText 127 members') same object') object) fault)
+spoiled-not-on : (curve : Curve) (why : Refusal) (set kid key : List ℕ) → KeyForOn curve set kid key
+  → SpoiledOn curve why set kid → ⊥
+spoiled-not-on curve why set kid key (elements, e, is, chosen, (members, object, _, good))
+  (elements', e', is', chosen', (members', object', fault)) =
+  let same = element-once-on curve set kid elements' elements e' e is' is chosen' chosen in
+  usable-faultless-on curve why key members good
+    (subst (FaultOn curve why) (object-once e members' members (subst (ObjectText 127 members') same object') object) fault)
+
+pub find-faultless-on : (curve : Curve) (why : Refusal) (set kid key : List ℕ) → KeyForOn curve set kid key
+  → BecauseFindOn curve why set kid → ⊥
+find-faultless-on curve Malformed set kid key (elements, _, is, _, _) bad = bad elements is
+find-faultless-on curve NoKey set kid key (elements, e, is, chosen, _) (elements', is', none') =
+  absurd (cc only (chosen-once-on curve kid elements [ e ] [] chosen
+    (subst (λ l. ChosenOn curve kid l []) (keys-once set elements' elements is' is) none')))
+find-faultless-on curve TwoKeys set kid key (elements, e, is, chosen, _)
+  (elements', is', (many, (a, b, more, many_is), chosen')) =
+  absurd (cc only (sym many_is ∙ chosen-once-on curve kid elements many [ e ]
+    (subst (λ l. ChosenOn curve kid l many) (keys-once set elements' elements is' is) chosen') chosen))
+find-faultless-on curve OtherType set kid key is bad = bad
+find-faultless-on curve Private set kid key is bad = spoiled-not-on curve Private set kid key is bad
+find-faultless-on curve Use set kid key is bad = spoiled-not-on curve Use set kid key is bad
+find-faultless-on curve Operations set kid key is bad = spoiled-not-on curve Operations set kid key is bad
+find-faultless-on curve Algorithm set kid key is bad = spoiled-not-on curve Algorithm set kid key is bad
+find-faultless-on curve PublicKey set kid key is bad = spoiled-not-on curve PublicKey set kid key is bad
+
+-- ---- The same for Ed25519
+
+pub usable-once : (members : List (List ℕ)) (one other : List ℕ) → Usable one members → Usable other members
+  → one ≡ other
+usable-once = usable-once-on Ed25519
+
+pub key-once : (text one other : List ℕ) → KeyText text one → KeyText text other → one ≡ other
+key-once = key-once-on Ed25519
+
+pub reads-once : (document one other : List ℕ) → ReadsKey document one → ReadsKey document other → one ≡ other
+reads-once = reads-once-on Ed25519
+
+pub usable-faultless : (why : Refusal) (key : List ℕ) (members : List (List ℕ)) → Usable key members
+  → Fault why members → ⊥
+usable-faultless = usable-faultless-on Ed25519
+
+pub reads-faultless : (why : Refusal) (document key : List ℕ) → ReadsKey document key → BecauseRead why document → ⊥
+reads-faultless = reads-faultless-on Ed25519
+
+pub chosen-once : (kid : List ℕ) (elements one other : List (List ℕ)) → Chosen kid elements one
+  → Chosen kid elements other → one ≡ other
+chosen-once = chosen-once-on Ed25519
+
+pub chosen-candidate : (kid : List ℕ) (elements : List (List ℕ)) (one : List ℕ) → Chosen kid elements [ one ]
+  → Candidate kid one
+chosen-candidate = chosen-candidate-on Ed25519
+
+pub element-once : (set kid : List ℕ) (elements elements' : List (List ℕ)) (one other : List ℕ)
+  → KeysOf set elements → KeysOf set elements' → Chosen kid elements [ one ] → Chosen kid elements' [ other ]
+  → one ≡ other
+element-once = element-once-on Ed25519
+
+pub find-once : (set kid one other : List ℕ) → KeyFor set kid one → KeyFor set kid other → one ≡ other
+find-once = find-once-on Ed25519
 
 pub find-faultless : (why : Refusal) (set kid key : List ℕ) → KeyFor set kid key → BecauseFind why set kid → ⊥
-find-faultless Malformed set kid key (elements, _, is, _, _) bad = bad elements is
-find-faultless NoKey set kid key (elements, e, is, chosen, _) (elements', is', none') =
-  absurd (cc only (chosen-once kid elements [ e ] [] chosen
-    (subst (λ l. Chosen kid l []) (keys-once set elements' elements is' is) none')))
-find-faultless TwoKeys set kid key (elements, e, is, chosen, _) (elements', is', (many, (a, b, more, many_is), chosen')) =
-  absurd (cc only (sym many_is ∙ chosen-once kid elements many [ e ]
-    (subst (λ l. Chosen kid l many) (keys-once set elements' elements is' is) chosen') chosen))
-find-faultless OtherType set kid key is bad = bad
-find-faultless Private set kid key is bad = spoiled-not Private set kid key is bad
-find-faultless Use set kid key is bad = spoiled-not Use set kid key is bad
-find-faultless Operations set kid key is bad = spoiled-not Operations set kid key is bad
-find-faultless Algorithm set kid key is bad = spoiled-not Algorithm set kid key is bad
-find-faultless PublicKey set kid key is bad = spoiled-not PublicKey set kid key is bad
+find-faultless = find-faultless-on Ed25519
+
+-- ---- The same for P-256
+
+pub reads-once-P256 : (document one other : List ℕ) → ReadsP256 document one → ReadsP256 document other → one ≡ other
+reads-once-P256 = reads-once-on P256
+
+pub reads-faultless-P256 : (why : Refusal) (document key : List ℕ) → ReadsP256 document key
+  → BecauseReadP256 why document → ⊥
+reads-faultless-P256 = reads-faultless-on P256
+
+pub find-once-P256 : (set kid one other : List ℕ) → P256For set kid one → P256For set kid other → one ≡ other
+find-once-P256 = find-once-on P256
+
+pub find-faultless-P256 : (why : Refusal) (set kid key : List ℕ) → P256For set kid key
+  → BecauseFindP256 why set kid → ⊥
+find-faultless-P256 = find-faultless-on P256
 
 -- ---- From a right answer to the only answer
 

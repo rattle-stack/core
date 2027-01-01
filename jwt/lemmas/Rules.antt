@@ -4,13 +4,15 @@
 from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
 from Rattle.stack_hmac.specs.Defs use hmac
 from Rattle.stack_hmac.specs.Lemmas.Keys use all_bytes-hmac
-from Rattle.stack_jws.specs.Defs use Bytes, EdDSA, HS256, encode, signing_input, token_of
+from Rattle.stack_json.specs.Defs use Says
+from Rattle.stack_json.specs.Lemmas.Sayings use says_same
+from Rattle.stack_jws.specs.Defs use Bytes, ES256, EdDSA, HS256, encode, signing_input, token_of
 from Rattle.stack_jws.specs.Lemmas.RoundTrip use encode-injective, encode-lacks
 from Rattle.stack_jws.specs.Lemmas.Tokens use first_cut, token-parts, token-unique
 from Rattle.stack_jwt.specs.Defs use
-    Accepted, AlgRight, Absent, AudienceRight, Because, Begun, Fails, FailsTyped, Fault, HasExpiry, HeaderOf,
+    Accepted, AcceptedES256, AcceptedEdDSA, AlgRight, Absent, AudienceRight, Because, Begun, Fails, FailsTyped, Fault, HasExpiry, HeaderOf,
     IssuerRight, ObjectOf, Right, Signing, Typed, TypRight, Unexpired, Written
-from Rattle.stack_jwt.specs.Lemmas.Members use date-once, members-once
+from Rattle.stack_jwt.specs.Lemmas.Members use date-once, found-value, members-once
 from Rattle.stack_jwt.types use
     Algorithm, Audience, Claim, Claims, Critical, Expired, Header, Issuer, Malformed, NoExpiry, NoRoom, Payload,
     Policy, Refusal, Signature, TooEarly, Typ
@@ -40,6 +42,9 @@ shaped-HS256 key token header payload (_, fits, is) =
 
 pub shaped-EdDSA : (public_key token : List ℕ) → Shaped (λ header payload. EdDSA public_key header payload token) token
 shaped-EdDSA public_key token header payload (signature, some', fits, is, _) = (signature, fits, some'.1, is)
+
+pub shaped-ES256 : (public_key token : List ℕ) → Shaped (λ header payload. ES256 public_key header payload token) token
+shaped-ES256 public_key token header payload (signature, some', fits, is, _) = (signature, fits, some'.1, is)
 
 pub signed-header :
   (Signed : Signing) (token header payload : List ℕ) → Shaped Signed token → Bytes header → Signed header payload
@@ -78,6 +83,39 @@ right-once algorithm policy now header payload one other is that =
   λ i. record {
     length = size i; expires = dates.0 i; not_before = dates.1 i; issued_at = dates.2 i
   }
+
+-- ---- One algorithm
+
+-- A token that is right in two ways names the same algorithm in both, whatever the keys, policies and times are.
+pub same-algorithm :
+  (One Other : Signing) (algorithm algorithm' : List ℕ) (policy policy' : Policy) (now now' : ℕ)
+  (token payload payload' : List ℕ) (claims claims' : Claims) → Shaped One token → Shaped Other token
+  → Accepted One algorithm policy now payload claims → Accepted Other algorithm' policy' now' payload' claims'
+  → algorithm ≡ algorithm'
+same-algorithm One Other algorithm algorithm' policy policy' now now' token payload payload' claims claims' shaped shaped' is is' =
+  let header : is'.header ≡ is.header =
+    header-once token is'.header is.header (signed-header Other token is'.header payload' shaped' is'.header_bytes is'.signed)
+      (signed-header One token is.header payload shaped is.header_bytes is.signed) in
+  let object : ObjectOf is.header is'.right.header_members =
+    subst (λ h. ObjectOf h is'.right.header_members) header is'.right.header_object in
+  let members : is'.right.header_members ≡ is.right.header_members =
+    members-once is.header is'.right.header_members is.right.header_members object is.right.header_object in
+  let named : AlgRight algorithm' is.right.header_members =
+    subst (AlgRight algorithm') members is'.right.header_right.alg in
+  let (value, picks, says) = is.right.header_right.alg in
+  says_same value algorithm algorithm' says
+    (found-value (bytes "alg") is.right.header_members (λ value. Says value algorithm') value picks named)
+
+-- So no token is right under both EdDSA and ES256, whose signatures have the same length.
+pub not-EdDSA-and-ES256 :
+  (key key' token payload payload' : List ℕ) (policy policy' : Policy) (now now' : ℕ) (claims claims' : Claims)
+  → AcceptedEdDSA key token policy now payload claims → AcceptedES256 key' token policy' now' payload' claims' → ⊥
+not-EdDSA-and-ES256 key key' token payload payload' policy policy' now now' claims claims' is is' =
+  let same : bytes "EdDSA" ≡ bytes "ES256" =
+    same-algorithm (λ header payload. EdDSA key header payload token) (λ header payload. ES256 key' header payload token)
+      (bytes "EdDSA") (bytes "ES256") policy policy' now now' token payload payload' claims claims'
+      (shaped-EdDSA key token) (shaped-ES256 key' token) is is' in
+  cc only same
 
 -- ---- Faults
 

@@ -1,8 +1,8 @@
 # stack_jwt
 
-Checks JSON Web Tokens ([RFC 7519](https://www.rfc-editor.org/rfc/rfc7519)) that are signed with HS256 or
-with Ed25519: the signature, the header and the registered claims.
-[RFC 8725](https://www.rfc-editor.org/rfc/rfc8725), the advice on using them safely, served as the checklist.
+Checks JSON Web Tokens ([RFC 7519](https://www.rfc-editor.org/rfc/rfc7519)) that are signed with HS256, with
+Ed25519 or with ES256 (ECDSA on P-256 with SHA-256): the signature, the header and the registered claims. [RFC
+8725](https://www.rfc-editor.org/rfc/rfc8725), the advice on using them safely, served as the checklist.
 
 Each public function is proved against a [definition](specs/Defs.antt), for every input. Nothing allocates and
 nothing can panic. Signatures come from [`stack_jws`](../jws) and JSON from [`stack_json`](../json).
@@ -11,9 +11,9 @@ nothing can panic. Signatures come from [`stack_jws`](../jws) and JSON from [`st
 
 - **The library is not audited. Do not protect real secrets with it.**
 - **The proofs cover the output, not timing or other side channels.**
-- **No theorem here is about security.** That HMAC and Ed25519 are hard to forge is an assumption.
-- RSA and ECDSA tokens, encrypted tokens (JWE), making tokens, and fetching keys are not here. To make a token,
-  use `stack_jws`.
+- **No theorem here is about security.** That HMAC, Ed25519 and ECDSA are hard to forge is an assumption.
+- RSA tokens, ECDSA tokens other than ES256 (such as ES384), encrypted tokens (JWE), making tokens, and fetching keys
+  are not here. To make a token with HS256 or Ed25519, use `stack_jws`. Nothing here makes one with ES256.
 - Each key must belong to one algorithm. Never call `verify_hs256` with a public key.
 
 ## Use
@@ -40,6 +40,7 @@ let Ok(claims) = verify_ed25519(&public_key, token, &policy, now, &mut out) else
 |---|---|
 | `verify_hs256(key, token, policy, now, out) -> Result<Claims, Refusal>` | `Ok(claims)` exactly if `specs.AcceptedHS256` holds for these claims and a payload that fits in `out`. Then `out` starts with that payload. `Err(why)` only if `specs.BecauseHS256 why` holds |
 | `verify_ed25519(public_key, token, policy, now, out) -> Result<Claims, Refusal>` | The same for `specs.AcceptedEdDSA` and `specs.BecauseEdDSA` |
+| `verify_es256(public_key, token, policy, now, out) -> Result<Claims, Refusal>` | The same for `specs.AcceptedES256` and `specs.BecauseES256`. The key has 64 bytes, x and then y |
 | `key_id(token, out) -> Option<usize>` | `Some` exactly if the header is a JSON object of at most 1024 bytes with one `kid`, which is a string and fits in `out`. Then `out` starts with it. Other names may occur twice here. **It checks no signature** |
 | `Policy::new(issuer, audience) -> Policy` | The type `JWT` if the token names one, `exp` required, no leeway |
 
@@ -50,13 +51,14 @@ length of the payload and the values of `exp`, `nbf` and `iat`.
 
 `specs.Accepted` is a record, and each line of it can be read on its own. In words:
 
-- **Signature.** `specs.HS256` or `specs.EdDSA` of `stack_jws` holds for the decoded header and the payload. HS256
-  wants a key of at least 32 bytes.
+- **Signature.** `specs.HS256`, `specs.EdDSA` or `specs.ES256` of `stack_jws` holds for the decoded header and the
+  payload. HS256 wants a key of at least 32 bytes, and ES256 one that is a point on the curve. An ES256 signature is r
+  and then s, in 64 bytes. One in DER is refused.
 - **Header.** At most 1024 bytes, which is a limit of this library. It is a JSON object, and all its names are
   different after escapes are read. The order of its members and white space do not matter, and other members such
   as `kid` have no effect.
-- **`alg`** is `HS256` for one function and `EdDSA` for the other, in exactly these letters. The function that
-  you call decides, never the token.
+- **`alg`** is `HS256`, `EdDSA` or `ES256`, the one that belongs to the function, in exactly these letters. The
+  function that you call decides, never the token.
 - **`crit`** is absent. This library has no extensions, so a token with `crit` is refused, and with it any that
   uses `b64` as RFC 7797 demands. A `b64` without `crit` has no effect.
 - **`typ`** is the media type in the policy. Letters are compared without regard to ASCII case, and a name without a
@@ -82,6 +84,8 @@ length of the payload and the values of `exp`, `nbf` and `iat`.
 - Strings that should be URIs are not checked for that.
 - A token inside a token has a payload that is not an object, so it is refused.
 - A large leeway keeps old tokens alive. A few minutes are usual.
+- The text of a token is not its identity. An ES256 signature (r, s) can be changed by anyone to (r, n - s), and the
+  token is still right. Use `jti`.
 - Use `out` only after `Ok`. A token that is signed rightly and then refused leaves its payload there.
 
 ## Refusals and order
@@ -104,7 +108,8 @@ Each reason is defined in `specs.Because`. Tell the sender only that the token w
 ## For a proof that uses this library
 
 - `Lemmas.Rules` has `right-once` (a header and payload have one set of claims) and `right-faultless` (no reason
-  for a refusal fits a right token).
+  for a refusal fits a right token). `same-algorithm`: a token that is right in two ways names the same algorithm in
+  both. So `not-EdDSA-and-ES256`: no token is right under both, whatever the keys are.
 - `Lemmas.Examples` has `a1-accepted` and `a1-expired`: the token of RFC 7519 section 3.1 is right at the second
   1300819379 and at 1300819380 no longer, by the definitions alone.
 - `live` in the [tests](tests/src/main.rt) is a small program that proves, from the contracts, that what it
@@ -112,12 +117,13 @@ Each reason is defined in `specs.Because`. Tell the sender only that the token w
 
 ## Check the examples
 
-From the Core root, run `python3 -B jwt/tests/reference.py`. It needs no Rattle compiler. It checks the
-[generated cases](tests/src/cases.rt) against a model that uses Python's `json`, `base64`, `hmac` and `hashlib`,
-and the Ed25519 model of [`ed25519/tests`](../ed25519/tests/reference.py). The cases are the tokens of RFC 7519
-section 3.1 and RFC 8037 appendix A.4, and tokens made with test keys: `none` and other algorithms, repeated and
-escaped names, `crit`, types, audiences, dates at their boundary seconds, and JSON that is broken or too deep.
-The test keys are public, so never use them for anything else.
+From the Core root, run `python3 -B jwt/tests/reference.py`. It needs no Rattle compiler. It checks the [generated
+cases](tests/src/cases.rt) against a model that uses Python's `json`, `base64`, `hmac` and `hashlib`, and the models
+of [`ed25519/tests`](../ed25519/tests/reference.py) and [`p256/tests`](../p256/tests/reference.py). The cases are the
+tokens of RFC 7519 section 3.1, RFC 7515 appendix A.3 and RFC 8037 appendix A.4, and tokens made with test keys:
+`none` and other algorithms, a token of each algorithm given to the functions for the others, ES256 signatures in DER
+and with r or s of 0 or n, repeated and escaped names, `crit`, types, audiences, dates at their boundary seconds, and
+JSON that is broken or too deep. The test keys are public, so never use them for anything else.
 
 On a [Linux proof host](../README.md#build-and-check), run the actual consumer and its negative control.
 

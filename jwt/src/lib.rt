@@ -1,5 +1,5 @@
-//! Checks JSON Web Tokens (RFC 7519) that are signed with HS256 or Ed25519: the signature, the header, and
-//! the registered claims, with the advice of RFC 8725. The definitions are in `specs/Defs.antt`.
+//! Checks JSON Web Tokens (RFC 7519) that are signed with HS256, Ed25519 or ES256: the signature, the header,
+//! and the registered claims, with the advice of RFC 8725. The definitions are in `specs/Defs.antt`.
 //!
 //! The function that the caller picks decides the algorithm, and the header has to name it. The signature is
 //! checked first, over the bytes that came. Only then does anything read the JSON in the header or in the
@@ -10,7 +10,7 @@ use stack_json::{Elements, Lookup, Members, Value, parse};
 ghost { from native.List use take };
 ghost { from std.List use map };
 ghost { from Rattle.stack_json.specs.Defs use ArrayText, ElementsLeft, MembersLeft, ObjectText, Says, StringText };
-ghost { from Rattle.stack_jws.specs.Defs use EdDSA, HS256, Lacks, token_of };
+ghost { from Rattle.stack_jws.specs.Defs use ES256, EdDSA, HS256, Lacks, token_of };
 ghost { from text.TextBytes use bytes };
 
 /// The longest header that is accepted, in bytes before base64url.
@@ -678,6 +678,45 @@ pub fn verify_ed25519(
         return Err(Refusal::Signature);
     };
     check(header, b"EdDSA", out.split_at(count).0, policy, now)
+}
+
+/// Check a token that has to be signed with ES256, which is ECDSA on P-256 with SHA-256. The public key is x and
+/// then y, each in 32 bytes, the highest first. With a key that is not a point on the curve, every signature is
+/// wrong. All else is as for `verify_hs256`.
+#[total]
+pub fn verify_es256(
+    public_key: &[u8; 64], token: &[u8], policy: &Policy<'_>, now: u64, out: &mut [u8],
+) -> Result<Claims, Refusal>
+    ensures size { length out.new ≡ length out.old }
+    ensures accepted {
+        (claims : types.Claims) → result ≡ Ok claims
+            → (claims.length ≤ length out.old)
+                × specs.AcceptedES256 public_key.now token.now policy.now now (take claims.length out.new) claims
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → specs.BecauseES256 why public_key.now token.now policy.now now (length out.old)
+    }
+    ensures complete {
+        (payload : List ℕ) (claims : types.Claims)
+            → specs.AcceptedES256 public_key.now token.now policy.now now payload claims
+            → length payload ≤ length out.old
+            → (result ≡ Ok claims) × (take (length payload) out.new ≡ payload)
+    }
+    ensures written {
+        specs.Written (λ header payload. ES256 public_key.now header payload token.now) out.old out.new
+    }
+{
+    let mut buffer = [0u8; 1024];
+    let Some(size) = read_header(token, &mut buffer) else { return Err(Refusal::Malformed); };
+    let header = buffer.split_at(size).0;
+    if too_long(token, out.len()) {
+        return Err(Refusal::NoRoom);
+    }
+    let Some(count) = stack_jws::verify_es256(public_key, header, token, out) else {
+        return Err(Refusal::Signature);
+    };
+    check(header, b"ES256", out.split_at(count).0, policy, now)
 }
 
 /// Write the key id (`kid`) of a token at the start of `out`, as UTF-8, and return its length. This is for
