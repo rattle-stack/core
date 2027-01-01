@@ -1,0 +1,129 @@
+-- Cases at the edges of the rules, so that a wrong definition does not pass: how long `crit` may be and what it may list,
+-- where the payload may come from, and which types a label and a value may have.
+
+from Prim.Native.Nat use ℕ, ◌<◌
+from Rattle.stack_cbor.specs.Defs use Each, Has, IsArray, IsBytes, IsText, IsUnsigned, Item
+from Rattle.stack_cbor.specs.Lemmas.Building use kind-same
+from Rattle.stack_cbor.specs.Lemmas.Encoding use array-same
+from Rattle.stack_cbor.specs.Lemmas.Reading use leaf-item
+from Rattle.stack_cbor.specs.Lemmas.Sorts use bytes-major
+from Rattle.stack_cbor.types use Negative, Text as TextKind, Unsigned
+from Rattle.stack_cose.specs.Defs use
+    Content, CritList, CritRight, Ed25519Right, IsHeader, IsLabel, ParameterRight, Understood, WellFormed, alg,
+    content_type, crit, eddsa, iv, kid, partial_iv
+from Rattle.stack_cose.types use Form, Label
+from Rattle.stack_ed25519.specs.Defs use has_small_order
+from native.List use length
+from std.Bool use true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, ◌≡◌
+
+small : (n : ℕ) → n < 24 → Item 127 (n ∷ [])
+small n low = leaf-item 127 (n ∷ []) (inl (n, (omega only low, grind)))
+
+-- {1: -8, 2: [7]}: the label 7 is not in the header. This is wrong for every caller, also for one who understands 7.
+pub crit-missing :
+  (understood : List Label) → CritRight understood ((alg, eddsa) ∷ ((crit, 129 ∷ 7 ∷ []) ∷ [])) [] → ⊥
+crit-missing understood (inside, _) =
+  let (labels, is, _, _, each) = inside (129 ∷ 7 ∷ []) (inr (inl (refl, refl))) in
+  let same = array-same 127 labels ((7 ∷ []) ∷ []) (129 ∷ 7 ∷ []) is (omega, (small 7 omega, tt), refl) in
+  let one = subst (Each (λ label. ((it : List ℕ) × Has label it pairs) × Understood understood label)) same each in
+  none_of one.0.0
+  where
+    pairs : List (List ℕ × List ℕ)
+    pairs = (alg, eddsa) ∷ ((crit, 129 ∷ 7 ∷ []) ∷ [])
+    none_of : ((it : List ℕ) × Has (7 ∷ []) it pairs) → ⊥
+    none_of (_, inl (is, _)) = absurd (cc only is)
+    none_of (_, inr (inl (is, _))) = absurd (cc only is)
+    none_of (_, inr (inr has)) = absurd has
+
+-- The library processes no label but alg and crit.
+pub other-label-is-unknown : (label : List ℕ) → (label ≡ alg → ⊥) → (label ≡ crit → ⊥) → Understood [] label → ⊥
+other-label-is-unknown label not_alg not_crit (inl is) = not_alg is
+other-label-is-unknown label not_alg not_crit (inr (inl is)) = not_crit is
+other-label-is-unknown label not_alg not_crit (inr (inr is)) = absurd is
+
+-- 64 labels are right, and 65 are not.
+pub crit-64 :
+  (understood : List Label) (signed : List (List ℕ × List ℕ)) (labels : List (List ℕ)) (value : List ℕ) → IsArray labels value
+  → length labels ≡ 64 → Each (λ label. ((it : List ℕ) × Has label it signed) × Understood understood label) labels
+  → CritList understood signed value
+crit-64 understood signed labels value is long each =
+  (labels, is, (λ e. absurd (omega only (ap length e, long))), omega only long, each)
+
+pub crit-65 :
+  (understood : List Label) (signed : List (List ℕ × List ℕ)) (labels : List (List ℕ)) (value : List ℕ) → IsArray labels value
+  → length labels ≡ 65 → CritList understood signed value → ⊥
+crit-65 understood signed labels value is long (others, is', _, most, _) =
+  absurd (omega only (ap length (array-same 127 labels others value is is'), long, most))
+
+-- The payload is in the message or comes from the caller. With none or with both, nothing is right.
+pub payload-inside : (inside : List ℕ) → Content none (some inside) inside
+payload-inside inside = refl
+
+pub payload-given : (given : List ℕ) → Content (some given) none given
+payload-given given = refl
+
+pub payload-nowhere : (payload : List ℕ) → Content none none payload → ⊥
+payload-nowhere payload wrong = wrong
+
+pub payload-twice : (given inside payload : List ℕ) → Content (some given) (some inside) payload → ⊥
+payload-twice given inside payload wrong = wrong
+
+-- With a key of small order nothing is right.
+pub small-key-is-not : (key input signature : List ℕ) → has_small_order key ≡ true → Ed25519Right key input signature → ⊥
+small-key-is-not key input signature small_key (_, strong) = absurd (cc only (small_key, strong))
+
+-- {3: -1}. The grammar of section 3.1 says int, and its table says uint.
+pub negative-content-type-is-not : ParameterRight content_type (32 ∷ []) → ⊥
+negative-content-type-is-not right = elim (right.content_type_right refl)
+  [ inl one ↦ absurd (cc only (kind-same Unsigned Negative (32 ∷ []) one (0, (omega, refl))))
+  | inr one ↦ absurd (cc only (kind-same TextKind Negative (32 ∷ []) one (0, (omega, refl)))) ]
+
+-- {4: ""}, {5: ""} and {6: ""}: a text, where a byte string has to be.
+empty-text-is-not : (inside : List ℕ) → IsBytes inside (96 ∷ []) → ⊥
+empty-text-is-not inside is = absurd (omega only (bytes-major inside (96 ∷ []) is))
+
+pub text-kid-is-not : ParameterRight kid (96 ∷ []) → ⊥
+text-kid-is-not right = let (inside, is) = right.kid_right refl in empty-text-is-not inside is
+
+pub text-iv-is-not : ParameterRight iv (96 ∷ []) → ⊥
+text-iv-is-not right = let (inside, is) = right.iv_right refl in empty-text-is-not inside is
+
+pub text-partial-iv-is-not : ParameterRight partial_iv (96 ∷ []) → ⊥
+text-partial-iv-is-not right = let (inside, is) = right.partial_iv_right refl in empty-text-is-not inside is
+
+-- A label may be a text, such as "a", and so may the name of an algorithm.
+text-a : IsText (97 ∷ []) (97 ∷ 97 ∷ [])
+text-a = (omega, (97 ∷ [], (inl omega, tt), refl), refl)
+
+pub text-label : IsLabel (97 ∷ 97 ∷ [])
+text-label = inr (97 ∷ [], text-a)
+
+pub text-algorithm : ParameterRight alg (97 ∷ 97 ∷ [])
+text-algorithm = record {
+  is_label = inl (inl alg-number);
+  alg_right = λ _. inr (97 ∷ [], text-a);
+  content_type_right = λ e. absurd (cc only e);
+  kid_right = λ e. absurd (cc only e);
+  iv_right = λ e. absurd (cc only e);
+  partial_iv_right = λ e. absurd (cc only e);
+}
+  where
+    alg-number : (n : ℕ) × IsUnsigned n alg
+    alg-number = (1, (omega, refl))
+
+-- "Recipients MUST accept both a zero-length byte string and a zero-length map encoded in a byte string."
+pub empty-header-is : IsHeader [] []
+empty-header-is = (omega, tt, tt, refl)
+
+pub empty-map-is : IsHeader [] (160 ∷ [])
+empty-map-is = (omega, tt, tt, refl)
+
+-- A message with any label in both headers is not well-formed, whatever the label is.
+pub label-twice-is-not :
+  (form : Form) (p u : List ℕ) (carried : Option (List ℕ)) (s message : List ℕ) (well : WellFormed form p u carried s message)
+  (label one two : List ℕ) → Has label one well.signed → Has label two well.other → ⊥
+label-twice-is-not form p u carried s message well label one two here there = well.once (label, one, two, here, there)

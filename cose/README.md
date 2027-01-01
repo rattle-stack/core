@@ -20,6 +20,17 @@ allocates and nothing can panic. CBOR comes from [`stack_cbor`](../cbor).
   and nothing that `read` gives is checked.
 - **The payload is not interpreted.** Nothing here checks when a token expires, whom it is for or who issued it, or
   that the payload is CBOR.
+- **The bytes of a message do not identify it.** Anyone can change the unprotected header, and the signature is still right,
+  also with Ed25519. Nothing here stops a message that is sent twice. If that matters, put a number or an id into the
+  payload or into `protected`, and remember that. A hash of the message is not enough.
+- **One key, one use.** If a key also signs bytes that somebody else chooses, for example in a login, they can choose the
+  text that a message needs, and then the signature is right here. RFC 9864 also says that a key MUST be used with a
+  single algorithm, unless more is proven secure.
+- **Check the key before you pass it.** The functions take only its bytes. For a COSE_Key, RFC 9053 says what `kty` and `crv`
+  have to be, and that `alg` and `key_ops`, if they are there, have to match. So compare the key's `alg` with
+  `it.protected.get_int(1)`.
+- **`Ok` says that the key fits, and not who sent the message.** Take the name of the sender from your own list of keys. A
+  `kid` is a hint. More than one key may have it, so set a limit to how many you try.
 - **Limit the size of what you read.** Nothing here does, and the time grows with it. See [below](#what-it-costs).
 - **The proofs cover the output, not timing or other side channels.** See [below](#timing).
 - **The library is not audited.** Do not protect real secrets with it.
@@ -29,13 +40,16 @@ allocates and nothing can panic. CBOR comes from [`stack_cbor`](../cbor).
 ## Use
 
 ```rattle
-use stack_cose::{Context, EDDSA, Form, Place, read, sign_ed25519, verify_ed25519};
+use stack_cose::{Context, ED25519, Form, Place, sign_ed25519, verify_ed25519};
 
-let context = Context { form: Form::Tagged, external: b"example.org/v1", understood: &[] };
+// Use another text for each kind of message, so that one cannot be taken for the other.
+let context = Context { form: Form::Tagged, external: b"example.org/v1/order", understood: &[] };
+let mut work = [0u8; 512];
+let mut out = [0u8; 512];
 
-let Ok(size) = sign_ed25519(&seed, &EDDSA, Some(b"key-1"), b"hello", Place::Inside, context, &mut work, &mut out)
+let Ok(size) = sign_ed25519(&seed, &ED25519, Some(b"key-1"), b"hello", Place::Inside, context, &mut work, &mut out)
 else { return false; };
-// The message is out[..size].
+let message = out.split_at(size).0;
 
 let Ok(it) = verify_ed25519(&public_key, message, None, context, &mut work) else { return false; };
 // it.payload and it.protected were signed.
@@ -46,7 +60,7 @@ let Ok(it) = verify_ed25519(&public_key, message, None, context, &mut work) else
 | Field | Meaning |
 |---|---|
 | `form` | `Tagged` if the message has to stand in the CBOR tag 18, and `Untagged` if it must have no tag |
-| `external` | The `external_aad` of section 4.3: bytes that are signed and not sent. Empty if there are none |
+| `external` | The `external_aad` of section 4.3: bytes that are signed and not sent. Empty if there are none. If you put more than one thing into it, write the length of each, or "ab" and "c" give the same bytes as "a" and "bc" |
 | `understood` | The header parameters that your program processes itself, as `Label::Int(7)` or `Label::Text("exp")`. A message may name them in `crit` |
 
 | Function | Contract |
@@ -73,7 +87,8 @@ Otherwise use `&EDDSA`. To see which one a message has, look label 1 up in the h
 detached payload or 0. Afterwards `work` starts with the text that the signature has to be for, or is unchanged, and the
 contract `left` says so. If the payload or the external data is secret, clear `work`. Nothing of the seed is left in it.
 
-**Reasons.** Checks run in this order, and the first that fails gives the reason:
+**Reasons.** Checks run in this order, and the first that fails gives the reason. Proved is that the reason is true, and not
+that it is the first one:
 
 | `Refusal` | What is proved about the message |
 |---|---|
@@ -101,7 +116,7 @@ enough. So a message is never both right and refused.
 | Two numbers for each function | RFC 9864 deprecates -8 and -7, which leave the curve open, in favour of -19 (Ed25519) and -9 (ESP256). With the key of the function, the old and the new number mean the same signature, so the message chooses nothing that matters. The number is signed too. Nothing else is accepted, such as -51 (ESP384), -52 (ESP512) or -53 (Ed448) |
 | Parameters in the unprotected header | They have to be well-formed, and they have no effect. `verify_*` does not return them |
 | `crit` | Labels 1 and 2 are processed here. Any other label has to be in `understood`. Section 3.1 calls it a fatal error if a listed label is not in the protected header. The same goes for a label that nobody processes. Senders SHOULD leave out 0 to 7. If one of 3 to 7 is listed all the same, it has to be in `understood` too, because this library does nothing with it. The list may have at most 64 labels. The RFC names no limit, and [the cost](#what-it-costs) is the reason for this one |
-| `understood` | It is your promise that your program looks at the parameter. The library cannot check that. A parameter that is not in `crit` may be unknown, so look for those that matter to you in `protected` |
+| `understood` | It is your promise that your program looks at the parameter. The library cannot check that. A parameter that is not in `crit` may be unknown, so look for those that matter to you in `it.protected`, and decide what it means if one is missing. A message with an expiry only in the unprotected header is right here, and anyone can put it there or take it away |
 | A label in both headers | Refused. The RFC says that a label that appears more than once makes the message malformed, and SHOULD for this check |
 | A label twice in one header | Refused by the CBOR reader, as `Cbor` or `Header` |
 | Labels that are neither integers nor texts | Refused. Section 1.5 lets an application fail or ignore them |
@@ -111,7 +126,11 @@ enough. So a message is never both right and refused.
 | An empty protected header | `h''` and `h'a0'` are both read, as section 3 demands. Neither names an algorithm, so `verify_*` refuses both |
 | Ed25519 keys of small order | Refused, for checking and signing. Anyone can sign for such a key. RFC 8032 does not refuse it |
 | ES256 with a key that is no point on the curve | Every signature is wrong, so the reason is `Signature` |
-| (r, n - s) in place of (r, s) | Accepted, as ECDSA says. Anyone can compute it, so do not use the bytes of a message as its identity |
+| (r, n - s) in place of (r, s) | Accepted, as ECDSA says. Anyone can compute it |
+| More than one key for an ES256 message | For each message anyone can compute a second public key for which it is right too, without knowing a secret for that key. If people can register keys with you, ask for a signature with the key first, or sign the public key itself as a part of `external` or `protected` |
+| `typ` (label 16, [RFC 9596](https://www.rfc-editor.org/rfc/rfc9596)) | Not checked. It says what kind of message this is, and it MUST NOT be in an unprotected header. Look for it in `it.protected` |
+| CWT claims (label 15, [RFC 9597](https://www.rfc-editor.org/rfc/rfc9597)) | Not checked. If a claim is in the payload too, you have to check that the two are identical, unless your application has other rules for it |
+| `cose-type` | An untagged message of the media type `application/cose` needs this parameter (section 2). Your program has to look at it |
 | Countersignatures (labels 7, 9, 11 and 12) | Not checked. They are parameters like any other. Section 3.1 wants new implementations to understand label 7, and this one does not |
 | COSE_Sign, encryption and MACs | Not here |
 | What `sign_ed25519` writes outside of the protected header | Nothing, or the key id. Put all else into `protected`, where it is signed |
@@ -145,6 +164,10 @@ takes one pass. A message of 64 KB with 8,000 labels in each header took 4 ms to
 Each label in `crit` is looked up in the protected header. So that a large message cannot list one label again and again,
 `crit` may have at most 64 labels. Each of them is also compared with your list `understood`.
 
+The slowest messages that we found name one understood label 64 times in `crit`, behind values with many levels. Without
+proofs in the build and on a busy machine, 64 KB took up to 40 ms and 1 MB up to 0.4 s, and nobody needs a key to send one.
+With an empty `understood` it was about 5 ms and 41 ms. These are measurements and not a bound.
+
 The CBOR reader uses about 6 KB of stack.
 
 ## Timing
@@ -164,6 +187,8 @@ covers one build and the lengths that ran.
   rule for empty headers in section 4.4 never matters.
 - `Lemmas.Writing`: `input-length`, `made-length` and `enough`, which is about `work_len`.
 - `Lemmas.Making`: `made-shape` says that what the signer writes has the shape of a message.
+- `Lemmas.Borders`: what `crit` may list, where the payload may come from, and the types of labels and values. 13 changes to
+  the definition passed everything else, and each of them fails here.
 - `Lemmas.Examples`: the definitions on official texts, and on texts that they have to refuse. The checker does not compute
   a signature there. The tests do.
 
