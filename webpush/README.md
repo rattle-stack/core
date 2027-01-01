@@ -95,8 +95,10 @@ first one.
 - **24 hours are the limit**, counted from `now`. If your clock is ahead of the push service's, a token with
   the full day is too long for it. 12 hours leave room.
 - **The subject** is how the push service reaches you: `mailto:` or `https:`. **Always give one.** RFC 8292 lets
-  it be empty, and then there is no `sub`, but the documentation of Mozilla's and Apple's push services asks for it. Write a whole address:
-  `vapid` also takes `mailto:` with nothing behind it, and a push service may refuse that. A quote, a backslash, a space, a control character
+  it be empty, and then there is no `sub`. But [Mozilla](https://mozilla-services.github.io/autopush-rs/http.html) says that the claims must
+  have one, and [Apple](https://developer.apple.com/documentation/usernotifications/sending-web-push-notifications-in-web-apps-and-browsers)
+  refuses a token whose subject is not a URL or `mailto:`. Write a whole address: `vapid` also takes `mailto:` with nothing behind it, and a push
+  service may refuse that. A quote, a backslash, a space, a control character
   or a byte above ASCII is refused and not escaped.
 - The claims have at most 1024 bytes, and the field at most 1589.
 

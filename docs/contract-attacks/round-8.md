@@ -20,8 +20,8 @@ now, and says what to check.
 **A line end in the address.** The library looks at nothing behind the host. If a program writes the request itself, a stranger who
 subscribes with such an address can add header fields. The README now says to refuse it.
 
-**No contact address.** The standard lets a token name no contact. The documentation of Mozilla's and Apple's push services asks for one.
-Our README said that it may be empty, and now says to give one always.
+**No contact address.** The standard lets a token name no contact. Mozilla's push service says that there must be one, and
+Apple's refuses a token whose contact is not a URL or `mailto:`. Our README said that it may be empty, and now says to give one always.
 
 ## What got through
 
