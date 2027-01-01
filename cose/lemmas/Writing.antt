@@ -1,0 +1,118 @@
+-- Writing a text piece by piece, and how long the texts are.
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌≤◌
+from Rattle.stack_cbor.specs.Defs use head
+from Rattle.stack_cbor.specs.Lemmas.Heads use big-length
+from Rattle.stack_cbor.specs.Lemmas.Items use item-nonempty
+from Rattle.stack_cbor.specs.Lemmas.Writing use both-written
+from Rattle.stack_cose.specs.Defs use
+    Content, IsPayload, Placed, Put, Shape, bstr, bstr_size, given_size, head_size, input_size, kid_map, kid_size,
+    made, message_size, over, payload_item, payload_size, size_of, start, start_size, to_be_signed
+from Rattle.stack_cose.types use Form, Tagged, Untagged
+from native.List use drop, length, length-append, take
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
+
+pub head-length : (major n : ℕ) → length (head major n) ≡ head_size n
+head-length major n = grind only (big-length 1 n, big-length 2 n, big-length 4 n, big-length 8 n)
+
+pub bstr-length : (content : List ℕ) → length (bstr content) ≡ bstr_size (length content)
+bstr-length content =
+  length-append (head 2 (length content)) content ∙ ap (λ n. n + length content) (head-length 2 (length content))
+
+-- ---- Pieces
+
+pub put-both :
+  (at : ℕ) (a b old middle new : List ℕ) → at + (length a + length b) ≤ length old → Put a at old middle
+  → Put b (at + length a) middle new → Put (a ++ b) at old new
+put-both at a b old middle new fits one two = both-written at a b old middle new fits one two
+
+pub put-over : (text old new : List ℕ) → Put text 0 old new → new ≡ over text old
+put-over text old new is = is ∙ ap (λ n. text ++ drop n old) omega
+
+pub over-take : (text old : List ℕ) → take (length text) (over text old) ≡ text
+over-take [] old = refl
+over-take (x ∷ text) old = ap (λ l. x ∷ l) (over-front text (drop (suc (length text)) old))
+  where
+    over-front : (a b : List ℕ) → take (length a) (a ++ b) ≡ a
+    over-front [] b = refl
+    over-front (x ∷ a) b = ap (λ l. x ∷ l) (over-front a b)
+
+pub over-drop : (text old : List ℕ) → drop (length text) (over text old) ≡ drop (length text) old
+over-drop text old = back text (drop (length text) old)
+  where
+    back : (a b : List ℕ) → drop (length a) (a ++ b) ≡ b
+    back [] b = refl
+    back (x ∷ a) b = back a b
+
+-- ---- What is signed
+
+pub input-length : (protected external payload : List ℕ) →
+  length (to_be_signed protected external payload) ≡ input_size (length protected) (length external) (length payload)
+input-length p e b =
+  omega only (length-append (bstr p) (bstr e ++ bstr b), length-append (bstr e) (bstr b), bstr-length p, bstr-length e,
+    bstr-length b)
+
+-- ---- The message
+
+start-length : (form : Form) → length (start form) ≡ start_size form
+start-length Tagged = refl
+start-length Untagged = refl
+
+kid-length : (name : Option (List ℕ)) → length (kid_map name) ≡ kid_size (size_of name)
+kid-length none = refl
+kid-length (some name) = omega only (bstr-length name)
+
+payload-length : (carried : Option (List ℕ)) → length (payload_item carried) ≡ payload_size (size_of carried)
+payload-length none = refl
+payload-length (some content) = bstr-length content
+
+pub made-length :
+  (form : Form) (protected : List ℕ) (name carried : Option (List ℕ)) (signature : List ℕ) → length signature ≡ 64
+  → length (made form protected name carried signature)
+    ≡ message_size form (length protected) (size_of name) (size_of carried)
+made-length form p name carried s long =
+  let last : length (bstr s) ≡ 66 = bstr-length s ∙ ap bstr_size long in
+  let k = kid_map name in
+  let c = payload_item carried in
+  omega only (last, start-length form, kid-length name, payload-length carried, bstr-length p,
+    length-append (start form) (bstr p ++ (k ++ (c ++ bstr s))), length-append (bstr p) (k ++ (c ++ bstr s)),
+    length-append k (c ++ bstr s), length-append c (bstr s))
+
+-- ---- A buffer as long as `work_len` says for the whole message is enough
+
+placed-length : (form : Form) (array message : List ℕ) → Placed form array message → length array ≤ length message
+placed-length Tagged array message (_, _, is) = omega only (ap length is, length-append (head 6 18) array)
+placed-length Untagged array message is = omega only (ap length is)
+
+pub enough :
+  (form : Form) (detached carried : Option (List ℕ)) (p u s external payload message : List ℕ)
+  → Shape form p u carried s message → Content detached carried payload
+  → length (to_be_signed p external payload) ≤ input_size (length message) (length external) (given_size detached)
+enough form detached carried p u s e b message shape content =
+  let (_, (a, (u', (c, (d, _)))), is) = shape.is_array in
+  let parts : length shape.array ≡ 1 + (length shape.first + (length u + (length shape.third + length shape.fourth))) =
+    ap length is ∙ omega only (length-append shape.first (u ++ (shape.third ++ (shape.fourth ++ []))),
+      length-append u (shape.third ++ (shape.fourth ++ [])), length-append shape.third (shape.fourth ++ []),
+      length-append shape.fourth []) in
+  let first : length shape.first ≡ bstr_size (length p) = ap length shape.is_protected.1 ∙ bstr-length p in
+  let all : length shape.array ≤ length message = placed-length form shape.array message shape.placed in
+  let low : (n : ℕ) → 1 ≤ head_size n = λ n. grind in
+  omega only (input-length p e b, parts, first, all, low (length p), low (length message), item-nonempty 127 u u',
+    item-nonempty 127 shape.fourth d, kept detached carried b content shape.third shape.is_payload,
+    item-nonempty 127 shape.third c)
+  where
+    kept :
+      (detached carried : Option (List ℕ)) (b : List ℕ) → Content detached carried b → (third : List ℕ)
+      → IsPayload carried third → bstr_size (length b) ≤ length third + bstr_size (given_size detached)
+    kept none none b wrong third _ = absurd wrong
+    kept (some _) (some _) b wrong third _ = absurd wrong
+    kept none (some c) b same third (_, is) = omega only (ap length is, bstr-length c, ap (λ l. bstr_size (length l)) same)
+    kept (some d) none b same third _ = omega only (ap (λ l. bstr_size (length l)) same)
+
+pub put-then :
+  (at at' : ℕ) (a b old middle new : List ℕ) → at' ≡ at + length a → at + (length a + length b) ≤ length old
+  → Put a at old middle → Put b at' middle new → Put (a ++ b) at old new
+put-then at at' a b old middle new place fits one two =
+  put-both at a b old middle new fits one (subst (λ n. Put b n middle new) place two)

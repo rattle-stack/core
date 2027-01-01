@@ -1,0 +1,319 @@
+-- Going through the pairs of a header and the labels of crit.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
+from Rattle.stack_cbor.specs.Defs use Each, ElementsLeft, Has, IsMap, MembersLeft, Rising, joined, less, paired
+from Rattle.stack_cbor.specs.Lemmas.Items use item-nonempty
+from Rattle.stack_cbor.specs.Lemmas.Order use has-one, less-itself, less-trans, rising-above
+from Rattle.stack_cbor.types use Value
+from Rattle.stack_cose.specs.Defs use AllRight, Listed, ParameterRight, Says, Shared, Understood, over, start
+from Rattle.stack_cose.types use Label
+from native.List use length, length-append
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌≡◌
+
+-- What `is_some` says.
+abbrev pub full : {A : Type 0} → Option A → Bool
+full (some _) = true
+full none = false
+
+pub is-full : {A : Type 0} (found : Option A) → full found ≡ true → (it : A) × (found ≡ some it)
+is-full (some it) _ = (it, refl)
+is-full none is = absurd (cc only is)
+
+pub no-members : (more : List (List ℕ × List ℕ)) (rest : List ℕ) → MembersLeft more rest → MembersLeft [] rest → more ≡ []
+no-members [] rest _ _ = refl
+no-members (one ∷ more) rest ((a, _, _), is) (_, empty) =
+  absurd (omega only (item-nonempty 127 one.0 a, ap length is, length-append one.0 (one.1 ++ paired more), ap length empty))
+
+pub no-elements : (more : List (List ℕ)) (rest : List ℕ) → ElementsLeft more rest → ElementsLeft [] rest → more ≡ []
+no-elements [] rest _ _ = refl
+no-elements (one ∷ more) rest ((a, _), is) (_, empty) =
+  absurd (omega only (item-nonempty 127 one a, ap length is, length-append one (joined more), ap length empty))
+
+-- What `Members::next` says.
+abbrev pub NextPair : (rest rest' key value : List ℕ) → Type 0
+NextPair rest rest' key value =
+  (pairs : List (List ℕ × List ℕ)) → MembersLeft pairs rest
+  → (more : List (List ℕ × List ℕ)) × (pairs ≡ (key, value) ∷ more) × MembersLeft more rest'
+
+abbrev pub NextItem : (rest rest' item : List ℕ) → Type 0
+NextItem rest rest' item =
+  (items : List (List ℕ)) → ElementsLeft items rest → (more : List (List ℕ)) × (items ≡ item ∷ more) × ElementsLeft more rest'
+
+-- ---- `all_right`: the pairs that were passed are right
+
+abbrev pub RightSoFar : (start rest : List ℕ) → Type 0
+RightSoFar start rest =
+  (pairs : List (List ℕ × List ℕ)) → MembersLeft pairs start
+  → (more : List (List ℕ × List ℕ)) × MembersLeft more rest × (AllRight more → AllRight pairs) × (AllRight pairs → AllRight more)
+
+pub right-first : (start : List ℕ) → RightSoFar start start
+right-first start pairs left = (pairs, left, (λ r. r), (λ r. r))
+
+pub right-next :
+  (start rest rest' key value : List ℕ) → RightSoFar start rest → ParameterRight key value → NextPair rest rest' key value
+  → RightSoFar start rest'
+right-next start rest rest' key value so_far right next pairs left =
+  let (here, left', to, back) = so_far pairs left in
+  let (more, is, left'') = next here left' in
+  (more, left'', (λ r. to (subst AllRight (sym is) (right, r))), (λ r. (subst AllRight is (back r)).1))
+
+pub right-not :
+  (start rest rest' key value : List ℕ) → RightSoFar start rest → (ParameterRight key value → ⊥) → NextPair rest rest' key value
+  → (pairs : List (List ℕ × List ℕ)) → MembersLeft pairs start → AllRight pairs → ⊥
+right-not start rest rest' key value so_far wrong next pairs left right =
+  let (here, left', _, back) = so_far pairs left in
+  let (more, is, _) = next here left' in
+  wrong (subst AllRight is (back right)).0
+
+pub right-all :
+  (start rest : List ℕ) → RightSoFar start rest → MembersLeft [] rest
+  → (pairs : List (List ℕ × List ℕ)) → MembersLeft pairs start → AllRight pairs
+right-all start rest so_far done pairs left =
+  let (more, left', to, _) = so_far pairs left in
+  to (subst AllRight (sym (no-members more rest left' done)) tt)
+
+-- ---- `shared`: one walk through two maps at the same time
+
+-- Two texts of which neither is less are the same.
+pub less-total : (a b : List ℕ) → less a b ≡ false → less b a ≡ false → a ≡ b
+less-total [] [] _ _ = refl
+less-total [] (y ∷ b) is _ = absurd (cc only is)
+less-total (x ∷ a) [] _ is = absurd (cc only is)
+less-total (x ∷ a) (y ∷ b) one two =
+  let same : x ≡ y = grind only (one, two) in
+  let rest = less-total a b (grind only (one, same)) (grind only (two, same)) in
+  cc only (same, rest)
+
+-- The pairs that are still to come: the one in hand, if there is one, and those behind it.
+abbrev pub Walk : Option (Value × Value) → (rest : List ℕ) → List (List ℕ × List ℕ) → Type 0
+Walk none rest left = left ≡ []
+Walk (some pair) rest left =
+  (more : List (List ℕ × List ℕ)) × (left ≡ (pair.0.text.now, pair.1.text.now) ∷ more) × MembersLeft more rest
+
+-- What `Members::next` says, with its result.
+abbrev pub Next : (rest rest' : List ℕ) → Option (Value × Value) → Type 0
+Next rest rest' found =
+  ((key it : Value) → found ≡ some (key, it) → NextPair rest rest' key.text.now it.text.now)
+  × (found ≡ none → MembersLeft [] rest)
+
+pub walk-next :
+  (rest rest' : List ℕ) (found : Option (Value × Value)) → Next rest rest' found
+  → (pairs : List (List ℕ × List ℕ)) → MembersLeft pairs rest → Walk found rest' pairs
+walk-next rest rest' none (_, done) pairs left = no-members pairs rest left (done refl)
+walk-next rest rest' (some (key, it)) (next, _) pairs left = next key it refl pairs left
+
+-- The pairs to come on both sides share a label exactly if the maps do.
+pub record Merged (pairs others : List (List ℕ × List ℕ)) (a b : Option (Value × Value)) (rest rest' : List ℕ) : Type 0 where
+  pub left : List (List ℕ × List ℕ)
+  pub right : List (List ℕ × List ℕ)
+  pub before : List ℕ
+  pub before' : List ℕ
+  pub rises : Rising before left
+  pub rises' : Rising before' right
+  pub walk : Walk a rest left
+  pub walk' : Walk b rest' right
+  pub to : Shared pairs others → Shared left right
+  pub back : Shared left right → Shared pairs others
+
+abbrev pub Merging : (start start' : List ℕ) (a b : Option (Value × Value)) (rest rest' : List ℕ) → Type 0
+Merging start start' a b rest rest' =
+  (pairs others : List (List ℕ × List ℕ)) → MembersLeft pairs start → MembersLeft others start'
+  → Rising [] pairs → Rising [] others → Merged pairs others a b rest rest'
+
+pub merge-first :
+  (start start' rest rest' : List ℕ) (a b : Option (Value × Value)) → Next start rest a → Next start' rest' b
+  → Merging start start' a b rest rest'
+merge-first start start' rest rest' a b next next' pairs others left left' rises rises' = record {
+  left = pairs;
+  right = others;
+  before = [];
+  before' = [];
+  rises = rises;
+  rises' = rises';
+  walk = walk-next start rest a next pairs left;
+  walk' = walk-next start' rest' b next' others left';
+  to = λ s. s;
+  back = λ s. s;
+}
+
+-- The smaller label is in no pair on the other side.
+below-none :
+  (key value other value' : List ℕ) (more : List (List ℕ × List ℕ)) → less key other ≡ true → Rising other more
+  → (it : List ℕ) → Has key it ((other, value') ∷ more) → ⊥
+below-none key value other value' more low rises it (inl (same, _)) =
+  less-itself key (subst (λ k. less key k ≡ true) (sym same) low)
+below-none key value other value' more low rises it (inr has) =
+  less-itself key (less-trans key other key low (rising-above other key it more rises has))
+
+pub merge-left :
+  (start start' rest rest' new : List ℕ) (x x' y y' : Value) (found : Option (Value × Value))
+  → Merging start start' (some (x, x')) (some (y, y')) rest rest' → less x.text.now y.text.now ≡ true → Next rest new found
+  → Merging start start' found (some (y, y')) new rest'
+merge-left start start' rest rest' new x x' y y' found so_far low next pairs others left left' rises rises' =
+  let now = so_far pairs others left left' rises rises' in
+  let (more, is, behind) = now.walk in
+  let (more', is', _) = now.walk' in
+  let risen = subst (Rising now.before) is now.rises in
+  let risen' = subst (Rising now.before') is' now.rises' in
+  let only_later : Shared now.left now.right → Shared more now.right = λ s.
+    let (label, one, two, here, there) = s in
+    elim (subst (Has label one) is here)
+      [ inl same ↦ absurd (below-none x.text.now x'.text.now y.text.now y'.text.now more' low risen'.1 two
+          (subst (λ l. Has l two ((y.text.now, y'.text.now) ∷ more')) same.0 (subst (Has label two) is' there)))
+      | inr later ↦ (label, one, two, later, there) ] in
+  record {
+    left = more;
+    right = now.right;
+    before = x.text.now;
+    before' = now.before';
+    rises = risen.1;
+    rises' = now.rises';
+    walk = walk-next rest new found next more behind;
+    walk' = now.walk';
+    to = λ s. only_later (now.to s);
+    back = λ s. now.back (s.0, s.1, s.2, subst (Has s.0 s.1) (sym is) (inr s.3), s.4);
+  }
+
+pub merge-right :
+  (start start' rest rest' new : List ℕ) (x x' y y' : Value) (found : Option (Value × Value))
+  → Merging start start' (some (x, x')) (some (y, y')) rest rest' → less y.text.now x.text.now ≡ true → Next rest' new found
+  → Merging start start' (some (x, x')) found rest new
+merge-right start start' rest rest' new x x' y y' found so_far low next pairs others left left' rises rises' =
+  let now = so_far pairs others left left' rises rises' in
+  let (more, is, _) = now.walk in
+  let (more', is', behind) = now.walk' in
+  let risen = subst (Rising now.before) is now.rises in
+  let risen' = subst (Rising now.before') is' now.rises' in
+  let only_later : Shared now.left now.right → Shared now.left more' = λ s.
+    let (label, one, two, here, there) = s in
+    elim (subst (Has label two) is' there)
+      [ inl same ↦ absurd (below-none y.text.now y'.text.now x.text.now x'.text.now more low risen.1 one
+          (subst (λ l. Has l one ((x.text.now, x'.text.now) ∷ more)) same.0 (subst (Has label one) is here)))
+      | inr later ↦ (label, one, two, here, later) ] in
+  record {
+    left = now.left;
+    right = more';
+    before = now.before;
+    before' = y.text.now;
+    rises = now.rises;
+    rises' = risen'.1;
+    walk = now.walk;
+    walk' = walk-next rest' new found next more' behind;
+    to = λ s. only_later (now.to s);
+    back = λ s. now.back (s.0, s.1, s.2, s.3, subst (Has s.0 s.2) (sym is') (inr s.4));
+  }
+
+pub merge-same :
+  (start start' rest rest' : List ℕ) (x x' y y' : Value) → Merging start start' (some (x, x')) (some (y, y')) rest rest'
+  → less x.text.now y.text.now ≡ false → less y.text.now x.text.now ≡ false
+  → (pairs others : List (List ℕ × List ℕ)) → MembersLeft pairs start → MembersLeft others start'
+  → Rising [] pairs → Rising [] others → Shared pairs others
+merge-same start start' rest rest' x x' y y' so_far one two pairs others left left' rises rises' =
+  let now = so_far pairs others left left' rises rises' in
+  let (more, is, _) = now.walk in
+  let (more', is', _) = now.walk' in
+  now.back (x.text.now, x'.text.now, y'.text.now, subst (Has x.text.now x'.text.now) (sym is) (inl (refl, refl)),
+    subst (Has x.text.now y'.text.now) (sym is') (inl (less-total x.text.now y.text.now one two, refl)))
+
+pub merge-done :
+  (start start' rest rest' : List ℕ) (a b : Option (Value × Value)) → Merging start start' a b rest rest'
+  → (a ≡ none) ⊎ (b ≡ none)
+  → (pairs others : List (List ℕ × List ℕ)) → MembersLeft pairs start → MembersLeft others start'
+  → Rising [] pairs → Rising [] others → Shared pairs others → ⊥
+merge-done start start' rest rest' a b so_far over pairs others left left' rises rises' both =
+  let now = so_far pairs others left left' rises rises' in
+  let (label, one, two, here, there) = now.to both in
+  elim over
+    [ inl is ↦ subst (Has label one) (subst (λ o. Walk o rest now.left) is now.walk) here
+    | inr is ↦ subst (Has label two) (subst (λ o. Walk o rest' now.right) is now.walk') there ]
+
+-- How many bytes are left, and one more while a pair is in hand.
+abbrev pub in_hand : Option (Value × Value) → ℕ
+in_hand none = 0
+in_hand (some _) = 1
+
+-- ---- `understands`
+
+pub listed-more : (one : Label) (more : List Label) (text : List ℕ) → (Says one text → ⊥) → Listed (one ∷ more) text → Listed more text
+listed-more one more text not (inl says) = absurd (not says)
+listed-more one more text not (inr later) = later
+
+-- ---- `is_crit`
+
+abbrev pub Named : (understood : List Label) (pairs : List (List ℕ × List ℕ)) → List ℕ → Type 0
+Named understood pairs label = ((it : List ℕ) × Has label it pairs) × Understood understood label
+
+abbrev pub CritSoFar : (understood : List Label) (signed start rest : List ℕ) (count : ℕ) → Type 0
+CritSoFar understood signed start rest count =
+  (items : List (List ℕ)) (pairs : List (List ℕ × List ℕ)) → ElementsLeft items start → IsMap pairs signed
+  → (more : List (List ℕ)) × ElementsLeft more rest
+      × (Each (Named understood pairs) more → Each (Named understood pairs) items)
+      × (Each (Named understood pairs) items → Each (Named understood pairs) more)
+      × (count + length more ≡ length items)
+
+pub crit-first : (understood : List Label) (signed start : List ℕ) → CritSoFar understood signed start start 0
+crit-first understood signed start items pairs left _ = (items, left, (λ r. r), (λ r. r), omega)
+
+pub crit-next :
+  (understood : List Label) (signed start rest rest' label : List ℕ) (count : ℕ) → CritSoFar understood signed start rest count
+  → ((pairs : List (List ℕ × List ℕ)) → IsMap pairs signed → Named understood pairs label) → NextItem rest rest' label
+  → CritSoFar understood signed start rest' (count + 1)
+crit-next understood signed start rest rest' label count so_far named next items pairs left is_map =
+  let (here, left', to, back, counted) = so_far items pairs left is_map in
+  let (more, is, left'') = next here left' in
+  let P = Each (Named understood pairs) in
+  (more, left'', (λ r. to (subst P (sym is) (named pairs is_map, r))), (λ r. (subst P is (back r)).1),
+    omega only (counted, ap length is))
+
+pub crit-not :
+  (understood : List Label) (signed start rest rest' label : List ℕ) (count : ℕ) → CritSoFar understood signed start rest count
+  → ((pairs : List (List ℕ × List ℕ)) → IsMap pairs signed → Named understood pairs label → ⊥) → NextItem rest rest' label
+  → (items : List (List ℕ)) (pairs : List (List ℕ × List ℕ)) → ElementsLeft items start → IsMap pairs signed
+  → Each (Named understood pairs) items → ⊥
+crit-not understood signed start rest rest' label count so_far wrong next items pairs left is_map each =
+  let (here, left', _, back, _) = so_far items pairs left is_map in
+  let (more, is, _) = next here left' in
+  wrong pairs is_map (subst (Each (Named understood pairs)) is (back each)).0
+
+-- One more label after `count` of them.
+pub crit-long :
+  (understood : List Label) (signed start rest rest' label : List ℕ) (count : ℕ) → CritSoFar understood signed start rest count
+  → NextItem rest rest' label → (items : List (List ℕ)) (pairs : List (List ℕ × List ℕ)) → ElementsLeft items start
+  → IsMap pairs signed → count < length items
+crit-long understood signed start rest rest' label count so_far next items pairs left is_map =
+  let (here, left', _, _, counted) = so_far items pairs left is_map in
+  let (more, is, _) = next here left' in
+  omega only (counted, ap length is)
+
+pub crit-all :
+  (understood : List Label) (signed start rest : List ℕ) (count : ℕ) → CritSoFar understood signed start rest count
+  → ElementsLeft [] rest → (items : List (List ℕ)) (pairs : List (List ℕ × List ℕ)) → ElementsLeft items start
+  → IsMap pairs signed → (count ≡ length items) × Each (Named understood pairs) items
+crit-all understood signed start rest count so_far done items pairs left is_map =
+  let (more, left', to, _, counted) = so_far items pairs left is_map in
+  let over = no-elements more rest left' done in
+  (omega only (counted, ap length over), to (subst (Each (Named understood pairs)) (sym over) tt))
+
+-- ---- One text has one value for a key
+
+pub one-value :
+  (pairs : List (List ℕ × List ℕ)) (text key a b : List ℕ) → IsMap pairs text → Has key a pairs → Has key b pairs → a ≡ b
+one-value pairs text key a b (_, _, rising, _) = has-one [] key a b pairs rising
+
+-- ---- Taking the first item of a list that is known
+
+pub next-known :
+  (rest rest' item one : List ℕ) (more : List (List ℕ)) → NextItem rest rest' item → ElementsLeft (one ∷ more) rest
+  → (one ≡ item) × ElementsLeft more rest'
+next-known rest rest' item one more next left =
+  let (others, is, left') = next (one ∷ more) left in
+  let same : more ≡ others = cc only is in
+  (cc only is, subst (λ m. ElementsLeft m rest') (sym same) left')
+
+pub none-left : (rest one : List ℕ) (more : List (List ℕ)) → ElementsLeft (one ∷ more) rest → ElementsLeft [] rest → ⊥
+none-left rest one more left done = absurd (cc only (no-elements (one ∷ more) rest left done))
+

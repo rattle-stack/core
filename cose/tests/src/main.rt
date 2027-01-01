@@ -1,0 +1,213 @@
+//! Sign a message with stack_cose and check it again, then run the generated cases.
+//! It returns zero, or the number of the first group of cases with one that fails.
+#![total]
+
+mod cases;
+
+use stack_cose::{
+    Context, ED25519, EDDSA, Form, Label, Place, Refusal, message_len, read, sign_ed25519, verify_ed25519, verify_es256, work_len,
+};
+use stack_ed25519::public_key;
+
+fn same(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut a = left;
+    let mut b = right;
+    while let ([x, more_a @ ..], [y, more_b @ ..]) = (a, b) {
+        if *x != *y {
+            return false;
+        }
+        a = more_a;
+        b = more_b;
+    }
+    true
+}
+
+fn is_content(found: Option<&[u8]>, expected: Option<&[u8]>) -> bool {
+    match (found, expected) {
+        (Some(a), Some(b)) => same(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// The place of the reason in REASONS of reference.py. Zero is for a message that is accepted.
+fn number_of(why: Refusal) -> u8 {
+    match why {
+        Refusal::Cbor => 1,
+        Refusal::Tag => 2,
+        Refusal::Structure => 3,
+        Refusal::Header => 4,
+        Refusal::Parameter => 5,
+        Refusal::Twice => 6,
+        Refusal::Algorithm => 7,
+        Refusal::Critical => 8,
+        Refusal::Payload => 9,
+        Refusal::Room => 10,
+        Refusal::Key => 11,
+        Refusal::Signature => 12,
+    }
+}
+
+/// Whether the buffer starts with this text and has only 165 after it.
+fn holds(buffer: &[u8], text: &[u8]) -> bool {
+    let Some((front, rest)) = buffer.split_at_checked(text.len()) else { return false; };
+    let mut kept = true;
+    for &byte in rest {
+        kept = kept & (byte == 165);
+    }
+    kept && same(front, text)
+}
+
+/// One check with a buffer of `size` bytes: the reason or zero, and what the caller gets.
+fn check(
+    ed: bool, key: &[u8], message: &[u8], detached: Option<&[u8]>, context: Context<'_>, why: u8, protected: &[u8],
+    payload: &[u8], work: &mut [u8],
+) -> bool {
+    let found = if ed {
+        let Some(key) = key.as_array::<32>() else { return false; };
+        verify_ed25519(key, message, detached, context, work)
+    } else {
+        let Some(key) = key.as_array::<64>() else { return false; };
+        verify_es256(key, message, detached, context, work)
+    };
+    match found {
+        Ok(it) => why == 0 && same(it.protected.encoded(), protected) && same(it.payload, payload),
+        Err(reason) => why == number_of(reason),
+    }
+}
+
+/// `whole` is what the buffer has to hold afterwards: the text that was signed, or nothing.
+fn checks(
+    ed: bool, key: &[u8], message: &[u8], form: Form, detached: Option<&[u8]>, external: &[u8], understood: &[Label<'_>],
+    why: u8, protected: &[u8], payload: &[u8], whole: &[u8],
+) -> bool {
+    let context = Context { form, external, understood };
+    let mut buffer = [165u8; 700];
+    if !check(ed, key, message, detached, context, why, protected, payload, &mut buffer) || !holds(&buffer, whole) {
+        return false;
+    }
+    if whole.len() == 0 {
+        return true;
+    }
+    // The length that work_len gives is enough, one that is just enough does too, and one byte less does not.
+    let given = match detached { Some(it) => it.len(), None => 0 };
+    let Some(enough) = work_len(message.len(), external.len(), given) else { return false; };
+    let mut exact = [165u8; 700];
+    let Some((work, _)) = exact.split_at_mut_checked(whole.len()) else { return false; };
+    if whole.len() > enough || !check(ed, key, message, detached, context, why, protected, payload, work) {
+        return false;
+    }
+    let mut short = [165u8; 700];
+    let Some((work, _)) = short.split_at_mut_checked(whole.len() - 1) else { return false; };
+    check(ed, key, message, detached, context, 10, &[], &[], work) && holds(&short, &[])
+}
+
+fn reads(
+    message: &[u8], form: Form, why: u8, protected: &[u8], unprotected: &[u8], payload: Option<&[u8]>, signature: &[u8],
+) -> bool {
+    match read(message, form) {
+        Ok(it) => why == 0
+            && same(it.protected.encoded(), protected)
+            && same(it.unprotected.encoded(), unprotected)
+            && is_content(it.payload, payload)
+            && same(it.signature, signature),
+        Err(reason) => why == number_of(reason),
+    }
+}
+
+/// Both buffers are checked, also with one byte less than is needed.
+fn signs(
+    seed: &[u8], protected: &[u8], kid: Option<&[u8]>, payload: &[u8], detached: bool, form: Form, external: &[u8],
+    understood: &[Label<'_>], why: u8, message: &[u8], whole: &[u8],
+) -> bool {
+    let Some(seed) = seed.as_array::<32>() else { return false; };
+    let context = Context { form, external, understood };
+    let place = if detached { Place::Detached } else { Place::Inside };
+    let mut work = [165u8; 700];
+    let mut out = [165u8; 700];
+    let size = match sign_ed25519(seed, protected, kid, payload, place, context, &mut work, &mut out) {
+        Ok(size) => {
+            if why != 0 {
+                return false;
+            }
+            size
+        }
+        Err(reason) => return why == number_of(reason) && holds(&work, &[]) && holds(&out, &[]),
+    };
+    let name = match kid { Some(it) => Some(it.len()), None => None };
+    let inside = if detached { None } else { Some(payload.len()) };
+    let (Some(length), Some(input)) =
+        (message_len(form, protected.len(), name, inside), work_len(protected.len(), external.len(), payload.len()))
+    else {
+        return false;
+    };
+    if size != message.len() || length != size || input != whole.len() || !holds(&out, message) || !holds(&work, whole) {
+        return false;
+    }
+    if size == 0 || input == 0 {
+        return false;
+    }
+    let mut work = [165u8; 700];
+    let mut out = [165u8; 700];
+    let Some((small, _)) = out.split_at_mut_checked(size - 1) else { return false; };
+    let no_room = match sign_ed25519(seed, protected, kid, payload, place, context, &mut work, small) {
+        Ok(_) => false,
+        Err(reason) => number_of(reason) == 10,
+    };
+    if !no_room || !holds(&out, &[]) {
+        return false;
+    }
+    let Some((small, _)) = work.split_at_mut_checked(input - 1) else { return false; };
+    let no_room = match sign_ed25519(seed, protected, kid, payload, place, context, small, &mut out) {
+        Ok(_) => false,
+        Err(reason) => number_of(reason) == 10,
+    };
+    no_room && holds(&out, &[]) && holds(&work, &[])
+}
+
+/// What the README shows.
+fn returns() -> bool {
+    let seed = [7u8; 32];
+    let context = Context { form: Form::Tagged, external: b"example.org/v1", understood: &[] };
+    let mut work = [0u8; 200];
+    let mut out = [0u8; 200];
+    let made = sign_ed25519(&seed, &EDDSA, Some(b"key-1"), b"hello", Place::Inside, context, &mut work, &mut out);
+    let Ok(size) = made else { return false; };
+    let Some((message, _)) = out.split_at_checked(size) else { return false; };
+    let Ok(shown) = read(message, Form::Tagged) else { return false; };
+    let Some(name) = shown.unprotected.get_int(4) else { return false; };
+    if !is_content(name.as_bytes(), Some(b"key-1")) {
+        return false;
+    }
+    match verify_ed25519(&public_key(&seed), message, None, context, &mut work) {
+        Ok(it) => same(it.payload, b"hello"),
+        Err(_) => false,
+    }
+}
+
+/// The caller sees in the protected header which of the two numbers a message has.
+fn number(header: &[u8]) -> Option<i64> {
+    let seed = [7u8; 32];
+    let context = Context { form: Form::Untagged, external: b"", understood: &[] };
+    let mut work = [0u8; 200];
+    let mut out = [0u8; 200];
+    let made = sign_ed25519(&seed, header, None, b"hello", Place::Inside, context, &mut work, &mut out);
+    let Ok(size) = made else { return None; };
+    let (message, _) = out.split_at_checked(size)?;
+    let Ok(it) = verify_ed25519(&public_key(&seed), message, None, context, &mut work) else { return None; };
+    it.protected.get_int(1)?.as_i64()
+}
+
+fn has_number(header: &[u8], expected: i64) -> bool {
+    match number(header) { Some(it) => it == expected, None => false }
+}
+
+fn main() -> u8 {
+    if !returns() || !has_number(&EDDSA, -8) || !has_number(&ED25519, -19) {
+        return 1;
+    }
+    cases::all()
+}

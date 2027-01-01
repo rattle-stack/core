@@ -1,0 +1,139 @@
+-- The message that the signer writes has the shape of one, and the key id is a right parameter.
+
+from Prim.Native.Nat use suc, ℕ
+from Rattle.stack_cbor.specs.Defs use ArrayOf, Has, Item, MapOf, Word, head
+from Rattle.stack_cbor.specs.Lemmas.Reading use leaf-item
+from Rattle.stack_cose.specs.Defs use
+    AllRight, Content, IsPayload, ParameterRight, ParametersRight, Placed, Shape, Shared, Somewhere, bstr, carried_of,
+    crit, detached_of, iv, kid, kid_map, kid_pairs, made, partial_iv, payload_item
+from Rattle.stack_cose.specs.Lemmas.Maps use full
+from Rattle.stack_cose.types use Detached, Form, Inside, Place, Tagged, Untagged
+from Rattle.stack_ed25519.specs.Defs use sign
+from native.List use length
+from std.Bool use true
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌≡◌
+
+-- The word is the size of a slice, so it is below 2^64.
+abbrev pub Short : Option (List ℕ) → Type 0
+Short none = Unit {0}
+Short (some content) = Word (length content)
+
+-- ---- The pairs of the unprotected header
+
+kid-right : (name : List ℕ) → Word (length name) → ParameterRight kid (bstr name)
+kid-right name word = record {
+  is_label = inl (inl (4, (omega, refl)));
+  alg_right = λ e. absurd (cc only e);
+  content_type_right = λ e. absurd (cc only e);
+  kid_right = λ _. (name, (word, refl));
+  iv_right = λ e. absurd (cc only e);
+  partial_iv_right = λ e. absurd (cc only e);
+}
+
+kid-all : (name : Option (List ℕ)) → Short name → AllRight (kid_pairs name)
+kid-all none _ = tt
+kid-all (some name) word = (kid-right name word, tt)
+
+pub kid-only :
+  (name : Option (List ℕ)) (label value : List ℕ) → Has label value (kid_pairs name) → (label ≡ kid) × (full name ≡ true)
+kid-only none label value has = absurd has
+kid-only (some name) label value (inl (is, _)) = (is, refl)
+kid-only (some name) label value (inr other) = absurd other
+
+pub kid-parameters :
+  (pairs : List (List ℕ × List ℕ)) (name : Option (List ℕ)) → Short name → AllRight pairs
+  → (((v : List ℕ) × Has iv v pairs) → ((v : List ℕ) × Has partial_iv v pairs) → ⊥) → ParametersRight pairs (kid_pairs name)
+kid-parameters pairs name word right apart =
+  (right, kid-all name word, λ one two. apart (in_pairs iv (λ e. cc only e) one) (in_pairs partial_iv (λ e. cc only e) two))
+  where
+    in_pairs : (label : List ℕ) → (label ≡ kid → ⊥) → Somewhere label pairs (kid_pairs name) → (v : List ℕ) × Has label v pairs
+    in_pairs label not (v, inl here) = (v, here)
+    in_pairs label not (v, inr here) = absurd (not (kid-only name label v here).0)
+
+pub kid-apart :
+  (pairs : List (List ℕ × List ℕ)) (name : Option (List ℕ))
+  → (full name ≡ true → (v : List ℕ) → Has kid v pairs → ⊥) → Shared pairs (kid_pairs name) → ⊥
+kid-apart pairs name not (label, one, two, here, there) =
+  let (is, given) = kid-only name label two there in
+  not given one (subst (λ l. Has l one pairs) is here)
+
+pub kid-shared :
+  (pairs : List (List ℕ × List ℕ)) (name : Option (List ℕ)) → full name ≡ true → (v : List ℕ) × Has kid v pairs
+  → Shared pairs (kid_pairs name)
+kid-shared pairs none given _ = absurd (cc only given)
+kid-shared pairs (some name) _ (v, here) = (kid, v, bstr name, here, inl (refl, refl))
+
+pub kid-no-crit : (name : Option (List ℕ)) (value : List ℕ) → Has crit value (kid_pairs name) → ⊥
+kid-no-crit name value here = absurd (cc only (kid-only name crit value here).0)
+
+-- ---- The items
+
+bytes-deep : (depth : ℕ) (content : List ℕ) → Word (length content) → Item depth (bstr content)
+bytes-deep depth content word = leaf-item depth (bstr content) (inr (inr (inl (content, (word, refl)))))
+
+pub kid-is-map : (depth : ℕ) (name : Option (List ℕ)) → Short name → MapOf (Item depth) (kid_pairs name) (kid_map name)
+kid-is-map depth none _ = (omega, tt, tt, refl)
+kid-is-map depth (some name) word =
+  (omega, (leaf-item depth kid (inl (4, (omega, refl))), bytes-deep depth name word, tt), (refl, tt),
+    ap (λ l. 161 ∷ (4 ∷ l)) (sym (append-nil (bstr name))))
+
+payload-deep : (depth : ℕ) (carried : Option (List ℕ)) → Short carried → Item depth (payload_item carried)
+payload-deep depth none _ = leaf-item depth (payload_item none) (inr (inr (inr (inr (inl (22, (inl omega, refl)))))))
+payload-deep depth (some content) word = bytes-deep depth content word
+
+abbrev pub made_array : (protected : List ℕ) (name carried : Option (List ℕ)) (signature : List ℕ) → List ℕ
+made_array protected name carried signature =
+  head 4 4 ++ (bstr protected ++ (kid_map name ++ (payload_item carried ++ bstr signature)))
+
+made-is-array :
+  (depth : ℕ) (p : List ℕ) (name carried : Option (List ℕ)) (s : List ℕ) → Word (length p) → Short name → Short carried
+  → Word (length s)
+  → ArrayOf (Item (suc depth)) (bstr p ∷ kid_map name ∷ payload_item carried ∷ bstr s ∷ []) (made_array p name carried s)
+made-is-array depth p name carried s one two three last =
+  (omega,
+    (bytes-deep (suc depth) p one, (inr (inr (inl (kid_pairs name, kid-is-map depth name two))),
+      (payload-deep (suc depth) carried three, (bytes-deep (suc depth) s last, tt)))),
+    ap (λ l. head 4 4 ++ (bstr p ++ (kid_map name ++ (payload_item carried ++ l)))) (sym (append-nil (bstr s))))
+
+made-placed :
+  (form : Form) (p : List ℕ) (name carried : Option (List ℕ)) (s : List ℕ) → Word (length p) → Short name → Short carried
+  → Word (length s) → Placed form (made_array p name carried s) (made form p name carried s)
+made-placed Tagged p name carried s one two three last =
+  (omega, inr (inl (bstr p ∷ kid_map name ∷ payload_item carried ∷ bstr s ∷ [],
+    made-is-array 125 p name carried s one two three last)), refl)
+made-placed Untagged p name carried s one two three last = refl
+
+carried-is : (carried : Option (List ℕ)) → Short carried → IsPayload carried (payload_item carried)
+carried-is none _ = (inl omega, refl)
+carried-is (some content) word = (word, refl)
+
+pub made-shape :
+  (form : Form) (p : List ℕ) (name carried : Option (List ℕ)) (s : List ℕ) → Word (length p) → Short name → Short carried
+  → Word (length s) → Shape form p (kid_map name) carried s (made form p name carried s)
+made-shape form p name carried s one two three last = record {
+  array = made_array p name carried s;
+  first = bstr p;
+  third = payload_item carried;
+  fourth = bstr s;
+  placed = made-placed form p name carried s one two three last;
+  is_array = made-is-array 126 p name carried s one two three last;
+  is_protected = (one, refl);
+  is_unprotected = (kid_pairs name, kid-is-map 127 name two);
+  is_payload = carried-is carried three;
+  is_signature = (last, refl);
+}
+
+pub place-content : (place : Place) (payload : List ℕ) → Content (detached_of place payload) (carried_of place payload) payload
+place-content Inside payload = refl
+place-content Detached payload = refl
+
+pub place-short : (place : Place) (payload : List ℕ) → Word (length payload) → Short (carried_of place payload)
+place-short Inside payload word = word
+place-short Detached payload word = tt
+
+pub length-signature : (seed message : List ℕ) → length (sign seed message) ≡ 64
+unfolding sign Rattle.stack_ed25519.specs.Defs.encodePoint
+length-signature seed message = refl

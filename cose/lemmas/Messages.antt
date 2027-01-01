@@ -1,0 +1,342 @@
+-- A message has one way to be read, and what follows from that.
+
+from Prim.Native.Nat use ℕ, ◌≤◌
+from Rattle.stack_cbor.specs.Defs use Has, IsArray, IsBytes, IsKind, IsMap, Item, paired
+from Rattle.stack_cbor.specs.Lemmas.Building use array-item, tag-item
+from Rattle.stack_cbor.specs.Lemmas.Encoding use array-same, bytes-same, map-same, tag-same
+from Rattle.stack_cbor.specs.Lemmas.Heads use head-cut
+from Rattle.stack_cbor.specs.Lemmas.Sorts use array-major, bytes-major, major_of, tag-major
+from Rattle.stack_cbor.types use Map as MapKind
+from Rattle.stack_cose.specs.Defs use
+    Because, BecauseRead, Broken, Content, CritList, CritRight, Headers, Input, IsFour, IsHeader, IsPayload, Names,
+    ParametersRight, Placed, Shape, Shared, Signed, WellFormed, WrongTag, alg, crit, given_size, header_item,
+    input_size, to_be_signed
+from Rattle.stack_cose.types use
+    Algorithm, Cbor, Critical, Form, Header, Key, Label, Parameter, Payload, Refusal, Room, Signature, Structure, Tag,
+    Tagged, Twice, Untagged
+from native.List use length
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The parts of a message are the only ones
+
+pub placed-same : (form : Form) (a b message : List ℕ) → Placed form a message → Placed form b message → a ≡ b
+placed-same Tagged a b message one two = (tag-same 127 18 18 a b message one two).1
+placed-same Untagged a b message one two = sym one ∙ two
+
+pub payload-same : (a b : Option (List ℕ)) (text : List ℕ) → IsPayload a text → IsPayload b text → a ≡ b
+payload-same none none text _ _ = refl
+payload-same (some a) (some b) text one two = ap some (bytes-same a b text one two)
+payload-same none (some b) text (_, one) two = absurd (omega only (sym (ap major_of one) ∙ bytes-major b text two))
+payload-same (some a) none text one (_, two) = absurd (omega only (sym (ap major_of two) ∙ bytes-major a text one))
+
+pub record SameParts (p p' u u' : List ℕ) (c c' : Option (List ℕ)) (s s' : List ℕ) : Type 0 where
+  pub protected : p ≡ p'
+  pub unprotected : u ≡ u'
+  pub carried : c ≡ c'
+  pub signature : s ≡ s'
+
+pub shape-same :
+  (form : Form) (p p' u u' : List ℕ) (c c' : Option (List ℕ)) (s s' message : List ℕ) → Shape form p u c s message
+  → Shape form p' u' c' s' message → SameParts p p' u u' c c' s s'
+shape-same form p p' u u' c c' s s' message one two =
+  let array = placed-same form one.array two.array message one.placed two.placed in
+  let items = array-same 127 (one.first ∷ u ∷ one.third ∷ one.fourth ∷ []) (two.first ∷ u' ∷ two.third ∷ two.fourth ∷ [])
+    two.array (subst (IsArray (one.first ∷ u ∷ one.third ∷ one.fourth ∷ [])) array one.is_array) two.is_array in
+  let a : one.first ≡ two.first = cc only items in
+  let b : u ≡ u' = cc only items in
+  let d : one.third ≡ two.third = cc only items in
+  let e : one.fourth ≡ two.fourth = cc only items in
+  record {
+    protected = bytes-same p p' two.first (subst (IsBytes p) a one.is_protected) two.is_protected;
+    unprotected = b;
+    carried = payload-same c c' two.third (subst (IsPayload c) d one.is_payload) two.is_payload;
+    signature = bytes-same s s' two.fourth (subst (IsBytes s) e one.is_signature) two.is_signature;
+  }
+
+pub maps-same : (a b : List (List ℕ × List ℕ)) (text : List ℕ) → IsMap a text → IsMap b text → a ≡ b
+maps-same a b text = map-same 127 a b text
+
+pub content-same :
+  (detached carried : Option (List ℕ)) (a b : List ℕ) → Content detached carried a → Content detached carried b → a ≡ b
+content-same none none a b one _ = absurd one
+content-same none (some c) a b one two = one ∙ sym two
+content-same (some d) none a b one two = one ∙ sym two
+content-same (some d) (some c) a b one _ = absurd one
+
+-- ---- A message with a shape is an item, and has the tag that is expected
+
+pub shape-item :
+  (form : Form) (p u : List ℕ) (c : Option (List ℕ)) (s message : List ℕ) → Shape form p u c s message → Item 128 message
+shape-item Tagged p u c s message shape = tag-item 18 shape.array message shape.placed
+shape-item Untagged p u c s message shape =
+  subst (Item 128) (sym shape.placed) (array-item (shape.first ∷ u ∷ shape.third ∷ shape.fourth ∷ []) shape.array shape.is_array)
+
+pub shape-tag :
+  (form : Form) (p u : List ℕ) (c : Option (List ℕ)) (s message : List ℕ) → Shape form p u c s message → WrongTag form message → ⊥
+shape-tag Tagged p u c s message shape (_, other) = other shape.array shape.placed
+shape-tag Untagged p u c s message shape (n, content, is) =
+  absurd (omega only (sym (tag-major n content message is) ∙ ap major_of shape.placed
+    ∙ array-major (shape.first ∷ u ∷ shape.third ∷ shape.fourth ∷ []) shape.array shape.is_array))
+
+-- The same parts, in the place of an array or in a tag.
+pub shape-placed :
+  (form : Form) (p u : List ℕ) (c : Option (List ℕ)) (s array message : List ℕ) → Placed form array message
+  → Shape Untagged p u c s array → Shape form p u c s message
+shape-placed form p u c s array message placed shape = record {
+  array = array;
+  first = shape.first;
+  third = shape.third;
+  fourth = shape.fourth;
+  placed = placed;
+  is_array = subst (IsArray (shape.first ∷ u ∷ shape.third ∷ shape.fourth ∷ [])) (sym shape.placed) shape.is_array;
+  is_protected = shape.is_protected;
+  is_unprotected = shape.is_unprotected;
+  is_payload = shape.is_payload;
+  is_signature = shape.is_signature;
+}
+
+pub shape-taken :
+  (form : Form) (p u : List ℕ) (c : Option (List ℕ)) (s array message : List ℕ) → Placed form array message
+  → Shape form p u c s message → Shape Untagged p u c s array
+shape-taken form p u c s array message placed shape = record {
+  array = array;
+  first = shape.first;
+  third = shape.third;
+  fourth = shape.fourth;
+  placed = refl;
+  is_array =
+    subst (IsArray (shape.first ∷ u ∷ shape.third ∷ shape.fourth ∷ []))
+      (placed-same form shape.array array message shape.placed placed) shape.is_array;
+  is_protected = shape.is_protected;
+  is_unprotected = shape.is_unprotected;
+  is_payload = shape.is_payload;
+  is_signature = shape.is_signature;
+}
+
+-- ---- A reason excludes a right message
+
+-- A right message has headers with the same pairs as any other reading of it.
+headers-rule :
+  (Rule : (signed other : List (List ℕ × List ℕ)) → Type 0) (form : Form) (p u : List ℕ) (c : Option (List ℕ)) (s message : List ℕ)
+  (signed other : List (List ℕ × List ℕ)) → Headers form p u c s message signed other → Rule signed other
+  → Broken Rule form message → ⊥
+headers-rule Rule form p u c s message signed other headers rule broken =
+  let same = shape-same form p broken.protected u broken.unprotected c broken.carried s broken.signature message
+    headers.shape broken.headers.shape in
+  let one = maps-same signed broken.signed (header_item broken.protected)
+    (subst (IsHeader signed) same.protected headers.is_signed) broken.headers.is_signed in
+  let two = maps-same other broken.other broken.unprotected
+    (subst (IsMap other) same.unprotected headers.is_other) broken.headers.is_other in
+  broken.broken (subst (Rule broken.signed) two (subst (λ x. Rule x other) one rule))
+
+pub well-formed-read :
+  (why : Refusal) (form : Form) (p u : List ℕ) (c : Option (List ℕ)) (s message : List ℕ) → WellFormed form p u c s message
+  → BecauseRead why form message → ⊥
+well-formed-read Cbor form p u c s message well wrong = wrong (shape-item form p u c s message well.headers.shape)
+well-formed-read Tag form p u c s message well wrong = shape-tag form p u c s message well.headers.shape wrong
+well-formed-read Structure form p u c s message well (_, wrong) = wrong p u c s well.headers.shape
+well-formed-read Header form p u c s message well wrong =
+  let same = shape-same form p wrong.protected u wrong.unprotected c wrong.carried s wrong.signature message well.headers.shape wrong.shape in
+  wrong.broken well.signed (subst (IsHeader well.signed) same.protected well.headers.is_signed)
+well-formed-read Parameter form p u c s message well wrong =
+  headers-rule ParametersRight form p u c s message well.signed well.other well.headers well.parameters wrong
+well-formed-read Twice form p u c s message well wrong =
+  headers-rule (λ signed other. Shared signed other → ⊥) form p u c s message well.signed well.other well.headers well.once wrong
+well-formed-read Algorithm form p u c s message well wrong = wrong
+well-formed-read Critical form p u c s message well wrong = wrong
+well-formed-read Payload form p u c s message well wrong = wrong
+well-formed-read Room form p u c s message well wrong = wrong
+well-formed-read Key form p u c s message well wrong = wrong
+well-formed-read Signature form p u c s message well wrong = wrong
+
+-- A right message is refused for no reason, if the buffer is long enough.
+pub signed-because :
+  (why : Refusal) (Weak : Type 0) (Fits Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (form : Form)
+  (detached : Option (List ℕ)) (external : List ℕ) (understood : List Label) (message : List ℕ) (room : ℕ) (p b : List ℕ)
+  → Signed Right numbers form detached external understood message p b
+  → ((input signature : List ℕ) → Right input signature → (Weak → ⊥) × Fits input signature)
+  → input_size (length message) (length external) (given_size detached) ≤ room
+  → Because why Weak Fits numbers form detached external understood message room → ⊥
+signed-because Cbor Weak Fits Right numbers form detached external understood message room p b it right long wrong =
+  well-formed-read Cbor form p it.unprotected it.carried it.signature message it.well wrong
+signed-because Tag Weak Fits Right numbers form detached external understood message room p b it right long wrong =
+  well-formed-read Tag form p it.unprotected it.carried it.signature message it.well wrong
+signed-because Structure Weak Fits Right numbers form detached external understood message room p b it right long wrong =
+  well-formed-read Structure form p it.unprotected it.carried it.signature message it.well wrong
+signed-because Header Weak Fits Right numbers form detached external understood message room p b it right long wrong =
+  well-formed-read Header form p it.unprotected it.carried it.signature message it.well wrong
+signed-because Parameter Weak Fits Right numbers form detached external understood message room p b it right long wrong =
+  well-formed-read Parameter form p it.unprotected it.carried it.signature message it.well wrong
+signed-because Twice Weak Fits Right numbers form detached external understood message room p b it right long wrong =
+  well-formed-read Twice form p it.unprotected it.carried it.signature message it.well wrong
+signed-because Algorithm Weak Fits Right numbers form detached external understood message room p b it right long wrong =
+  headers-rule (λ signed other. Names numbers signed) form p it.unprotected it.carried it.signature message it.well.signed it.well.other
+    it.well.headers it.names wrong
+signed-because Critical Weak Fits Right numbers form detached external understood message room p b it right long wrong =
+  headers-rule (CritRight understood) form p it.unprotected it.carried it.signature message it.well.signed it.well.other
+    it.well.headers it.critical wrong
+signed-because Payload Weak Fits Right numbers form detached external understood message room p b it right long wrong =
+  let same = shape-same form p wrong.protected it.unprotected wrong.unprotected it.carried wrong.carried it.signature
+    wrong.signature message it.well.headers.shape wrong.shape in
+  wrong.broken b (subst (λ c. Content detached c b) same.carried it.content)
+signed-because Room Weak Fits Right numbers form detached external understood message room p b it right long wrong =
+  absurd (omega only (wrong.0, long))
+signed-because Key Weak Fits Right numbers form detached external understood message room p b it right long wrong =
+  (right (to_be_signed p external b) it.signature it.right).0 wrong
+signed-because Signature Weak Fits Right numbers form detached external understood message room p b it right long (i, s, input, wrong) =
+  let same = shape-same form p input.protected it.unprotected input.unprotected it.carried input.carried it.signature
+    s message it.well.headers.shape input.shape in
+  let payload = content-same detached input.carried b input.payload
+    (subst (λ c. Content detached c b) same.carried it.content) input.content in
+  let is : to_be_signed p external b ≡ i =
+    (λ j. to_be_signed (same.protected j) external (payload j)) ∙ sym input.is in
+  wrong (subst (λ k. Fits k s) is
+    (subst (Fits (to_be_signed p external b)) same.signature (right (to_be_signed p external b) it.signature it.right).1))
+
+-- Two readings of a right message have the same header and payload.
+pub signed-same :
+  (One Two : (input signature : List ℕ) → Type 0) (numbers others : List (List ℕ)) (form : Form) (detached : Option (List ℕ))
+  (external : List ℕ) (understood : List Label) (message p b p' b' : List ℕ)
+  → Signed One numbers form detached external understood message p b
+  → Signed Two others form detached external understood message p' b' → (p ≡ p') × (b ≡ b')
+signed-same One Two numbers others form detached external understood message p b p' b' one two =
+  let same = shape-same form p p' one.unprotected two.unprotected one.carried two.carried one.signature
+    two.signature message one.well.headers.shape two.well.headers.shape in
+  (same.protected, content-same detached two.carried b b'
+    (subst (λ c. Content detached c b) same.carried one.content) two.content)
+
+-- ---- A header that names the algorithm is not empty, so it is signed as it stands
+
+pub empty-header : (pairs : List (List ℕ × List ℕ)) → IsMap pairs (160 ∷ []) → pairs ≡ []
+empty-header [] _ = refl
+empty-header (one ∷ more) (word, _, _, is) =
+  absurd (omega only (head-cut 5 5 0 (length (one ∷ more)) [] (paired (one ∷ more)) omega word is).1)
+
+pub named-header :
+  (protected : List ℕ) (pairs : List (List ℕ × List ℕ)) (key value : List ℕ) → IsHeader pairs protected
+  → Has key value pairs → header_item protected ≡ protected
+named-header [] pairs key value is has = absurd (subst (Has key value) (empty-header pairs is) has)
+named-header (first ∷ rest) pairs key value is has = refl
+
+pub named-any :
+  (protected : List ℕ) (pairs : List (List ℕ × List ℕ)) (numbers : List (List ℕ)) → IsHeader pairs protected
+  → Names numbers pairs → header_item protected ≡ protected
+named-any protected pairs [] is named = absurd named
+named-any protected pairs (number ∷ more) is (inl has) = named-header protected pairs alg number is has
+named-any protected pairs (number ∷ more) is (inr named) = named-any protected pairs more is named
+
+-- ---- An array of four items is a message without a tag
+
+pub shape-at :
+  (a b c d array p u : List ℕ) (carried : Option (List ℕ)) (s : List ℕ) → IsFour a b c d array
+  → Shape Untagged p u carried s array → IsBytes p a × (u ≡ b) × IsKind MapKind b × IsPayload carried c × IsBytes s d
+shape-at a b c d array p u carried s four shape =
+  let items = array-same 127 (shape.first ∷ u ∷ shape.third ∷ shape.fourth ∷ []) (a ∷ b ∷ c ∷ d ∷ []) array
+    (subst (IsArray (shape.first ∷ u ∷ shape.third ∷ shape.fourth ∷ [])) (sym shape.placed) shape.is_array) four in
+  let one : shape.first ≡ a = cc only items in
+  let two : u ≡ b = cc only items in
+  let three : shape.third ≡ c = cc only items in
+  let last : shape.fourth ≡ d = cc only items in
+  (subst (IsBytes p) one shape.is_protected, two, subst (IsKind MapKind) two shape.is_unprotected,
+    subst (IsPayload carried) three shape.is_payload, subst (IsBytes s) last shape.is_signature)
+
+pub empty-list : (list : List ℕ) → length list ≡ 0 → list ≡ []
+empty-list [] _ = refl
+empty-list (x ∷ list) is = absurd (omega only is)
+
+pub full-header : (content : List ℕ) → (length content ≡ 0 → ⊥) → header_item content ≡ content
+full-header [] wrong = absurd (wrong refl)
+full-header (x ∷ content) _ = refl
+
+-- ---- What the code knows about a message when it accepts or refuses it. `text` is the map in the protected header.
+
+pub broken-from :
+  (Rule : (signed other : List (List ℕ × List ℕ)) → Type 0) (form : Form) (content text u : List ℕ)
+  (carried : Option (List ℕ)) (s message : List ℕ) → text ≡ header_item content → Shape form content u carried s message
+  → ((pairs : List (List ℕ × List ℕ)) × IsHeader pairs content)
+  → ((signed other : List (List ℕ × List ℕ)) → IsMap signed text → IsMap other u → Rule signed other → ⊥)
+  → Broken Rule form message
+broken-from Rule form content text u carried s message is shape (signed, header) wrong =
+  let (other, map) = shape.is_unprotected in
+  record {
+    protected = content;
+    unprotected = u;
+    carried = carried;
+    signature = s;
+    signed = signed;
+    other = other;
+    headers = record { shape = shape; is_signed = header; is_other = map };
+    broken = wrong signed other (subst (IsMap signed) (sym is) header) map;
+  }
+
+pub signed-from :
+  (Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (form : Form) (detached : Option (List ℕ))
+  (external : List ℕ) (understood : List Label) (content text u : List ℕ) (carried : Option (List ℕ)) (s message b : List ℕ)
+  → text ≡ header_item content → WellFormed form content u carried s message
+  → ((pairs : List (List ℕ × List ℕ)) → IsMap pairs text → Names numbers pairs)
+  → ((pairs : List (List ℕ × List ℕ)) → IsMap pairs text → (value : List ℕ) → Has crit value pairs → CritList understood pairs value)
+  → ((pairs : List (List ℕ × List ℕ)) → IsMap pairs u → (value : List ℕ) → Has crit value pairs → ⊥)
+  → Content detached carried b → Right (to_be_signed text external b) s
+  → Signed Right numbers form detached external understood message text b
+signed-from Right numbers form detached external understood content text u carried s message b is well names critical none_other given right =
+  let map : IsMap well.signed text = subst (IsMap well.signed) (sym is) well.headers.is_signed in
+  let named : Names numbers well.signed = names well.signed map in
+  let same : content ≡ text =
+    sym (named-any content well.signed numbers well.headers.is_signed named) ∙ sym is in
+  let whole : Signed Right numbers form detached external understood message content b = record {
+    unprotected = u;
+    carried = carried;
+    signature = s;
+    well = well;
+    names = named;
+    critical = (critical well.signed map, none_other well.other well.headers.is_other);
+    content = given;
+    right = subst (λ p. Right (to_be_signed p external b) s) (sym same) right;
+  } in
+  subst (λ p. Signed Right numbers form detached external understood message p b) same whole
+
+pub signed-input :
+  (Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (form : Form) (detached : Option (List ℕ))
+  (external : List ℕ) (understood : List Label) (message p b : List ℕ)
+  → (it : Signed Right numbers form detached external understood message p b)
+  → Input form detached external message (to_be_signed p external b) it.signature
+signed-input Right numbers form detached external understood message p b it = record {
+  protected = p;
+  unprotected = it.unprotected;
+  carried = it.carried;
+  payload = b;
+  shape = it.well.headers.shape;
+  content = it.content;
+  is = refl;
+}
+
+pub signed-other :
+  (One Two : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (form : Form) (detached : Option (List ℕ))
+  (external : List ℕ) (understood : List Label) (message p b : List ℕ)
+  → ((input signature : List ℕ) → One input signature → Two input signature)
+  → Signed One numbers form detached external understood message p b
+  → Signed Two numbers form detached external understood message p b
+signed-other One Two numbers form detached external understood message p b change it = record {
+  unprotected = it.unprotected;
+  carried = it.carried;
+  signature = it.signature;
+  well = it.well;
+  names = it.names;
+  critical = it.critical;
+  content = it.content;
+  right = change (to_be_signed p external b) it.signature it.right;
+}
+
+pub signed-wrong :
+  (One Fits : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (form : Form) (detached : Option (List ℕ))
+  (external : List ℕ) (understood : List Label) (message p b : List ℕ)
+  → ((input signature : List ℕ) → One input signature → Fits input signature → ⊥)
+  → Signed One numbers form detached external understood message p b
+  → (input : List ℕ) × (signature : List ℕ) × Input form detached external message input signature
+      × (Fits input signature → ⊥)
+signed-wrong One Fits numbers form detached external understood message p b wrong it =
+  (to_be_signed p external b, it.signature, signed-input One numbers form detached external understood message p b it,
+    wrong (to_be_signed p external b) it.signature it.right)

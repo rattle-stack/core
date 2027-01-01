@@ -32,6 +32,7 @@ TARGETS = {
     "chacha20": [],
     "checkpoint": ["base64", "ed25519", "hex", "merkle", "sha256"],
     "checksum": [],
+    "cose": ["cbor", "ed25519", "p256"],
     "crc": [],
     "ed25519": ["sha512"],
     "enroll": ["json", "jws", "jwt", "p256", "passkey", "sha256"],

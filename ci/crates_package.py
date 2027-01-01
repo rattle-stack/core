@@ -56,6 +56,7 @@ ABOUT = {
     "chacha20": "The ChaCha20 stream cipher of RFC 8439, with a lemma that decryption gives the message back",
     "checkpoint": "Signed notes and transparency log checkpoints, and a proved check that an entry is in the log",
     "checksum": "Adler-32, Fletcher-16 and the Internet checksum, each equal to its definition, in one piece or several",
+    "cose": "Signed messages in the form COSE_Sign1 of RFC 9052, with Ed25519 and ECDSA on P-256",
     "crc": "CRC-32 (bitwise and nibble table) and CRC-16/CCITT-FALSE, each equal to its bit-by-bit definition",
     "ed25519": "Ed25519 public keys, signatures and verification, proved equal to the procedure of RFC 8032",
     "enroll": "Check the registration of a passkey on a server, with the attestation format none, by the WebAuthn standard",

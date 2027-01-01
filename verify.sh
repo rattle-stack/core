@@ -65,6 +65,7 @@ targets=(
     //hmac512:stack_hmac512
     //hkdf512:stack_hkdf512
     //httpsig:stack_httpsig
+    //cose:stack_cose
     //examples/roundtrip:roundtrip //examples/frame:frame //examples/cursor:cursor
     //examples/stream:stream //examples/compressed_receiver:compressed_receiver
     //examples/sealed:sealed //examples/minisign:minisign_verify //examples/age:age_decrypt
@@ -134,6 +135,7 @@ executables=(
     //hmac512/tests:hmac512_vectors
     //hkdf512/tests:hkdf512_vectors
     //httpsig/tests:httpsig_vectors
+    //cose/tests:cose_vectors
 )
 
 case "${1:-full}" in

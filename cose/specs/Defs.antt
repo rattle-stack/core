@@ -1,0 +1,508 @@
+-- COSE_Sign1, by RFC 9052. The algorithms are from RFC 9053 and RFC 9864. CBOR comes from stack_cbor, so every item here is in
+-- the deterministic form of RFC 8949, section 4.2.1, with at most 128 levels. RFC 9052 asks for that form only in the
+-- Sig_structure (section 9), and this library asks for it everywhere. A byte is a natural number below 256.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.stack_cbor.specs.Defs use
+    Each, Has, IsArray, IsBytes, IsInteger, IsKind, IsMap, IsNegative, IsSimple, IsTag, IsText, IsUnsigned, Item, head,
+    text_item
+from Rattle.stack_cbor.types use Map as MapKind, Tag as TagKind
+from Rattle.stack_cose.types use
+    Algorithm, Cbor, Critical, Detached, Form, Header, Inside, Int, Key, Label, Parameter, Payload, Place, Refusal,
+    Room, Signature, Structure, Tag, Tagged, Text, Twice, Untagged
+from Rattle.stack_ed25519.specs.Defs use has_small_order, public_key, sign
+from Rattle.stack_ed25519.specs.Defs use verify as ed25519_verify
+from Rattle.stack_p256.specs.Defs use verify as p256_verify
+from RattleOwnership.References use RefValue
+from native.List use drop, length, take
+from native.Bool use ltb
+from std.Bool use cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+from text.TextBytes use bytes
+
+-- A byte string (`bstr`) with this content: major type 2.
+abbrev pub bstr : List ℕ → List ℕ
+bstr content = head 2 (length content) ++ content
+
+-- ---- The message, section 4.2
+
+-- Section 2: "Messages with a CBOR tag are known in this specification as tagged messages, while those without the
+-- CBOR tag are known as untagged messages." Section 4.2: "A tagged COSE_Sign1 structure is identified by the CBOR
+-- tag 18."
+abbrev pub Placed : Form → (array message : List ℕ) → Type 0
+Placed Tagged array message = IsTag 18 array message
+Placed Untagged array message = message ≡ array
+
+-- "payload : bstr / nil". Section 2: "The content is wrapped in a bstr when present and is a nil value when
+-- detached." RFC 8949, section 3.3: nil is the simple value 22.
+abbrev pub IsPayload : Option (List ℕ) → List ℕ → Type 0
+IsPayload (some content) text = IsBytes content text
+IsPayload none text = IsSimple 22 text
+
+--   COSE_Sign1 = [
+--       Headers,
+--       payload : bstr / nil,
+--       signature : bstr
+--   ]
+-- and section 3: "Headers = ( protected : empty_or_serialized_map, unprotected : header_map )". So there are four
+-- items. `protected` is the content of the first, `unprotected` is the second as it stands, and `carried` is the
+-- payload in the message, if there is one. The content of `protected` has a rule of its own, IsHeader.
+pub record Shape (form : Form) (protected unprotected : List ℕ) (carried : Option (List ℕ)) (signature message : List ℕ) : Type 0 where
+  pub array : List ℕ
+  pub first : List ℕ
+  pub third : List ℕ
+  pub fourth : List ℕ
+  pub placed : Placed form array message
+  pub is_array : IsArray (first ∷ unprotected ∷ third ∷ fourth ∷ []) array
+  pub is_protected : IsBytes protected first
+  pub is_unprotected : IsKind MapKind unprotected
+  pub is_payload : IsPayload carried third
+  pub is_signature : IsBytes signature fourth
+
+-- ---- The headers, section 3
+
+-- "Recipients MUST accept both a zero-length byte string and a zero-length map encoded in a byte string." Both are the
+-- map without pairs, whose item is h'a0'.
+abbrev pub header_item : List ℕ → List ℕ
+header_item [] = 160 ∷ []
+header_item (first ∷ rest) = first ∷ rest
+
+-- "empty_or_serialized_map = bstr .cbor header_map / bstr .size 0"
+abbrev pub IsHeader : (pairs : List (List ℕ × List ℕ)) → (content : List ℕ) → Type 0
+IsHeader pairs content = IsMap pairs (header_item content)
+
+-- Labels are written in one way only, so a label is its encoded item. These are from table 3.
+abbrev pub alg : List ℕ
+alg = 1 ∷ []
+
+abbrev pub crit : List ℕ
+crit = 2 ∷ []
+
+abbrev pub content_type : List ℕ
+content_type = 3 ∷ []
+
+abbrev pub kid : List ℕ
+kid = 4 ∷ []
+
+abbrev pub iv : List ℕ
+iv = 5 ∷ []
+
+abbrev pub partial_iv : List ℕ
+partial_iv = 6 ∷ []
+
+abbrev pub UnsignedItem : List ℕ → Type 0
+UnsignedItem text = (n : ℕ) × IsUnsigned n text
+
+abbrev pub Integer : List ℕ → Type 0
+Integer text = UnsignedItem text ⊎ ((n : ℕ) × IsNegative n text)
+
+abbrev pub TextItem : List ℕ → Type 0
+TextItem text = (content : List ℕ) × IsText content text
+
+abbrev pub BytesItem : List ℕ → Type 0
+BytesItem text = (content : List ℕ) × IsBytes content text
+
+-- Section 1.5: "label = int / tstr", and "In a CBOR map defined by this specification, the presence a label that is
+-- neither a text string nor an integer is an error. Applications can either fail processing or process messages by
+-- ignoring incorrect labels". Here it fails.
+abbrev pub IsLabel : List ℕ → Type 0
+IsLabel text = Integer text ⊎ TextItem text
+
+-- The types of the values in table 3: alg is "int / tstr", content type is "tstr / uint", and kid, IV and Partial IV
+-- are "bstr". The rule for crit is CritRight.
+pub record ParameterRight (label value : List ℕ) : Type 0 where
+  pub is_label : IsLabel label
+  pub alg_right : label ≡ alg → Integer value ⊎ TextItem value
+  pub content_type_right : label ≡ content_type → UnsignedItem value ⊎ TextItem value
+  pub kid_right : label ≡ kid → BytesItem value
+  pub iv_right : label ≡ iv → BytesItem value
+  pub partial_iv_right : label ≡ partial_iv → BytesItem value
+
+abbrev pub AllRight : List (List ℕ × List ℕ) → Type 0
+AllRight [] = Unit {0}
+AllRight (one ∷ more) = ParameterRight one.0 one.1 × AllRight more
+
+-- The label is in one of the two headers.
+abbrev pub Somewhere : (label : List ℕ) (signed other : List (List ℕ × List ℕ)) → Type 0
+Somewhere label signed other =
+  (value : List ℕ) × (Has label value signed ⊎ Has label value other)
+
+-- Both headers have parameters of the right form, and "The "Initialization Vector" and "Partial Initialization
+-- Vector" header parameters MUST NOT both be present in the same security layer."
+abbrev pub ParametersRight : (signed other : List (List ℕ × List ℕ)) → Type 0
+ParametersRight signed other =
+  AllRight signed × AllRight other × (Somewhere iv signed other → Somewhere partial_iv signed other → ⊥)
+
+-- "Labels in each of the maps MUST be unique. When processing messages, if a label appears multiple times, the message
+-- MUST be rejected as malformed. Applications SHOULD verify that the same label does not occur in both the protected
+-- and unprotected header parameters." That a map has no label twice is in IsMap. This is the other half.
+abbrev pub Shared : (signed other : List (List ℕ × List ℕ)) → Type 0
+Shared signed other = (label one two : List ℕ) × Has label one signed × Has label two other
+
+-- ---- The header parameter crit, section 3.1
+
+-- The caller's label, as an encoded item.
+abbrev pub Says : Label → List ℕ → Type 0
+Says (Int number) text = IsInteger number text
+Says (Text name) text = IsText name.now text
+
+abbrev pub Listed : List Label → List ℕ → Type 0
+Listed [] text = ⊥
+Listed (one ∷ more) text = Says one text ⊎ Listed more text
+
+-- This library processes alg and crit itself. Any other label has to be in the caller's list.
+abbrev pub Understood : (understood : List Label) → (label : List ℕ) → Type 0
+Understood understood label = (label ≡ alg) ⊎ ((label ≡ crit) ⊎ Listed understood label)
+
+-- "crit => [+label]", "The array MUST have at least one value in it", and "If the "crit" value list includes a label for
+-- which the header parameter is not in the protected-header-parameters bucket, this is a fatal error in processing the
+-- message." And each of them has to be understood. The RFC names no limit. Here the list has at most 64 labels, so that
+-- a check does not take a time that grows with the square of the size of a message.
+abbrev pub CritList : (understood : List Label) → (signed : List (List ℕ × List ℕ)) → (value : List ℕ) → Type 0
+CritList understood signed value =
+  (labels : List (List ℕ)) × IsArray labels value × (labels ≢ []) × (length labels ≤ 64)
+  × Each (λ label. ((it : List ℕ) × Has label it signed) × Understood understood label) labels
+
+-- "When present, the "crit" header parameter MUST be placed in the protected-header-parameters bucket."
+abbrev pub CritRight : (understood : List Label) → (signed other : List (List ℕ × List ℕ)) → Type 0
+CritRight understood signed other =
+  ((value : List ℕ) → Has crit value signed → CritList understood signed value)
+  × ((value : List ℕ) → Has crit value other → ⊥)
+
+-- ---- The algorithm, RFC 9053 and RFC 9864
+
+-- Table 2: EdDSA is -8. Table 1: ES256 is -7. As encoded items: major type 1 with the arguments 7 and 6.
+abbrev pub eddsa : List ℕ
+eddsa = 39 ∷ []
+
+abbrev pub es256 : List ℕ
+es256 = 38 ∷ []
+
+-- RFC 9864, sections 2.1 and 2.2: Ed25519 is -19, "EdDSA using the Ed25519 parameter set in Section 5.1 of [RFC8032]", and
+-- ESP256 is -9, "ECDSA using P-256 curve and SHA-256". As encoded items: major type 1 with the arguments 18 and 8.
+abbrev pub ed25519 : List ℕ
+ed25519 = 50 ∷ []
+
+abbrev pub esp256 : List ℕ
+esp256 = 40 ∷ []
+
+-- With a key for Ed25519, -8 and -19 mean the same signature. With a key for P-256, -7 and -9 do. So a check takes either.
+abbrev pub ed25519_numbers : List (List ℕ)
+ed25519_numbers = eddsa ∷ ed25519 ∷ []
+
+abbrev pub es256_numbers : List (List ℕ)
+es256_numbers = es256 ∷ esp256 ∷ []
+
+-- The parameter alg has one of these values.
+abbrev pub Names : (numbers : List (List ℕ)) → (pairs : List (List ℕ × List ℕ)) → Type 0
+Names [] pairs = ⊥
+Names (number ∷ more) pairs = Has alg number pairs ⊎ Names more pairs
+
+-- Section 2.2, with the curve Ed25519. RFC 8032 defines `verify`, and its signatures have 64 bytes.
+abbrev pub Ed25519Fits : (key input signature : List ℕ) → Type 0
+Ed25519Fits key input signature = (length signature ≡ 64) × (ed25519_verify key input signature ≡ true)
+
+-- With a key of small order anyone can sign. RFC 8032 does not refuse such a key, and this does.
+abbrev pub Ed25519Right : (key input signature : List ℕ) → Type 0
+Ed25519Right key input signature = Ed25519Fits key input signature × (has_small_order key ≡ false)
+
+-- Section 2.1, with the curve P-256: "Signature = I2OSP(R, n) | I2OSP(S, n) where n = ceiling(key_length / 8)", which
+-- is 32 here.
+abbrev pub Es256Fits : (key input signature : List ℕ) → Type 0
+Es256Fits key input signature = (length signature ≡ 64) × (p256_verify key input signature ≡ true)
+
+-- ---- What is signed, section 4.4
+
+--   Sig_structure = [
+--       context : "Signature" / "Signature1",
+--       body_protected : empty_or_serialized_map,
+--       ? sign_protected : empty_or_serialized_map,
+--       external_aad : bstr,
+--       payload : bstr
+--   ]
+-- "Signature1" is for COSE_Sign1, and "This field is omitted for the COSE_Sign1 signature structure" is about
+-- sign_protected. So there are four items.
+-- "If there are no protected attributes, a zero-length byte string is used." A header that names the algorithm is not
+-- empty, so this never matters here: Lemmas.Messages, `named-header`.
+abbrev pub to_be_signed : (protected external payload : List ℕ) → List ℕ
+to_be_signed protected external payload =
+  head 4 4 ++ (text_item (bytes "Signature1") ++ (bstr protected ++ (bstr external ++ bstr payload)))
+
+-- "The full payload is used here, independent of how it is transported." Either the caller expects it in the
+-- message, or the message has nil and the caller gives the payload.
+abbrev pub Content : (detached carried : Option (List ℕ)) → (payload : List ℕ) → Type 0
+Content none (some content) payload = payload ≡ content
+Content (some content) none payload = payload ≡ content
+Content none none payload = ⊥
+Content (some _) (some _) payload = ⊥
+
+-- ---- A message that is right
+
+-- An array of these four items.
+abbrev pub IsFour : (a b c d array : List ℕ) → Type 0
+IsFour a b c d = IsArray (a ∷ b ∷ c ∷ d ∷ [])
+
+-- The shape of a message, and the pairs of its two headers.
+pub record Headers (form : Form) (protected unprotected : List ℕ) (carried : Option (List ℕ)) (signature message : List ℕ)
+  (signed other : List (List ℕ × List ℕ)) : Type 0 where
+  pub shape : Shape form protected unprotected carried signature message
+  pub is_signed : IsHeader signed protected
+  pub is_other : IsMap other unprotected
+
+-- A message as `read` takes it. This says nothing about the signature.
+pub record WellFormed (form : Form) (protected unprotected : List ℕ) (carried : Option (List ℕ)) (signature message : List ℕ) : Type 0 where
+  pub signed : List (List ℕ × List ℕ)
+  pub other : List (List ℕ × List ℕ)
+  pub headers : Headers form protected unprotected carried signature message signed other
+  pub parameters : ParametersRight signed other
+  pub once : Shared signed other → ⊥
+
+-- A message that is right for the key, which is inside of `Right`, and names one of these algorithms. `payload` is what was
+-- signed, and `protected` is the header that was signed with it. About the unprotected header this only says that it is
+-- well-formed: nobody signed it.
+pub record Signed (Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (form : Form) (detached : Option (List ℕ))
+  (external : List ℕ) (understood : List Label) (message protected payload : List ℕ) : Type 0 where
+  pub unprotected : List ℕ
+  pub carried : Option (List ℕ)
+  pub signature : List ℕ
+  pub well : WellFormed form protected unprotected carried signature message
+  pub names : Names numbers well.signed
+  pub critical : CritRight understood well.signed well.other
+  pub content : Content detached carried payload
+  pub right : Right (to_be_signed protected external payload) signature
+
+-- ---- Why a message is refused
+
+-- What the signature of this message has to be for, and the signature.
+pub record Input (form : Form) (detached : Option (List ℕ)) (external message input signature : List ℕ) : Type 0 where
+  pub protected : List ℕ
+  pub unprotected : List ℕ
+  pub carried : Option (List ℕ)
+  pub payload : List ℕ
+  pub shape : Shape form protected unprotected carried signature message
+  pub content : Content detached carried payload
+  pub is : input ≡ to_be_signed protected external payload
+
+-- The message has the right shape and its headers are maps, but they break a rule.
+pub record Broken (Rule : (signed other : List (List ℕ × List ℕ)) → Type 0) (form : Form) (message : List ℕ) : Type 0 where
+  pub protected : List ℕ
+  pub unprotected : List ℕ
+  pub carried : Option (List ℕ)
+  pub signature : List ℕ
+  pub signed : List (List ℕ × List ℕ)
+  pub other : List (List ℕ × List ℕ)
+  pub headers : Headers form protected unprotected carried signature message signed other
+  pub broken : Rule signed other → ⊥
+
+-- The message has the right shape, but its protected header is no map.
+pub record NoHeader (form : Form) (message : List ℕ) : Type 0 where
+  pub protected : List ℕ
+  pub unprotected : List ℕ
+  pub carried : Option (List ℕ)
+  pub signature : List ℕ
+  pub shape : Shape form protected unprotected carried signature message
+  pub broken : (pairs : List (List ℕ × List ℕ)) → IsHeader pairs protected → ⊥
+
+-- The message has the right shape, but the payload is not where the caller expects it.
+pub record NoPayload (form : Form) (detached : Option (List ℕ)) (message : List ℕ) : Type 0 where
+  pub protected : List ℕ
+  pub unprotected : List ℕ
+  pub carried : Option (List ℕ)
+  pub signature : List ℕ
+  pub shape : Shape form protected unprotected carried signature message
+  pub broken : (payload : List ℕ) → Content detached carried payload → ⊥
+
+abbrev pub WrongTag : Form → List ℕ → Type 0
+WrongTag Tagged message = Item 128 message × ((array : List ℕ) → IsTag 18 array message → ⊥)
+WrongTag Untagged message = IsKind TagKind message
+
+-- What is in the place of the array has another shape.
+abbrev pub NoShape : Form → List ℕ → Type 0
+NoShape form message =
+  ((array : List ℕ) × Placed form array message × Item 128 array)
+  × ((protected unprotected : List ℕ) (carried : Option (List ℕ)) (signature : List ℕ)
+    → Shape form protected unprotected carried signature message → ⊥)
+
+-- The reasons of `read`, and what each says about the message.
+abbrev pub BecauseRead : Refusal → (form : Form) (message : List ℕ) → Type 0
+BecauseRead Cbor form message = Item 128 message → ⊥
+BecauseRead Tag form message = WrongTag form message
+BecauseRead Structure form message = NoShape form message
+BecauseRead Header form message = NoHeader form message
+BecauseRead Parameter form message = Broken ParametersRight form message
+BecauseRead Twice form message = Broken (λ signed other. Shared signed other → ⊥) form message
+BecauseRead Algorithm form message = ⊥
+BecauseRead Critical form message = ⊥
+BecauseRead Payload form message = ⊥
+BecauseRead Room form message = ⊥
+BecauseRead Key form message = ⊥
+BecauseRead Signature form message = ⊥
+
+-- ---- Sizes
+
+-- How many bytes the head of an item with this argument has.
+abbrev pub head_size : ℕ → ℕ
+head_size n =
+  cond (ltb n 24) 1 (cond (ltb n 256) 2 (cond (ltb n 65536) 3 (cond (ltb n 4294967296) 5 9)))
+
+abbrev pub bstr_size : ℕ → ℕ
+bstr_size n = head_size n + n
+
+-- The size of `to_be_signed`, from the sizes of its parts.
+abbrev pub input_size : (protected external payload : ℕ) → ℕ
+input_size protected external payload = 12 + (bstr_size protected + (bstr_size external + bstr_size payload))
+
+abbrev pub given_size : (detached : Option (List ℕ)) → ℕ
+given_size none = 0
+given_size (some payload) = length payload
+
+-- The reasons for a check. `Weak` says that anyone can sign for the key, and `Fits` that the signature is one of this
+-- input. `room` is the length of the caller's buffer.
+abbrev pub Because :
+  Refusal → (Weak : Type 0) (Fits : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (form : Form)
+  (detached : Option (List ℕ)) (external : List ℕ) (understood : List Label) (message : List ℕ) (room : ℕ) → Type 0
+Because Cbor Weak Fits numbers form detached external understood message room = BecauseRead Cbor form message
+Because Tag Weak Fits numbers form detached external understood message room = BecauseRead Tag form message
+Because Structure Weak Fits numbers form detached external understood message room = BecauseRead Structure form message
+Because Header Weak Fits numbers form detached external understood message room = BecauseRead Header form message
+Because Parameter Weak Fits numbers form detached external understood message room = BecauseRead Parameter form message
+Because Twice Weak Fits numbers form detached external understood message room = BecauseRead Twice form message
+Because Algorithm Weak Fits numbers form detached external understood message room =
+  Broken (λ signed other. Names numbers signed) form message
+Because Critical Weak Fits numbers form detached external understood message room =
+  Broken (CritRight understood) form message
+Because Payload Weak Fits numbers form detached external understood message room = NoPayload form detached message
+Because Room Weak Fits numbers form detached external understood message room =
+  (room < input_size (length message) (length external) (given_size detached))
+  × ((input : List ℕ) × (signature : List ℕ) × Input form detached external message input signature × (room < length input))
+Because Key Weak Fits numbers form detached external understood message room = Weak
+Because Signature Weak Fits numbers form detached external understood message room =
+  (input : List ℕ) × (signature : List ℕ) × Input form detached external message input signature
+    × (Fits input signature → ⊥)
+
+-- ---- Making a message
+
+-- The start: the tag 18 if it is wanted, and the head of an array of four items.
+abbrev pub start : Form → List ℕ
+start Tagged = head 6 18 ++ head 4 4
+start Untagged = head 4 4
+
+-- The unprotected header that `sign_ed25519` writes: the key id, or nothing.
+abbrev pub kid_pairs : Option (List ℕ) → List (List ℕ × List ℕ)
+kid_pairs none = []
+kid_pairs (some name) = (kid, bstr name) ∷ []
+
+abbrev pub kid_map : Option (List ℕ) → List ℕ
+kid_map none = head 5 0
+kid_map (some name) = head 5 1 ++ (kid ++ bstr name)
+
+abbrev pub payload_item : Option (List ℕ) → List ℕ
+payload_item none = head 7 22
+payload_item (some content) = bstr content
+
+abbrev pub made : (form : Form) (protected : List ℕ) (name carried : Option (List ℕ)) (signature : List ℕ) → List ℕ
+made form protected name carried signature =
+  start form ++ (bstr protected ++ (kid_map name ++ (payload_item carried ++ bstr signature)))
+
+-- The payload in the message, and the one that the caller of a check has to give.
+abbrev pub carried_of : Place → List ℕ → Option (List ℕ)
+carried_of Inside payload = some payload
+carried_of Detached payload = none
+
+abbrev pub detached_of : Place → List ℕ → Option (List ℕ)
+detached_of Inside payload = none
+detached_of Detached payload = some payload
+
+abbrev pub signed_message : (seed : List ℕ) (form : Form) (protected : List ℕ) (name : Option (List ℕ)) (place : Place) (external payload : List ℕ) → List ℕ
+signed_message seed form protected name place external payload =
+  made form protected name (carried_of place payload) (sign seed (to_be_signed protected external payload))
+
+abbrev pub start_size : Form → ℕ
+start_size Tagged = 2
+start_size Untagged = 1
+
+abbrev pub kid_size : Option ℕ → ℕ
+kid_size none = 1
+kid_size (some size) = 2 + bstr_size size
+
+abbrev pub payload_size : Option ℕ → ℕ
+payload_size none = 1
+payload_size (some size) = bstr_size size
+
+-- The size of a message whose signature has 64 bytes.
+abbrev pub message_size : (form : Form) (protected : ℕ) (name payload : Option ℕ) → ℕ
+message_size form protected name payload =
+  start_size form + (bstr_size protected + (kid_size name + (payload_size payload + 66)))
+
+abbrev pub size_of : Option (List ℕ) → Option ℕ
+size_of none = none
+size_of (some list) = some (length list)
+
+-- The reasons for which a header is not signed.
+abbrev pub BecauseHeader :
+  Refusal → (protected : List ℕ) (name : Option (List ℕ)) (understood : List Label) → Type 0
+BecauseHeader Header protected name understood =
+  (pairs : List (List ℕ × List ℕ)) → IsHeader pairs protected → ⊥
+BecauseHeader Parameter protected name understood =
+  (pairs : List (List ℕ × List ℕ)) × IsHeader pairs protected × (ParametersRight pairs (kid_pairs name) → ⊥)
+BecauseHeader Twice protected name understood =
+  (pairs : List (List ℕ × List ℕ)) × IsHeader pairs protected × Shared pairs (kid_pairs name)
+BecauseHeader Algorithm protected name understood =
+  (pairs : List (List ℕ × List ℕ)) × IsHeader pairs protected × (Names ed25519_numbers pairs → ⊥)
+BecauseHeader Critical protected name understood =
+  (pairs : List (List ℕ × List ℕ)) × IsHeader pairs protected × (CritRight understood pairs (kid_pairs name) → ⊥)
+BecauseHeader Cbor protected name understood = ⊥
+BecauseHeader Tag protected name understood = ⊥
+BecauseHeader Structure protected name understood = ⊥
+BecauseHeader Payload protected name understood = ⊥
+BecauseHeader Room protected name understood = ⊥
+BecauseHeader Key protected name understood = ⊥
+BecauseHeader Signature protected name understood = ⊥
+
+-- The reasons for which no message is made. The header here is the protected one, which the caller gives.
+abbrev pub BecauseSign :
+  Refusal → (seed : List ℕ) (form : Form) (protected : List ℕ) (name : Option (List ℕ)) (place : Place)
+  (external : List ℕ) (understood : List Label) (payload : List ℕ) (work out : ℕ) → Type 0
+BecauseSign Header seed form protected name place external understood payload work out = BecauseHeader Header protected name understood
+BecauseSign Parameter seed form protected name place external understood payload work out = BecauseHeader Parameter protected name understood
+BecauseSign Twice seed form protected name place external understood payload work out = BecauseHeader Twice protected name understood
+BecauseSign Algorithm seed form protected name place external understood payload work out = BecauseHeader Algorithm protected name understood
+BecauseSign Critical seed form protected name place external understood payload work out = BecauseHeader Critical protected name understood
+BecauseSign Room seed form protected name place external understood payload work out =
+  (work < length (to_be_signed protected external payload))
+  ⊎ (out < length (signed_message seed form protected name place external payload))
+BecauseSign Key seed form protected name place external understood payload work out =
+  has_small_order (public_key seed) ≡ true
+BecauseSign Signature seed form protected name place external understood payload work out =
+  ed25519_verify (public_key seed) (to_be_signed protected external payload)
+    (sign seed (to_be_signed protected external payload)) ≡ false
+BecauseSign Cbor seed form protected name place external understood payload work out = ⊥
+BecauseSign Tag seed form protected name place external understood payload work out = ⊥
+BecauseSign Structure seed form protected name place external understood payload work out = ⊥
+BecauseSign Payload seed form protected name place external understood payload work out = ⊥
+
+-- ---- What is left in the buffer `work`
+
+-- A buffer after this text was written at its start.
+abbrev pub over : (text buffer : List ℕ) → List ℕ
+over text buffer = text ++ drop (length text) buffer
+
+-- After a check: nothing was written, or what the signature has to be for.
+abbrev pub Left : (form : Form) (detached : Option (List ℕ)) (external message old new : List ℕ) → Type 0
+Left form detached external message old new =
+  (new ≡ old)
+  ⊎ ((input : List ℕ) × (signature : List ℕ) × Input form detached external message input signature
+      × (new ≡ over input old))
+
+-- From place `at` on there is now this text. The rest of the buffer is as it was.
+abbrev pub Put : (text : List ℕ) (at : ℕ) (old new : List ℕ) → Type 0
+Put text at old new = new ≡ take at old ++ (text ++ drop (at + length text) old)
+
+-- ---- How the library shows a borrowed slice
+
+abbrev pub shown : Option (RefValue (List ℕ)) → Option (List ℕ)
+shown none = none
+shown (some text) = some text.now

@@ -1,0 +1,911 @@
+//! Checks and makes COSE_Sign1 messages (RFC 9052). The definitions are in `specs/Defs.antt`.
+//!
+//! Checking: EdDSA with Ed25519, and ES256 on P-256. Making: EdDSA only. The reading and writing of CBOR comes from
+//! `stack_cbor`, which takes only the deterministic encoding.
+
+use stack_cbor::{Value, less, parse, write_bytes};
+use stack_ed25519::{has_small_order, public_key, sign, verify};
+
+ghost { from native.List use drop, take };
+ghost { from Rattle.stack_cbor.specs.Defs use Has, IsMap };
+ghost { from Rattle.stack_ed25519.specs.Defs use public_key as ed25519_public };
+ghost { from Rattle.stack_ed25519.specs.Defs use has_small_order as small_order };
+
+/// The smallest protected header for `sign_ed25519`, {1: -8}: the algorithm is EdDSA.
+pub const EDDSA: [u8; 3] = [0xa1, 0x01, 0x27];
+
+/// The same with the number of RFC 9864, {1: -19}: the algorithm is Ed25519. Use it if the receiver knows this number.
+pub const ED25519: [u8; 3] = [0xa1, 0x01, 0x32];
+
+/// Whether a message stands in the CBOR tag 18. The protocol says which, so the caller has to.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Form {
+    Tagged,
+    Untagged,
+}
+
+/// Where `sign_ed25519` leaves the payload.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Place {
+    /// In the message.
+    Inside,
+    /// Not in the message, which has nil in its place. Whoever checks it has to get the payload in another way.
+    Detached,
+}
+
+/// The name of a header parameter.
+#[derive(Clone, Copy)]
+pub enum Label<'a> {
+    Int(i64),
+    Text(&'a str),
+}
+
+/// What both sides have to agree on and what is not in the message.
+#[derive(Clone, Copy)]
+pub struct Context<'a> {
+    pub form: Form,
+    /// The `external_aad` of RFC 9052 section 4.3: bytes that are signed and are not in the message. Empty if there are
+    /// none.
+    pub external: &'a [u8],
+    /// The header parameters that your program processes itself and that a message may therefore name in `crit`.
+    /// This library processes 1 (alg) and 2 (crit).
+    pub understood: &'a [Label<'a>],
+}
+
+/// Why a message is refused. `specs.Because` and `specs.BecauseSign` say what each of them means.
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub enum Refusal {
+    /// The message is not one item of deterministic CBOR. Other libraries may accept it.
+    Cbor,
+    /// The tag 18 is missing, or there is a tag and none is expected.
+    Tag,
+    /// It is not an array of a byte string, a map, a byte string or nil, and a byte string.
+    Structure,
+    /// The protected header is not a map in deterministic CBOR.
+    Header,
+    /// A label is neither an integer nor a text, or a parameter with a label from 1 to 6 other than `crit` has a value of
+    /// the wrong type, or there are both an IV and a Partial IV.
+    Parameter,
+    /// A label is in both headers.
+    Twice,
+    /// The protected header names none of the two algorithm numbers of the function that you called.
+    Algorithm,
+    /// There is a `crit` outside of the protected header, or it is no list of labels, or it is empty, or it names a
+    /// parameter that is missing or that nobody understands.
+    Critical,
+    /// The payload is in the message and you gave one, or it is not and you gave none.
+    Payload,
+    /// A buffer is too short.
+    Room,
+    /// The public key has small order, so that anyone can sign for it.
+    Key,
+    /// The signature is not right for this key, header, payload and external data.
+    Signature,
+}
+
+/// The parts of a message. Nobody vouches for them.
+#[derive(Clone, Copy)]
+pub struct Unverified<'a> {
+    /// The protected header, a map. An empty header is the map without pairs.
+    pub protected: Value<'a>,
+    /// The unprotected header, a map. No signature covers it, so also after a check anyone can have changed it.
+    pub unprotected: Value<'a>,
+    /// None if the payload is detached.
+    pub payload: Option<&'a [u8]>,
+    pub signature: &'a [u8],
+}
+
+/// What a right signature covers.
+#[derive(Clone, Copy)]
+pub struct Verified<'a> {
+    /// The protected header, a map.
+    pub protected: Value<'a>,
+    pub payload: &'a [u8],
+}
+
+// ---- The shape of a message
+
+/// The four items of the array.
+#[derive(Clone, Copy)]
+struct Parts<'a> {
+    protected: &'a [u8],
+    unprotected: Value<'a>,
+    payload: Option<&'a [u8]>,
+    signature: &'a [u8],
+}
+
+/// What is in the place of the array.
+#[total]
+fn untag(item: Value<'_>, form: Form) -> Option<Value<'_>>
+    ensures found { (it : _) → result ≡ Some it → specs.Placed form it.text.now item.text.now }
+    ensures refused { result ≡ None → specs.WrongTag form item.text.now }
+{
+    match form {
+        Form::Tagged => match item.tag() {
+            Some((18, array)) => Some(array),
+            _ => None,
+        },
+        Form::Untagged => match item.tag() {
+            Some(_) => None,
+            None => Some(item),
+        },
+    }
+}
+
+/// The payload of an item: Some(None) for nil. None for anything but a byte string or nil.
+#[total]
+fn content(item: Value<'_>) -> Option<Option<&[u8]>>
+    ensures found { (it : _) → result ≡ Some it → specs.IsPayload (specs.shown it) item.text.now }
+    ensures refused { result ≡ None → (it : Option (List ℕ)) → specs.IsPayload it item.text.now → ⊥ }
+{
+    match item.as_bytes() {
+        Some(bytes) => Some(Some(bytes)),
+        None => if item.is_null() { Some(None) } else { None },
+    }
+}
+
+/// The items of an array of four.
+#[total]
+fn four(array: Value<'_>) -> Option<(Value<'_>, Value<'_>, Value<'_>, Value<'_>)>
+    ensures found {
+        (a b c d : _) → result ≡ Some (a, b, c, d)
+            → specs.IsFour a.text.now b.text.now c.text.now d.text.now array.text.now
+    }
+    ensures refused { result ≡ None → (a b c d : List ℕ) → specs.IsFour a b c d array.text.now → ⊥ }
+{
+    let mut items = array.elements()?;
+    let a = items.next()?;
+    let b = items.next()?;
+    let c = items.next()?;
+    let d = items.next()?;
+    match items.next() {
+        Some(_) => None,
+        None => Some((a, b, c, d)),
+    }
+}
+
+/// Take the array apart.
+#[total]
+fn apart(array: Value<'_>) -> Option<Parts<'_>>
+    ensures found {
+        (it : _) → result ≡ Some it
+            → specs.Shape types.Untagged it.protected.now it.unprotected.text.now (specs.shown it.payload) it.signature.now
+                array.text.now
+    }
+    ensures refused {
+        result ≡ None → (protected unprotected : List ℕ) (carried : Option (List ℕ)) (signature : List ℕ)
+            → specs.Shape types.Untagged protected unprotected carried signature array.text.now → ⊥
+    }
+{
+    let (a, b, c, d) = four(array)?;
+    let protected = a.as_bytes()?;
+    let _map = b.members()?;
+    let payload = content(c)?;
+    let signature = d.as_bytes()?;
+    Some(Parts { protected, unprotected: b, payload, signature })
+}
+
+// ---- The headers
+
+/// The map in the protected header. None if it is none.
+#[total]
+fn header(content: &[u8]) -> Option<Value<'_>>
+    ensures found {
+        (it : _) → result ≡ Some it
+            → (it.text.now ≡ specs.header_item content.now)
+                × ((pairs : List (List ℕ × List ℕ)) × specs.IsHeader pairs content.now)
+    }
+    ensures refused { result ≡ None → (pairs : List (List ℕ × List ℕ)) → specs.IsHeader pairs content.now → ⊥ }
+{
+    let it = if content.len() == 0 { parse(&[0xa0])? } else { parse(content)? };
+    let _map = it.members()?;
+    Some(it)
+}
+
+#[total]
+fn is_integer(item: Value<'_>) -> bool
+    ensures yes { result ≡ true → specs.Integer item.text.now }
+    ensures no { result ≡ false → specs.Integer item.text.now → ⊥ }
+{
+    is_unsigned(item) || item.as_negative().is_some()
+}
+
+#[total]
+fn is_text(item: Value<'_>) -> bool
+    ensures yes { result ≡ true → specs.TextItem item.text.now }
+    ensures no { result ≡ false → specs.TextItem item.text.now → ⊥ }
+{
+    item.as_text().is_some()
+}
+
+#[total]
+fn is_unsigned(item: Value<'_>) -> bool
+    ensures yes { result ≡ true → specs.UnsignedItem item.text.now }
+    ensures no { result ≡ false → specs.UnsignedItem item.text.now → ⊥ }
+{
+    item.as_u64().is_some()
+}
+
+#[total]
+fn is_bytes(item: Value<'_>) -> bool
+    ensures yes { result ≡ true → specs.BytesItem item.text.now }
+    ensures no { result ≡ false → specs.BytesItem item.text.now → ⊥ }
+{
+    item.as_bytes().is_some()
+}
+
+/// Whether the label is allowed and the value has the type that table 3 gives for it.
+#[total]
+fn is_parameter(label: Value<'_>, value: Value<'_>) -> bool
+    ensures yes { result ≡ true → specs.ParameterRight label.text.now value.text.now }
+    ensures no { result ≡ false → specs.ParameterRight label.text.now value.text.now → ⊥ }
+{
+    if !is_integer(label) && !is_text(label) {
+        return false;
+    }
+    let name = label.encoded();
+    if name == &[1] {
+        return is_integer(value) || is_text(value);
+    }
+    if name == &[3] {
+        return is_unsigned(value) || is_text(value);
+    }
+    if name == &[4] || name == &[5] || name == &[6] {
+        return is_bytes(value);
+    }
+    true
+}
+
+/// Whether this holds for every pair of a map.
+#[total]
+fn all_right(map: Value<'_>) -> bool
+    ensures yes {
+        result ≡ true → (pairs : List (List ℕ × List ℕ)) → IsMap pairs map.text.now → specs.AllRight pairs
+    }
+    ensures no {
+        result ≡ false → (pairs : List (List ℕ × List ℕ)) → IsMap pairs map.text.now → specs.AllRight pairs → ⊥
+    }
+{
+    let Some(start) = map.members() else { return true; };
+    let mut members = start;
+    while let Some((label, value)) = members.next() {
+        if !is_parameter(label, value) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether a map has this label, which is given as an encoded item.
+#[total]
+fn has(map: Value<'_>, label: &[u8]) -> bool
+    ensures yes {
+        result ≡ true → (pairs : List (List ℕ × List ℕ)) → IsMap pairs map.text.now
+            → (value : List ℕ) × Has label.now value pairs
+    }
+    ensures no {
+        result ≡ false → (pairs : List (List ℕ × List ℕ)) → IsMap pairs map.text.now
+            → (value : List ℕ) → Has label.now value pairs → ⊥
+    }
+{
+    map.get(label).is_some()
+}
+
+/// Whether a label is in both maps. The labels rise in both, so one walk through them is enough. A lookup for each label
+/// would take a time that grows with the square of the size, for a message that nobody has checked yet.
+#[total]
+fn shared(one: Value<'_>, other: Value<'_>) -> bool
+    ensures yes {
+        result ≡ true → (pairs others : List (List ℕ × List ℕ)) → IsMap pairs one.text.now
+            → IsMap others other.text.now → specs.Shared pairs others
+    }
+    ensures no {
+        result ≡ false → (pairs others : List (List ℕ × List ℕ)) → IsMap pairs one.text.now
+            → IsMap others other.text.now → specs.Shared pairs others → ⊥
+    }
+{
+    let Some(start) = one.members() else { return false; };
+    let Some(other_start) = other.members() else { return false; };
+    let mut left = start;
+    let mut right = other_start;
+    let mut a = left.next();
+    let mut b = right.next();
+    while let (Some((x, _x_value)), Some((y, _y_value))) = (a, b) {
+        if less(x.encoded(), y.encoded()) {
+            a = left.next();
+        } else if less(y.encoded(), x.encoded()) {
+            b = right.next();
+        } else {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the parameters of both headers have the right form.
+#[total]
+fn parameters(signed: Value<'_>, other: Value<'_>) -> bool
+    ensures yes {
+        result ≡ true → (pairs others : List (List ℕ × List ℕ)) → IsMap pairs signed.text.now
+            → IsMap others other.text.now → specs.ParametersRight pairs others
+    }
+    ensures no {
+        result ≡ false → (pairs others : List (List ℕ × List ℕ)) → IsMap pairs signed.text.now
+            → IsMap others other.text.now → specs.ParametersRight pairs others → ⊥
+    }
+{
+    if !all_right(signed) || !all_right(other) {
+        return false;
+    }
+    let iv = has(signed, &[5]) || has(other, &[5]);
+    let partial_iv = has(signed, &[6]) || has(other, &[6]);
+    !(iv && partial_iv)
+}
+
+/// Whether the caller's label is this one.
+#[total]
+fn says(one: Label<'_>, label: Value<'_>) -> bool
+    ensures yes { result ≡ true → specs.Says one label.text.now }
+    ensures no { result ≡ false → specs.Says one label.text.now → ⊥ }
+{
+    match one {
+        Label::Int(number) => match label.as_i64() {
+            Some(it) => it == number,
+            None => false,
+        },
+        Label::Text(name) => match label.as_text() {
+            Some(it) => it.as_bytes() == name.as_bytes(),
+            None => false,
+        },
+    }
+}
+
+/// Whether the library or the caller understands a label.
+#[total]
+fn understands(understood: &[Label<'_>], label: Value<'_>) -> bool
+    ensures yes { result ≡ true → specs.Understood understood.now label.text.now }
+    ensures no { result ≡ false → specs.Understood understood.now label.text.now → ⊥ }
+{
+    let text = label.encoded();
+    if text == &[1] || text == &[2] {
+        return true;
+    }
+    for &one in understood {
+        if says(one, label) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the value of crit is right.
+#[total]
+fn is_crit(value: Value<'_>, signed: Value<'_>, understood: &[Label<'_>]) -> bool
+    ensures yes {
+        result ≡ true → (pairs : List (List ℕ × List ℕ)) → IsMap pairs signed.text.now
+            → specs.CritList understood.now pairs value.text.now
+    }
+    ensures no {
+        result ≡ false → (pairs : List (List ℕ × List ℕ)) → IsMap pairs signed.text.now
+            → specs.CritList understood.now pairs value.text.now → ⊥
+    }
+{
+    let Some(start) = value.elements() else { return false; };
+    let mut labels = start;
+    let mut count: usize = 0;
+    while let Some(label) = labels.next() {
+        // Each label is looked up in the whole header, so the list must not be long.
+        if count == 64 {
+            return false;
+        }
+        if !understands(understood, label) || !has(signed, label.encoded()) {
+            return false;
+        }
+        count += 1;
+    }
+    count != 0
+}
+
+/// Whether crit is right in the protected header.
+#[total]
+fn critical(signed: Value<'_>, understood: &[Label<'_>]) -> bool
+    ensures yes {
+        result ≡ true → (pairs : List (List ℕ × List ℕ)) → IsMap pairs signed.text.now
+            → (value : List ℕ) → Has specs.crit value pairs → specs.CritList understood.now pairs value
+    }
+    ensures no {
+        result ≡ false → (pairs : List (List ℕ × List ℕ)) → IsMap pairs signed.text.now
+            → ((value : List ℕ) → Has specs.crit value pairs → specs.CritList understood.now pairs value) → ⊥
+    }
+{
+    match signed.get(&[2]) {
+        Some(value) => is_crit(value, signed, understood),
+        None => true,
+    }
+}
+
+/// Whether the algorithm in the map is one of these two.
+#[total]
+fn names(signed: Value<'_>, first: u8, second: u8) -> bool
+    ensures yes {
+        result ≡ true → (pairs : List (List ℕ × List ℕ)) → IsMap pairs signed.text.now
+            → specs.Names ([ first ] ∷ [ second ] ∷ []) pairs
+    }
+    ensures no {
+        result ≡ false → (pairs : List (List ℕ × List ℕ)) → IsMap pairs signed.text.now
+            → specs.Names ([ first ] ∷ [ second ] ∷ []) pairs → ⊥
+    }
+{
+    match signed.get(&[1]) {
+        Some(value) => value.encoded() == &[first] || value.encoded() == &[second],
+        None => false,
+    }
+}
+
+// ---- Reading
+
+/// Take a message apart without checking the signature, for example to find the key that it names. `Err` if it is not a
+/// well-formed COSE_Sign1 message in deterministic CBOR. Nobody vouches for what this returns.
+#[total]
+pub fn read(message: &[u8], form: Form) -> Result<Unverified<'_>, Refusal>
+    ensures found {
+        (it : types.Unverified) → result ≡ Ok it
+            → (content : List ℕ) × (it.protected.text.now ≡ specs.header_item content)
+                × specs.WellFormed form content it.unprotected.text.now (specs.shown it.payload) it.signature.now message.now
+    }
+    ensures refused { (why : types.Refusal) → result ≡ Err why → specs.BecauseRead why form message.now }
+{
+    let Some(item) = parse(message) else { return Err(Refusal::Cbor); };
+    let Some(array) = untag(item, form) else { return Err(Refusal::Tag); };
+    let Some(parts) = apart(array) else { return Err(Refusal::Structure); };
+    let Some(protected) = header(parts.protected) else { return Err(Refusal::Header); };
+    if !parameters(protected, parts.unprotected) {
+        return Err(Refusal::Parameter);
+    }
+    if shared(protected, parts.unprotected) {
+        return Err(Refusal::Twice);
+    }
+    Ok(Unverified { protected, unprotected: parts.unprotected, payload: parts.payload, signature: parts.signature })
+}
+
+// ---- Writing
+
+/// Write `bytes` over `out` from place `at` on. This gives the place after them.
+#[total]
+fn put(out: &mut [u8], at: usize, bytes: &[u8]) -> usize
+    requires { at + length bytes.now ≤ length out.old }
+    ensures end { result ≡ at + length bytes.now }
+    ensures text { specs.Put bytes.now at out.old out.new }
+{
+    out[at..at + bytes.len()].copy_from_slice(bytes);
+    at + bytes.len()
+}
+
+/// Write a byte string from place `at` on. This gives the place after it.
+#[total]
+fn put_bytes(out: &mut [u8], at: usize, content: &[u8]) -> usize
+    requires { at + specs.bstr_size (length content.now) ≤ length out.old }
+    ensures end { result ≡ at + length (specs.bstr content.now) }
+    ensures text { specs.Put (specs.bstr content.now) at out.old out.new }
+{
+    match write_bytes(out, at, content) {
+        Some(end) => end,
+        None => at,
+    }
+}
+
+/// How many bytes the byte string with a content of this length has. None if that does not fit a `usize`.
+#[total]
+fn bytes_len(size: usize) -> Option<usize>
+    ensures value { (sum : ℕ) → result ≡ Some sum → sum ≡ specs.bstr_size size }
+    ensures overflow { result ≡ None → 2 ^ usize_bits ≤ specs.bstr_size size }
+{
+    let n = size as u64;
+    let head: usize = if n < 24 { 1 } else if n < 256 { 2 } else if n < 65536 { 3 } else if n < 4294967296 { 5 } else { 9 };
+    size.checked_add(head)
+}
+
+/// The length of `work` that a signature or a check needs, from the lengths of the protected header, the external data
+/// and the payload. For a check you may give the length of the whole message instead of the header's, and the length
+/// of the detached payload, or 0 if there is none. None if the result does not fit a `usize`.
+#[total]
+pub fn work_len(protected: usize, external: usize, payload: usize) -> Option<usize>
+    ensures value { (size : ℕ) → result ≡ Some size → size ≡ specs.input_size protected external payload }
+    ensures overflow { result ≡ None → 2 ^ usize_bits ≤ specs.input_size protected external payload }
+{
+    let one = bytes_len(protected)?;
+    let two = bytes_len(external)?;
+    let three = bytes_len(payload)?;
+    12usize.checked_add(one)?.checked_add(two)?.checked_add(three)
+}
+
+/// Write what is signed at the start of `work`, and return its length. None if it does not fit, and then `work` is as it
+/// was.
+#[total]
+fn write_input(protected: &[u8], external: &[u8], payload: &[u8], work: &mut [u8]) -> Option<usize>
+    ensures written {
+        (end : ℕ) → result ≡ Some end
+            → (end ≡ length (specs.to_be_signed protected.now external.now payload.now)) × (end ≤ length work.old)
+                × (work.new ≡ specs.over (specs.to_be_signed protected.now external.now payload.now) work.old)
+    }
+    ensures refused {
+        result ≡ None
+            → (length work.old < length (specs.to_be_signed protected.now external.now payload.now))
+                × (work.new ≡ work.old)
+    }
+{
+    let size = work_len(protected.len(), external.len(), payload.len())?;
+    if size > work.len() {
+        return None;
+    }
+    // The head of an array of four items, and the text "Signature1".
+    let a = put(work, 0, b"\x84\x6aSignature1");
+    let b = put_bytes(work, a, protected);
+    let c = put_bytes(work, b, external);
+    Some(put_bytes(work, c, payload))
+}
+
+// ---- Checking
+
+/// A message whose headers and payload are right.
+#[derive(Clone, Copy)]
+struct Ready<'a> {
+    verified: Verified<'a>,
+    signature: &'a [u8],
+}
+
+/// Check everything that needs neither the signature nor a buffer.
+#[total]
+fn ready<'a>(
+    message: &'a [u8], detached: Option<&'a [u8]>, context: Context<'_>, first: u8, second: u8,
+) -> Result<Ready<'a>, Refusal>
+    ensures found {
+        (it : _) → result ≡ Ok it
+            → specs.Signed (λ input signature. signature ≡ it.signature.now) ([ first ] ∷ [ second ] ∷ []) context.form
+                (specs.shown detached) context.external.now context.understood.now message.now
+                it.verified.protected.text.now it.verified.payload.now
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → (room : ℕ) → specs.Because why ⊥ (λ input signature. length signature ≡ 64) ([ first ] ∷ [ second ] ∷ []) context.form
+                (specs.shown detached) context.external.now context.understood.now message.now room
+    }
+{
+    let it = read(message, context.form)?;
+    if !names(it.protected, first, second) {
+        return Err(Refusal::Algorithm);
+    }
+    if has(it.unprotected, &[2]) || !critical(it.protected, context.understood) {
+        return Err(Refusal::Critical);
+    }
+    let payload = match (detached, it.payload) {
+        (None, Some(inside)) => inside,
+        (Some(given), None) => given,
+        _ => return Err(Refusal::Payload),
+    };
+    Ok(Ready { verified: Verified { protected: it.protected, payload }, signature: it.signature })
+}
+
+/// A message for which only the signature is left to check.
+#[derive(Clone, Copy)]
+struct Opened<'a> {
+    verified: Verified<'a>,
+    signature: [u8; 64],
+    /// How many bytes of `work` the signature has to be for.
+    size: usize,
+}
+
+/// The 64 bytes of a signature. None for any other length.
+#[total]
+fn sixty_four(bytes: &[u8]) -> Option<[u8; 64]>
+    ensures found { (it : List ℕ) → result ≡ Some it → it ≡ bytes.now }
+    ensures refused { result ≡ None → length bytes.now ≢ 64 }
+{
+    if bytes.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 64];
+    out.copy_from_slice(bytes);
+    Some(out)
+}
+
+/// Check everything but the signature, and write what it has to be for at the start of `work`.
+#[total]
+fn open<'a>(
+    message: &'a [u8], detached: Option<&'a [u8]>, context: Context<'_>, first: u8, second: u8, work: &mut [u8],
+) -> Result<Opened<'a>, Refusal>
+    ensures found {
+        (it : _) → result ≡ Ok it
+            → specs.Signed (λ input signature. (signature ≡ it.signature) × (length signature ≡ 64)
+                    × (input ≡ take it.size work.new) × (length input ≡ it.size))
+                ([ first ] ∷ [ second ] ∷ []) context.form (specs.shown detached) context.external.now context.understood.now message.now
+                it.verified.protected.text.now it.verified.payload.now
+    }
+    ensures bound { (it : _) → result ≡ Ok it → it.size ≤ length work.new }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → specs.Because why ⊥ (λ input signature. length signature ≡ 64) ([ first ] ∷ [ second ] ∷ []) context.form (specs.shown detached) context.external.now
+                context.understood.now message.now (length work.old)
+    }
+    ensures left { specs.Left context.form (specs.shown detached) context.external.now message.now work.old work.new }
+{
+    let it = ready(message, detached, context, first, second)?;
+    let Some(size) = write_input(it.verified.protected.encoded(), context.external, it.verified.payload, work) else {
+        return Err(Refusal::Room);
+    };
+    let Some(signature) = sixty_four(it.signature) else { return Err(Refusal::Signature); };
+    Ok(Opened { verified: it.verified, signature, size })
+}
+
+/// Check a message that is signed with EdDSA and Ed25519. The protected header has to name EdDSA, which
+/// is -8, or Ed25519, which is -19. Both mean the same signature for this key.
+///
+/// `detached` is None if the payload has to be in the message, and otherwise the payload, and then the message must
+/// not have one. `work` is a buffer for what was signed: `work_len` gives a length that is always enough.
+#[total]
+pub fn verify_ed25519<'a>(
+    key: &[u8; 32], message: &'a [u8], detached: Option<&'a [u8]>, context: Context<'_>, work: &mut [u8],
+) -> Result<Verified<'a>, Refusal>
+    ensures accepted {
+        (it : types.Verified) → result ≡ Ok it
+            → specs.Signed (specs.Ed25519Right key.now) specs.ed25519_numbers context.form (specs.shown detached)
+                context.external.now context.understood.now message.now it.protected.text.now it.payload.now
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → specs.Because why (small_order key.now ≡ true) (specs.Ed25519Fits key.now) specs.ed25519_numbers context.form
+                (specs.shown detached) context.external.now context.understood.now message.now (length work.old)
+    }
+    ensures complete {
+        (protected payload : List ℕ)
+            → specs.Signed (specs.Ed25519Right key.now) specs.ed25519_numbers context.form (specs.shown detached)
+                context.external.now context.understood.now message.now protected payload
+            → specs.input_size (length message.now) (length context.external.now) (specs.given_size (specs.shown detached))
+                ≤ length work.old
+            → (it : types.Verified) × (result ≡ Ok it) × (it.protected.text.now ≡ protected) × (it.payload.now ≡ payload)
+    }
+    ensures left { specs.Left context.form (specs.shown detached) context.external.now message.now work.old work.new }
+{
+    let it = open(message, detached, context, 0x27, 0x32, work)?;
+    if has_small_order(key) {
+        return Err(Refusal::Key);
+    }
+    if !verify(key, work.split_at(it.size).0, &it.signature) {
+        return Err(Refusal::Signature);
+    }
+    Ok(it.verified)
+}
+
+/// Check a message that is signed with ES256 on P-256. The protected header has to name ES256, which
+/// is -7, or ESP256, which is -9. Both mean the same signature for this key. The key is
+/// x and then y, each in 32 bytes, the highest first. For a key that is no point on the curve every signature is wrong.
+///
+/// The other arguments are those of `verify_ed25519`.
+#[total]
+pub fn verify_es256<'a>(
+    key: &[u8; 64], message: &'a [u8], detached: Option<&'a [u8]>, context: Context<'_>, work: &mut [u8],
+) -> Result<Verified<'a>, Refusal>
+    ensures accepted {
+        (it : types.Verified) → result ≡ Ok it
+            → specs.Signed (specs.Es256Fits key.now) specs.es256_numbers context.form (specs.shown detached)
+                context.external.now context.understood.now message.now it.protected.text.now it.payload.now
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → specs.Because why ⊥ (specs.Es256Fits key.now) specs.es256_numbers context.form (specs.shown detached)
+                context.external.now context.understood.now message.now (length work.old)
+    }
+    ensures complete {
+        (protected payload : List ℕ)
+            → specs.Signed (specs.Es256Fits key.now) specs.es256_numbers context.form (specs.shown detached)
+                context.external.now context.understood.now message.now protected payload
+            → specs.input_size (length message.now) (length context.external.now) (specs.given_size (specs.shown detached))
+                ≤ length work.old
+            → (it : types.Verified) × (result ≡ Ok it) × (it.protected.text.now ≡ protected) × (it.payload.now ≡ payload)
+    }
+    ensures left { specs.Left context.form (specs.shown detached) context.external.now message.now work.old work.new }
+{
+    let it = open(message, detached, context, 0x26, 0x28, work)?;
+    if !stack_p256::verify(key, work.split_at(it.size).0, &it.signature) {
+        return Err(Refusal::Signature);
+    }
+    Ok(it.verified)
+}
+
+// ---- Making
+
+/// The length of a message with a signature of 64 bytes, from the lengths of the protected header, of the key id if
+/// there is one, and of the payload if it is in the message. None if it does not fit a `usize`.
+#[total]
+pub fn message_len(form: Form, protected: usize, kid: Option<usize>, payload: Option<usize>) -> Option<usize>
+    ensures value { (size : ℕ) → result ≡ Some size → size ≡ specs.message_size form protected kid payload }
+    ensures overflow { result ≡ None → 2 ^ usize_bits ≤ specs.message_size form protected kid payload }
+{
+    let start: usize = match form {
+        Form::Tagged => 2,
+        Form::Untagged => 1,
+    };
+    let one = bytes_len(protected)?;
+    let two = match kid {
+        Some(size) => bytes_len(size)?.checked_add(2)?,
+        None => 1,
+    };
+    let three = match payload {
+        Some(size) => bytes_len(size)?,
+        None => 1,
+    };
+    start.checked_add(one)?.checked_add(two)?.checked_add(three)?.checked_add(66)
+}
+
+/// Write the tag, if it is wanted, and the head of the array.
+#[total]
+fn put_start(form: Form, out: &mut [u8]) -> usize
+    requires { specs.start_size form ≤ length out.old }
+    ensures end { result ≡ length (specs.start form) }
+    ensures text { specs.Put (specs.start form) 0 out.old out.new }
+{
+    match form {
+        Form::Tagged => put(out, 0, &[0xd2, 0x84]),
+        Form::Untagged => put(out, 0, &[0x84]),
+    }
+}
+
+/// Write the unprotected header from place `at` on. This gives the place after it.
+#[total]
+fn put_kid(out: &mut [u8], at: usize, kid: Option<&[u8]>) -> usize
+    requires { at + specs.kid_size (specs.size_of (specs.shown kid)) ≤ length out.old }
+    ensures end { result ≡ at + length (specs.kid_map (specs.shown kid)) }
+    ensures text { specs.Put (specs.kid_map (specs.shown kid)) at out.old out.new }
+{
+    match kid {
+        Some(name) => {
+            let middle = put(out, at, &[0xa1, 0x04]);
+            put_bytes(out, middle, name)
+        }
+        None => put(out, at, &[0xa0]),
+    }
+}
+
+/// Write the payload or nil from place `at` on. This gives the place after it.
+#[total]
+fn put_payload(out: &mut [u8], at: usize, payload: Option<&[u8]>) -> usize
+    requires { at + specs.payload_size (specs.size_of (specs.shown payload)) ≤ length out.old }
+    ensures end { result ≡ at + length (specs.payload_item (specs.shown payload)) }
+    ensures text { specs.Put (specs.payload_item (specs.shown payload)) at out.old out.new }
+{
+    match payload {
+        Some(bytes) => put_bytes(out, at, bytes),
+        None => put(out, at, &[0xf6]),
+    }
+}
+
+/// Write the message at the start of `out`.
+#[total]
+fn write_message(
+    form: Form, protected: &[u8], kid: Option<&[u8]>, payload: Option<&[u8]>, signature: &[u8; 64], out: &mut [u8],
+) -> usize
+    requires {
+        specs.message_size form (length protected.now) (specs.size_of (specs.shown kid)) (specs.size_of (specs.shown payload))
+            ≤ length out.old
+    }
+    ensures end {
+        result ≡ length (specs.made form protected.now (specs.shown kid) (specs.shown payload) signature.now)
+    }
+    ensures text {
+        out.new ≡ specs.over (specs.made form protected.now (specs.shown kid) (specs.shown payload) signature.now) out.old
+    }
+{
+    let a = put_start(form, out);
+    let b = put_bytes(out, a, protected);
+    let c = put_kid(out, b, kid);
+    let d = put_payload(out, c, payload);
+    put_bytes(out, d, signature)
+}
+
+/// Check the header that the caller wants to sign.
+#[total]
+fn signable(protected: &[u8], kid: Option<&[u8]>, understood: &[Label<'_>]) -> Result<(), Refusal>
+    ensures good {
+        result ≡ Ok tt
+            → (pairs : List (List ℕ × List ℕ)) × specs.IsHeader pairs protected.now
+                × specs.ParametersRight pairs (specs.kid_pairs (specs.shown kid))
+                × (specs.Shared pairs (specs.kid_pairs (specs.shown kid)) → ⊥) × specs.Names specs.ed25519_numbers pairs
+                × specs.CritRight understood.now pairs (specs.kid_pairs (specs.shown kid))
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → specs.BecauseHeader why protected.now (specs.shown kid) understood.now
+    }
+{
+    let Some(signed) = header(protected) else { return Err(Refusal::Header); };
+    if !all_right(signed) || (has(signed, &[5]) && has(signed, &[6])) {
+        return Err(Refusal::Parameter);
+    }
+    if kid.is_some() && has(signed, &[4]) {
+        return Err(Refusal::Twice);
+    }
+    if !names(signed, 0x27, 0x32) {
+        return Err(Refusal::Algorithm);
+    }
+    if !critical(signed, understood) {
+        return Err(Refusal::Critical);
+    }
+    Ok(())
+}
+
+/// Sign a payload with EdDSA and Ed25519, write the message at the start of `out`, and return its length.
+///
+/// `protected` is a map in deterministic CBOR that names EdDSA or Ed25519, such as `EDDSA` or `ED25519`. You can write one with more
+/// parameters with `stack_cbor`. `kid` is the key id for the unprotected header, which nobody signs. To sign it, put it into
+/// `protected`. The message passes `verify_ed25519` with the public key of the seed and the same context.
+///
+/// `Err` if the header is not right, if `out` is shorter than `message_len` or `work` is shorter than `work_len`, or if
+/// the new signature does not pass its check, which would mean that the computer made a mistake. Then `out` is
+/// unchanged. `work` holds what was signed afterwards, and nothing that is secret unless that is.
+#[total]
+pub fn sign_ed25519(
+    seed: &[u8; 32], protected: &[u8], kid: Option<&[u8]>, payload: &[u8], place: Place, context: Context<'_>,
+    work: &mut [u8], out: &mut [u8],
+) -> Result<usize, Refusal>
+    ensures constant { types.EDDSA ≡ 161 ∷ 1 ∷ 39 ∷ [] }
+    ensures constant_new { types.ED25519 ≡ 161 ∷ 1 ∷ 50 ∷ [] }
+    ensures made {
+        (size : ℕ) → result ≡ Ok size
+            → (size ≤ length out.old)
+                × (take size out.new
+                    ≡ specs.signed_message seed.now context.form protected.now (specs.shown kid) place context.external.now
+                        payload.now)
+                × (drop size out.new ≡ drop size out.old)
+    }
+    ensures size {
+        (size : ℕ) → result ≡ Ok size
+            → size ≡ specs.message_size context.form (length protected.now) (specs.size_of (specs.shown kid))
+                (specs.size_of (specs.carried_of place payload.now))
+    }
+    ensures right {
+        (size : ℕ) → result ≡ Ok size
+            → specs.Signed (specs.Ed25519Right (ed25519_public seed.now)) specs.ed25519_numbers context.form
+                (specs.detached_of place payload.now) context.external.now context.understood.now (take size out.new)
+                protected.now payload.now
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → specs.BecauseSign why seed.now context.form protected.now (specs.shown kid) place context.external.now
+                    context.understood.now payload.now (length work.old) (length out.old)
+                × (out.new ≡ out.old)
+    }
+    ensures left {
+        (work.new ≡ work.old)
+            ⊎ (work.new ≡ specs.over (specs.to_be_signed protected.now context.external.now payload.now) work.old)
+    }
+{
+    signable(protected, kid, context.understood)?;
+    let carried = match place {
+        Place::Inside => Some(payload),
+        Place::Detached => None,
+    };
+    let name = match kid {
+        Some(name) => Some(name.len()),
+        None => None,
+    };
+    let inside = match place {
+        Place::Inside => Some(payload.len()),
+        Place::Detached => None,
+    };
+    let Some(size) = message_len(context.form, protected.len(), name, inside) else { return Err(Refusal::Room); };
+    if size > out.len() {
+        return Err(Refusal::Room);
+    }
+    let Some(end) = write_input(protected, context.external, payload, work) else { return Err(Refusal::Room); };
+    let input = work.split_at(end).0;
+    let key = public_key(seed);
+    if has_small_order(&key) {
+        return Err(Refusal::Key);
+    }
+    let signature = sign(seed, input);
+    if !verify(&key, input, &signature) {
+        return Err(Refusal::Signature);
+    }
+    Ok(write_message(context.form, protected, kid, carried, &signature, out))
+}

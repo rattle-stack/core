@@ -1,0 +1,192 @@
+# stack_cose
+
+Checks and makes signed messages in the form COSE_Sign1, as [RFC 9052](https://www.rfc-editor.org/rfc/rfc9052) defines
+it. CBOR Web Tokens (CWT) are often in this form.
+
+- **Checking:** EdDSA with Ed25519, and ES256, which is ECDSA on P-256 with SHA-256
+  ([RFC 9053](https://www.rfc-editor.org/rfc/rfc9053)). Both are also accepted under the newer names Ed25519 and ESP256
+  of [RFC 9864](https://www.rfc-editor.org/rfc/rfc9864).
+- **Making:** EdDSA with Ed25519 only, under either name. [`stack_p256`](../p256) cannot sign.
+
+Each public function is proved against a [definition](specs/Defs.antt) that quotes the RFC, for every input. Nothing
+allocates and nothing can panic. CBOR comes from [`stack_cbor`](../cbor).
+
+**Read this before use.**
+
+- **Only deterministic CBOR.** The whole message has to be in the form that [`stack_cbor`](../cbor) reads. RFC 9052 does
+  not ask senders for that, so some right messages from other programs are refused. See [below](#only-deterministic-cbor).
+- **Nobody signs the unprotected header.** Anyone on the way can change it. `verify_*` therefore gives back only the
+  protected header and the payload. `read` shows the other header, for example to find the key that the message names,
+  and nothing that `read` gives is checked.
+- **The payload is not interpreted.** Nothing here checks when a token expires, whom it is for or who issued it, or
+  that the payload is CBOR.
+- **Limit the size of what you read.** Nothing here does, and the time grows with it. See [below](#what-it-costs).
+- **The proofs cover the output, not timing or other side channels.** See [below](#timing).
+- **The library is not audited.** Do not protect real secrets with it.
+- **No theorem here is about security.** That Ed25519 and ECDSA are hard to forge is an assumption. Nothing erases
+  seeds from memory.
+
+## Use
+
+```rattle
+use stack_cose::{Context, EDDSA, Form, Place, read, sign_ed25519, verify_ed25519};
+
+let context = Context { form: Form::Tagged, external: b"example.org/v1", understood: &[] };
+
+let Ok(size) = sign_ed25519(&seed, &EDDSA, Some(b"key-1"), b"hello", Place::Inside, context, &mut work, &mut out)
+else { return false; };
+// The message is out[..size].
+
+let Ok(it) = verify_ed25519(&public_key, message, None, context, &mut work) else { return false; };
+// it.payload and it.protected were signed.
+```
+
+`Context` is what both sides have to agree on and what is not in the message:
+
+| Field | Meaning |
+|---|---|
+| `form` | `Tagged` if the message has to stand in the CBOR tag 18, and `Untagged` if it must have no tag |
+| `external` | The `external_aad` of section 4.3: bytes that are signed and not sent. Empty if there are none |
+| `understood` | The header parameters that your program processes itself, as `Label::Int(7)` or `Label::Text("exp")`. A message may name them in `crit` |
+
+| Function | Contract |
+|---|---|
+| `verify_ed25519(key: &[u8; 32], message, detached, context, work) -> Result<Verified, Refusal>` | `Ok` only if `specs.Signed` holds for the message, the protected header and the payload that come back. Every message for which it holds is accepted if `work` is long enough. `Err` gives a reason that is true |
+| `verify_es256(key: &[u8; 64], message, detached, context, work) -> Result<Verified, Refusal>` | The same for ES256. The key is x and then y, each in 32 bytes, the highest first |
+| `read(message, form) -> Result<Unverified, Refusal>` | The two headers, the payload if it is there, and the signature. `Ok` only for a well-formed message (`specs.WellFormed`), and `Err` with a true reason. The signature is not checked |
+| `sign_ed25519(seed, protected, kid, payload, place, context, work, out) -> Result<usize, Refusal>` | `out` starts with the message that the RFC describes, with the signature of RFC 8032. The result is its length, and the rest of `out` is unchanged. `specs.Signed` holds for the message and the public key of the seed. With `Err`, all of `out` is unchanged |
+| `work_len(protected, external, payload) -> Option<usize>` | The length of `work`. None if it does not fit a `usize` |
+| `message_len(form, protected, kid, payload) -> Option<usize>` | The length of `out`, from the lengths of the parts |
+
+None of them has a `requires`.
+
+`detached` is `None` if the payload has to be in the message. Otherwise it is the payload, and the message has to have nil
+in its place. `protected` for `sign_ed25519` is a map in deterministic CBOR that names EdDSA or Ed25519.
+`EDDSA` and `ED25519` are the smallest ones. With `stack_cbor` you can write others.
+
+**Which number?** Sign with `&ED25519`, which is -19, if the receiver knows it. RFC 9864 recommends it and deprecates -8.
+Otherwise use `&EDDSA`. To see which one a message has, look label 1 up in the header that was signed:
+`it.protected.get_int(1)` gives the value, and its `as_i64()` is `Some(-8)` or `Some(-19)`, or for ES256 `Some(-7)` or
+`Some(-9)`.
+
+**Buffers.** For a check, `work_len(message.len(), external.len(), n)` is always enough, where `n` is the length of the
+detached payload or 0. Afterwards `work` starts with the text that the signature has to be for, or is unchanged, and the
+contract `left` says so. If the payload or the external data is secret, clear `work`. Nothing of the seed is left in it.
+
+**Reasons.** Checks run in this order, and the first that fails gives the reason:
+
+| `Refusal` | What is proved about the message |
+|---|---|
+| `Cbor` | It is no item in deterministic CBOR with at most 128 levels |
+| `Tag` | It does not have the tag 18 and has to, or it has a tag and must not |
+| `Structure` | It is not an array of a byte string, a map, a byte string or nil, and a byte string |
+| `Header` | The protected header is no map in deterministic CBOR |
+| `Parameter` | A label is neither an integer nor a text, or a parameter has a value of the wrong type, or there are an IV and a Partial IV |
+| `Twice` | A label is in both headers |
+| `Algorithm` | The protected header names neither of the two numbers of the function: -8 and -19 for `verify_ed25519` and `sign_ed25519`, -7 and -9 for `verify_es256` |
+| `Critical` | `crit` is in the unprotected header, is no list, is empty or has more than 64 labels, or lists a label that is not in the protected header or that nobody understands |
+| `Payload` | The payload is in the message and the caller gave one too, or it is in neither |
+| `Room` | `work` is too short, or `out` when signing |
+| `Key` | The Ed25519 key has [small order](../ed25519/README.md#what-verify-accepts) |
+| `Signature` | The signature does not have 64 bytes, or it is wrong for this key and text |
+
+The lemma `signed-because` proves that none of these reasons can hold for a right message with a buffer that is long
+enough. So a message is never both right and refused.
+
+## Decisions
+
+| Question | Decision and reason |
+|---|---|
+| Who chooses the algorithm? | You do, with the function. The protected header has to name it: -8 or -19 for Ed25519, and -7 or -9 for P-256. If the message could choose, an attacker could. An algorithm that stands only in the unprotected header is refused, because nobody signed it. Section 3.1 wants it authenticated, by the protected header or by the external data. This library takes only the first way. One right official example, `sign-pass-01`, is refused for this |
+| Two numbers for each function | RFC 9864 deprecates -8 and -7, which leave the curve open, in favour of -19 (Ed25519) and -9 (ESP256). With the key of the function, the old and the new number mean the same signature, so the message chooses nothing that matters. The number is signed too. Nothing else is accepted, such as -51 (ESP384), -52 (ESP512) or -53 (Ed448) |
+| Parameters in the unprotected header | They have to be well-formed, and they have no effect. `verify_*` does not return them |
+| `crit` | Labels 1 and 2 are processed here. Any other label has to be in `understood`. Section 3.1 calls it a fatal error if a listed label is not in the protected header. The same goes for a label that nobody processes. Senders SHOULD leave out 0 to 7. If one of 3 to 7 is listed all the same, it has to be in `understood` too, because this library does nothing with it. The list may have at most 64 labels. The RFC names no limit, and [the cost](#what-it-costs) is the reason for this one |
+| `understood` | It is your promise that your program looks at the parameter. The library cannot check that. A parameter that is not in `crit` may be unknown, so look for those that matter to you in `protected` |
+| A label in both headers | Refused. The RFC says that a label that appears more than once makes the message malformed, and SHOULD for this check |
+| A label twice in one header | Refused by the CBOR reader, as `Cbor` or `Header` |
+| Labels that are neither integers nor texts | Refused. Section 1.5 lets an application fail or ignore them |
+| The type of a value | Checked for alg, content type, kid, IV and Partial IV. For the content type the grammar in the RFC says `int` and its table says `uint`. We take the table, which IANA has too. The text of a content type is not checked |
+| Tag 18 | You say whether it has to be there. Section 2 leaves the choice to the protocol, and a message that passes as both is a source of confusion. Any other tag around it is refused, also the CWT tag 61 |
+| Detached payload | You say so by giving it. A message with a payload and a second one from the caller is refused, because it would be unclear which one was checked |
+| An empty protected header | `h''` and `h'a0'` are both read, as section 3 demands. Neither names an algorithm, so `verify_*` refuses both |
+| Ed25519 keys of small order | Refused, for checking and signing. Anyone can sign for such a key. RFC 8032 does not refuse it |
+| ES256 with a key that is no point on the curve | Every signature is wrong, so the reason is `Signature` |
+| (r, n - s) in place of (r, s) | Accepted, as ECDSA says. Anyone can compute it, so do not use the bytes of a message as its identity |
+| Countersignatures (labels 7, 9, 11 and 12) | Not checked. They are parameters like any other. Section 3.1 wants new implementations to understand label 7, and this one does not |
+| COSE_Sign, encryption and MACs | Not here |
+| What `sign_ed25519` writes outside of the protected header | Nothing, or the key id. Put all else into `protected`, where it is signed |
+
+`sign_ed25519` checks its own public key and message before it writes `out`. That a signature of RFC 8032 always passes
+needs the mathematics of the curve, which is not proved here. `Key` or `Signature` from it would mean that the computer
+made a mistake.
+
+## Only deterministic CBOR
+
+RFC 9052 asks for deterministic CBOR only in the text that is signed (section 9). This library asks for it in the
+message and in the protected header too, because that is what `stack_cbor` reads. Refused are: a longer head than needed,
+an array, map or string of indefinite length, and maps whose keys are not in order, also those inside a header value. The
+payload and the detached payload are only bytes here, so their content may have any form.
+
+How often does that matter? We counted in the official examples. Of the 21 COSE_Sign1 messages, 18 are deterministic. The
+other 3 have a countersignature, and the keys in their unprotected header are out of order. Of the 285 other messages
+there, such as COSE_Sign and COSE_Encrypt, 125 are not, most of them for the order of keys as well. So small headers are
+usually fine, and the risk is a sender that writes two or more header parameters in the order of its program. Look at
+messages from your sender. They fail with `Cbor` or `Header`, not with a wrong result.
+
+There is no way around it for the protected header: a sender signs its bytes, so you cannot put them in order yourself.
+The unprotected header and the outer array can be written again without touching the signature.
+
+## What it costs
+
+A check reads the message once for its form, walks through the headers a few times and then checks one signature. All
+this happens for messages that nobody has checked yet, so the walk through both headers for a label that is in both
+takes one pass. A message of 64 KB with 8,000 labels in each header took 4 ms to read on one machine.
+
+Each label in `crit` is looked up in the protected header. So that a large message cannot list one label again and again,
+`crit` may have at most 64 labels. Each of them is also compared with your list `understood`.
+
+The CBOR reader uses about 6 KB of stack.
+
+## Timing
+
+Checking has only public inputs, and it branches on them. In signing, no branch or index of this library depends on the
+seed. At its end `sign_ed25519` checks its own message with the public key, and that check branches on the public key and the
+signature. They are public, but they change with the seed. No theorem says any of this.
+
+We ran a compiled signing program with six seeds and compared each instruction and memory address, except inside of
+those two calls (`has_small_order` and `verify`). They were the same. A control with a branch on the seed was caught. That
+covers one build and the lengths that ran.
+
+## For a proof that uses this library
+
+- `Lemmas.Messages`: `signed-same` says that a message has one payload and one protected header. `signed-because` says that
+  no reason holds for a right message. `named-header` says that a header which names an algorithm is not empty, so the
+  rule for empty headers in section 4.4 never matters.
+- `Lemmas.Writing`: `input-length`, `made-length` and `enough`, which is about `work_len`.
+- `Lemmas.Making`: `made-shape` says that what the signer writes has the shape of a message.
+- `Lemmas.Examples`: the definitions on official texts, and on texts that they have to refuse. The checker does not compute
+  a signature there. The tests do.
+
+## Check the examples
+
+From the Core root, run `python3 -B cose/tests/reference.py`. It needs no Rattle compiler. It has a model of its own for
+the rules of RFC 9052. For CBOR, Ed25519 and P-256 it uses the models in the tests of those libraries. It makes the
+[cases](tests/src/cases.rt) and compares `Lemmas.Examples` with the official texts.
+
+There are 21 [official examples](tests/examples.json), and 16 of them use our algorithms. 6 of these pass. 6 have to fail
+and do. 4 are right and are refused: `sign-pass-01`, and the 3 that are not deterministic, which pass once the keys in their
+unprotected header are in order. [VECTORS.txt](tests/VECTORS.txt) says where they come from. Our own cases cover
+every reason, changed bytes, and headers, tags, payloads, keys and signatures that are wrong in one way each.
+
+On a [Linux proof host](../README.md#build-and-check), run the actual consumer and its negative control.
+
+```sh
+bazel --ignore_all_rc_files run --override_module="rattle=$RATTLE_HOME/rattle" //cose/tests:cose_vectors
+bash cose/tests/negative.sh
+```
+
+The consumer returns zero if every case passes, and otherwise the number of the first group that fails. The negative
+control takes the algorithm from the unprotected header if the protected one has none. The prover has to refuse it, at
+the clause `named` and nowhere else.
+
+No independent review.

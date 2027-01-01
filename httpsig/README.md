@@ -48,8 +48,10 @@ let Ok((n, m)) = sign(&seed, b"sig1", &components, &parameters, &mut work, &mut 
     else { return false; };
 ```
 
-Without `@path` and `@query`, one signature is good for every address of the host. Web Bot Auth asks only for
-`@authority`, so there a copied signature is good for every address too, until it is too old.
+Without `@path` and `@query`, one signature is good for every address of the host. Web Bot Auth asks only
+for the host and the header `Signature-Agent`, so there a copied signature is good for every address too, until it is too
+old. This example refuses such a signature. If you want to let it in, require only those two. If the sender signs
+`@target-uri`, put that in your list as well.
 
 | Function | Contract |
 |---|---|
