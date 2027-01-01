@@ -84,8 +84,8 @@ That is how the source is written. It is not proved. It also relies on a multipl
 the same time for all values, which some small processors do not have. Copies of the secret and of the shared secret
 stay on the stack after a call. Nothing erases them, though SP 800-56A asks for that.
 
-A timing trace ran the compiled code, without proofs and for x86_64, with six secrets and one public key. All six
-take the same 5,554,139 steps, with the same addresses. Seven copies with one leak each were all caught: a branch on
+The [timing test](../timing/) runs the proved and compiled code for x86_64 with six secrets and one public key. All six
+take the same 5,554,109 steps, with the same addresses. Seven copies with one leak each, built without proofs, were all caught: a branch on
 a bit of the secret, turns left out for zero bits at its front, a table indexed by a bit, branches in the last
 subtraction, in the subtraction modulo p and in the addition, and a count of the zero bytes at the front of the
 shared secret.

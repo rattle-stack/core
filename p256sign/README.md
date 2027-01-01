@@ -126,10 +126,11 @@ That is how the source is written. It is not proved. It also relies on a multipl
 takes the same time for all values, which some small processors do not have. Copies of the secret, the
 nonce and values made from them stay on the stack after a call. Nothing erases them.
 
-A timing trace ran the compiled code, without proofs and for x86_64, with six secrets. All six take the same
-11,553,647 steps, with the same addresses. Six copies with one leak each were all caught: a branch on a bit
-of the factor, a table indexed by it, and branches in the last subtraction, in the subtraction modulo p, in the
-addition and in the sum for s.
+The [timing test](../timing/) runs the proved and compiled code for x86_64 with six secrets, for two public keys and one
+signature. All six take the same 17,102,363 steps, with the same addresses. Before the release we also traced 34 harder
+secrets, in builds without proofs, and made 16 copies with one leak each. No leak was found in the library. 15 of the copies were caught by at
+least one tool, and the last one only gives a multiplication smaller numbers. The [record](../docs/contract-attacks/round-7.md)
+has the details.
 
 ## Speed
 
