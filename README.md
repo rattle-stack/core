@@ -107,6 +107,8 @@ A truncated word returns the original cursor, zero and `false`. A zero word can 
 
 [Encrypt an age file](examples/age_encrypt/) with its counterpart. Its contract names the exact file for the random bytes that it got, and says when the recipient can open it.
 
+[Steer with f32 vectors](examples/float_vectors/) where each contract says how every step rounds. Three wrong versions pass all the tests, and the proof refuses them.
+
 [Retry a split frame](examples/stream/) shows how to preserve a length header when a message arrives in pieces. The example reads a real slice and handles consecutive frames, empty payloads and short reads.
 
 ## Receive compressed telemetry
