@@ -15,21 +15,31 @@ nothing can panic.
   your protocol names. JOSE has its own, the Concat KDF. Then forget the shared secret.
 - **It does not tell you who is on the other side.** Someone in the middle can exchange keys with both. This library
   checks that a key is a point of the curve, and nothing more. Your protocol has to check that it belongs to the
-  right person: by a signature, a certificate, or a key that you know already.
+  right person: by a signature, a certificate, or a key that you know already. Your own public key, sent back to you, is
+  taken like any other. Refuse it if your protocol has two different sides.
 - **Stop if `None` comes back.** Do not go on with zeros or with an old key.
 - **The secret must be random.** This library does not make one.
+- **One secret, one use.** Do not use the secret of a signature here, although the same function makes both public keys.
+  SP 800-56A section 5.6.3.2 forbids it too.
 - **A secret that is used more than once needs care.** See below.
 - **No theorem here says that the shared secret is hard to find.**
 
 ## Function
 
 ```rattle
+use stack_hkdf::{expand, extract};
 use stack_p256dh::shared_secret;
 use stack_p256sign::public_key;
 
 let my_key = match public_key(&my_secret) { None => return false, Some(key) => key };   // send this
 let shared = match shared_secret(&my_secret, their_key) { None => return false, Some(shared) => shared };
-// Now derive keys from shared, my_key and their_key. Do not use shared itself as a key.
+// Both sides need the same order: first the key of the side that began, then the other one.
+let mut info = [0u8; 141];
+info[..13].copy_from_slice(b"my protocol 1");
+info[13..77].copy_from_slice(&first_key);
+info[77..].copy_from_slice(&second_key);
+let mut key = [0u8; 32];
+if !expand(&extract(b"", &shared), &info, &mut key) { return false; }
 ```
 
 | Function | Contract |
@@ -38,8 +48,7 @@ let shared = match shared_secret(&my_secret, their_key) { None => return false, 
 
 There is no `requires`. The secret is a number d from 1 to n - 1 in 32 bytes, the highest first. The result is the
 x-coordinate of [d]Q in the same form, where Q is the other side's point. All 32 bytes come back, also if the first
-ones are zero. [`stack_p256sign`](../p256sign) makes the public key of a secret. Use a secret either for signatures
-or for key agreement, and not for both.
+ones are zero. [`stack_p256sign`](../p256sign) makes the public key of a secret.
 
 The other side's key may have the two forms that [`stack_p256`](../p256) takes:
 
@@ -57,7 +66,8 @@ The other side's key may have the two forms that [`stack_p256`](../p256) takes:
   public key is. It does not prove that the curve has no other points, so the definition keeps the case, as the
   standard does.
 
-`None` does not say which of these it was.
+`None` does not say which of these it was. The time does: a secret out of range comes back first, and then a key that is
+refused. It says nothing more about the secret.
 
 A shared secret of 32 zero bytes is a real result, and is not refused: two points of the curve have x = 0. It does
 not mean, as with X25519, that the other side chose a weak point.
@@ -67,8 +77,12 @@ not mean, as with X25519, that the other side chose a weak point.
 With a new secret for each exchange, an old conversation stays closed if a secret is lost later. With a static one
 it does not. If you keep one:
 
-- Each answer to a key that an attacker chose is a chance to measure. All such attacks on a static secret need many
-  runs with the same secret. This code is written against timing, but that is a test and not a proof.
+- Each answer to a key that an attacker chose is a chance to measure. Most attacks that measure time
+  need many runs with the same secret, and a static one gives them. This code is written against timing, but that is a
+  test and not a proof.
+- An attacker can choose a key for a guess of the first bits of your secret, so that the multiplication meets x = 0 if the
+  guess is right. We traced 65 such keys, each with two secrets, and found no difference in the steps. Power and
+  radiation can show it, and some attacks that measure those need only one run. This code does nothing against them.
 - Two exchanges between the same two static secrets give the same shared secret. Put something new, such as a nonce
   or the keys of this session, into the key derivation.
 - Do not tell the other side more than "failed", and never send the shared secret or a plain hash of it.
@@ -84,11 +98,10 @@ That is how the source is written. It is not proved. It also relies on a multipl
 the same time for all values, which some small processors do not have. Copies of the secret and of the shared secret
 stay on the stack after a call. Nothing erases them, though SP 800-56A asks for that.
 
-The [timing test](../timing/) runs the proved and compiled code for x86_64 with six secrets and one public key. All six
-take the same 5,554,109 steps, with the same addresses. Seven copies with one leak each, built without proofs, were all caught: a branch on
-a bit of the secret, turns left out for zero bits at its front, a table indexed by a bit, branches in the last
-subtraction, in the subtraction modulo p and in the addition, and a count of the zero bytes at the front of the
-shared secret.
+The [timing test](../timing/) runs the proved and compiled code for x86_64 with six secrets and three public keys, two of them
+chosen so that x = 0 comes up on the way or at the end. It also runs secrets that are refused. The steps and the addresses must be the same for
+all six. We tried it on fourteen copies with one leak each, built without proofs, and it caught thirteen. It cannot see the other one, which shifts a
+word by a number of bits that the secret gives. Only reading the source finds that.
 
 One call takes about 0.22 ms on x86_64 in a container, from 2,000 calls.
 
@@ -97,7 +110,8 @@ One call takes about 0.22 ms on x86_64 in a container, from 2,000 calls.
 `specs/Defs.antt` takes the curve, `point_mul`, `in_range` and `decode_uncompressed` from `stack_p256`. It adds:
 
 - `decode_key`: the two forms, as x || y. The check is the partial validation of SP 800-56A section 5.6.2.3.4. The
-  full one also computes [n]Q.
+  full one also computes [n]Q. The standard asks for the full one if the other side's key is static. On P-256 both take
+  the same keys, since the curve has n points and n is prime. Nothing here proves that.
 - `shared_secret`, with `with_key` and `x_bytes`: SP 800-56A section 5.7.1.2. The cofactor of P-256 is 1.
 
 `point_mul` is doubling and adding from the highest bit down, taken as the definition of [k]P. `Multiples.sum-is` in
@@ -126,6 +140,8 @@ Other crates may import these from `Rattle.stack_p256dh.specs.Lemmas`.
 | `Borders.last-in-range` | n - 1 is a secret |
 | `Borders.invalid-point`, `Borders.off-the-curve` | a point that is not valid gives `None` in both forms, and one such point |
 | `Borders.other-length` | every length but 64 and 65 gives `None` |
+| `Every.other-form` | 65 bytes that do not start with 4 give `None` |
+| `Every.infinity-refused` | if [d]Q is the point at infinity, the result is `None` and not zeros |
 | `Keys.accepted-valid` | a key that is taken is below p in both coordinates and on the curve |
 
 ## What the contract does not say

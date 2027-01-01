@@ -8,7 +8,9 @@ libraries.
 
 - **The proofs cover the output, not timing or other side channels.** Nobody has audited the library. Do not protect
   real secrets with it.
-- **Some functions have a `requires`.** Verified callers must prove it. Nothing checks it at run time.
+- **Some functions have a `requires`.** Verified callers must prove it. A caller without proofs that breaks
+  one gets no error: `read_number` then reads memory behind the slice, and `add_mod` and `reduce_once` give numbers that
+  are not reduced.
 - **`mul_point` does not check that the point is on the curve.** Check a key from outside first, for example with
   `decode_uncompressed` of [`stack_p256`](../p256). Points of other curves can give a secret away.
 - **Three functions branch on what they are given.** `power` branches on the bits of its exponent, which must be
@@ -30,7 +32,7 @@ see it below p. `Jacobian` is a point, and contracts see O or its two coordinate
 | `read_number(bytes: &[u8], at: usize) -> Num` | the 32 bytes from `at` on, the highest first. Requires that they exist |
 | `write_number(x: &Num) -> [u8; 32]` | `result ≡ specs.octets 32 x.now` |
 | `join(r: &[u8; 32], s: &[u8; 32]) -> [u8; 64]` | `result ≡ r.now ++ s.now` |
-| `mont`, `power`, `add_mod`, `reduce_once`, `is_zero`, `order` | arithmetic modulo any m, for the numbers modulo n in a signature. See the source |
+| `mont`, `power`, `add_mod`, `reduce_once`, `is_zero`, `order` | arithmetic for the numbers modulo n in a signature. `mont` and `power` need an odd m, and all have conditions on their numbers. See the source |
 
 `point_mul`, `in_range` and the curve are the definitions of `stack_p256`. So a contract that uses them says the
 same as before the code was shared.
@@ -56,16 +58,18 @@ Other crates may import these from `Rattle.stack_p256ct.specs.Lemmas`. There is 
 | Lemma | Statement |
 |---|---|
 | `Associative.associative` | (P + Q) + R is P + (Q + R), for points of the curve |
-| `Multiples.sum-is` | `point_mul 256 k P` is the k-fold sum of P, for k below 2^256 |
-| `Multiples.commute` | [j]([k]P) is [k]([j]P) |
+| `Multiples.sum-is` | `point_mul 256 k P` is the k-fold sum of P, for P on the curve and k below 2^256 |
+| `Multiples.commute` | [j]([k]P) is [k]([j]P), for P on the curve and j and k below 2^256 |
 | `Multiples.never-nothing`, `Multiples.never-nothing-twice` | [k]G and [j]([k]G) are not O, for j and k from 1 to n - 1 |
 | `Group.order-of-G` | [n]G is O, computed by the checker |
 | `Curve.add-valid`, `Curve.multiple-valid` | sums and multiples of points of the curve are on the curve |
 | `Quick.quick-mul-is` | a form of `point_mul` that the checker can compute |
+| `Every.encode-point`, `Every.encode-infinity` | the bytes of a point are x and then y, and O has none |
 | `Octets.number-octets` | the bytes of a number below 2^256 give the number back |
 
 The proof of the group law compares two functions on the curve, each made from two lines, and divides by hand, so
-that only equations between numbers are left. `Poly` checks such equations modulo p from multiples of known ones.
+that only equations between numbers are left. `Poly` checks such equations modulo p from multiples of known ones. Its
+`test` alone would accept 0 = 1 for the modulus 0, so `follows` asks for a modulus above 0.
 `tests/identities.py` finds the multiples and writes `lemmas/Identities.antt`. Nothing trusts that script: the
 checker refuses a wrong multiple.
 

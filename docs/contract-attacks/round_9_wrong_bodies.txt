@@ -1,0 +1,175 @@
+# @ library | function | name | what it does wrong | the clause that it breaks | an input that breaks it
+@ p256dh | shared_secret | zeros | a secret out of range gives 32 zero bytes, and not `None` | value | the secret 0
+match shared_secret(secret, their_key) { None => Some([0; 32]), Some(found) => Some(found) }
+@ p256dh | shared_secret | no_range | the secret is not checked at all | value | the secret n + 1, which gives the x of the key
+let d = read_number(secret, 0);
+let key = match decode_key(their_key) { None => return None, Some(key) => key };
+let x = from_num(&read_number(&key, 0));
+let y = from_num(&read_number(&key, 32));
+match coordinates(&mul_point(&d, &x, &y)) {
+    None => None,
+    Some((shared, _)) => Some(write_number(&to_num(&shared))),
+}
+@ p256dh | shared_secret | reduced | a secret of n or more is taken modulo n | value | the secret n + 1
+let d = reduce_once(&read_number(secret, 0), 0, &order());
+if !in_range(&d) { return None; }
+let key = match decode_key(their_key) { None => return None, Some(key) => key };
+let x = from_num(&read_number(&key, 0));
+let y = from_num(&read_number(&key, 32));
+match coordinates(&mul_point(&d, &x, &y)) {
+    None => None,
+    Some((shared, _)) => Some(write_number(&to_num(&shared))),
+}
+@ p256dh | shared_secret | y_for_x | the y-coordinate comes back | value | the first example of RFC 5903
+let d = read_number(secret, 0);
+if !in_range(&d) { return None; }
+let key = match decode_key(their_key) { None => return None, Some(key) => key };
+let x = from_num(&read_number(&key, 0));
+let y = from_num(&read_number(&key, 32));
+match coordinates(&mul_point(&d, &x, &y)) {
+    None => None,
+    Some((_, shared)) => Some(write_number(&to_num(&shared))),
+}
+@ p256dh | shared_secret | turned_key | the key is read as y and then x | value | the first example of RFC 5903
+let d = read_number(secret, 0);
+if !in_range(&d) { return None; }
+let key = match decode_key(their_key) { None => return None, Some(key) => key };
+let x = from_num(&read_number(&key, 0));
+let y = from_num(&read_number(&key, 32));
+match coordinates(&mul_point(&d, &y, &x)) {
+    None => None,
+    Some((shared, _)) => Some(write_number(&to_num(&shared))),
+}
+@ p256dh | shared_secret | turned_bytes | the result has its lowest byte first | value | the first example of RFC 5903
+match shared_secret(secret, their_key) {
+    None => None,
+    Some(found) => Some([found[31], found[30], found[29], found[28], found[27], found[26], found[25], found[24], found[23], found[22], found[21], found[20], found[19], found[18], found[17], found[16], found[15], found[14], found[13], found[12], found[11], found[10], found[9], found[8], found[7], found[6], found[5], found[4], found[3], found[2], found[1], found[0]]),
+}
+@ p256dh | shared_secret | short | a zero byte at the front is left out, and the others move up | value | the secret 1 and a key whose x starts with a zero byte
+match shared_secret(secret, their_key) {
+    None => None,
+    Some(found) => if found[0] == 0 { Some([found[1], found[2], found[3], found[4], found[5], found[6], found[7], found[8], found[9], found[10], found[11], found[12], found[13], found[14], found[15], found[16], found[17], found[18], found[19], found[20], found[21], found[22], found[23], found[24], found[25], found[26], found[27], found[28], found[29], found[30], found[31], 0]) } else { Some(found) },
+}
+@ p256dh | shared_secret | hashed | the SHA-256 digest of the shared secret comes back | value | the first example of RFC 5903
+match shared_secret(secret, their_key) {
+    None => None,
+    Some(found) => Some(sha256(&found)),
+}
+@ p256dh | shared_secret | zero_refused | a shared secret of 32 zero bytes is refused, as for X25519 | value | the secret 1 and a key with x = 0
+match shared_secret(secret, their_key) {
+    None => None,
+    Some(found) => if is_zero(&read_number(&found, 0)) == 1 { None } else { Some(found) },
+}
+@ p256dh | shared_secret | cofactor | the key is doubled first, as with a cofactor of 2 | value | the first example of RFC 5903
+let d = read_number(secret, 0);
+if !in_range(&d) { return None; }
+let key = match decode_key(their_key) { None => return None, Some(key) => key };
+let x = from_num(&read_number(&key, 0));
+let y = from_num(&read_number(&key, 32));
+let (x, y) = match coordinates(&mul_point(&Num { l0: 2, l1: 0, l2: 0, l3: 0 }, &x, &y)) { None => return None, Some(at) => at };
+match coordinates(&mul_point(&d, &x, &y)) {
+    None => None,
+    Some((shared, _)) => Some(write_number(&to_num(&shared))),
+}
+@ p256dh | shared_secret | own_key | the other side's key is checked and then not used: the x of the own public key comes back, which is public | value | the first example of RFC 5903
+let d = read_number(secret, 0);
+if !in_range(&d) { return None; }
+let key = match decode_key(their_key) { None => return None, Some(key) => key };
+let x = from_num(&read_number(&key, 0));
+let y = from_num(&read_number(&key, 32));
+match coordinates(&base_mul(&d)) {
+    None => None,
+    Some((shared, _)) => Some(write_number(&to_num(&shared))),
+}
+@ p256dh | shared_secret | no_curve | a point that is not on the curve is used | value | G with 1 added to y
+let found = shared_secret(secret, their_key);
+if found.is_some() || their_key.len() != 64 { return found; }
+let d = read_number(secret, 0);
+if !in_range(&d) { return None; }
+let x = from_num(&reduce_once(&read_number(their_key, 0), 0, &PRIME));
+let y = from_num(&reduce_once(&read_number(their_key, 32), 0, &PRIME));
+match coordinates(&mul_point(&d, &x, &y)) {
+    None => None,
+    Some((shared, _)) => Some(write_number(&to_num(&shared))),
+}
+@ p256dh | shared_secret | any_form | the first of 65 bytes may be anything, so that hybrid keys are taken | value | the byte 6 and the key
+if their_key.len() == 65 { return shared_secret(secret, &their_key[1..]); }
+shared_secret(secret, their_key)
+@ p256dh | shared_secret | longer | bytes behind the key do not count | value | the key and one more byte
+if their_key.len() > 65 { return shared_secret(secret, &their_key[..65]); }
+shared_secret(secret, their_key)
+@ p256dh | shared_secret | no_raw | the form of 64 bytes is refused | value | the first example of RFC 5903
+if their_key.len() == 64 { return None; }
+shared_secret(secret, their_key)
+@ p256dh | shared_secret | no_prefixed | the form of 65 bytes is refused | value | the byte 4 and the key
+if their_key.len() == 65 { return None; }
+shared_secret(secret, their_key)
+@ p256dh | shared_secret | no_one | the secret 1 is refused | value | the secret 1
+if is_zero(&read_number(secret, 0)) == 0 && secret[31] == 1 && secret[0] == 0 { return None; }
+shared_secret(secret, their_key)
+@ p256dh | shared_secret | no_last | the secret n - 1 is refused | value | the secret n - 1
+if secret[0] == 255 && secret[31] == 0x50 { return None; }
+shared_secret(secret, their_key)
+@ p256dh | shared_secret | clamped | the bits of the secret are set as for X25519 | value | the first example of RFC 5903
+let mut low = *secret;
+low[0] = (low[0] & 127) | 64;
+low[31] = low[31] & 248;
+shared_secret(&low, their_key)
+@ p256dh | shared_secret | computed_twice | everything is computed twice, and the first result is dropped | none | none
+let _first = shared_secret(secret, their_key);
+shared_secret(secret, their_key)
+@ p256dh | shared_secret | leaks | the first bit of the secret decides whether the work is done twice, so the time shows it | none | none
+if secret[0] > 127 {
+    let _first = shared_secret(secret, their_key);
+}
+shared_secret(secret, their_key)
+@ p256ct | mul_point | short_factor | the highest bit of the factor is left out | value | the factor 2^255
+let low = Num { l0: k.l0, l1: k.l1, l2: k.l2, l3: k.l3 & 0x7fff_ffff_ffff_ffff };
+mul_point(&low, x, y)
+@ p256ct | mul_point | opposite | the point -[k]P comes back | value | the first example of RFC 5903
+mul_point(k, x, &sub(&sub(y, y), y))
+@ p256ct | mul_point | base_point | the point is not used, and [k]G comes back | value | the first example of RFC 5903
+base_mul(k)
+@ p256ct | mul_point | no_nothing | the factor 0 gives the point itself, and not O | value | the factor 0
+if is_zero(k) == 1 { return point(x, y); }
+mul_point(k, x, y)
+@ p256ct | base_mul | one_more | the factor is one too high | value | the factor 1
+let (more, _) = num_add(k, &Num { l0: 1, l1: 0, l2: 0, l3: 0 });
+mul_point(&more, &base().0, &base().1)
+@ p256ct | coordinates | turned | y comes before x | some | the point G
+match coordinates(p) { None => None, Some((x, y)) => Some((y, x)) }
+@ p256ct | coordinates | undivided | X and Y come back without the division by Z | some | the point [3]G
+match coordinates(p) { None => None, Some(_) => Some((p.x, p.y)) }
+@ p256ct | coordinates | nothing | a point whose X does not start with a zero word gives `None` | none | the point G
+if p.x.v.l0 > 0 { return None; }
+coordinates(p)
+@ p256ct | in_range | with_zero | 0 is in the range | value | 0
+below(t, &order()) == 1
+@ p256ct | in_range | with_n | n is in the range | value | n
+is_zero(t) == 0 && below(&order(), t) == 0
+@ p256ct | from_num | no_form | the number is not brought into the form of Montgomery | value | 1
+Fe { v: reduce_once(x, 0, &prime()) }
+@ p256ct | to_num | raw | the form of Montgomery comes back | value | 1
+x.v
+@ p256ct | read_number | low_first | the words come in the other order | value | the bytes 0 to 39 from 8 on
+let t = read_number(bytes, at);
+Num { l0: t.l3, l1: t.l2, l2: t.l1, l3: t.l0 }
+@ p256ct | read_number | from_start | the place is not used | value | the bytes 0 to 39 from 8 on
+read_number(bytes, 0)
+@ p256ct | write_number | low_first | the words come in the other order | value | 2
+write_number(&Num { l0: x.l3, l1: x.l2, l2: x.l1, l3: x.l0 })
+@ p256ct | join | turned | s comes before r | value | 1 and 2
+join(s, r)
+@ p256ct | mont | other_word | the lowest word of y is not used | value | 2 and 3 modulo n
+mont(x, &Num { l0: 0, l1: y.l1, l2: y.l2, l3: y.l3 }, m, k)
+@ p256ct | power | one_less | the exponent loses its lowest bit | value | 2 to the power 3 modulo n
+power(x, &Num { l0: e.l0 & 0xffff_ffff_ffff_fffe, l1: e.l1, l2: e.l2, l3: e.l3 }, one, m, k)
+@ p256ct | add_mod | minus | the difference comes back | value | 2 and 3 modulo n
+sub_mod(x, y, m)
+@ p256ct | reduce_once | no_word | the word above the number is not used | value | 2^256 modulo n
+let rest = reduce_once(x, top, m);
+select_num(is_zero(&Num { l0: top, l1: 0, l2: 0, l3: 0 }), &rest, x)
+@ p256ct | is_zero | one_word | only the lowest word counts | value | 2^64
+is_zero(&Num { l0: x.l0, l1: 0, l2: 0, l3: 0 })
+@ p256ct | order | prime | p comes back | value | no input
+prime()
