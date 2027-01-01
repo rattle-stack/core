@@ -1,0 +1,73 @@
+//! Known answers for the readers of keys, signed notes and checkpoints, and for inclusion in a signed log.
+//! Each failing case returns a distinct process exit code.
+#![total]
+
+mod cases;
+
+use stack_checkpoint::{open_checkpoint, open_note, parse_checkpoint, parse_key, verify_entry};
+
+fn same(one: &[u8], other: &[u8]) -> bool {
+    one == other
+}
+
+/// Whether `parse_key` takes this text, if it should, and refuses it otherwise.
+fn reads_key(text: &[u8], expected: bool) -> bool {
+    match parse_key(text) {
+        Some(_) => expected,
+        None => !expected,
+    }
+}
+
+/// Whether the note opens and gives this text.
+fn opens(key: &[u8], note: &[u8], text: &[u8]) -> bool {
+    let Some(key) = parse_key(key) else { return false; };
+    match open_note(&key, note) {
+        Some(found) => same(found, text),
+        None => false,
+    }
+}
+
+/// Whether the key is right and the note is refused.
+fn refuses(key: &[u8], note: &[u8]) -> bool {
+    let Some(key) = parse_key(key) else { return false; };
+    match open_note(&key, note) {
+        Some(_) => false,
+        None => true,
+    }
+}
+
+/// Whether the text is this checkpoint.
+fn reads_checkpoint(text: &[u8], origin: &[u8], size: u64, root: &[u8; 32], extensions: &[u8]) -> bool {
+    match parse_checkpoint(text) {
+        Some(it) => same(it.origin, origin) && it.size == size && same(&it.root, root)
+            && same(it.extensions, extensions),
+        None => false,
+    }
+}
+
+/// Whether the text is refused as a checkpoint.
+fn refuses_checkpoint(text: &[u8]) -> bool {
+    match parse_checkpoint(text) {
+        Some(_) => false,
+        None => true,
+    }
+}
+
+/// Whether the key is right and `verify_entry` gives this answer. If it is yes, the note opens as a
+/// checkpoint of the same log too.
+fn proves(
+    key: &[u8], origin: &[u8], note: &[u8], entry: &[u8], index: u64, path: &[u8], expected: bool,
+) -> bool {
+    let Some(key) = parse_key(key) else { return false; };
+    if expected {
+        let Some(it) = open_checkpoint(&key, origin, note) else { return false; };
+        if !same(it.origin, origin) {
+            return false;
+        }
+    }
+    verify_entry(&key, origin, note, entry, index, path) == expected
+}
+
+fn main() -> u8 {
+    cases::run()
+}

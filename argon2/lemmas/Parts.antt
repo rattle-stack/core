@@ -1,0 +1,74 @@
+-- Lists with a part written over them, and lists joined place by place.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from Rattle.stack_argon2.specs.Defs use part, splice, zip
+from native.List use
+    drop, drop_of_length-le, get_elem?, get_elem?-eq-get_or, get_or, length, length-append, length-drop,
+    length-take_of_le, set, take, take_left, take_of_length-le
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub length-splice : (at : ℕ) (new old : List ℕ) → at + length new ≤ length old
+  → length (splice at new old) ≡ length old
+length-splice at new old room =
+  omega
+    ( length-append (take at old) (new ++ drop (at + length new) old)
+    , length-append new (drop (at + length new) old)
+    , length-take_of_le at old (omega room), length-drop (at + length new) old, room)
+
+pub length-part : (at count : ℕ) (list : List ℕ) → at + count ≤ length list
+  → length (part at count list) ≡ count
+length-part at count list room =
+  length-take_of_le count (drop at list) (omega (length-drop at list, room))
+
+pub length-zip :
+  (f : ℕ → ℕ → ℕ) (xs ys : List ℕ) → length xs ≡ length ys → length (zip f xs ys) ≡ length xs
+length-zip f [] _ _ = refl
+length-zip f (x ∷ xs) [] same = absurd omega
+length-zip f (x ∷ xs) (y ∷ ys) same = ap suc (length-zip f xs ys (omega same))
+
+-- The front of the list, up to the end of what was written.
+pub take-splice : (at k : ℕ) (new old : List ℕ) → at ≤ length old → k ≡ at + length new
+  → take k (splice at new old) ≡ take at old ++ new
+take-splice at k new old room place =
+  let front : length (take at old) ≡ at = length-take_of_le at old room in
+  let rest : List ℕ = drop (at + length new) old in
+  let size : length (take at old ++ new) ≡ k = omega (length-append (take at old) new, front, place) in
+  ap (λ l. take k l) (sym (append_assoc (take at old) new rest))
+    ∙ ap (λ n. take n ((take at old ++ new) ++ rest)) (sym size)
+    ∙ take_left (take at old ++ new) rest
+
+-- What a program reads at place i is what `get_or` gives there.
+pub got : (list : List ℕ) (i : ℕ) {v : ℕ} → get_elem? list i ≡ some v → v ≡ get_or list i 0
+got list i is = grind_qf only (is, get_elem?-eq-get_or list 0 (at_bound list i is))
+
+-- A list whose first i places are joined with those of b.
+abbrev pub zipped : (f : ℕ → ℕ → ℕ) (i : ℕ) (a b : List ℕ) → List ℕ
+zipped f i a b = zip f (take i a) (take i b) ++ drop i a
+
+zipped_step : (f : ℕ → ℕ → ℕ) (i : ℕ) (a b : List ℕ) → i < length a → i < length b
+  → set (zipped f i a b) i (f (get_or (zipped f i a b) i 0) (get_or b i 0)) ≡ zipped f (suc i) a b
+zipped_step _ _ [] _ p _ = absurd omega
+zipped_step _ _ (_ ∷ _) [] _ q = absurd omega
+zipped_step f zero (x ∷ a) (y ∷ b) _ _ = refl
+zipped_step f (suc i) (x ∷ a) (y ∷ b) p q =
+  ap (λ l. f x y ∷ l) (zipped_step f i a b (omega p) (omega q))
+
+-- One more place is joined.
+pub zipped_next :
+  (f : ℕ → ℕ → ℕ) (a b c : List ℕ) (i k v w : ℕ) → k ≡ i + 1 → i < length a → i < length b
+  → get_elem? c i ≡ some v → get_elem? b i ≡ some w → c ≡ zipped f i a b
+  → set c i (f v w) ≡ zipped f k a b
+zipped_next f a b c i k v w next p q is_v is_w before =
+  let next' : suc i ≡ k = omega in
+  ap (λ n. set c i (f n w)) (got c i is_v)
+    ∙ ap (λ n. set c i (f (get_or c i 0) n)) (got b i is_w)
+    ∙ ap (λ l. set l i (f (get_or l i 0) (get_or b i 0))) before
+    ∙ zipped_step f i a b p q ∙ ap (λ n. zipped f n a b) next'
+
+pub zipped_done :
+  (f : ℕ → ℕ → ℕ) (a b : List ℕ) (i : ℕ) → length a ≤ i → length b ≤ i → zipped f i a b ≡ zip f a b
+zipped_done f a b i p q =
+  rw (take_of_length-le a {i = i} p, take_of_length-le b {i = i} q, drop_of_length-le a {i = i} p)
+    (append-nil (zip f a b))

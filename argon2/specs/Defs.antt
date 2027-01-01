@@ -1,0 +1,287 @@
+-- Argon2id, version 0x13, as RFC 9106 defines it, on natural numbers and lists of them.
+-- A byte is a number below 2 ^ 8 and a word a number below 2 ^ 64. The RFC writes a block as 1024
+-- octets. Here it is 128 words, each of which stands for eight octets, the lowest first.
+-- Section numbers are those of RFC 9106 (September 2021).
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.stack_blake2b.specs.Defs use blake2b, parse, rotr, serialize
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_or, length, replicate, set, take
+from std.Bool use cond, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- Lists.
+
+-- The `count` elements of a list from place `at` on.
+abbrev pub part : (at count : ℕ) → List ℕ → List ℕ
+part at count list = take count (drop at list)
+
+-- A list with `new` written over it from place `at` on.
+abbrev pub splice : (at : ℕ) (new old : List ℕ) → List ℕ
+splice at new old = take at old ++ (new ++ drop (at + length new) old)
+
+-- f 0 || f 1 || ... || f (n - 1).
+abbrev pub join : (f : ℕ → List ℕ) (n : ℕ) → List ℕ
+join f zero = []
+join f (suc n) = join f n ++ f n
+
+-- Join two lists of the same length place by place.
+abbrev pub zip : (ℕ → ℕ → ℕ) → List ℕ → List ℕ → List ℕ
+zip f [] _ = []
+zip f (_ ∷ _) [] = []
+zip f (x ∷ xs) (y ∷ ys) = f x y ∷ zip f xs ys
+
+-- X XOR Y.
+abbrev pub xor : List ℕ → List ℕ → List ℕ
+xor xs ys = zip bit_xor xs ys
+
+-- Section 3.3. The variable-length hash function H'.
+
+-- LE32(n): n as four bytes, the lowest first.
+abbrev pub LE32 : ℕ → List ℕ
+LE32 n = little_endian 4 n
+
+-- Section 3.2. H^x(A) is BLAKE2b of A without a key, with x bytes of output.
+abbrev pub H : (x : ℕ) (A : List ℕ) → List ℕ
+H x A = blake2b x [] A
+
+-- V_1 = H^(64)(LE32(T)||A) and V_(i+1) = H^(64)(V_i). Here V_0 is the text LE32(T)||A.
+abbrev pub V : (T : ℕ) (A : List ℕ) (i : ℕ) → List ℕ
+V T A zero = LE32 T ++ A
+V T A (suc i) = H 64 (V T A i)
+
+-- If T <= 64, H'^T(A) = H^T(LE32(T)||A). Otherwise r = ceil(T/32)-2, V_(r+1) = H^(T-32*r)(V_r) and
+-- H'^T(A) = W_1 || W_2 || ... || W_r || V_(r+1), where W_i is the first 32 bytes of V_i.
+unfoldable pub H' : (T : ℕ) (A : List ℕ) → List ℕ
+H' T A =
+  let r : ℕ = (T + 31) / 32 - 2 in
+  cond (leb T 64)
+    (H T (LE32 T ++ A))
+    (join (λ i. take 32 (V T A (suc i))) r ++ H (T - 32 * r) (V T A r))
+
+-- Section 3.6. Permutation P.
+
+abbrev pub trunc : ℕ → ℕ
+trunc a = a % 2 ^ 32
+
+-- (a + b + 2 * trunc(a) * trunc(b)) mod 2^(64)
+unfoldable pub mul_add : ℕ → ℕ → ℕ
+mul_add a b = (a + b + 2 * trunc a * trunc b) % 2 ^ 64
+
+-- GB(a, b, c, d), line by line. The result is the new a, b, c and d. `rotr` is the RFC's >>>.
+unfoldable pub GB : (a b c d : ℕ) → ℕ × ℕ × ℕ × ℕ
+GB a b c d =
+  let a1 : ℕ = mul_add a b in
+  let d1 : ℕ = rotr (bit_xor d a1) 32 in
+  let c1 : ℕ = mul_add c d1 in
+  let b1 : ℕ = rotr (bit_xor b c1) 24 in
+  let a2 : ℕ = mul_add a1 b1 in
+  let d2 : ℕ = rotr (bit_xor d1 a2) 16 in
+  let c2 : ℕ = mul_add c1 d2 in
+  let b2 : ℕ = rotr (bit_xor b1 c2) 63 in
+  (a2, b2, c2, d2)
+
+-- GB(v_a, v_b, v_c, v_d).
+unfoldable pub GB_at : (v : List ℕ) (a b c d : ℕ) → List ℕ
+GB_at v a b c d =
+  let r : ℕ × ℕ × ℕ × ℕ = GB (get_or v a 0) (get_or v b 0) (get_or v c 0) (get_or v d 0) in
+  set (set (set (set v a r.0) b r.1) c r.2) d r.3
+
+-- P on the sixteen words v_0 .. v_15. Register S_i is the two words v_(2*i) and v_(2*i+1).
+unfoldable pub P : (v : List ℕ) → List ℕ
+P v =
+  let v1 : List ℕ = GB_at (GB_at (GB_at (GB_at v 0 4 8 12) 1 5 9 13) 2 6 10 14) 3 7 11 15 in
+  GB_at (GB_at (GB_at (GB_at v1 0 5 10 15) 1 6 11 12) 2 7 8 13) 3 4 9 14
+
+-- Section 3.5. Compression function G.
+
+-- The words of the n registers of R with the numbers first, first + stride, first + 2 * stride, ...
+abbrev pub registers : (first stride : ℕ) (n : ℕ) (R : List ℕ) → List ℕ
+registers first stride zero R = []
+registers first stride (suc n) R =
+  registers first stride n R
+    ++ (get_or R (2 * (first + stride * n)) 0 ∷ get_or R (2 * (first + stride * n) + 1) 0 ∷ [])
+
+-- R with those registers replaced by the words of v.
+abbrev pub with_registers : (first stride : ℕ) (n : ℕ) (v R : List ℕ) → List ℕ
+with_registers first stride zero v R = R
+with_registers first stride (suc n) v R =
+  set (set (with_registers first stride n v R)
+      (2 * (first + stride * n)) (get_or v (2 * n) 0))
+    (2 * (first + stride * n) + 1) (get_or v (2 * n + 1) 0)
+
+-- (R_first, R_(first+stride), ...) <- P(R_first, R_(first+stride), ...), on eight registers.
+unfoldable pub P_at : (first stride : ℕ) (R : List ℕ) → List ℕ
+P_at first stride R = with_registers first stride 8 (P (registers first stride 8 R)) R
+
+-- The first n of the eight lines that make Q from R. Line i reads and writes the registers 8 * i to
+-- 8 * i + 7, which no other line touches.
+abbrev pub rows : (n : ℕ) (R : List ℕ) → List ℕ
+rows zero R = R
+rows (suc n) R = P_at (8 * n) 1 (rows n R)
+
+-- The first n of the eight lines that make Z from Q. Line i reads and writes the registers i, i + 8,
+-- i + 16, ..., i + 56, which no other line touches.
+abbrev pub columns : (n : ℕ) (Q : List ℕ) → List ℕ
+columns zero Q = Q
+columns (suc n) Q = P_at n 8 (columns n Q)
+
+-- G: (X, Y) -> R -> Q -> Z -> Z XOR R, where R = X XOR Y.
+unfoldable pub G : (X Y : List ℕ) → List ℕ
+G X Y = xor (columns 8 (rows 8 (xor X Y))) (xor X Y)
+
+-- Section 3.4. Indexing.
+-- There are p lanes of q = 4 * s blocks. s is the length of a segment. The memory B holds the blocks
+-- B[0][0], B[0][1], ..., B[p-1][q-1] one after another.
+-- A place is given by the pass r, the slice sl, the lane l and the place k within the segment.
+-- Its column is j = sl * s + k.
+
+-- B[i][j]
+abbrev pub block : (B : List ℕ) (s i j : ℕ) → List ℕ
+block B s i j = part (128 * (4 * s * i + j)) 128 B
+
+-- The column before j. In a later pass, the last column comes before column 0 (section 3.2, step 6).
+abbrev pub previous : (s j : ℕ) → ℕ
+previous s j = cond (eqb j 0) (4 * s - 1) (j - 1)
+
+-- Section 3.4.1.2. G(ZERO(1024), G(ZERO(1024), Z || LE64(i) || ZERO(968))), where
+-- Z = LE64(r) || LE64(l) || LE64(sl) || LE64(m') || LE64(t) || LE64(y), and y = 2 for Argon2id.
+unfoldable pub address_block : (r l sl m' t i : ℕ) → List ℕ
+address_block r l sl m' t i =
+  G (replicate 128 0)
+    (G (replicate 128 0) (r ∷ l ∷ sl ∷ m' ∷ t ∷ 2 ∷ i ∷ replicate 121 0))
+
+-- Section 3.4.1.3. J_1 || J_2 as one word, so that J_1 is J mod 2^32 and J_2 is J / 2^32.
+-- In slices 0 and 1 of pass 0 it is word number k of the address blocks, as for Argon2i.
+-- Otherwise it is the first word of B[l][j-1], as for Argon2d.
+abbrev pub J : (p s t : ℕ) (B : List ℕ) (r sl l k : ℕ) → ℕ
+J p s t B r sl l k =
+  cond (eqb r 0 && ltb sl 2)
+    (get_or (address_block r l sl (4 * p * s) t (k / 128 + 1)) (k % 128) 0)
+    (get_or (block B s l (previous s (sl * s + k))) 0 0)
+
+-- Section 3.4.2. The lane l = J_2 mod p, or the current lane in the first slice of the first pass.
+abbrev pub reference_lane : (p r sl l J : ℕ) → ℕ
+reference_lane p r sl l J = cond (eqb r 0 && eqb sl 0) l (J / 2 ^ 32 % p)
+
+-- How many of the last three segments are finished: in the first pass, only the sl before this one.
+abbrev pub finished : (r sl : ℕ) → ℕ
+finished r sl = cond (eqb r 0) sl 3
+
+-- |W| for a block of lane l' (rule 1 if it is the current lane l, and rule 2 if not). Rule 1 adds
+-- the k blocks of the current segment and takes away B[l][j-1]. Rule 2 takes away the last block if
+-- k is 0.
+abbrev pub window : (s r sl l l' k : ℕ) → ℕ
+window s r sl l l' k =
+  cond (eqb l' l) (finished r sl * s + k - 1) (finished r sl * s - cond (eqb k 0) 1 0)
+
+-- zz = |W| - 1 - y, where x = J_1^2 / 2^(32) and y = (|W| * x) / 2^(32).
+abbrev pub mapped : (size J1 : ℕ) → ℕ
+mapped size J1 = size - 1 - size * (J1 * J1 / 2 ^ 32) / 2 ^ 32
+
+-- The column of the oldest block of W. The others follow it, around the end of the lane.
+abbrev pub first_column : (s r sl : ℕ) → ℕ
+first_column s r sl = cond (eqb r 0) 0 ((sl + 1) * s)
+
+-- B[l][z], where z is the zz-th index from W. The result is its number among all blocks.
+abbrev pub reference_block : (p s r sl l k J : ℕ) → ℕ
+reference_block p s r sl l k J =
+  let l' : ℕ = reference_lane p r sl l J in
+  4 * s * l' + (first_column s r sl + mapped (window s r sl l l' k) (J % 2 ^ 32)) % (4 * s)
+
+-- Section 3.2. Argon2 operation.
+
+-- Steps 5 and 6. G(B[l][j-1], B[l'][z]), and from the second pass on, XOR B[l][j].
+abbrev pub new_block : (p s : ℕ) (B : List ℕ) (r sl l k J : ℕ) → List ℕ
+new_block p s B r sl l k J =
+  let j : ℕ = sl * s + k in
+  let made : List ℕ =
+    G (block B s l (previous s j)) (part (128 * reference_block p s r sl l k J) 128 B) in
+  cond (eqb r 0) made (xor made (block B s l j))
+
+-- B after B[l][j] is computed.
+abbrev pub step : (p s : ℕ) (B : List ℕ) (r sl l k J : ℕ) → List ℕ
+step p s B r sl l k J = splice (128 * (4 * s * l + (sl * s + k))) (new_block p s B r sl l k J) B
+
+-- The first place of a segment that is computed. Step 5 starts at column 2, and step 6 at column 0.
+abbrev pub start : (r sl : ℕ) → ℕ
+start r sl = cond (eqb r 0 && eqb sl 0) 2 0
+
+-- B after the first n blocks of a segment from that place on.
+abbrev pub segment : (p s t : ℕ) (B : List ℕ) (r sl l n : ℕ) → List ℕ
+segment p s t B r sl l zero = B
+segment p s t B r sl l (suc n) =
+  let before : List ℕ = segment p s t B r sl l n in
+  step p s before r sl l (start r sl + n) (J p s t before r sl l (start r sl + n))
+
+-- B after a slice in the lanes 0 .. n - 1. "First, blocks from slice 0 are computed for all lanes
+-- (in an arbitrary order of lanes), then blocks from slice 1 are computed, etc."
+abbrev pub in_lanes : (p s t : ℕ) (B : List ℕ) (r sl n : ℕ) → List ℕ
+in_lanes p s t B r sl zero = B
+in_lanes p s t B r sl (suc n) = segment p s t (in_lanes p s t B r sl n) r sl n (s - start r sl)
+
+-- B after the slices 0 .. n - 1 of a pass.
+abbrev pub slices : (p s t : ℕ) (B : List ℕ) (r n : ℕ) → List ℕ
+slices p s t B r zero = B
+slices p s t B r (suc n) = in_lanes p s t (slices p s t B r n) r n p
+
+-- B after the passes 0 .. n - 1 (steps 5 and 6).
+abbrev pub passes : (p s t : ℕ) (B : List ℕ) (n : ℕ) → List ℕ
+passes p s t B zero = B
+passes p s t B (suc n) = slices p s t (passes p s t B n) n 4
+
+abbrev pub zeros : ℕ → List ℕ
+zeros n = replicate n 0
+
+-- Steps 3 and 4. B[i][j] = H'^(1024)(H_0 || LE32(j) || LE32(i)) for the columns j = 0 and j = 1,
+-- in the lanes 0 .. n - 1. The blocks that no step has computed yet are zero. The RFC does not say
+-- what they hold, and it never reads them.
+abbrev pub first_blocks : (p s : ℕ) (H_0 : List ℕ) (n : ℕ) → List ℕ
+first_blocks p s H_0 zero = zeros (128 * (4 * p * s))
+first_blocks p s H_0 (suc i) =
+  splice (128 * (4 * s * i + 1)) (parse 128 (H' 1024 (H_0 ++ LE32 1 ++ LE32 i)))
+    (splice (128 * (4 * s * i)) (parse 128 (H' 1024 (H_0 ++ LE32 0 ++ LE32 i)))
+      (first_blocks p s H_0 i))
+
+-- Step 7. B[0][q-1] XOR B[1][q-1] XOR ... XOR B[n][q-1].
+abbrev pub C : (s : ℕ) (B : List ℕ) (n : ℕ) → List ℕ
+C s B zero = block B s 0 (4 * s - 1)
+C s B (suc n) = xor (C s B n) (block B s (suc n) (4 * s - 1))
+
+-- LE32(length(text)) || text, after what comes before it.
+abbrev pub sized : (before text : List ℕ) → List ℕ
+sized before text = before ++ LE32 (length text) ++ text
+
+-- Step 1. The version v is 0x13, and the type y is 2.
+abbrev pub H0 : (P S K X : List ℕ) (p T m t : ℕ) → List ℕ
+H0 P S K X p T m t =
+  let numbers : List ℕ = LE32 p ++ LE32 T ++ LE32 m ++ LE32 t ++ LE32 0x13 ++ LE32 2 in
+  H 64 (sized (sized (sized (sized numbers P) S) K) X)
+
+-- Step 2. m' = 4 * p * floor (m / 4p), the number of blocks.
+abbrev pub blocks : (m p : ℕ) → ℕ
+blocks m p = 4 * p * (m / (4 * p))
+
+-- Steps 2 to 6. The memory after all passes. A segment has q / 4 = (m' / p) / 4 =
+-- floor (m / 4p) blocks.
+abbrev pub filled : (H_0 : List ℕ) (p m t : ℕ) → List ℕ
+filled H_0 p m t =
+  let s : ℕ = m / (4 * p) in
+  passes p s t (first_blocks p s H_0 p) t
+
+-- Step 8. The tag H'^T(C). P is the password, S the salt, K the secret value, X the associated data,
+-- p the degree of parallelism, T the tag length, m the memory size in KiB and t the number of passes.
+abbrev pub argon2id : (P S K X : List ℕ) (p T m t : ℕ) → List ℕ
+argon2id P S K X p T m t =
+  H' T (serialize (C (m / (4 * p)) (filled (H0 P S K X p T m t) p m t) (p - 1)))
+
+-- Section 3.1. The conditions on the inputs.
+abbrev pub Allowed : (P S K X : List ℕ) (p T m t : ℕ) → Type 0
+Allowed P S K X p T m t =
+  (length P ≤ 2 ^ 32 - 1) × (length S ≤ 2 ^ 32 - 1)
+  × (1 ≤ p) × (p ≤ 2 ^ 24 - 1)
+  × (4 ≤ T) × (T ≤ 2 ^ 32 - 1)
+  × (8 * p ≤ m) × (m ≤ 2 ^ 32 - 1)
+  × (1 ≤ t) × (t ≤ 2 ^ 32 - 1)
+  × (length K ≤ 2 ^ 32 - 1) × (length X ≤ 2 ^ 32 - 1)

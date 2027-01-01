@@ -1,0 +1,77 @@
+-- One pass of the two loops over a segment, stated on plain lists and numbers.
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use written_next
+from Rattle.stack_argon2.specs.Defs use
+    H', J, LE32, address_block, first_blocks, part, previous, segment, splice, start, step, zeros
+from Rattle.stack_argon2.specs.Lemmas.Parts use got
+from Rattle.stack_blake2b.specs.Defs use parse
+from native.Bool use eqb, ltb
+from native.List use
+    drop, get_elem?, get_or, get_or-drop, get_or-take, length, replicate, replicate-append-replicate,
+    set, take
+from std.Bool use cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+-- One more block of the segment.
+pub segment_next : (p s t : ℕ) (B old new : List ℕ) (r sl l k next w : ℕ) → start r sl ≤ k → next ≡ k + 1
+  → old ≡ segment p s t B r sl l (k - start r sl) → w ≡ J p s t old r sl l k → new ≡ step p s old r sl l k w
+  → new ≡ segment p s t B r sl l (next - start r sl)
+segment_next p s t B old new r sl l k next w reached is_next before word made =
+  let count : ℕ = k - start r sl in
+  let place : k ≡ start r sl + count = omega only reached in
+  let more : suc count ≡ next - start r sl = omega only (reached, is_next) in
+  made ∙ ap (λ w. step p s old r sl l k w) word
+    ∙ ap (λ M. step p s M r sl l k (J p s t M r sl l k)) before
+    ∙ ap (λ k. step p s (segment p s t B r sl l count) r sl l k (J p s t (segment p s t B r sl l count) r sl l k))
+        place
+    ∙ ap (λ n. segment p s t B r sl l n) more
+
+-- In slices 0 and 1 of pass 0, the word comes from an address block.
+pub public_word : (p s t : ℕ) (M words : List ℕ) (r sl l k w : ℕ) → r ≡ 0 → sl < 2
+  → words ≡ address_block r l sl (4 * p * s) t (k / 128 + 1) → get_elem? words (k % 128) ≡ some w
+  → w ≡ J p s t M r sl l k
+public_word p s t M words r sl l k w first early is found =
+  let test : (eqb r 0 && ltb sl 2) ≡ true = grind only (first, early) in
+  got words (k % 128) found ∙ ap (λ l. get_or l (k % 128) 0) is
+    ∙ ap (λ b. cond b (get_or (address_block r l sl (4 * p * s) t (k / 128 + 1)) (k % 128) 0)
+        (get_or (part (128 * (4 * s * l + previous s (sl * s + k))) 128 M) 0 0)) (sym test)
+
+-- Otherwise it is the first word of the block before.
+pub secret_word : (p s t : ℕ) (M : List ℕ) (r sl l k at w : ℕ) → (r ≢ 0) ⊎ (2 ≤ sl)
+  → at ≡ 4 * s * l + previous s (sl * s + k) → get_elem? M (128 * at) ≡ some w → w ≡ J p s t M r sl l k
+secret_word p s t M r sl l k at w later place found =
+  let test : (eqb r 0 && ltb sl 2) ≡ false =
+    elim later [ inl pass ↦ grind only pass | inr slice ↦ grind only slice ] in
+  let here : 128 * at + 0 ≡ 128 * at = omega in
+  let inside : 0 < 128 = omega in
+  got M (128 * at) found ∙ ap (λ n. get_or M n 0) (sym here)
+    ∙ sym (get_or-drop (128 * at) M 0 0) ∙ sym (get_or-take 128 (drop (128 * at) M) 0 0 inside)
+    ∙ ap (λ n. get_or (part (128 * n) 128 M) 0 0) place
+    ∙ ap (λ b. cond b (get_or (address_block r l sl (4 * p * s) t (k / 128 + 1)) (k % 128) 0)
+        (get_or (part (128 * (4 * s * l + previous s (sl * s + k))) 128 M) 0 0)) (sym test)
+
+-- One more zero.
+pub clear_step : (memory : List ℕ) (i k : ℕ) → k ≡ i + 1 → i < length memory
+  → take i memory ≡ zeros i → take k (set memory i 0) ≡ zeros k
+unfolding replicate
+clear_step memory i k next room before =
+  ap (λ n. take n (set memory i 0)) next ∙ written_next memory i 0 room ∙ ap (λ l. l ++ [ 0 ]) before
+    ∙ replicate-append-replicate i 1 0 ∙ ap zeros (sym next)
+
+-- The first two blocks of one more lane.
+pub start_step : (p s : ℕ) (H_0 b0 b1 old mid new : List ℕ) (i k : ℕ) → k ≡ i + 1
+  → b0 ≡ parse 128 (H' 1024 (H_0 ++ LE32 0 ++ LE32 i)) → b1 ≡ parse 128 (H' 1024 (H_0 ++ LE32 1 ++ LE32 i))
+  → mid ≡ splice (128 * (4 * s * i)) b0 old → new ≡ splice (128 * (4 * s * i + 1)) b1 mid
+  → old ≡ first_blocks p s H_0 i → new ≡ first_blocks p s H_0 k
+start_step p s H_0 b0 b1 old mid new i k next is_b0 is_b1 one two before =
+  let next' : suc i ≡ k = omega only next in
+  let first : ℕ = 128 * (4 * s * i) in
+  let second : ℕ = 128 * (4 * s * i + 1) in
+  let c0 : List ℕ = parse 128 (H' 1024 (H_0 ++ LE32 0 ++ LE32 i)) in
+  two ∙ ap (λ b. splice second b mid) is_b1
+    ∙ ap (λ m. splice second (parse 128 (H' 1024 (H_0 ++ LE32 1 ++ LE32 i))) m)
+        (one ∙ ap (λ b. splice first b old) is_b0 ∙ ap (λ m. splice first c0 m) before)
+    ∙ ap (λ n. first_blocks p s H_0 n) next'

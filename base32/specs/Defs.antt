@@ -1,0 +1,158 @@
+-- What Base32 text means, on lists of natural numbers. Bytes and ASCII codes are both ℕ here.
+-- The section numbers are those of RFC 4648.
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, eqb, false, leb, length, ltb, take, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌,
+    ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌
+from native.List use replicate
+from std.List use map
+
+-- ---- The alphabets
+
+-- Which alphabet: the one of section 6, or the "Extended Hex" one of section 7.
+abbrev pub base32 : Bool
+base32 = false
+
+abbrev pub base32hex : Bool
+base32hex = true
+
+-- The character for a five-bit value. Values of 32 and above give 0, which is no character.
+-- Table 3: A-Z are 0 to 25, and 2-7 are 26 to 31. Table 4: 0-9 are 0 to 9, and A-V are 10 to 31.
+abbrev pub char : Bool → ℕ → ℕ
+char false v = cond (ltb v 26) (v + 65) (cond (ltb v 32) (v + 24) 0)
+char true v = cond (ltb v 10) (v + 48) (cond (ltb v 32) (v + 55) 0)
+
+-- Whether a byte is one of the 32 characters. The padding character = is not.
+abbrev pub is_char : Bool → ℕ → Bool
+is_char false c = (leb 65 c && leb c 90) || (leb 50 c && leb c 55)
+is_char true c = (leb 48 c && leb c 57) || (leb 65 c && leb c 86)
+
+-- The five-bit value of a character, and 0 for any other byte.
+abbrev pub value : Bool → ℕ → ℕ
+value false c = cond (leb 65 c && leb c 90) (c - 65) (cond (leb 50 c && leb c 55) (c - 24) 0)
+value true c = cond (leb 48 c && leb c 57) (c - 48) (cond (leb 65 c && leb c 86) (c - 55) 0)
+
+-- ---- Bytes to five-bit values, and back (section 6)
+
+-- Five bytes are 40 bits, which are cut into eight five-bit values, first bits first.
+abbrev pub eight : ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ
+eight a b c d e =
+    [ a / 8, a % 8 * 4 + b / 64, b / 2 % 32, b % 2 * 16 + c / 16, c % 16 * 2 + d / 128, d / 4 % 32,
+      d % 4 * 8 + e / 32, e % 32 ]
+
+-- The five-bit values of a list of bytes. One to four bytes left at the end are filled up with
+-- zero bits to a whole number of values: two, four, five or seven.
+abbrev pub quintets : List ℕ → List ℕ
+quintets [] = []
+quintets (a ∷ []) = [ a / 8, a % 8 * 4 ]
+quintets (a ∷ b ∷ []) = [ a / 8, a % 8 * 4 + b / 64, b / 2 % 32, b % 2 * 16 ]
+quintets (a ∷ b ∷ c ∷ []) =
+    [ a / 8, a % 8 * 4 + b / 64, b / 2 % 32, b % 2 * 16 + c / 16, c % 16 * 2 ]
+quintets (a ∷ b ∷ c ∷ d ∷ []) =
+    [ a / 8, a % 8 * 4 + b / 64, b / 2 % 32, b % 2 * 16 + c / 16, c % 16 * 2 + d / 128, d / 4 % 32,
+      d % 4 * 8 ]
+quintets (a ∷ b ∷ c ∷ d ∷ e ∷ rest) = eight a b c d e ++ quintets rest
+
+-- The bytes of a list of five-bit values. Bits that do not fill a byte at the end are dropped.
+abbrev pub octets : List ℕ → List ℕ
+octets [] = []
+octets (p ∷ []) = []
+octets (p ∷ q ∷ []) = [ p * 8 + q / 4 ]
+octets (p ∷ q ∷ r ∷ []) = [ p * 8 + q / 4 ]
+octets (p ∷ q ∷ r ∷ s ∷ []) = [ p * 8 + q / 4, q % 4 * 64 + r * 2 + s / 16 ]
+octets (p ∷ q ∷ r ∷ s ∷ t ∷ []) =
+    [ p * 8 + q / 4, q % 4 * 64 + r * 2 + s / 16, s % 16 * 16 + t / 2 ]
+octets (p ∷ q ∷ r ∷ s ∷ t ∷ u ∷ []) =
+    [ p * 8 + q / 4, q % 4 * 64 + r * 2 + s / 16, s % 16 * 16 + t / 2 ]
+octets (p ∷ q ∷ r ∷ s ∷ t ∷ u ∷ v ∷ []) =
+    [ p * 8 + q / 4, q % 4 * 64 + r * 2 + s / 16, s % 16 * 16 + t / 2, t % 2 * 128 + u * 4 + v / 8 ]
+octets (p ∷ q ∷ r ∷ s ∷ t ∷ u ∷ v ∷ w ∷ rest) =
+    [ p * 8 + q / 4, q % 4 * 64 + r * 2 + s / 16, s % 16 * 16 + t / 2, t % 2 * 128 + u * 4 + v / 8,
+      v % 8 * 32 + w ]
+    ++ octets rest
+
+-- ---- Text without padding (section 3.2)
+
+abbrev pub encode_unpadded : Bool → List ℕ → List ℕ
+encode_unpadded hex bytes = map (char hex) (quintets bytes)
+
+abbrev pub decode_unpadded : Bool → List ℕ → List ℕ
+decode_unpadded hex text = octets (map (value hex) text)
+
+abbrev pub all_chars : Bool → List ℕ → Bool
+all_chars hex [] = true
+all_chars hex (c ∷ rest) = is_char hex c && all_chars hex rest
+
+-- The last item of a list, or `other` if there is none.
+abbrev pub last_or : ℕ → List ℕ → ℕ
+last_or other [] = other
+last_or other (first ∷ rest) = last_or first rest
+
+-- Whether a text without padding is well formed. Its characters hold 5 * length bits, and
+-- 5 * length % 8 of them do not fill a byte. Those must be fewer than five, or the last
+-- character would stand for nothing, and they must be zero (section 3.5).
+abbrev pub valid_unpadded : Bool → List ℕ → Bool
+valid_unpadded hex text =
+    ltb (5 * length text % 8) 5 && all_chars hex text
+    && eqb (last_or 0 (map (value hex) text) % 2 ^ (5 * length text % 8)) 0
+
+-- ---- Text with padding
+
+-- Add = characters up to a multiple of eight.
+abbrev pub pad : List ℕ → List ℕ
+pad text = text ++ replicate ((8 - length text % 8) % 8) 61
+
+abbrev pub encode : Bool → List ℕ → List ℕ
+encode hex bytes = pad (encode_unpadded hex bytes)
+
+-- The number of = characters in a text.
+abbrev pub marks : List ℕ → ℕ
+marks [] = 0
+marks (c ∷ rest) = cond (eqb c 61) 1 0 + marks rest
+
+-- Leave out as many characters at the end as there are = characters in the text. If one of them
+-- is not at the end, it stays, and the text is not well formed.
+abbrev pub unpad : List ℕ → List ℕ
+unpad text = take (length text - marks text) text
+
+abbrev pub decode : Bool → List ℕ → List ℕ
+decode hex text = decode_unpadded hex (unpad text)
+
+-- Whether a text with padding is well formed: a multiple of eight characters, fewer than eight
+-- of them =, and a well-formed text before those.
+abbrev pub valid : Bool → List ℕ → Bool
+valid hex text =
+    eqb (length text % 8) 0 && ltb (marks text) 8 && valid_unpadded hex (unpad text)
+
+-- ---- Text typed by people
+
+-- A space or a hyphen.
+abbrev pub separator : ℕ → Bool
+separator c = eqb c 32 || eqb c 45
+
+-- The capital of a small letter a-z, and any other byte as it is.
+abbrev pub upper : ℕ → ℕ
+upper c = cond (leb 97 c && leb c 122) (c - 32) c
+
+-- Without spaces and hyphens, and in capitals.
+abbrev pub tidy : List ℕ → List ℕ
+tidy [] = []
+tidy (c ∷ rest) = cond (separator c) (tidy rest) (upper c ∷ tidy rest)
+
+-- The text that a typed text is read as: tidied, and then padded if it has no = at all.
+abbrev pub normalise : List ℕ → List ℕ
+normalise text = cond (eqb (marks (tidy text)) 0) (pad (tidy text)) (tidy text)
+
+-- ---- One value at a time, as the decoder works
+
+-- `bits` bits that have not filled a byte are in `held`. Each value adds five.
+abbrev pub stream : ℕ → ℕ → List ℕ → List ℕ
+stream held bits [] = []
+stream held bits (v ∷ rest) =
+    cond (leb 3 bits)
+        ((held * 32 + v) / 2 ^ (bits - 3) ∷ stream ((held * 32 + v) % 2 ^ (bits - 3)) (bits - 3) rest)
+        (stream (held * 32 + v) (bits + 5) rest)
+
+-- A list of bytes: every item is below 256.
+abbrev pub Bytes : List ℕ → Type 0
+Bytes [] = ⊤
+Bytes (first ∷ rest) = (first < 256) × Bytes rest

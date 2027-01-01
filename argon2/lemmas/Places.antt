@@ -1,0 +1,54 @@
+-- The arithmetic of places in the memory: a remainder without a division, and bounds.
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Nat use
+    add-mul-mod_self_left, div-mul-le_self, le_of_mul-le-mul_right, lt-div-mul-add,
+    lt_of_mul-lt-mul_right, mod-eq-sub-mod, mod-eq_of_lt, mul-le-mul_left, mul-le-mul_right,
+    mul-lt-mul_of_pos_right
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+-- With m = 2^32 / p, the number g = n * m / 2^32 is the quotient of n by p or one less.
+pub guess_low : (n p m g : ℕ) → 0 < p → n < 2 ^ 32 → m ≡ 2 ^ 32 / p → g ≡ n * m / 2 ^ 32 → g * p ≤ n
+guess_low n p m g some_lane small inverse guess =
+  let below : m * p ≤ 2 ^ 32 = omega only (ap (λ m. m * p) inverse, div-mul-le_self (2 ^ 32) p) in
+  let one : g * 2 ^ 32 ≤ n * m = omega only guess in
+  let two : g * 2 ^ 32 * p ≤ n * m * p = mul-le-mul_right p one in
+  let three : n * (m * p) ≤ n * 2 ^ 32 = mul-le-mul_left n below in
+  le_of_mul-le-mul_right {k = 2 ^ 32} (omega only (two, three)) omega
+
+pub guess_high : (n p m g : ℕ) → 0 < p → n < 2 ^ 32 → m ≡ 2 ^ 32 / p → g ≡ n * m / 2 ^ 32
+  → n < g * p + 2 * p
+guess_high n p m g some_lane small inverse guess =
+  let above : 2 ^ 32 ≤ m * p + p =
+    omega only (ap (λ m. m * p) inverse, lt-div-mul-add {a = 2 ^ 32} {b = p} some_lane) in
+  let one : n * m ≤ g * 2 ^ 32 + 2 ^ 32 = omega only guess in
+  let two : n * m * p ≤ (g * 2 ^ 32 + 2 ^ 32) * p = mul-le-mul_right p one in
+  let three : n * 2 ^ 32 ≤ n * (m * p + p) = mul-le-mul_left n above in
+  let four : n * p < 2 ^ 32 * p = mul-lt-mul_of_pos_right small some_lane in
+  lt_of_mul-lt-mul_right (2 ^ 32) (omega only (two, three, four))
+
+-- One subtraction at most brings a number below 2 * q under q.
+pub wrapped : (n q one : ℕ) → n < 2 * q → (q ≤ n → one ≡ 1) → (n < q → one ≡ 0) → n - q * one ≡ n % q
+wrapped n q one small above below =
+  let cases : (q ≤ n) ⊎ (n < q) = omega in
+  elim cases
+    [ inl large ↦
+        let less : n - q < q = omega only (small, large) in
+        ap (λ o. n - q * o) (above large) ∙ omega ∙ sym (mod-eq_of_lt less) ∙ sym (mod-eq-sub-mod large)
+    | inr fine ↦ ap (λ o. n - q * o) (below fine) ∙ omega ∙ sym (mod-eq_of_lt fine)
+    ]
+
+pub reduced : (n p g left : ℕ) → g * p ≤ n → left ≡ n - g * p → left % p ≡ n % p
+reduced n p g left low is =
+  let whole : left + p * g ≡ n = omega in
+  sym (add-mul-mod_self_left left p g) ∙ ap (λ n. n % p) whole
+
+-- A block in a lane and a column that exist is one of the 4 * p * s blocks.
+pub inside : (p s i j : ℕ) → i < p → j < 4 * s → 4 * s * i + j < 4 * p * s
+inside p s i j lane column =
+  let turns : 4 * s * suc i ≤ 4 * s * p = mul-le-mul_left (4 * s) lane in
+  omega only (turns, column)
+
+-- And its words are in the memory.
+pub words_inside : (b count : ℕ) → b < count → 128 * b + 128 ≤ 128 * count
+words_inside b count small = omega

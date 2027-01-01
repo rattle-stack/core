@@ -1,0 +1,135 @@
+//! Argon2id known answers. Each failing case returns a distinct process exit code.
+#![total]
+
+mod cases;
+
+use stack_argon2::{argon2id, compress, long_hash, memory_words, permute};
+
+/// The words that 1024 KiB need, the largest case here. They take 1 MiB of the stack.
+const MEMORY: usize = 131072;
+
+/// RFC 9106, section 5.3. The contract is proved from the lemma `argon2id-rfc`, so the build itself
+/// shows that this call returns the published tag.
+fn rfc_case() -> [u8; 32]
+    ensures value {
+        result ≡ 0x0d ∷ 0x64 ∷ 0x0d ∷ 0xf5 ∷ 0x8d ∷ 0x78 ∷ 0x76 ∷ 0x6c ∷ 0x08 ∷ 0xc0 ∷ 0x37 ∷ 0xa3 ∷ 0x4a ∷ 0x8b ∷
+          0x53 ∷ 0xc9 ∷ 0xd0 ∷ 0x1e ∷ 0xf0 ∷ 0x45 ∷ 0x2d ∷ 0x75 ∷ 0xb6 ∷ 0x5e ∷ 0xb5 ∷ 0x25 ∷ 0x20 ∷ 0xe9 ∷
+          0x6b ∷ 0x01 ∷ 0xe6 ∷ 0x59 ∷ []
+    }
+{
+    let mut memory = [0u64; 4096];
+    let mut out = [0u8; 32];
+    argon2id(&[1u8; 32], &[2u8; 16], &[3u8; 8], &[4u8; 12], 32, 3, 4, &mut memory, &mut out);
+    out
+}
+
+fn same(left: &[u8], right: &[u8]) -> bool {
+    left == right
+}
+
+fn same_words(left: &[u64], right: &[u64]) -> bool {
+    left == right
+}
+
+/// The blocks that section 5.3 prints after the last pass. The memory does not start with zeros.
+fn check_blocks() -> bool {
+    let mut memory = [0x5a5a_5a5a_5a5a_5a5au64; 4096];
+    let mut out = [0u8; 32];
+    let done = argon2id(
+        &[1u8; 32], &[2u8; 16], &[3u8; 8], &[4u8; 12], 32, 3, 4, &mut memory, &mut out,
+    );
+    done & same(&out, &cases::TAG) & same_words(&memory[0..4], &cases::FIRST_WORDS)
+        & same_words(&memory[4092..4096], &cases::LAST_WORDS)
+}
+
+/// One output of H', and the bytes after it are not touched.
+fn check_long_hash(text: &[u8], hash: &[u8]) -> bool {
+    let mut buffer = [0x5au8; 1025];
+    let size = hash.len();
+    if size > 1024 {
+        return false;
+    }
+    let done = long_hash(text, &mut buffer[..size]);
+    done & same(&buffer[..size], hash) & (buffer[size] == 0x5a)
+}
+
+/// One tag, with exactly the memory that `memory_words` asks for. One word less is refused.
+fn check_argon2id(
+    password: &[u8], salt: &[u8], secret: &[u8], data: &[u8],
+    memory_kib: u32, passes: u32, lanes: u32, tag: &[u8],
+) -> bool {
+    let mut memory = [0x5a5au64; MEMORY];
+    let mut buffer = [0x5au8; 101];
+    let size = tag.len();
+    let Some(needed) = memory_words(memory_kib, lanes) else { return false };
+    if size > 100 || needed > MEMORY || needed == 0 {
+        return false;
+    }
+    let short = argon2id(
+        password, salt, secret, data, memory_kib, passes, lanes,
+        &mut memory[..needed - 1], &mut buffer[..size],
+    );
+    let kept = same(&buffer, &[0x5au8; 101]);
+    let done = argon2id(
+        password, salt, secret, data, memory_kib, passes, lanes,
+        &mut memory[..needed], &mut buffer[..size],
+    );
+    !short & kept & done & same(&buffer[..size], tag) & (buffer[size] == 0x5a)
+}
+
+fn check_permute() -> bool {
+    let mut state = cases::STATE;
+    permute(&mut state);
+    same_words(&state, &cases::PERMUTED)
+}
+
+fn check_compress() -> bool {
+    same_words(&compress(&cases::LEFT, &cases::RIGHT), &cases::COMPRESSED)
+}
+
+/// H' refuses an empty output.
+fn check_empty() -> bool {
+    !long_hash(b"text", &mut [])
+}
+
+fn is_refused(memory_kib: u32, passes: u32, lanes: u32, size: usize) -> bool {
+    let mut memory = [0u64; 4096];
+    let mut out = [0x5au8; 32];
+    if size > 32 {
+        return false;
+    }
+    let done = argon2id(
+        b"password", b"saltsalt", &[], &[], memory_kib, passes, lanes, &mut memory, &mut out[..size],
+    );
+    !done & same(&out, &[0x5au8; 32])
+}
+
+/// The limits of section 3.1, at their ends.
+fn check_limits() -> bool {
+    is_refused(0, 1, 1, 32) & is_refused(7, 1, 1, 32) & is_refused(31, 1, 4, 32)
+        & is_refused(32, 0, 1, 32) & is_refused(32, 1, 0, 32) & is_refused(32, 1, 1, 3)
+        & is_refused(4294967295, 1, 16777216, 32) & is_refused(33, 1, 1, 0)
+}
+
+/// The sizes that `memory_words` states.
+fn check_sizes() -> bool {
+    (memory_words(8, 1) == Some(1024))
+        & (memory_words(11, 1) == Some(1024))
+        & (memory_words(12, 1) == Some(1536))
+        & (memory_words(65536, 4) == Some(8388608))
+        & (memory_words(4294967295, 16777215) == Some(549755781120))
+        & memory_words(7, 1).is_none()
+        & memory_words(8, 0).is_none()
+        & memory_words(4294967295, 16777216).is_none()
+}
+
+fn main() -> u8 {
+    if !same(&rfc_case(), &cases::TAG) { return 1; }
+    if !check_blocks() { return 2; }
+    if !check_permute() { return 3; }
+    if !check_compress() { return 4; }
+    if !check_empty() { return 5; }
+    if !check_limits() { return 6; }
+    if !check_sizes() { return 7; }
+    cases::run()
+}

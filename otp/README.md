@@ -29,7 +29,8 @@ against HMAC, so the best attack on HOTP remains to guess the code. Use
   cannot tell a random key from a guessable one.
 - **Store the counter** that a check returns before you let the user in,
   in one step that two logins at the same time cannot both pass.
-- Apps exchange secrets as Base32 text. This library takes the bytes.
+- Apps exchange secrets as Base32 text. This library takes the bytes, and
+  [`base32`](../base32/) reads them from the text.
 
 ## Make a code
 

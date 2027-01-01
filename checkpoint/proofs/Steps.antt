@@ -1,0 +1,236 @@
+-- The steps of the proofs, stated on plain lists.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, drop_next, has_some, take_next, written_next
+from Rattle.stack_base64.specs.Defs use Bytes, decode, encode, quad, sextet, valid
+from Rattle.stack_base64.specs.Lemmas.RoundTrip use decode-encode
+from Rattle.stack_checkpoint.specs.Lemmas.Names use first_part, name_lacks, same_rest
+from Rattle.stack_checkpoint.specs.Lemmas.Notes use made, made_good, made_text
+from Rattle.stack_checkpoint.types use Key
+from Rattle.stack_hex.specs.Defs use encode as hex
+from Rattle.stack_checkpoint.specs.Defs use
+    AllDigits, By, Lacks, NoControls, NoLeadingZero, digits_value, em_dash, filled_lines, forbidden, plain_name
+from Rattle.stack_checkpoint.specs.Inside use LineOf, LineParts, no_blank, starts_newline
+from native.Bool use eqb
+from native.List use
+    drop, drop-drop, get_elem?, get_or, get_or-drop, get_or-eq_default, length, length-append, length-drop, set, take, take-append-drop,
+    take_of_length-le
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub copied :
+  (out from : List ℕ) (i next v : ℕ) → i < length out → next ≡ i + 1 → get_elem? from i ≡ some v
+  → take i out ≡ take i from → take next (set out i v) ≡ take next from
+copied out from i next v fits is found before =
+  ap (λ n. take n (set out i v)) is ∙ written_next out i v fits ∙ ap (λ l. l ++ [ v ]) before
+    ∙ sym (take_next from i found) ∙ ap (λ n. take n from) (sym is)
+
+pub lacks-end : (byte v : ℕ) (list : List ℕ) → Lacks byte list → v ≢ byte → Lacks byte (list ++ [ v ])
+lacks-end byte v [] _ other = (other, tt)
+lacks-end byte v (x ∷ list) lacks other = (lacks.0, lacks-end byte v list lacks.1 other)
+
+-- The front, the byte at place i, and the rest.
+pub cut_at :
+  (text : List ℕ) (i byte : ℕ) → get_elem? text i ≡ some byte
+  → text ≡ take i text ++ (byte ∷ drop (i + 1) text)
+cut_at text i byte found =
+  sym (take-append-drop i text) ∙ ap (λ l. take i text ++ l) (drop_next text i found)
+
+-- ---- Control characters
+
+abbrev pub Allowed : ℕ → Type 0
+Allowed v = (v ≡ 10) ⊎ (32 ≤ v)
+
+pub controls-end : (v : ℕ) (list : List ℕ) → NoControls list → Allowed v → NoControls (list ++ [ v ])
+controls-end v [] _ fine = (fine, tt)
+controls-end v (x ∷ list) before fine = (before.0, controls-end v list before.1 fine)
+
+pub controls-at : (list : List ℕ) (i v : ℕ) → NoControls list → get_elem? list i ≡ some v → Allowed v
+controls-at [] i v _ found = absurd (grind only found)
+controls-at (x ∷ list) zero v all found = let same : x ≡ v = cc only found in subst Allowed same all.0
+controls-at (x ∷ list) (suc i) v all found = controls-at list i v all.1 found
+
+-- ---- Names
+
+-- One step along the name.
+pub name_step :
+  (name : List ℕ) (i a b c : ℕ) → get_elem? name i ≡ some a → b ≡ get_or name (i + 1) 0
+  → c ≡ get_or name (i + 2) 0 → plain_name (drop i name) ≡ not (forbidden a b c) && plain_name (drop (i + 1) name)
+name_step name i a b c found is_b is_c =
+  let one : get_or (drop (i + 1) name) 0 0 ≡ b =
+    get_or-drop (i + 1) name 0 0 ∙ ap (λ n. get_or name n 0) omega ∙ sym is_b in
+  let two : get_or (drop (i + 1) name) 1 0 ≡ c =
+    get_or-drop (i + 1) name 1 0 ∙ ap (λ n. get_or name n 0) omega ∙ sym is_c in
+  ap plain_name (drop_next name i found)
+    ∙ (λ j. not (forbidden a (one j) (two j)) && plain_name (drop (i + 1) name))
+
+-- ---- Blank lines
+
+pub short_no_blank : (list : List ℕ) → length list ≤ 1 → no_blank list ≡ true
+short_no_blank [] _ = refl
+short_no_blank (x ∷ []) _ = grind
+short_no_blank (x ∷ y ∷ list) short = absurd (omega only short)
+
+-- One step back. Of the two bytes, one is no newline.
+pub no_blank_before :
+  (list : List ℕ) (i b : ℕ) → get_elem? list (i + 1) ≡ some b
+  → (b ≢ 10) ⊎ ((a : ℕ) × (get_elem? list i ≡ some a) × (a ≢ 10))
+  → no_blank (drop (i + 1) list) ≡ true → no_blank (drop i list) ≡ true
+no_blank_before list i b at_b other after =
+  let next : drop (i + 1) list ≡ b ∷ drop (i + 1 + 1) list = drop_next list (i + 1) at_b in
+  let here : starts_newline (drop (i + 1) list) ≡ eqb b 10 = ap starts_newline next in
+  let first = has_some list i (omega only (at_bound list (i + 1) at_b)) in
+  elim other
+    [ inl no_b ↦ ap no_blank (drop_next list i first.1) ∙ grind only (here, no_b, after)
+    | inr before ↦ ap no_blank (drop_next list i before.1) ∙ grind only (before.2, after) ]
+
+-- ---- Base64
+
+-- Which of the three forms a group has does not matter for its first byte, nor for this bound.
+first_of_quad :
+  (p q r s : ℕ) (later : List ℕ) (one two : Bool)
+  → take 1 (cond one (cond two [ sextet p * 4 + sextet q / 16 ]
+          [ sextet p * 4 + sextet q / 16, sextet q % 16 * 16 + sextet r / 4 ])
+        [ sextet p * 4 + sextet q / 16, sextet q % 16 * 16 + sextet r / 4, sextet r % 4 * 64 + sextet s ] ++ later)
+    ≡ (sextet p * 4 + sextet q / 16) ∷ []
+first_of_quad p q r s later true true = refl
+first_of_quad p q r s later true false = refl
+first_of_quad p q r s later false _ = refl
+
+quad_short :
+  (p q r s : ℕ) (one two : Bool)
+  → length (cond one (cond two [ sextet p * 4 + sextet q / 16 ]
+          [ sextet p * 4 + sextet q / 16, sextet q % 16 * 16 + sextet r / 4 ])
+        [ sextet p * 4 + sextet q / 16, sextet q % 16 * 16 + sextet r / 4, sextet r % 4 * 64 + sextet s ]) ≤ 3
+quad_short p q r s true true = omega
+quad_short p q r s true false = omega
+quad_short p q r s false _ = omega
+
+-- The first four bytes of a text, from its first six characters.
+pub four_of :
+  (text : List ℕ) (a b c d e f : ℕ) → valid text ≡ true → 5 ≤ length (decode text)
+  → get_elem? text 0 ≡ some a → get_elem? text 1 ≡ some b → get_elem? text 2 ≡ some c
+  → get_elem? text 3 ≡ some d → get_elem? text 4 ≡ some e → get_elem? text 5 ≡ some f
+  → (sextet a * 4 + sextet b / 16) ∷ (sextet b % 16 * 16 + sextet c / 4) ∷ (sextet c % 4 * 64 + sextet d)
+      ∷ (sextet e * 4 + sextet f / 16) ∷ []
+    ≡ take 4 (decode text)
+four_of [] a b c d e f ok long _ _ _ _ _ _ = absurd (omega only long)
+four_of (w ∷ []) a b c d e f ok long _ _ _ _ _ _ = absurd (omega only long)
+four_of (w ∷ x ∷ []) a b c d e f ok long _ _ _ _ _ _ = absurd (omega only long)
+four_of (w ∷ x ∷ y ∷ []) a b c d e f ok long _ _ _ _ _ _ = absurd (omega only long)
+four_of (w ∷ x ∷ y ∷ z ∷ []) a b c d e f ok long _ _ _ _ is_e _ = absurd (grind only is_e)
+four_of (w ∷ x ∷ y ∷ z ∷ p ∷ []) a b c d e f ok long _ _ _ _ _ is_f = absurd (grind only is_f)
+four_of (w ∷ x ∷ y ∷ z ∷ p ∷ q ∷ []) a b c d e f ok long _ _ _ _ _ _ = absurd (grind only ok)
+four_of (w ∷ x ∷ y ∷ z ∷ p ∷ q ∷ r ∷ []) a b c d e f ok long _ _ _ _ _ _ = absurd (grind only ok)
+four_of (w ∷ x ∷ y ∷ z ∷ p ∷ q ∷ r ∷ s ∷ rest) a b c d e f ok long is_a is_b is_c is_d is_e is_f =
+  let whole : eqb z 61 ≡ false = grind only ok in
+  let one : quad w x y z
+      ≡ (sextet w * 4 + sextet x / 16) ∷ (sextet x % 16 * 16 + sextet y / 4) ∷ (sextet y % 4 * 64 + sextet z) ∷ [] =
+    rw whole refl in
+  let two : take 1 (quad p q r s ++ decode rest) ≡ (sextet p * 4 + sextet q / 16) ∷ [] =
+    first_of_quad p q r s (decode rest) (eqb s 61) (eqb r 61) in
+  let split : take 4 (decode (w ∷ x ∷ y ∷ z ∷ p ∷ q ∷ r ∷ s ∷ rest))
+      ≡ (sextet w * 4 + sextet x / 16) ∷ (sextet x % 16 * 16 + sextet y / 4) ∷ (sextet y % 4 * 64 + sextet z)
+        ∷ take 1 (quad p q r s ++ decode rest) =
+    ap (λ l. take 4 (l ++ (quad p q r s ++ decode rest))) one in
+  let wa : w ≡ a = cc only is_a in
+  let xb : x ≡ b = cc only is_b in
+  let yc : y ≡ c = cc only is_c in
+  let zd : z ≡ d = cc only is_d in
+  let pe : p ≡ e = cc only is_e in
+  let qf : q ≡ f = cc only is_f in
+  rw (← wa, ← xb, ← yc, ← zd, ← pe, ← qf) (sym (split
+    ∙ ap (λ l. (sextet w * 4 + sextet x / 16) ∷ (sextet x % 16 * 16 + sextet y / 4) ∷ (sextet y % 4 * 64 + sextet z) ∷ l) two))
+
+pub six_long : (text : List ℕ) → valid text ≡ true → 5 ≤ length (decode text) → 6 ≤ length text
+six_long [] ok long = absurd (omega only long)
+six_long (w ∷ []) ok long = absurd (omega only long)
+six_long (w ∷ x ∷ []) ok long = absurd (omega only long)
+six_long (w ∷ x ∷ y ∷ []) ok long = absurd (omega only long)
+six_long (w ∷ x ∷ y ∷ z ∷ []) ok long =
+  absurd (omega only (long, length-append (quad w x y z) [], quad_short w x y z (eqb z 61) (eqb y 61)))
+six_long (w ∷ x ∷ y ∷ z ∷ p ∷ []) ok long = absurd (grind only ok)
+six_long (w ∷ x ∷ y ∷ z ∷ p ∷ q ∷ rest) ok long = omega only ok
+
+-- The hex text of four bytes fills eight characters.
+pub written :
+  (out id : List ℕ) (count : ℕ) → length out ≡ 8 → length id ≡ 4 → count ≡ 2 * length id
+  → take count out ≡ hex id → out ≡ hex id
+written out id count size four is text =
+  let full : length out ≤ count = omega only (size, four, is) in sym (take_of_length-le out full) ∙ text
+
+-- The last 64 of the 68 bytes.
+pub signature_of :
+  (packed all signature : List ℕ) → packed ≡ encode all → length all ≡ 68 → Bytes all
+  → signature ≡ take 64 (drop 4 all) → signature ≡ drop 4 (decode packed)
+signature_of packed all signature is size small part =
+  part ∙ take_of_length-le (drop 4 all) {i = 64} (omega only (length-drop 4 all, size))
+    ∙ ap (drop 4) (sym (ap decode is ∙ decode-encode all small))
+
+-- A line that was cut is the line of the definition.
+pub line_cut :
+  (line rest name packed name' packed' : List ℕ) → line ≡ em_dash ++ rest
+  → (rest ≡ name ++ (32 ∷ packed)) × Lacks 32 name → LineParts line name' packed'
+  → (name ≡ name') × (packed ≡ packed')
+line_cut line rest name packed name' packed' whole cut parts =
+  first_part 32 name name' packed packed' cut.1 (name_lacks 32 name' (inr (inl refl)) (parts.1).1)
+    (sym cut.0 ∙ same_rest em_dash rest (name' ++ (32 ∷ packed')) (sym whole ∙ parts.0))
+
+-- A well formed line of another key.
+pub other_line :
+  (key : Key) (text line name packed : List ℕ) (mine : Bool) → LineParts line name packed → mine ≡ false
+  → (By key (made name packed) → ⊥) → LineOf key text line mine
+other_line key text line name packed mine parts is other =
+  (made name packed, made_text line name packed parts, made_good line name packed parts,
+    (λ by. absurd (other by)), (λ wrong. absurd (cc only (wrong, is))), (λ _. other))
+
+-- The third byte, or 0 after the end.
+pub third_byte :
+  (name : List ℕ) (i c len : ℕ) → len ≡ length name
+  → ((i + 1 < len) × (c ≡ get_or name (i + 2) 0)) ⊎ ((len ≤ i + 1) × (c ≡ 0)) → c ≡ get_or name (i + 2) 0
+third_byte name i c len is (inl way) = way.1
+third_byte name i c len is (inr way) = way.1 ∙ sym (get_or-eq_default name 0 (omega only (way.0, is)))
+
+-- ---- Decimal numbers and lines
+
+pub digits-end : (v : ℕ) (list : List ℕ) → AllDigits list → (48 ≤ v) × (v ≤ 57) → AllDigits (list ++ [ v ])
+digits-end v [] _ fine = (fine, tt)
+digits-end v (x ∷ list) before fine = (before.0, digits-end v list before.1 fine)
+
+pub digits-at : (list : List ℕ) (i v : ℕ) → AllDigits list → get_elem? list i ≡ some v → (48 ≤ v) × (v ≤ 57)
+digits-at [] i v _ found = absurd (grind only found)
+digits-at (x ∷ list) zero v all found =
+  let same : x ≡ v = cc only found in subst (λ d. (48 ≤ d) × (d ≤ 57)) same all.0
+digits-at (x ∷ list) (suc i) v all found = digits-at list i v all.1 found
+
+-- More digits do not make a number smaller.
+pub value_grows : (so_far : ℕ) (list : List ℕ) → so_far ≤ digits_value so_far list
+value_grows so_far [] = omega
+value_grows so_far (d ∷ rest) = omega only (value_grows (so_far * 10 + (d - 48)) rest)
+
+-- One digit more.
+pub value_step :
+  (list : List ℕ) (i so_far d next place : ℕ) → get_elem? list i ≡ some d → next ≡ so_far * 10 + (d - 48)
+  → place ≡ i + 1 → digits_value next (drop place list) ≡ digits_value so_far (drop i list)
+value_step list i so_far d next place found is at =
+  (λ j. digits_value (is j) (drop (at j) list)) ∙ sym (ap (digits_value so_far) (drop_next list i found))
+
+pub no_leading :
+  (list : List ℕ) → (length list ≤ 1) ⊎ ((d : ℕ) × (get_elem? list 0 ≡ some d) × (d ≢ 48)) → NoLeadingZero list
+no_leading [] _ = tt
+no_leading (x ∷ []) _ = tt
+no_leading (x ∷ y ∷ rest) (inl short) = absurd (omega only short)
+no_leading (x ∷ y ∷ rest) (inr first) = λ zero_digit. first.2 (sym (same_first x first.0 first.1) ∙ zero_digit)
+  where
+    same_first : (a b : ℕ) → ◌≡◌ {A = Option ℕ} (some a) (some b) → a ≡ b
+    same_first a b is = cc only is
+
+-- One byte of the lines after the third.
+pub filled_step :
+  (list : List ℕ) (i x : ℕ) (start : Bool) → get_elem? list i ≡ some x
+  → filled_lines start (drop i list)
+    ≡ cond (eqb x 10) (not start && filled_lines true (drop (i + 1) list)) (filled_lines false (drop (i + 1) list))
+filled_step list i x start found = ap (filled_lines start) (drop_next list i found)

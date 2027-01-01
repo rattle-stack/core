@@ -1,0 +1,494 @@
+//! Checking an entry of a transparency log end to end: a signed note, the checkpoint in it, and the
+//! Merkle path from the entry to the checkpoint's root.
+//!
+//! The formats are https://c2sp.org/signed-note, with Ed25519 signatures, and
+//! https://c2sp.org/tlog-checkpoint. Go's checksum database sum.golang.org uses them. The definitions are
+//! in `specs/Defs.antt`. Nothing here is secret, and the time depends on all of it.
+
+use stack_base64::{decode, decode_sextet, decoded_len};
+use stack_ed25519::verify;
+use stack_hex::encode as encode_hex;
+use stack_merkle::{leaf_hash, verify_inclusion};
+use stack_sha256::Sha256;
+
+ghost { from native.List use drop, get_elem? as item_at, get_or, take };
+ghost { from Rattle.core.specs.Text.Utf8 use IsUtf8 };
+ghost { from Rattle.stack_base64.specs.Defs use decode as unbase64 };
+ghost { from Rattle.stack_base64.specs.Defs use encode as base64 };
+ghost { from Rattle.stack_base64.specs.Defs use valid };
+ghost { from Rattle.stack_ed25519.specs.Defs use verify as ed25519_verify };
+ghost { from Rattle.stack_hex.specs.Defs use encode as hex };
+ghost { from Rattle.stack_merkle.specs.Defs use MTH, PATH };
+ghost { from Rattle.stack_merkle.specs.Defs use leaf_hash as hash_leaf };
+ghost { from Rattle.stack_merkle.specs.Defs use root_from_path };
+
+/// A verifier key for Ed25519. Only `parse_key` makes one, so its id is always the one that belongs to its
+/// name and its point.
+#[derive(Clone, Copy)]
+pub struct Key<'a> {
+    /// The key name.
+    name: &'a [u8],
+    /// The key id, four bytes.
+    id: [u8; 4],
+    /// The Ed25519 public key.
+    point: [u8; 32],
+}
+
+/// What a checkpoint says. `parse_checkpoint` reads one and checks no signature. `open_checkpoint` does both.
+#[derive(Clone, Copy)]
+pub struct Checkpoint<'a> {
+    /// The first line, which names the log.
+    pub origin: &'a [u8],
+    /// The number of entries in the log.
+    pub size: u64,
+    /// The root of the log's Merkle tree.
+    pub root: [u8; 32],
+    /// The lines after the third, with their newlines. Usually empty.
+    pub extensions: &'a [u8],
+}
+
+/// N bytes of a list, from the given place on.
+#[total]
+fn part<const N: usize>(list: &[u8], from: usize) -> [u8; N]
+    requires { from + N ≤ length list.now }
+    ensures value { result ≡ take N (drop from list.now) }
+{
+    let mut out = [0u8; N];
+    let mut i: usize = 0;
+    while i < N {
+        out[i] = list[from + i];
+        i += 1;
+    }
+    out
+}
+
+/// What is before the first byte of this value and what is after it. None if the text has no such byte.
+#[total]
+fn cut(text: &[u8], byte: u8) -> Option<(&[u8], &[u8])>
+    ensures found {
+        (front rest : _) → result ≡ Some (front, rest)
+            → text.now ≡ front.now ++ (byte ∷ rest.now) × specs.Lacks byte front.now
+    }
+    ensures missing { result ≡ None → specs.Lacks byte text.now }
+{
+    let mut end: usize = 0;
+    while end < text.len() {
+        if text[end] == byte {
+            return Some((text.split_at(end).0, text.split_at(end + 1).1));
+        }
+        end += 1;
+    }
+    None
+}
+
+/// Whether two lists of bytes are equal.
+#[total]
+fn same(one: &[u8], other: &[u8]) -> bool
+    ensures yes { result ≡ true → one.now ≡ other.now }
+    ensures no { result ≡ false → one.now ≡ other.now → ⊥ }
+{
+    one == other
+}
+
+/// What follows a prefix. None if the text does not start with it.
+#[total]
+fn after<'a>(text: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]>
+    ensures found { (rest : _) → result ≡ Some rest → text.now ≡ prefix.now ++ rest.now }
+    ensures refused { result ≡ None → (rest : List ℕ) → text.now ≡ prefix.now ++ rest → ⊥ }
+{
+    if text.len() < prefix.len() {
+        return None;
+    }
+    let (front, rest) = text.split_at(prefix.len());
+    if same(front, prefix) { Some(rest) } else { None }
+}
+
+/// Fill `out` from the Base64 text that stands for exactly as many bytes.
+#[total]
+fn unpack(text: &[u8], out: &mut [u8]) -> bool
+    ensures size { length out.new ≡ length out.old }
+    ensures value { result ≡ true → text.now ≡ base64 out.new }
+    ensures refused {
+        result ≡ false → (list : List ℕ) → specs.SomeBytes (length out.old) list → text.now ≡ base64 list → ⊥
+    }
+{
+    let (count, ok) = decode(text, out);
+    ok && count == out.len()
+}
+
+/// Whether the text is valid UTF-8.
+#[total]
+fn is_utf8(text: &[u8]) -> bool
+    ensures yes { result ≡ true → IsUtf8 text.now }
+    ensures no { result ≡ false → IsUtf8 text.now → ⊥ }
+{
+    match core::str::from_utf8(text) {
+        Ok(_) => true,
+        Err(_) => false,
+    }
+}
+
+/// The byte at a place, or 0 after the end.
+#[total]
+fn byte_at(text: &[u8], i: usize) -> u8
+    ensures value { result ≡ get_or text.now i 0 }
+{
+    if i < text.len() { text[i] } else { 0 }
+}
+
+/// Whether these bytes start a Unicode space or a plus.
+#[total]
+fn forbidden(a: u8, b: u8, c: u8) -> bool
+    ensures value { result ≡ specs.forbidden a b c }
+{
+    (9 <= a && a <= 13) || a == 32 || a == 43
+        || (a == 194 && (b == 133 || b == 160))
+        || (a == 225 && b == 154 && c == 128)
+        || (a == 226 && b == 128 && ((128 <= c && c <= 138) || c == 168 || c == 169 || c == 175))
+        || (a == 226 && b == 129 && c == 159)
+        || (a == 227 && b == 128 && c == 128)
+}
+
+/// Whether this can be a key name: not empty, and with no Unicode space and no plus.
+#[total]
+fn good_name(name: &[u8]) -> bool
+    ensures yes { result ≡ true → specs.GoodName name.now }
+    ensures no { result ≡ false → specs.GoodName name.now → ⊥ }
+{
+    if name.len() == 0 {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < name.len() {
+        let b = byte_at(name, i + 1);
+        let c = if i + 1 < name.len() { byte_at(name, i + 2) } else { 0 };
+        if forbidden(name[i], b, c) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether the text has no control character below 32 but newlines.
+#[total]
+fn no_controls(text: &[u8]) -> bool
+    ensures yes { result ≡ true → specs.NoControls text.now }
+    ensures no { result ≡ false → specs.NoControls text.now → ⊥ }
+{
+    let mut i: usize = 0;
+    while i < text.len() {
+        if text[i] != 10 && text[i] < 32 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// The place of the last empty line: a newline that follows another one. None if there is none.
+#[total]
+fn last_blank(note: &[u8]) -> Option<usize>
+    ensures found {
+        (at : ℕ) → result ≡ Some at
+            → (at < length note.now) × ((front : List ℕ) × (take at note.now ≡ front ++ [ 10 ]))
+                × (drop at note.now ≡ 10 ∷ drop (at + 1) note.now) × (specs.no_blank (drop at note.now) ≡ true)
+    }
+    ensures missing { result ≡ None → specs.no_blank note.now ≡ true }
+{
+    let mut at = note.len();
+    while at > 1 {
+        at -= 1;
+        if note[at] == 10 && note[at - 1] == 10 {
+            return Some(at);
+        }
+    }
+    None
+}
+
+/// The key id that belongs to a name and an Ed25519 public key.
+#[total]
+fn key_id(name: &[u8], point: &[u8; 32]) -> [u8; 4]
+    ensures value { result ≡ specs.key_id name.now point.now }
+{
+    let mut hasher = Sha256::new();
+    hasher.update(name);
+    hasher.update(&[10, 1]);
+    hasher.update(point);
+    let digest = hasher.finish();
+    part(&digest, 0)
+}
+
+/// Read a verifier key such as `example.com/foo+530d903a+AekyeRrm56hApGFkyQR4ZCbV54Id2LKaANYcrnKv3U2k`.
+/// None for any other text. That includes a key whose id does not belong to its name and its point, a key
+/// of another signature type, and a text with a space or a newline at its end.
+#[total]
+pub fn parse_key(text: &[u8]) -> Option<Key<'_>>
+    ensures parsed { (key : types.Key) → result ≡ Some key → specs.IsKey text.now key }
+    ensures refused { result ≡ None → (key : types.Key) → specs.IsKey text.now key → ⊥ }
+{
+    let Some((name, after_name)) = cut(text, 43) else { return None; };
+    let Some((digits, packed)) = cut(after_name, 43) else { return None; };
+    if !good_name(name) {
+        return None;
+    }
+    if !is_utf8(name) {
+        return None;
+    }
+    let mut all = [0u8; 33];
+    if !unpack(packed, &mut all) {
+        return None;
+    }
+    if all[0] != 1 {
+        return None;
+    }
+    let point: [u8; 32] = part(&all, 1);
+    let id = key_id(name, &point);
+    let mut right = [0u8; 8];
+    encode_hex(&id, &mut right);
+    if !same(digits, &right) {
+        return None;
+    }
+    Some(Key { name, id, point })
+}
+
+/// The first four bytes that a Base64 text stands for.
+#[total]
+fn first_four(packed: &[u8]) -> [u8; 4]
+    requires { valid packed.now ≡ true × 5 ≤ length (unbase64 packed.now) }
+    ensures value { result ≡ take 4 (unbase64 packed.now) }
+{
+    let (a, _) = decode_sextet(packed[0]);
+    let (b, _) = decode_sextet(packed[1]);
+    let (c, _) = decode_sextet(packed[2]);
+    let (d, _) = decode_sextet(packed[3]);
+    let (e, _) = decode_sextet(packed[4]);
+    let (f, _) = decode_sextet(packed[5]);
+    [a * 4 + b / 16, b % 16 * 16 + c / 4, c % 4 * 64 + d, e * 4 + f / 16]
+}
+
+/// The name and the Base64 text of a signature line. None if the line is malformed.
+#[total]
+fn line_parts(line: &[u8]) -> Option<(&[u8], &[u8])>
+    ensures found {
+        (name packed : _) → result ≡ Some (name, packed) → specs.LineParts line.now name.now packed.now
+    }
+    ensures refused { result ≡ None → (name packed : List ℕ) → specs.LineParts line.now name packed → ⊥ }
+{
+    let Some(rest) = after(line, &[226, 128, 148, 32]) else { return None; };
+    let Some((name, packed)) = cut(rest, 32) else { return None; };
+    if !good_name(name) {
+        return None;
+    }
+    let (count, ok) = decoded_len(packed);
+    if !ok {
+        return None;
+    }
+    if count < 5 {
+        return None;
+    }
+    Some((name, packed))
+}
+
+/// Whether the bytes after the first four are a right signature of the text.
+#[total]
+fn signature_passes(point: &[u8; 32], text: &[u8], packed: &[u8]) -> bool
+    requires { valid packed.now ≡ true × 5 ≤ length (unbase64 packed.now) }
+    ensures yes {
+        result ≡ true → (length (drop 4 (unbase64 packed.now)) ≡ 64)
+            × (ed25519_verify point.now text.now (drop 4 (unbase64 packed.now)) ≡ true)
+    }
+    ensures no {
+        result ≡ false → length (drop 4 (unbase64 packed.now)) ≡ 64
+            → ed25519_verify point.now text.now (drop 4 (unbase64 packed.now)) ≡ true → ⊥
+    }
+{
+    let mut all = [0u8; 68];
+    if !unpack(packed, &mut all) {
+        return false;
+    }
+    let signature: [u8; 64] = part(&all, 4);
+    verify(point, text, &signature)
+}
+
+/// Whether a signature line is the key's. None if the line is malformed, or if it is the key's and the
+/// signature is wrong.
+#[total]
+fn check_line(key: &Key<'_>, text: &[u8], line: &[u8]) -> Option<bool>
+    ensures found { (mine : Bool) → result ≡ Some mine → specs.LineOf key.now text.now line.now mine }
+    ensures refused { result ≡ None → (mine : Bool) → specs.LineOf key.now text.now line.now mine → ⊥ }
+{
+    let Some((name, packed)) = line_parts(line) else { return None; };
+    if !same(name, key.name) {
+        return Some(false);
+    }
+    if !same(&first_four(packed), &key.id) {
+        return Some(false);
+    }
+    if !signature_passes(&key.point, text, packed) {
+        return None;
+    }
+    Some(true)
+}
+
+/// Whether the lines after the blank line are all well formed, one or more are the key's, and all of those
+/// are right.
+#[total]
+fn signatures_pass(key: &Key<'_>, text: &[u8], signatures: &[u8]) -> bool
+    ensures yes { result ≡ true → specs.SignaturesPass key.now text.now signatures.now }
+    ensures no { result ≡ false → specs.SignaturesPass key.now text.now signatures.now → ⊥ }
+{
+    let mut rest = signatures;
+    let mut signed = false;
+    while rest.len() > 0 {
+        let Some((line, later)) = cut(rest, 10) else { return false; };
+        let Some(mine) = check_line(key, text, line) else { return false; };
+        signed = signed || mine;
+        rest = later;
+    }
+    signed
+}
+
+/// The text of a signed note, with its last newline, if the note is well formed and signed by the key.
+/// None for any other note. Signature lines of other keys have to be well formed and are ignored otherwise.
+/// If one line of this key is wrong, the note is refused, whatever its other lines are.
+#[total]
+pub fn open_note<'a>(key: &Key<'_>, note: &'a [u8]) -> Option<&'a [u8]>
+    ensures opened { (text : _) → result ≡ Some text → specs.Opens key.now note.now text.now }
+    ensures refused { result ≡ None → (text : List ℕ) → specs.Opens key.now note.now text → ⊥ }
+{
+    if !is_utf8(note) {
+        return None;
+    }
+    if !no_controls(note) {
+        return None;
+    }
+    let Some(at) = last_blank(note) else { return None; };
+    let text = note.split_at(at).0;
+    let signatures = note.split_at(at + 1).1;
+    if signatures_pass(key, text, signatures) { Some(text) } else { None }
+}
+
+/// The number that decimal digits stand for. None for an empty text, a leading zero, any other character
+/// and a number from 2^64 on.
+#[total]
+fn decimal(text: &[u8]) -> Option<u64>
+    ensures yes { (n : ℕ) → result ≡ Some n → specs.Decimal text.now n × n < 2 ^ 64 }
+    ensures no { result ≡ None → (n : ℕ) → specs.Decimal text.now n → n < 2 ^ 64 → ⊥ }
+{
+    if text.len() == 0 {
+        return None;
+    }
+    if text.len() > 1 && text[0] == 48 {
+        return None;
+    }
+    let mut n: u64 = 0;
+    let mut i: usize = 0;
+    while i < text.len() {
+        let d = text[i];
+        if d < 48 || d > 57 {
+            return None;
+        }
+        let v = (d - 48) as u64;
+        if n > (18446744073709551615 - v) / 10 {
+            return None;
+        }
+        n = n * 10 + v;
+        i += 1;
+    }
+    Some(n)
+}
+
+/// Whether the text is lines that all end in a newline, with none of them empty. An empty text is no lines.
+#[total]
+fn filled_lines(text: &[u8]) -> bool
+    ensures value { result ≡ specs.filled_lines true text.now }
+{
+    let mut start = true;
+    let mut i: usize = 0;
+    while i < text.len() {
+        if text[i] == 10 {
+            if start {
+                return false;
+            }
+            start = true;
+        } else {
+            start = false;
+        }
+        i += 1;
+    }
+    start
+}
+
+/// Read the text of a checkpoint: what `open_note` gives. It does not look at any signature. None for any
+/// other text, and for a size from 2^64 on.
+#[total]
+pub fn parse_checkpoint(text: &[u8]) -> Option<Checkpoint<'_>>
+    ensures parsed { (it : types.Checkpoint) → result ≡ Some it → specs.IsCheckpoint text.now it }
+    ensures refused { result ≡ None → (it : types.Checkpoint) → specs.IsCheckpoint text.now it → ⊥ }
+{
+    let Some((origin, after_origin)) = cut(text, 10) else { return None; };
+    let Some((digits, after_size)) = cut(after_origin, 10) else { return None; };
+    let Some((packed, extensions)) = cut(after_size, 10) else { return None; };
+    if origin.len() == 0 {
+        return None;
+    }
+    let Some(size) = decimal(digits) else { return None; };
+    let mut root = [0u8; 32];
+    if !unpack(packed, &mut root) {
+        return None;
+    }
+    if !filled_lines(extensions) {
+        return None;
+    }
+    Some(Checkpoint { origin, size, root, extensions })
+}
+
+/// The checkpoint in a signed note, if the note is well formed, signed by the key and for the log with this
+/// origin. The origin is the whole first line of the text. It is often the key name, but for sum.golang.org
+/// it is `go.sum database tree`.
+#[total]
+pub fn open_checkpoint<'a>(key: &Key<'_>, origin: &[u8], note: &'a [u8]) -> Option<Checkpoint<'a>>
+    ensures opened {
+        (it : types.Checkpoint) → result ≡ Some it → specs.SignedCheckpoint key.now origin.now note.now it
+    }
+    ensures refused {
+        result ≡ None → (it : types.Checkpoint) → specs.SignedCheckpoint key.now origin.now note.now it → ⊥
+    }
+{
+    let Some(text) = open_note(key, note) else { return None; };
+    let Some(it) = parse_checkpoint(text) else { return None; };
+    if same(it.origin, origin) { Some(it) } else { None }
+}
+
+/// Whether this entry is number `index`, counted from 0, of the log with this origin, as a checkpoint signed
+/// by the key shows it. `path` is the hashes of the inclusion proof, 32 bytes each, one after the other, the
+/// one nearest to the entry first.
+///
+/// `sound` is what true means: the note is signed by the key, and every log with the size and the root of
+/// its checkpoint has this entry in this place, or else two strings with the same SHA-256 exist.
+#[total]
+pub fn verify_entry(
+    key: &Key<'_>, origin: &[u8], note: &[u8], entry: &[u8], index: u64, path: &[u8],
+) -> bool
+    ensures sound {
+        result ≡ true → (it : types.Checkpoint)
+            × specs.SignedCheckpoint key.now origin.now note.now it × specs.EntryOf it index entry.now
+    }
+    ensures accepted {
+        result ≡ true → (it : types.Checkpoint) × specs.SignedCheckpoint key.now origin.now note.now it
+            × (root_from_path (hash_leaf entry.now) index it.size path.now ≡ Some it.root)
+    }
+    ensures complete {
+        (it : types.Checkpoint) → specs.SignedCheckpoint key.now origin.now note.now it
+            → root_from_path (hash_leaf entry.now) index it.size path.now ≡ Some it.root → result ≡ true
+    }
+    ensures paths {
+        (it : types.Checkpoint) (D : List (List ℕ)) → specs.SignedCheckpoint key.now origin.now note.now it
+            → length D ≡ it.size → it.root ≡ MTH D → item_at D index ≡ Some entry.now
+            → path.now ≡ PATH index D → result ≡ true
+    }
+{
+    let Some(it) = open_checkpoint(key, origin, note) else { return false; };
+    verify_inclusion(&leaf_hash(entry), index, it.size, path, &it.root)
+}

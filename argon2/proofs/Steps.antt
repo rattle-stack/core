@@ -1,0 +1,52 @@
+-- One pass of each loop inside the compression function, stated on plain lists and numbers.
+from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use written_next
+from Rattle.stack_argon2.specs.Defs use registers, with_registers
+from Rattle.stack_argon2.specs.Lemmas.Parts use got
+from native.List use get_elem?, get_or, length, length-set, set, take
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, ◌∙◌, ◌≡◌
+
+-- Two more words written.
+pub two_written : (v : List ℕ) (i k x y : ℕ) → i + 2 ≤ length v → k ≡ i + 2
+  → take k (set (set v i x) (i + 1) y) ≡ take i v ++ (x ∷ y ∷ [])
+two_written v i k x y room next =
+  let one : List ℕ = set v i x in
+  let place : k ≡ i + 1 + 1 = omega next in
+  ap (λ n. take n (set one (i + 1) y)) place
+    ∙ written_next one (i + 1) y (omega (length-set v i x, room))
+    ∙ ap (λ l. l ++ [ y ]) (written_next v i x (omega room))
+    ∙ append_assoc (take i v) [ x ] [ y ]
+
+-- One more register is read.
+pub read_step : (r v : List ℕ) (first stride n k at x y : ℕ) → k ≡ n + 1 → 2 * n + 2 ≤ length v
+  → at ≡ 2 * (first + stride * n) → get_elem? r at ≡ some x → get_elem? r (at + 1) ≡ some y
+  → take (2 * n) v ≡ registers first stride n r
+  → take (2 * k) (set (set v (2 * n) x) (2 * n + 1) y) ≡ registers first stride k r
+read_step r v first stride n k at x y next room place is_x is_y before =
+  let next' : suc n ≡ k = omega next in
+  let first_word : x ≡ get_or r (2 * (first + stride * n)) 0 =
+    got r at is_x ∙ ap (λ i. get_or r i 0) place in
+  let second_word : y ≡ get_or r (2 * (first + stride * n) + 1) 0 =
+    got r (at + 1) is_y ∙ ap (λ i. get_or r (i + 1) 0) place in
+  two_written v (2 * n) (2 * k) x y room (omega next)
+    ∙ ap (λ l. l ++ (x ∷ y ∷ [])) before
+    ∙ ap (λ w. registers first stride n r ++ (w ∷ y ∷ [])) first_word
+    ∙ ap (λ w. registers first stride n r ++ (get_or r (2 * (first + stride * n)) 0 ∷ w ∷ [])) second_word
+    ∙ ap (λ m. registers first stride m r) next'
+
+-- One more register is written.
+pub write_step : (old r v : List ℕ) (first stride n k at x y : ℕ) → k ≡ n + 1
+  → at ≡ 2 * (first + stride * n) → get_elem? v (2 * n) ≡ some x → get_elem? v (2 * n + 1) ≡ some y
+  → r ≡ with_registers first stride n v old
+  → set (set r at x) (at + 1) y ≡ with_registers first stride k v old
+write_step old r v first stride n k at x y next place is_x is_y before =
+  let next' : suc n ≡ k = omega next in
+  ap (λ l. set (set l at x) (at + 1) y) before
+    ∙ ap (λ i. set (set (with_registers first stride n v old) i x) (i + 1) y) place
+    ∙ ap (λ w. set (set (with_registers first stride n v old) (2 * (first + stride * n)) w)
+        (2 * (first + stride * n) + 1) y) (got v (2 * n) is_x)
+    ∙ ap (λ w. set (set (with_registers first stride n v old) (2 * (first + stride * n))
+        (get_or v (2 * n) 0)) (2 * (first + stride * n) + 1) w) (got v (2 * n + 1) is_y)
+    ∙ ap (λ m. with_registers first stride m v old) next'

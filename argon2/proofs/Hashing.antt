@@ -1,0 +1,123 @@
+-- The hash function H', stated on plain lists and numbers.
+from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next, take_written
+from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
+from Rattle.stack_argon2.specs.Defs use H, H', LE32, V, join, splice
+from Rattle.stack_argon2.specs.Lemmas.Parts use got, take-splice
+from Rattle.stack_blake2b.specs.Defs use blake2b, parse, serialize, word_at
+from Rattle.stack_blake2b.specs.Lemmas.Blocks use serialize-append
+from native.Bool use leb
+from native.List use drop, drop_of_length-le, get_elem?, get_or, length, set, take, take_of_length-le
+from std.Bool use cond, false, true
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+h'_short : (T : ℕ) (A : List ℕ) → T ≤ 64 → H' T A ≡ H T (LE32 T ++ A)
+unfolding H'
+h'_short T A small =
+  let r : ℕ = (T + 31) / 32 - 2 in
+  let test : leb T 64 ≡ true = grind only small in
+  ap (λ b. cond b (H T (LE32 T ++ A))
+    (join (λ i. take 32 (V T A (suc i))) r ++ H (T - 32 * r) (V T A r))) test
+
+h'_long : (T : ℕ) (A : List ℕ) (r : ℕ) → 64 < T → r ≡ (T + 31) / 32 - 2
+  → H' T A ≡ join (λ i. take 32 (V T A (suc i))) r ++ H (T - 32 * r) (V T A r)
+unfolding H'
+h'_long T A r large count =
+  let test : leb T 64 ≡ false = grind only large in
+  ap (λ b. cond b (H T (LE32 T ++ A))
+    (join (λ i. take 32 (V T A (suc i))) ((T + 31) / 32 - 2)
+      ++ H (T - 32 * ((T + 31) / 32 - 2)) (V T A ((T + 31) / 32 - 2)))) test
+    ∙ ap (λ r. join (λ i. take 32 (V T A (suc i))) r ++ H (T - 32 * r) (V T A r)) (sym count)
+
+-- An output of at most 64 bytes is one hash.
+pub short_done : (T size : ℕ) (A first out old full bytes : List ℕ) → size ≤ 64 → size ≡ T → length old ≡ T
+  → first ≡ LE32 size → out ≡ splice 0 bytes old → bytes ≡ take size full → length bytes ≡ size
+  → take size full ≡ H size (first ++ A) → out ≡ H' T A
+short_done T size A first out old full bytes small same whole prefix written cut count hashed =
+  let none : drop (0 + length bytes) old ≡ [] =
+    drop_of_length-le old {i = 0 + length bytes} (omega (whole, count, same)) in
+  written ∙ ap (λ l. bytes ++ l) none ∙ append-nil bytes ∙ cut ∙ hashed
+    ∙ ap (λ f. H size (f ++ A)) prefix ∙ ap (λ n. H n (LE32 n ++ A)) same
+    ∙ sym (h'_short T A (omega (small, same)))
+
+-- V_1.
+pub first_hash : (T size : ℕ) (A first v : List ℕ) → size ≡ T → first ≡ LE32 size → length v ≡ 64
+  → take 64 v ≡ H 64 (first ++ A) → v ≡ V T A 1
+first_hash T size A first v same prefix count hashed =
+  sym (take_of_length-le v {i = 64} (omega count)) ∙ hashed
+    ∙ ap (λ f. H 64 (f ++ A)) (prefix ∙ ap LE32 same)
+
+-- One more W_i is written.
+pub long_step : (T : ℕ) (A out old v bytes : List ℕ) (i k : ℕ) → k ≡ i + 1 → 32 * i ≤ length old
+  → length bytes ≡ 32 → out ≡ splice (32 * i) bytes old → bytes ≡ take 32 v → v ≡ V T A (suc i)
+  → take (32 * i) old ≡ join (λ i. take 32 (V T A (suc i))) i
+  → take (32 * k) out ≡ join (λ i. take 32 (V T A (suc i))) k
+long_step T A out old v bytes i k next room count written cut is before =
+  let next' : suc i ≡ k = omega next in
+  let place : 32 * k ≡ 32 * i + length bytes = omega (next, count) in
+  ap (λ l. take (32 * k) l) written ∙ take-splice (32 * i) (32 * k) bytes old room place
+    ∙ ap (λ l. l ++ bytes) before
+    ∙ ap (λ l. join (λ i. take 32 (V T A (suc i))) i ++ l) (cut ∙ ap (λ v. take 32 v) is)
+    ∙ ap (λ n. join (λ i. take 32 (V T A (suc i))) n) next'
+
+-- After the loop, the rest of the output is V_(r+1).
+pub long_done : (T : ℕ) (A out old front rest v : List ℕ) (i : ℕ) → 1 ≤ i → 32 * i + 32 < T → T - 32 * i ≤ 64
+  → out ≡ front ++ rest → front ≡ take (32 * i) old → rest ≡ blake2b (T - 32 * i) [] v → v ≡ V T A i
+  → take (32 * i) old ≡ join (λ i. take 32 (V T A (suc i))) i → out ≡ H' T A
+long_done T A out old front rest v i any more last parts kept hashed is before =
+  let count : i ≡ (T + 31) / 32 - 2 = omega (more, last) in
+  parts ∙ ap (λ l. l ++ rest) (kept ∙ before)
+    ∙ ap (λ l. join (λ i. take 32 (V T A (suc i))) i ++ l) (hashed ∙ ap (λ v. H (T - 32 * i) v) is)
+    ∙ sym (h'_long T A i (omega (any, more)) count)
+
+-- Eight bytes of a block, the lowest first, are one word.
+pub word_is : (bytes : List ℕ) (i j b0 b1 b2 b3 b4 b5 b6 b7 w : ℕ) → j ≡ 8 * i
+  → get_elem? bytes j ≡ some b0 → get_elem? bytes (j + 1) ≡ some b1 → get_elem? bytes (j + 2) ≡ some b2
+  → get_elem? bytes (j + 3) ≡ some b3 → get_elem? bytes (j + 4) ≡ some b4
+  → get_elem? bytes (j + 5) ≡ some b5 → get_elem? bytes (j + 6) ≡ some b6
+  → get_elem? bytes (j + 7) ≡ some b7
+  → w ≡ of_little_endian (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ b7 ∷ []) → w ≡ word_at bytes i
+unfolding word_at
+word_is bytes i j b0 b1 b2 b3 b4 b5 b6 b7 w place i0 i1 i2 i3 i4 i5 i6 i7 value =
+  let e0 : b0 ≡ get_or bytes (8 * i) 0 = got bytes j i0 ∙ ap (λ j. get_or bytes j 0) place in
+  let e1 : b1 ≡ get_or bytes (8 * i + 1) 0 = got bytes (j + 1) i1 ∙ ap (λ j. get_or bytes (j + 1) 0) place in
+  let e2 : b2 ≡ get_or bytes (8 * i + 2) 0 = got bytes (j + 2) i2 ∙ ap (λ j. get_or bytes (j + 2) 0) place in
+  let e3 : b3 ≡ get_or bytes (8 * i + 3) 0 = got bytes (j + 3) i3 ∙ ap (λ j. get_or bytes (j + 3) 0) place in
+  let e4 : b4 ≡ get_or bytes (8 * i + 4) 0 = got bytes (j + 4) i4 ∙ ap (λ j. get_or bytes (j + 4) 0) place in
+  let e5 : b5 ≡ get_or bytes (8 * i + 5) 0 = got bytes (j + 5) i5 ∙ ap (λ j. get_or bytes (j + 5) 0) place in
+  let e6 : b6 ≡ get_or bytes (8 * i + 6) 0 = got bytes (j + 6) i6 ∙ ap (λ j. get_or bytes (j + 6) 0) place in
+  let e7 : b7 ≡ get_or bytes (8 * i + 7) 0 = got bytes (j + 7) i7 ∙ ap (λ j. get_or bytes (j + 7) 0) place in
+  omega only (value, e0, e1, e2, e3, e4, e5, e6, e7)
+
+-- One more word is read.
+pub parse_step : (bytes words : List ℕ) (i k w : ℕ) → k ≡ i + 1 → i < length words → w ≡ word_at bytes i
+  → take i words ≡ parse i bytes → take k (set words i w) ≡ parse k bytes
+parse_step bytes words i k w next room is before =
+  let next' : suc i ≡ k = omega next in
+  ap (λ n. take n (set words i w)) (sym next') ∙ take_written words i w room
+    ∙ ap (λ l. l ++ [ w ]) before ∙ ap (λ w. parse i bytes ++ [ w ]) is
+    ∙ ap (λ n. parse n bytes) next'
+
+-- One more word is written as eight bytes.
+pub serialize_step : (words out old eight : List ℕ) (i k w : ℕ) → k ≡ i + 1 → 8 * i ≤ length old
+  → length eight ≡ 8 → get_elem? words i ≡ some w → eight ≡ little_endian 8 w
+  → out ≡ splice (8 * i) eight old → take (8 * i) old ≡ serialize (take i words)
+  → take (8 * k) out ≡ serialize (take k words)
+serialize_step words out old eight i k w next room count is bytes written before =
+  ap (λ l. take (8 * k) l) written ∙ take-splice (8 * i) (8 * k) eight old room (omega (next, count))
+    ∙ ap (λ l. l ++ eight) before ∙ ap (λ l. serialize (take i words) ++ l) bytes
+    ∙ sym (serialize-append (take i words) [ w ]) ∙ ap serialize (sym (take_next words i is))
+    ∙ ap (λ n. serialize (take n words)) (sym next)
+
+-- H_0 || LE32(j) || LE32(i), written in three parts.
+pub three_parts : (old t1 t2 t3 a b c : List ℕ) → length t3 ≡ 72 → length t2 ≡ 72 → length t1 ≡ 72
+  → length a ≡ 64 → length b ≡ 4 → length c ≡ 4
+  → t1 ≡ splice 0 a old → t2 ≡ splice 64 b t1 → t3 ≡ splice 68 c t2 → t3 ≡ a ++ b ++ c
+three_parts old t1 t2 t3 a b c s3 s2 s1 sa sb sc w1 w2 w3 =
+  let one : take 64 t1 ≡ a = ap (λ l. take 64 l) w1 ∙ take-splice 0 64 a old omega (omega sa) in
+  let two : take 68 t2 ≡ a ++ b =
+    ap (λ l. take 68 l) w2 ∙ take-splice 64 68 b t1 (omega s1) (omega sb) ∙ ap (λ l. l ++ b) one in
+  sym (take_of_length-le t3 {i = 72} (omega s3)) ∙ ap (λ l. take 72 l) w3
+    ∙ take-splice 68 72 c t2 (omega s2) (omega sc) ∙ ap (λ l. l ++ c) two

@@ -1,0 +1,279 @@
+-- Bytes to five-bit values and back. Nothing here depends on the alphabet.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.stack_base32.specs.Defs use Bytes, eight, last_or, octets, quintets, stream
+from RattleGenerated.Prelude use
+    Bool, List, Some, [], cond, drop, leb, length, refl, take, true, ℕ, ⊤, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌,
+    ◌≡◌, ◌≤◌
+from native.List use get_elem?, get_or
+from std.Path use ap, sym, ◌∙◌
+
+-- A list of five-bit values: every item is below 32.
+abbrev pub Fives : List ℕ → Type 0
+Fives [] = ⊤
+Fives (first ∷ rest) = (first < 32) × Fives rest
+
+-- A list whose items are all below 256 is a list of bytes. A function's goals know this of
+-- each `&[u8]` as `EachItem`, which is the second argument here.
+pub bytes_from_items :
+  (list : List ℕ) → ((index item : ℕ) → get_elem? list index ≡ Some item → item < 256) → Bytes list
+bytes_from_items [] _ = tt
+bytes_from_items (first ∷ rest) each =
+  (each zero first refl, bytes_from_items rest (λ index item found. each (suc index) item found))
+
+-- ---- Sizes
+
+-- n bytes make ceil(8 * n / 5) values,
+pub length-quintets : (bytes : List ℕ) → length (quintets bytes) ≡ (8 * length bytes + 4) / 5
+length-quintets [] = refl
+length-quintets (a ∷ []) = refl
+length-quintets (a ∷ b ∷ []) = refl
+length-quintets (a ∷ b ∷ c ∷ []) = refl
+length-quintets (a ∷ b ∷ c ∷ d ∷ []) = refl
+length-quintets (a ∷ b ∷ c ∷ d ∷ e ∷ rest) = omega (length-quintets rest)
+
+-- and n values make floor(5 * n / 8) bytes.
+pub length-octets : (values : List ℕ) → length (octets values) ≡ 5 * length values / 8
+length-octets [] = refl
+length-octets (p ∷ []) = refl
+length-octets (p ∷ q ∷ []) = refl
+length-octets (p ∷ q ∷ r ∷ []) = refl
+length-octets (p ∷ q ∷ r ∷ s ∷ []) = refl
+length-octets (p ∷ q ∷ r ∷ s ∷ t ∷ []) = refl
+length-octets (p ∷ q ∷ r ∷ s ∷ t ∷ u ∷ []) = refl
+length-octets (p ∷ q ∷ r ∷ s ∷ t ∷ u ∷ v ∷ []) = refl
+length-octets (p ∷ q ∷ r ∷ s ∷ t ∷ u ∷ v ∷ w ∷ rest) = omega (length-octets rest)
+
+-- ---- Ranges
+
+-- Values cut from bytes are below 32,
+pub fives-quintets : (bytes : List ℕ) → Bytes bytes → Fives (quintets bytes)
+fives-quintets [] _ = tt
+fives-quintets (a ∷ []) f = (omega (f.0), (omega, tt))
+fives-quintets (a ∷ b ∷ []) f = (omega (f.0), (omega (f.1.0), (omega, (omega, tt))))
+fives-quintets (a ∷ b ∷ c ∷ []) f =
+  (omega (f.0), (omega (f.1.0), (omega, (omega (f.1.1.0), (omega, tt)))))
+fives-quintets (a ∷ b ∷ c ∷ d ∷ []) f =
+  (omega (f.0), (omega (f.1.0), (omega, (omega (f.1.1.0), (omega (f.1.1.1.0), (omega, (omega, tt)))))))
+fives-quintets (a ∷ b ∷ c ∷ d ∷ e ∷ rest) f =
+  (omega (f.0), (omega (f.1.0), (omega, (omega (f.1.1.0), (omega (f.1.1.1.0), (omega,
+    (omega (f.1.1.1.1.0), (omega, fives-quintets rest f.1.1.1.1.1))))))))
+
+-- and bytes put together from values below 32 are below 256.
+pub bytes-octets : (values : List ℕ) → Fives values → Bytes (octets values)
+bytes-octets [] _ = tt
+bytes-octets (p ∷ []) f = tt
+bytes-octets (p ∷ q ∷ []) f = (omega (f.0, f.1.0), tt)
+bytes-octets (p ∷ q ∷ r ∷ []) f = (omega (f.0, f.1.0), tt)
+bytes-octets (p ∷ q ∷ r ∷ s ∷ []) f = (omega (f.0, f.1.0), (omega (f.1.1.0, f.1.1.1.0), tt))
+bytes-octets (p ∷ q ∷ r ∷ s ∷ t ∷ []) f =
+  (omega (f.0, f.1.0), (omega (f.1.1.0, f.1.1.1.0), (omega (f.1.1.1.1.0), tt)))
+bytes-octets (p ∷ q ∷ r ∷ s ∷ t ∷ u ∷ []) f =
+  (omega (f.0, f.1.0), (omega (f.1.1.0, f.1.1.1.0), (omega (f.1.1.1.1.0), tt)))
+bytes-octets (p ∷ q ∷ r ∷ s ∷ t ∷ u ∷ v ∷ []) f =
+  (omega (f.0, f.1.0), (omega (f.1.1.0, f.1.1.1.0), (omega (f.1.1.1.1.0),
+    (omega (f.1.1.1.1.1.0, f.1.1.1.1.1.1.0), tt))))
+bytes-octets (p ∷ q ∷ r ∷ s ∷ t ∷ u ∷ v ∷ w ∷ rest) f =
+  (omega (f.0, f.1.0), (omega (f.1.1.0, f.1.1.1.0), (omega (f.1.1.1.1.0),
+    (omega (f.1.1.1.1.1.0, f.1.1.1.1.1.1.0),
+    (omega (f.1.1.1.1.1.1.1.0), bytes-octets rest f.1.1.1.1.1.1.1.1)))))
+
+-- ---- The two round trips
+
+same_front : (x y : ℕ) (xs ys : List ℕ) → x ≡ y → xs ≡ ys → x ∷ xs ≡ y ∷ ys
+same_front x y xs ys head tail = ap (λ h. h ∷ xs) head ∙ ap (λ t. y ∷ t) tail
+
+-- The bytes come back from their values.
+pub octets-quintets : (bytes : List ℕ) → Bytes bytes → octets (quintets bytes) ≡ bytes
+octets-quintets [] _ = refl
+octets-quintets (a ∷ []) f = same_front _ _ _ _ (omega (f.0)) refl
+octets-quintets (a ∷ b ∷ []) f =
+  same_front _ _ _ _ (omega (f.0, f.1.0)) (same_front _ _ _ _ (omega (f.1.0)) refl)
+octets-quintets (a ∷ b ∷ c ∷ []) f =
+  same_front _ _ _ _ (omega (f.0, f.1.0))
+    (same_front _ _ _ _ (omega (f.1.0, f.1.1.0)) (same_front _ _ _ _ (omega (f.1.1.0)) refl))
+octets-quintets (a ∷ b ∷ c ∷ d ∷ []) f =
+  same_front _ _ _ _ (omega (f.0, f.1.0))
+    (same_front _ _ _ _ (omega (f.1.0, f.1.1.0))
+      (same_front _ _ _ _ (omega (f.1.1.0, f.1.1.1.0))
+        (same_front _ _ _ _ (omega (f.1.1.1.0)) refl)))
+octets-quintets (a ∷ b ∷ c ∷ d ∷ e ∷ rest) f =
+  same_front _ _ _ _ (omega (f.0, f.1.0))
+    (same_front _ _ _ _ (omega (f.1.0, f.1.1.0))
+      (same_front _ _ _ _ (omega (f.1.1.0, f.1.1.1.0))
+        (same_front _ _ _ _ (omega (f.1.1.1.0, f.1.1.1.1.0))
+          (same_front _ _ _ _ (omega (f.1.1.1.1.0)) (octets-quintets rest f.1.1.1.1.1)))))
+
+-- What is said of the last of a list and of no value at all holds for a shorter list.
+last_later :
+  (w n : ℕ) (rest : List ℕ) → n ≡ length rest + 8 → last_or w rest % 2 ^ (5 * n % 8) ≡ 0 →
+  last_or 0 rest % 2 ^ (5 * length rest % 8) ≡ 0
+last_later w n [] _ _ = refl
+last_later w n (first ∷ rest) eight_more zeros =
+  let same : 5 * n % 8 ≡ 5 * length (first ∷ rest) % 8 = omega eight_more in
+  ap (λ k. last_or first rest % 2 ^ k) (sym same) ∙ zeros
+
+-- The values come back from their bytes, if no value is left over and the unused bits are zero.
+pub quintets-octets :
+  (values : List ℕ) → Fives values → 5 * length values % 8 < 5 →
+  last_or 0 values % 2 ^ (5 * length values % 8) ≡ 0 →
+  quintets (octets values) ≡ values
+quintets-octets [] _ _ _ = refl
+quintets-octets (p ∷ []) f size _ = absurd (omega only size)
+quintets-octets (p ∷ q ∷ []) f size zeros =
+  let z : q % 4 ≡ 0 = zeros in
+  same_front _ _ _ _ (omega (f.1.0)) (same_front _ _ _ _ (omega (f.1.0, z)) refl)
+quintets-octets (p ∷ q ∷ r ∷ []) f size _ = absurd (omega only size)
+quintets-octets (p ∷ q ∷ r ∷ s ∷ []) f size zeros =
+  let z : s % 16 ≡ 0 = zeros in
+  same_front _ _ _ _ (omega (f.1.0))
+    (same_front _ _ _ _ (omega (f.1.0, f.1.1.0, f.1.1.1.0))
+      (same_front _ _ _ _ (omega (f.1.1.0, f.1.1.1.0))
+        (same_front _ _ _ _ (omega (f.1.1.1.0, z)) refl)))
+quintets-octets (p ∷ q ∷ r ∷ s ∷ t ∷ []) f size zeros =
+  let z : t % 2 ≡ 0 = zeros in
+  same_front _ _ _ _ (omega (f.1.0))
+    (same_front _ _ _ _ (omega (f.1.0, f.1.1.0, f.1.1.1.0))
+      (same_front _ _ _ _ (omega (f.1.1.0, f.1.1.1.0))
+        (same_front _ _ _ _ (omega (f.1.1.1.0, f.1.1.1.1.0))
+          (same_front _ _ _ _ (omega (f.1.1.1.1.0, z)) refl))))
+quintets-octets (p ∷ q ∷ r ∷ s ∷ t ∷ u ∷ []) f size _ = absurd (omega only size)
+quintets-octets (p ∷ q ∷ r ∷ s ∷ t ∷ u ∷ v ∷ []) f size zeros =
+  let z : v % 8 ≡ 0 = zeros in
+  same_front _ _ _ _ (omega (f.1.0))
+    (same_front _ _ _ _ (omega (f.1.0, f.1.1.0, f.1.1.1.0))
+      (same_front _ _ _ _ (omega (f.1.1.0, f.1.1.1.0))
+        (same_front _ _ _ _ (omega (f.1.1.1.0, f.1.1.1.1.0))
+          (same_front _ _ _ _ (omega (f.1.1.1.1.0, f.1.1.1.1.1.0, f.1.1.1.1.1.1.0))
+            (same_front _ _ _ _ (omega (f.1.1.1.1.1.0, f.1.1.1.1.1.1.0))
+              (same_front _ _ _ _ (omega (f.1.1.1.1.1.1.0, z)) refl))))))
+quintets-octets (p ∷ q ∷ r ∷ s ∷ t ∷ u ∷ v ∷ w ∷ rest) f size zeros =
+  let size_rest : 5 * length rest % 8 < 5 = omega only size in
+  let later : quintets (octets rest) ≡ rest =
+    quintets-octets rest f.1.1.1.1.1.1.1.1 size_rest
+      (last_later w (length (p ∷ q ∷ r ∷ s ∷ t ∷ u ∷ v ∷ w ∷ rest)) rest omega zeros) in
+  same_front _ _ _ _ (omega (f.1.0))
+    (same_front _ _ _ _ (omega (f.1.0, f.1.1.0, f.1.1.1.0))
+      (same_front _ _ _ _ (omega (f.1.1.0, f.1.1.1.0))
+        (same_front _ _ _ _ (omega (f.1.1.1.0, f.1.1.1.1.0))
+          (same_front _ _ _ _ (omega (f.1.1.1.1.0, f.1.1.1.1.1.0, f.1.1.1.1.1.1.0))
+            (same_front _ _ _ _ (omega (f.1.1.1.1.1.0, f.1.1.1.1.1.1.0))
+              (same_front _ _ _ _ (omega (f.1.1.1.1.1.1.0, f.1.1.1.1.1.1.1.0))
+                (same_front _ _ _ _ (omega (f.1.1.1.1.1.1.1.0)) later)))))))
+
+-- The unused bits of the values of some bytes are zero, and fewer than five.
+pub size-quintets : (bytes : List ℕ) → 5 * length (quintets bytes) % 8 < 5
+size-quintets bytes = omega (length-quintets bytes)
+
+pub zeros-quintets :
+  (bytes : List ℕ) →
+  last_or 0 (quintets bytes) % 2 ^ (5 * length (quintets bytes) % 8) ≡ 0
+zeros-quintets [] = refl
+zeros-quintets (a ∷ []) = let z : a % 8 * 4 % 4 ≡ 0 = omega in z
+zeros-quintets (a ∷ b ∷ []) = let z : b % 2 * 16 % 16 ≡ 0 = omega in z
+zeros-quintets (a ∷ b ∷ c ∷ []) = let z : c % 16 * 2 % 2 ≡ 0 = omega in z
+zeros-quintets (a ∷ b ∷ c ∷ d ∷ []) = let z : d % 4 * 8 % 8 ≡ 0 = omega in z
+zeros-quintets (a ∷ b ∷ c ∷ d ∷ e ∷ rest) =
+  last_front (e % 32) (length (quintets (a ∷ b ∷ c ∷ d ∷ e ∷ rest))) (quintets rest) omega
+    (zeros-quintets rest)
+  where
+    last_front :
+      (w n : ℕ) (list : List ℕ) → n ≡ length list + 8 →
+      last_or 0 list % 2 ^ (5 * length list % 8) ≡ 0 → last_or w list % 2 ^ (5 * n % 8) ≡ 0
+    last_front w n [] eight_more _ =
+      let none : 5 * n % 8 ≡ 0 = omega eight_more in
+      let one : w % 1 ≡ 0 = omega in
+      ap (λ k. w % 2 ^ k) none ∙ one
+    last_front w n (first ∷ others) eight_more z =
+      let same : 5 * n % 8 ≡ 5 * length (first ∷ others) % 8 = omega eight_more in
+      ap (λ k. last_or first others % 2 ^ k) same ∙ z
+
+-- ---- One round of the encoder
+
+-- How many values come from the next five bytes, if n bytes are left.
+abbrev pub round_size : ℕ → ℕ
+round_size n = cond (leb 5 n) 8 ((8 * n + 4) / 5)
+
+-- The values of a list that is not empty: those of its first five bytes, with 0 for a missing
+-- one and as many as the bytes there need, and then those of the rest.
+pub quintets-step :
+  (l : List ℕ) → 0 < length l →
+  quintets l
+    ≡ take (round_size (length l))
+        (eight (get_or l 0 0) (get_or l 1 0) (get_or l 2 0) (get_or l 3 0) (get_or l 4 0))
+      ++ quintets (drop 5 l)
+quintets-step [] some = absurd (omega only some)
+quintets-step (a ∷ []) _ = same_front _ _ _ _ refl (same_front _ _ _ _ omega refl)
+quintets-step (a ∷ b ∷ []) _ =
+  same_front _ _ _ _ refl (same_front _ _ _ _ refl
+    (same_front _ _ _ _ refl (same_front _ _ _ _ omega refl)))
+quintets-step (a ∷ b ∷ c ∷ []) _ =
+  same_front _ _ _ _ refl (same_front _ _ _ _ refl
+    (same_front _ _ _ _ refl (same_front _ _ _ _ refl (same_front _ _ _ _ omega refl))))
+quintets-step (a ∷ b ∷ c ∷ d ∷ []) _ =
+  same_front _ _ _ _ refl (same_front _ _ _ _ refl
+    (same_front _ _ _ _ refl (same_front _ _ _ _ refl (same_front _ _ _ _ refl
+      (same_front _ _ _ _ refl (same_front _ _ _ _ omega refl))))))
+quintets-step (a ∷ b ∷ c ∷ d ∷ e ∷ rest) _ =
+  let whole : round_size (length (a ∷ b ∷ c ∷ d ∷ e ∷ rest)) ≡ 8 = grind in
+  ap (λ n. take n (eight a b c d e) ++ quintets rest) (sym whole)
+
+-- ---- One value at a time
+
+-- Going through the values with a few bits in hand gives the same bytes.
+stream2 :
+  (p q : ℕ) (rest : List ℕ) →
+  stream 0 0 (p ∷ q ∷ rest) ≡ (p * 8 + q / 4) ∷ stream (q % 4) 2 rest
+stream2 p q rest =
+  same_front _ _ _ _ omega
+    (ap (λ held. stream held 2 rest) (let m : ((0 * 32 + p) * 32 + q) % 4 ≡ q % 4 = omega in m))
+
+stream4 :
+  (h r s : ℕ) (rest : List ℕ) →
+  stream h 2 (r ∷ s ∷ rest) ≡ (h * 64 + r * 2 + s / 16) ∷ stream (s % 16) 4 rest
+stream4 h r s rest =
+  same_front _ _ _ _ omega
+    (ap (λ held. stream held 4 rest) (let m : ((h * 32 + r) * 32 + s) % 16 ≡ s % 16 = omega in m))
+
+stream5 :
+  (h t : ℕ) (rest : List ℕ) → stream h 4 (t ∷ rest) ≡ (h * 16 + t / 2) ∷ stream (t % 2) 1 rest
+stream5 h t rest =
+  same_front _ _ _ _ omega
+    (ap (λ held. stream held 1 rest) (let m : (h * 32 + t) % 2 ≡ t % 2 = omega in m))
+
+stream7 :
+  (h u v : ℕ) (rest : List ℕ) →
+  stream h 1 (u ∷ v ∷ rest) ≡ (h * 128 + u * 4 + v / 8) ∷ stream (v % 8) 3 rest
+stream7 h u v rest =
+  same_front _ _ _ _ omega
+    (ap (λ held. stream held 3 rest) (let m : ((h * 32 + u) * 32 + v) % 8 ≡ v % 8 = omega in m))
+
+stream8 :
+  (h w : ℕ) (rest : List ℕ) → stream h 3 (w ∷ rest) ≡ (h * 32 + w) ∷ stream 0 0 rest
+stream8 h w rest =
+  same_front _ _ _ _ omega
+    (ap (λ held. stream held 0 rest) (let m : (h * 32 + w) % 1 ≡ 0 = omega in m))
+
+pub stream-octets : (values : List ℕ) → stream 0 0 values ≡ octets values
+stream-octets [] = refl
+stream-octets (p ∷ []) = refl
+stream-octets (p ∷ q ∷ []) = stream2 p q []
+stream-octets (p ∷ q ∷ r ∷ []) = stream2 p q (r ∷ [])
+stream-octets (p ∷ q ∷ r ∷ s ∷ []) =
+  stream2 p q (r ∷ s ∷ []) ∙ same_front _ _ _ _ refl (stream4 (q % 4) r s [])
+stream-octets (p ∷ q ∷ r ∷ s ∷ t ∷ []) =
+  stream2 p q (r ∷ s ∷ t ∷ []) ∙ same_front _ _ _ _ refl (stream4 (q % 4) r s (t ∷ [])
+    ∙ same_front _ _ _ _ refl (stream5 (s % 16) t []))
+stream-octets (p ∷ q ∷ r ∷ s ∷ t ∷ u ∷ []) =
+  stream2 p q (r ∷ s ∷ t ∷ u ∷ []) ∙ same_front _ _ _ _ refl (stream4 (q % 4) r s (t ∷ u ∷ [])
+    ∙ same_front _ _ _ _ refl (stream5 (s % 16) t (u ∷ [])))
+stream-octets (p ∷ q ∷ r ∷ s ∷ t ∷ u ∷ v ∷ []) =
+  stream2 p q (r ∷ s ∷ t ∷ u ∷ v ∷ []) ∙ same_front _ _ _ _ refl (stream4 (q % 4) r s (t ∷ u ∷ v ∷ [])
+    ∙ same_front _ _ _ _ refl (stream5 (s % 16) t (u ∷ v ∷ [])
+      ∙ same_front _ _ _ _ refl (stream7 (t % 2) u v [])))
+stream-octets (p ∷ q ∷ r ∷ s ∷ t ∷ u ∷ v ∷ w ∷ rest) =
+  stream2 p q (r ∷ s ∷ t ∷ u ∷ v ∷ w ∷ rest) ∙ same_front _ _ _ _ refl (stream4 (q % 4) r s (t ∷ u ∷ v ∷ w ∷ rest)
+    ∙ same_front _ _ _ _ refl (stream5 (s % 16) t (u ∷ v ∷ w ∷ rest)
+      ∙ same_front _ _ _ _ refl (stream7 (t % 2) u v (w ∷ rest)
+        ∙ same_front _ _ _ _ refl (stream8 (v % 8) w rest
+          ∙ same_front _ _ _ _ refl (stream-octets rest)))))

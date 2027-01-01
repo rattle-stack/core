@@ -1,0 +1,179 @@
+-- Parts of a text between separators are determined by the text.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.stack_base64.specs.Defs use Bytes, char, decode, encode, valid
+from Rattle.stack_base64.specs.Lemmas.RoundTrip use decode-encode
+from Rattle.stack_checkpoint.specs.Defs use
+    AllDigits, IsCheckpoint, IsKey, Lacks, SomeBytes, digits_value, forbidden, key_id, plain_name
+from Rattle.stack_checkpoint.types use Checkpoint, Key
+from Rattle.stack_hex.specs.Defs use digit, encode as hex
+from native.List use drop, get_or, length, length-append
+from std.Bool use false, not, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What is before the first such byte, and what is after it.
+pub first_part :
+  (byte : ℕ) (a a' b b' : List ℕ) → Lacks byte a → Lacks byte a' → a ++ (byte ∷ b) ≡ a' ++ (byte ∷ b')
+  → (a ≡ a') × (b ≡ b')
+first_part byte [] [] b b' _ _ same = (refl, ap (drop 1) same)
+first_part byte [] (x ∷ a') b b' _ lacks same = absurd (lacks.0 (cc only same))
+first_part byte (x ∷ a) [] b b' lacks _ same = absurd (lacks.0 (cc only same))
+first_part byte (x ∷ a) (y ∷ a') b b' lacks lacks' same =
+  let tails = first_part byte a a' b b' lacks.1 lacks'.1 (ap (drop 1) same) in
+  let head : x ≡ y = cc only same in
+  ((λ i. head i ∷ tails.0 i), tails.1)
+
+-- A text without the byte has no such parts.
+pub no_part : (byte : ℕ) (text a b : List ℕ) → Lacks byte text → text ≡ a ++ (byte ∷ b) → ⊥
+no_part byte [] [] b _ same = absurd (cc only same)
+no_part byte [] (x ∷ a) b _ same = absurd (cc only same)
+no_part byte (y ∷ text) [] b lacks same = lacks.0 (cc only same)
+no_part byte (y ∷ text) (x ∷ a) b lacks same = no_part byte text a b lacks.1 (ap (drop 1) same)
+
+pub lacks_append : (byte : ℕ) (a b : List ℕ) → Lacks byte a → Lacks byte b → Lacks byte (a ++ b)
+lacks_append byte [] b _ other = other
+lacks_append byte (x ∷ a) b one other = (one.0, lacks_append byte a b one.1 other)
+
+-- No character of Base64 is a newline.
+pub char_lacks : (v : ℕ) → char v ≢ 10
+char_lacks v is = grind only is
+
+pub encode_lacks : (list : List ℕ) → Lacks 10 (encode list)
+encode_lacks [] = tt
+encode_lacks (a ∷ []) =
+  (char_lacks (a / 4), (char_lacks (a % 4 * 16), ((λ is. omega only is), ((λ is. omega only is), tt))))
+encode_lacks (a ∷ b ∷ []) =
+  (char_lacks (a / 4), (char_lacks (a % 4 * 16 + b / 16), (char_lacks (b % 16 * 4),
+    ((λ is. omega only is), tt))))
+encode_lacks (a ∷ b ∷ c ∷ rest) =
+  (char_lacks (a / 4), (char_lacks (a % 4 * 16 + b / 16), (char_lacks (b % 16 * 4 + c / 64),
+    (char_lacks (c % 64), encode_lacks rest))))
+
+-- Hex digits have no plus.
+pub digit_lacks : (v : ℕ) → digit v ≢ 43
+digit_lacks v is = grind only is
+
+pub hex_lacks : (list : List ℕ) → Lacks 43 (hex list)
+hex_lacks [] = tt
+hex_lacks (x ∷ rest) = (digit_lacks (x / 16), (digit_lacks (x % 16), hex_lacks rest))
+
+-- Decimal digits have no newline.
+pub digits_lack : (list : List ℕ) → AllDigits list → Lacks 10 list
+digits_lack [] _ = tt
+digits_lack (x ∷ rest) all = ((λ is. omega only (is, all.0.0)), digits_lack rest all.1)
+
+-- A name has no newline, no space and no plus.
+pub separator : (x a b c : ℕ) → (x ≡ 10) ⊎ (x ≡ 32) ⊎ (x ≡ 43) → a ≡ x → forbidden a b c ≡ true
+separator x a b c (inl is) same = let now : a ≡ 10 = same ∙ is in rw now refl
+separator x a b c (inr (inl is)) same = let now : a ≡ 32 = same ∙ is in rw now refl
+separator x a b c (inr (inr is)) same = let now : a ≡ 43 = same ∙ is in rw now refl
+
+pub name_lacks :
+  (x : ℕ) (name : List ℕ) → (x ≡ 10) ⊎ (x ≡ 32) ⊎ (x ≡ 43) → plain_name name ≡ true → Lacks x name
+name_lacks x [] _ _ = tt
+name_lacks x (a ∷ rest) which plain =
+  ((λ same. grind only (separator x a (get_or rest 0 0) (get_or rest 1 0) which same, plain)),
+    name_lacks x rest which (grind only plain))
+
+-- ---- Base64
+
+pub bytes-append : (a b : List ℕ) → Bytes a → Bytes b → Bytes (a ++ b)
+bytes-append [] b _ all = all
+bytes-append (x ∷ a) b all all' = (all.0, bytes-append a b all.1 all')
+
+pub joined :
+  (m n : ℕ) (a b : List ℕ) → SomeBytes m a → SomeBytes n b → SomeBytes (m + n) (a ++ b)
+joined m n a b one other =
+  (omega only (length-append a b, one.0, other.0), bytes-append a b one.1 other.1)
+
+-- Base64 gives different texts to different bytes.
+pub encode-injective : (a b : List ℕ) → Bytes a → Bytes b → encode a ≡ encode b → a ≡ b
+encode-injective a b all all' same = sym (decode-encode a all) ∙ ap decode same ∙ decode-encode b all'
+
+-- What follows a prefix is determined.
+pub same_rest : (front a b : List ℕ) → front ++ a ≡ front ++ b → a ≡ b
+same_rest [] a b same = same
+same_rest (x ∷ front) a b same = same_rest front a b (ap (drop 1) same)
+
+-- Two parts are determined by the whole and the length of the first.
+pub same_parts :
+  (a a' b b' : List ℕ) → length a ≡ length a' → a ++ b ≡ a' ++ b' → (a ≡ a') × (b ≡ b')
+same_parts [] [] b b' _ same = (refl, same)
+same_parts [] (x ∷ a') b b' size _ = absurd (omega only size)
+same_parts (x ∷ a) [] b b' size _ = absurd (omega only size)
+same_parts (x ∷ a) (y ∷ a') b b' size same =
+  let tails = same_parts a a' b b' (omega only size) (ap (drop 1) same) in
+  let head : x ≡ y = cc only same in
+  ((λ i. head i ∷ tails.0 i), tails.1)
+
+-- ---- Keys
+
+-- What the last part of a key stands for.
+pub key_payload : (text : List ℕ) (key : Key) → IsKey text key → SomeBytes 33 (1 ∷ key.point)
+key_payload text key is = (omega only is.point.0, (omega, is.point.1))
+
+pub key_after_name :
+  (text name rest : List ℕ) (key : Key) → IsKey text key → text ≡ name ++ (43 ∷ rest) → Lacks 43 name
+  → (name ≡ key.name.now) × (rest ≡ hex key.id ++ (43 ∷ encode (1 ∷ key.point)))
+key_after_name text name rest key is cut lacks =
+  first_part 43 name key.name.now rest (hex key.id ++ (43 ∷ encode (1 ∷ key.point))) lacks
+    (name_lacks 43 key.name.now (inr (inr refl)) is.name.1) (sym cut ∙ is.layout)
+
+pub key_after_id :
+  (rest digits packed : List ℕ) (key : Key) → rest ≡ hex key.id ++ (43 ∷ encode (1 ∷ key.point))
+  → rest ≡ digits ++ (43 ∷ packed) → Lacks 43 digits
+  → (digits ≡ hex key.id) × (packed ≡ encode (1 ∷ key.point))
+key_after_id rest digits packed key is cut lacks =
+  first_part 43 digits (hex key.id) packed (encode (1 ∷ key.point)) lacks (hex_lacks key.id) (sym cut ∙ is)
+
+-- One text is one key.
+pub key_unique : (text : List ℕ) (a b : Key) → IsKey text a → IsKey text b → a ≡ b
+key_unique text a b one other =
+  let first = key_after_name text a.name.now _ b other one.layout
+    (name_lacks 43 a.name.now (inr (inr refl)) one.name.1) in
+  let second = key_after_id _ (hex a.id) (encode (1 ∷ a.point)) b first.1 refl (hex_lacks a.id) in
+  let point : a.point ≡ b.point =
+    ap (drop 1) (encode-injective (1 ∷ a.point) (1 ∷ b.point) (key_payload text a one).1
+      (key_payload text b other).1 second.1) in
+  let id : a.id ≡ b.id = one.id ∙ (λ j. key_id (first.0 j) (point j)) ∙ sym other.id in
+  λ j. record { name = record { now = first.0 j }; id = id j; point = point j }
+
+-- ---- Checkpoints
+
+pub after_origin :
+  (text origin rest : List ℕ) (it : Checkpoint) (is : IsCheckpoint text it)
+  → text ≡ origin ++ (10 ∷ rest) → Lacks 10 origin
+  → (origin ≡ it.origin.now) × (rest ≡ is.digits ++ (10 ∷ (encode it.root ++ (10 ∷ it.extensions.now))))
+after_origin text origin rest it is cut lacks =
+  first_part 10 origin it.origin.now rest _ lacks is.origin.1 (sym cut ∙ is.layout)
+
+pub after_size :
+  (text rest digits later : List ℕ) (it : Checkpoint) (is : IsCheckpoint text it)
+  → rest ≡ is.digits ++ (10 ∷ (encode it.root ++ (10 ∷ it.extensions.now)))
+  → rest ≡ digits ++ (10 ∷ later) → Lacks 10 digits
+  → (digits ≡ is.digits) × (later ≡ encode it.root ++ (10 ∷ it.extensions.now))
+after_size text rest digits later it is known cut lacks =
+  first_part 10 digits is.digits later _ lacks (digits_lack is.digits (is.size.0).1) (sym cut ∙ known)
+
+pub after_root :
+  (rest root later : List ℕ) (it : Checkpoint) → rest ≡ encode it.root ++ (10 ∷ it.extensions.now)
+  → rest ≡ root ++ (10 ∷ later) → Lacks 10 root
+  → (root ≡ encode it.root) × (later ≡ it.extensions.now)
+after_root rest root later it known cut lacks =
+  first_part 10 root (encode it.root) later it.extensions.now lacks (encode_lacks it.root) (sym cut ∙ known)
+
+-- One text is one checkpoint.
+pub checkpoint_unique :
+  (text : List ℕ) (a b : Checkpoint) → IsCheckpoint text a → IsCheckpoint text b → a ≡ b
+checkpoint_unique text a b one other =
+  let first = after_origin text a.origin.now _ b other one.layout one.origin.1 in
+  let second = after_size text _ one.digits _ b other first.1 refl (digits_lack one.digits (one.size.0).1) in
+  let third = after_root _ (encode a.root) a.extensions.now b second.1 refl (encode_lacks a.root) in
+  let size : a.size ≡ b.size = sym (one.size.0).3 ∙ ap (digits_value 0) second.0 ∙ (other.size.0).3 in
+  let root = encode-injective a.root b.root one.root.1 other.root.1 third.0 in
+  λ j. record {
+    origin = record { now = first.0 j }; size = size j; root = root j;
+    extensions = record { now = third.1 j };
+  }

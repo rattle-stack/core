@@ -59,6 +59,9 @@ TESTS = [
     ("scrypt/tests", "scrypt_vectors", "scrypt"),
     ("otp/tests", "otp_vectors", "otp"),
     ("agepass/tests", "agepass_vectors", "agepass"),
+    ("argon2/tests", "argon2_vectors", "argon2"),
+    ("base32/tests", "base32_vectors", "base32"),
+    ("checkpoint/tests", "checkpoint_vectors", "checkpoint"),
 ]
 FOLDERS = ("src", "specs", "lemmas", "proofs")
 MODULE = """bazel_dep(name = "rattle")

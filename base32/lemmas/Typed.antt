@@ -1,0 +1,73 @@
+-- What the lenient reading of typed text has to do with the strict one.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.stack_base32.specs.Defs use
+    Bytes, all_chars, decode, encode, encode_unpadded, marks, normalise, pad, tidy, unpad, valid,
+    valid_unpadded
+from Rattle.stack_base32.specs.Lemmas.Alphabet use marks-chars, tidy-chars
+from Rattle.stack_base32.specs.Lemmas.RoundTrip use
+    decode-encode, pad-unpad, parts, parts_unpadded, valid-encode, valid-encode_unpadded
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, eqb, false, length, refl, true, ℕ, ◌%◌, ◌++◌, ◌-◌, ◌∷◌, ◌≡◌
+from native.Bool use eqb-eq-true_iff
+from native.List use replicate
+from std.List use append-nil
+from std.Path use ap, sym, ◌∙◌
+
+cond_same : (b : Bool) (one other : List ℕ) → one ≡ other → cond b one other ≡ other
+cond_same true one other same = same
+cond_same false one other same = refl
+
+front : (b : Bool) (c : ℕ) (one other : List ℕ) →
+  cond b (one ++ other) (c ∷ (one ++ other)) ≡ cond b one (c ∷ one) ++ other
+front true c one other = refl
+front false c one other = refl
+
+pub tidy-append : (one other : List ℕ) → tidy (one ++ other) ≡ tidy one ++ tidy other
+tidy-append [] other = refl
+tidy-append (c ∷ rest) other = grind (tidy-append rest other)
+
+tidy-marks : (n : ℕ) → tidy (replicate n 61) ≡ replicate n 61
+unfolding replicate
+tidy-marks zero = refl
+tidy-marks (suc n) = ap (λ t. 61 ∷ t) (tidy-marks n)
+
+-- A text that is a multiple of eight long needs no padding.
+pad-whole : (text : List ℕ) → length text % 8 ≡ 0 → pad text ≡ text
+unfolding replicate
+pad-whole text whole =
+  let none : (8 - length text % 8) % 8 ≡ 0 = omega whole in
+  ap (λ n. text ++ replicate n 61) none ∙ append-nil text
+
+-- A well-formed text with padding is read as itself,
+pub normalise-valid : (text : List ℕ) → valid false text ≡ true → normalise text ≡ text
+normalise-valid text known =
+  let known_parts = parts false text known in
+  let chars : all_chars false (unpad text) ≡ true = (parts_unpadded false (unpad text) known_parts.2).1 in
+  let n : ℕ = (8 - length (unpad text) % 8) % 8 in
+  let same : pad (unpad text) ≡ text = pad-unpad false text known in
+  let clean : tidy text ≡ text =
+    ap tidy (sym same)
+    ∙ tidy-append (unpad text) (replicate n 61)
+    ∙ ap (λ t. t ++ tidy (replicate n 61)) (tidy-chars (unpad text) chars)
+    ∙ ap (λ t. unpad text ++ t) (tidy-marks n)
+    ∙ same in
+  ap (λ t. cond (eqb (marks t) 0) (pad t) t) clean
+  ∙ cond_same (eqb (marks text) 0) (pad text) text (pad-whole text known_parts.0)
+
+-- and one without padding as the same text with it.
+pub normalise-valid_unpadded :
+  (text : List ℕ) → valid_unpadded false text ≡ true → normalise text ≡ pad text
+normalise-valid_unpadded text known =
+  let chars : all_chars false text ≡ true = (parts_unpadded false text known).1 in
+  ap (λ t. cond (eqb (marks t) 0) (pad t) t) (tidy-chars text chars)
+  ∙ ap (λ n. cond (eqb n 0) (pad text) text) (marks-chars false text chars)
+
+-- So both texts of any bytes are read as the padded one.
+pub normalise-encode : (bytes : List ℕ) → Bytes bytes → normalise (encode false bytes) ≡ encode false bytes
+normalise-encode bytes fits = normalise-valid (encode false bytes) (valid-encode false bytes fits)
+
+pub normalise-encode_unpadded :
+  (bytes : List ℕ) → Bytes bytes → normalise (encode_unpadded false bytes) ≡ encode false bytes
+normalise-encode_unpadded bytes fits =
+  normalise-valid_unpadded (encode_unpadded false bytes) (valid-encode_unpadded false bytes fits)

@@ -1,0 +1,651 @@
+//! Argon2id, version 0x13 (RFC 9106), proved equal to the definitions in `specs/Defs.antt`.
+//!
+//! `argon2id` is not constant time: from the third slice of the first pass on, the places of memory
+//! that it reads depend on the password, by the design of Argon2id. No other index, and no branch,
+//! shift amount or division, depends on a password, a salt, a secret, associated data or a block.
+//! Lengths, memory size, passes and lanes are public. That is how the code is written. The proofs do
+//! not cover timing.
+
+use stack_blake2b::{blake2b512, blake2b_into, Blake2b};
+
+/// Write `bytes` over `out` from place `at` on.
+#[total]
+fn put(out: &mut [u8], at: usize, bytes: &[u8])
+    requires { at + length bytes.now ≤ length out.old }
+    ensures value { out.new ≡ specs.splice at bytes.now out.old }
+{
+    out[at..at + bytes.len()].copy_from_slice(bytes);
+}
+
+/// H^x(first || text) in the first `size` = x bytes of the result.
+#[total]
+fn hash_pair(size: usize, first: &[u8; 4], text: &[u8]) -> [u8; 64]
+    requires { 1 ≤ size × size ≤ 64 }
+    ensures value { take size result ≡ specs.H size (first.now ++ text.now) }
+{
+    prove! { length text.now + 4 < 2 ^ 128 };
+    match Blake2b::with_key(size, &[]) {
+        Some(start) => {
+            let mut hasher = start;
+            hasher.update(first);
+            hasher.update(text);
+            hasher.finish()
+        }
+        None => [0u8; 64],
+    }
+}
+
+/// H' of section 3.3, for an `out` of an allowed size.
+#[total]
+fn fill_hash(text: &[u8], out: &mut [u8])
+    requires { 0 < length out.old × length out.old ≤ 2 ^ 32 - 1 }
+    ensures value { out.new ≡ specs.H' (length out.old) text.now }
+    ensures size { length out.new ≡ length out.old }
+{
+    let len = out.len();
+    let first = (len as u32).to_le_bytes();
+    if len <= 64 {
+        let full = hash_pair(len, &first, text);
+        put(out, 0, &full[..len]);
+        return;
+    }
+    // V_1, then W_1.
+    let mut v = hash_pair(64, &first, text);
+    put(out, 0, &v[..32]);
+    let mut i: usize = 1;
+    while len - 32 * i > 64 {
+        v = blake2b512(&v);
+        put(out, 32 * i, &v[..32]);
+        i += 1;
+    }
+    let (_, rest) = out.split_at_mut(32 * i);
+    let _done = blake2b_into(rest, &[], &v);
+}
+
+/// The variable-length hash function H', RFC 9106, section 3.3: fill `out` with a hash of `text`.
+///
+/// It refuses an `out` that is empty or longer than 2^32 - 1 bytes: the result is false and `out`
+/// is unchanged. Another length gives an unrelated hash.
+#[total]
+pub fn long_hash(text: &[u8], out: &mut [u8]) -> bool
+    ensures accepts { result ≡ true ↔ (0 < length out.old × length out.old ≤ 2 ^ 32 - 1) }
+    ensures filled { result ≡ true → out.new ≡ specs.H' (length out.old) text.now }
+    ensures refused { result ≡ false → out.new ≡ out.old }
+    ensures size { length out.new ≡ length out.old }
+{
+    if out.len() == 0 || out.len() as u64 > 0xffff_ffff {
+        return false;
+    }
+    fill_hash(text, out);
+    true
+}
+
+/// The 128 words of 1024 bytes, each word with its lowest byte first.
+#[total]
+fn from_bytes(bytes: &[u8; 1024]) -> [u64; 128]
+    ensures value { result ≡ specs.parse 128 bytes.now }
+{
+    let mut words = [0u64; 128];
+    let mut i: usize = 0;
+    while i < 128 {
+        let j = 8 * i;
+        words[i] = u64::from_le_bytes([
+            bytes[j], bytes[j + 1], bytes[j + 2], bytes[j + 3],
+            bytes[j + 4], bytes[j + 5], bytes[j + 6], bytes[j + 7],
+        ]);
+        i += 1;
+    }
+    words
+}
+
+/// The 1024 bytes of 128 words.
+#[total]
+fn to_bytes(words: &[u64; 128]) -> [u8; 1024]
+    ensures value { result ≡ specs.serialize words.now }
+{
+    let mut bytes = [0u8; 1024];
+    let mut i: usize = 0;
+    while i < 128 {
+        put(&mut bytes, 8 * i, &words[i].to_le_bytes());
+        i += 1;
+    }
+    bytes
+}
+
+/// Feed LE32(n).
+#[total]
+fn absorb_number(hasher: &mut Blake2b, n: u32)
+    ensures appended {
+        (before : List ℕ) → specs.Fed hasher.old 64 [] before → length before < 2 ^ 100
+            → specs.Fed hasher.new 64 [] (before ++ specs.LE32 n)
+    }
+{
+    hasher.update(&n.to_le_bytes());
+}
+
+/// Feed LE32(length(text)) || text.
+#[total]
+fn absorb(hasher: &mut Blake2b, text: &[u8])
+    requires { length text.now ≤ 2 ^ 32 - 1 }
+    ensures appended {
+        (before : List ℕ) → specs.Fed hasher.old 64 [] before → length before < 2 ^ 99
+            → specs.Fed hasher.new 64 [] (specs.sized before text.now)
+    }
+{
+    absorb_number(hasher, text.len() as u32);
+    hasher.update(text);
+}
+
+/// H_0 of section 3.2, step 1.
+#[total]
+fn start_hash(
+    password: &[u8], salt: &[u8], secret: &[u8], data: &[u8],
+    lanes: u32, size: u32, memory: u32, passes: u32,
+) -> [u8; 64]
+    requires {
+        length password.now ≤ 2 ^ 32 - 1 × length salt.now ≤ 2 ^ 32 - 1
+            × length secret.now ≤ 2 ^ 32 - 1 × length data.now ≤ 2 ^ 32 - 1
+    }
+    ensures value {
+        result ≡ specs.H0 password.now salt.now secret.now data.now lanes size memory passes
+    }
+{
+    let mut hasher = Blake2b::new();
+    absorb_number(&mut hasher, lanes);
+    absorb_number(&mut hasher, size);
+    absorb_number(&mut hasher, memory);
+    absorb_number(&mut hasher, passes);
+    absorb_number(&mut hasher, 0x13);
+    absorb_number(&mut hasher, 2);
+    absorb(&mut hasher, password);
+    absorb(&mut hasher, salt);
+    absorb(&mut hasher, secret);
+    absorb(&mut hasher, data);
+    hasher.finish()
+}
+
+/// H'^(1024)(H_0 || LE32(column) || LE32(lane)) of section 3.2, steps 3 and 4.
+#[total]
+fn first_block(start: &[u8; 64], column: u32, lane: u32) -> [u64; 128]
+    ensures value {
+        result ≡ specs.parse 128
+            (specs.H' 1024 (start.now ++ specs.LE32 column ++ specs.LE32 lane))
+    }
+{
+    let mut text = [0u8; 72];
+    put(&mut text, 0, start);
+    put(&mut text, 64, &column.to_le_bytes());
+    put(&mut text, 68, &lane.to_le_bytes());
+    let mut bytes = [0u8; 1024];
+    fill_hash(&text, &mut bytes);
+    from_bytes(&bytes)
+}
+
+/// The sum in GB of section 3.6: a + b + 2 * trunc(a) * trunc(b), modulo 2^64.
+#[total]
+fn mul_add(a: u64, b: u64) -> u64
+    ensures value { result ≡ specs.mul_add a b }
+{
+    let product = (a & 0xffff_ffff).wrapping_mul(b & 0xffff_ffff);
+    a.wrapping_add(b).wrapping_add(product).wrapping_add(product)
+}
+
+/// GB of section 3.6, on four words.
+#[total]
+fn gb(a: u64, b: u64, c: u64, d: u64) -> (u64, u64, u64, u64)
+    ensures value { result ≡ specs.GB a b c d }
+{
+    let a1 = mul_add(a, b);
+    let d1 = (d ^ a1).rotate_right(32);
+    let c1 = mul_add(c, d1);
+    let b1 = (b ^ c1).rotate_right(24);
+    let a2 = mul_add(a1, b1);
+    let d2 = (d1 ^ a2).rotate_right(16);
+    let c2 = mul_add(c1, d2);
+    let b2 = (b1 ^ c2).rotate_right(63);
+    (a2, b2, c2, d2)
+}
+
+/// GB on four places of the state.
+#[total]
+fn gb_at(v: &mut [u64; 16], a: usize, b: usize, c: usize, d: usize)
+    requires { a < 16 × b < 16 × c < 16 × d < 16 }
+    ensures value { v.new ≡ specs.GB_at v.old a b c d }
+{
+    let (p, q, r, s) = gb(v[a], v[b], v[c], v[d]);
+    v[a] = p;
+    v[b] = q;
+    v[c] = r;
+    v[d] = s;
+}
+
+/// Permutation P, RFC 9106, section 3.6, on sixteen words. Register S_i is the words 2 * i and
+/// 2 * i + 1. It is a step of `compress` and not a hash.
+#[total]
+pub fn permute(v: &mut [u64; 16])
+    ensures value { v.new ≡ specs.P v.old }
+{
+    gb_at(v, 0, 4, 8, 12);
+    gb_at(v, 1, 5, 9, 13);
+    gb_at(v, 2, 6, 10, 14);
+    gb_at(v, 3, 7, 11, 15);
+    gb_at(v, 0, 5, 10, 15);
+    gb_at(v, 1, 6, 11, 12);
+    gb_at(v, 2, 7, 8, 13);
+    gb_at(v, 3, 4, 9, 14);
+}
+
+/// P on the eight registers first, first + stride, first + 2 * stride and so on of a block.
+#[total]
+fn permute_at(r: &mut [u64; 128], first: usize, stride: usize)
+    requires { first + stride * 7 < 64 }
+    ensures value { r.new ≡ specs.P_at first stride r.old }
+{
+    let mut v = [0u64; 16];
+    let mut n: usize = 0;
+    'read: while n < 8 {
+        let at = 2 * (first + stride * n);
+        v[2 * n] = r[at];
+        v[2 * n + 1] = r[at + 1];
+        n += 1;
+    }
+    permute(&mut v);
+    n = 0;
+    'write: while n < 8 {
+        let at = 2 * (first + stride * n);
+        r[at] = v[2 * n];
+        r[at + 1] = v[2 * n + 1];
+        n += 1;
+    }
+}
+
+/// Xor `block` into `sum`.
+#[total]
+fn xor_into(sum: &mut [u64; 128], block: &[u64; 128])
+    ensures value { sum.new ≡ specs.xor sum.old block.now }
+{
+    let mut i: usize = 0;
+    while i < 128 {
+        sum[i] = sum[i] ^ block[i];
+        i += 1;
+    }
+}
+
+/// The compression function G, RFC 9106, section 3.5, on blocks of 128 little-endian words.
+#[total]
+pub fn compress(x: &[u64; 128], y: &[u64; 128]) -> [u64; 128]
+    ensures value { result ≡ specs.G x.now y.now }
+{
+    let mut r = *x;
+    xor_into(&mut r, y);
+    let mut z = r;
+    let mut i: usize = 0;
+    'rows: while i < 8 {
+        permute_at(&mut z, 8 * i, 1);
+        i += 1;
+    }
+    i = 0;
+    'columns: while i < 8 {
+        permute_at(&mut z, i, 8);
+        i += 1;
+    }
+    xor_into(&mut z, &r);
+    z
+}
+
+/// 1 if `a` is at least `b`, and 0 if not, without a branch in the source.
+#[total]
+fn at_least(a: u64, b: u64) -> u64
+    ensures yes { b ≤ a → result ≡ 1 }
+    ensures no { a < b → result ≡ 0 }
+{
+    (a >= b) as u64
+}
+
+/// `n` mod `lanes`. `n` can depend on the password, so there is no division here. `inverse` is
+/// 2^32 / lanes, rounded down, and comes from public numbers only.
+#[total]
+fn reduce(n: u64, lanes: u64, inverse: u64) -> u64
+    requires small { n < 2 ^ 32 × 0 < lanes × lanes < 2 ^ 24 }
+    requires inverse { inverse ≡ 2 ^ 32 / lanes }
+    ensures value { result ≡ n % lanes }
+{
+    // The quotient, or one less.
+    let guess = (n * inverse) >> 32;
+    let left = n - guess * lanes;
+    left - lanes * at_least(left, lanes)
+}
+
+/// zz of section 3.4.2: a place in W for the number J_1, where W has `size` blocks.
+#[total]
+fn mapped(size: u64, j1: u64) -> u64
+    requires { 0 < size × size < 2 ^ 32 × j1 < 2 ^ 32 }
+    ensures value { result ≡ specs.mapped size j1 }
+    ensures bound { result < size }
+{
+    let x = (j1 * j1) >> 32;
+    let y = (size * x) >> 32;
+    size - 1 - y
+}
+
+/// |W| of section 3.4.2, for a reference block in the lane `other`.
+#[total]
+fn window(segment: u64, pass: u32, slice: u64, lane: u64, other: u64, k: u64) -> u64
+    requires place { 2 ≤ segment × segment < 2 ^ 30 × slice < 4 × k < segment }
+    requires started { pass ≡ 0 → slice ≡ 0 → 2 ≤ k × other ≡ lane }
+    ensures value { result ≡ specs.window segment pass slice lane other k }
+    ensures bound { 0 < result × result < 4 * segment }
+{
+    let finished = if pass == 0 { slice } else { 3 };
+    let same = (other == lane) as u64;
+    // k is public, and `same` may not be.
+    if k == 0 {
+        finished * segment - 1
+    } else {
+        finished * segment + same * (k - 1)
+    }
+}
+
+/// The number of the block B[l][z] of section 3.4.2, for the word J_1 || J_2.
+#[total]
+fn reference(
+    lanes: u64, segment: u64, inverse: u64, pass: u32, slice: u64, lane: u64, k: u64, word: u64,
+) -> u64
+    requires shape { 0 < lanes × lanes < 2 ^ 24 × 2 ≤ segment × 4 * lanes * segment < 2 ^ 32 }
+    requires inverse { inverse ≡ 2 ^ 32 / lanes }
+    requires place { slice < 4 × lane < lanes × k < segment }
+    requires started { pass ≡ 0 → slice ≡ 0 → 2 ≤ k }
+    ensures value { result ≡ specs.reference_block lanes segment pass slice lane k word }
+    ensures bound { result < 4 * lanes * segment }
+{
+    let other = if pass == 0 && slice == 0 { lane } else { reduce(word >> 32, lanes, inverse) };
+    let size = window(segment, pass, slice, lane, other, k);
+    let first = if pass == 0 { 0 } else { (slice + 1) * segment };
+    let place = first + mapped(size, word & 0xffff_ffff);
+    let column = place - 4 * segment * at_least(place, 4 * segment);
+    4 * segment * other + column
+}
+
+/// Block number `number` of the memory.
+#[total]
+fn load(memory: &[u64], number: u64) -> [u64; 128]
+    requires { 128 * number + 128 ≤ length memory.now }
+    ensures value { result ≡ specs.part (128 * number) 128 memory.now }
+{
+    let at = 128 * number as usize;
+    let mut block = [0u64; 128];
+    block.copy_from_slice(&memory[at..at + 128]);
+    block
+}
+
+/// Write block number `number` of the memory.
+#[total]
+fn store(memory: &mut [u64], number: u64, block: &[u64; 128])
+    requires { 128 * number + 128 ≤ length memory.old }
+    ensures value { memory.new ≡ specs.splice (128 * number) block.now memory.old }
+{
+    let at = 128 * number as usize;
+    memory[at..at + 128].copy_from_slice(block);
+}
+
+/// The column before `j` in a lane of 4 * segment blocks.
+#[total]
+fn previous(segment: u64, j: u64) -> u64
+    requires { 2 ≤ segment × segment < 2 ^ 30 × j < 4 * segment }
+    ensures value { result ≡ specs.previous segment j }
+    ensures bound { result < 4 * segment }
+{
+    if j == 0 { 4 * segment - 1 } else { j - 1 }
+}
+
+/// One address block of section 3.4.1.2. It comes from public numbers only.
+#[total]
+fn address_block(pass: u32, lane: u64, slice: u64, total: u64, passes: u32, i: u64) -> [u64; 128]
+    ensures value { result ≡ specs.address_block pass lane slice total passes i }
+{
+    let zero = [0u64; 128];
+    let mut z = zero;
+    z[0] = pass as u64;
+    z[1] = lane;
+    z[2] = slice;
+    z[3] = total;
+    z[4] = passes as u64;
+    z[5] = 2;
+    z[6] = i;
+    compress(&zero, &compress(&zero, &z))
+}
+
+/// Compute B[l][j] for the word J_1 || J_2 (section 3.2, steps 5 and 6).
+///
+/// The place of the second block depends on `word`. In the later slices of Argon2id the word comes
+/// from the memory and so from the password, by the design of the algorithm.
+#[total]
+fn step(
+    memory: &mut [u64], lanes: u64, segment: u64, inverse: u64,
+    pass: u32, slice: u64, lane: u64, k: u64, word: u64,
+)
+    requires shape { 0 < lanes × lanes < 2 ^ 24 × 2 ≤ segment × 4 * lanes * segment < 2 ^ 32 }
+    requires inverse { inverse ≡ 2 ^ 32 / lanes }
+    requires place { slice < 4 × lane < lanes × k < segment }
+    requires started { pass ≡ 0 → slice ≡ 0 → 2 ≤ k }
+    requires size { length memory.old ≡ 128 * (4 * lanes * segment) }
+    ensures value {
+        memory.new ≡ specs.step lanes segment memory.old pass slice lane k word
+    }
+{
+    let j = slice * segment + k;
+    let here = 4 * segment * lane + j;
+    let before = 4 * segment * lane + previous(segment, j);
+    let other = reference(lanes, segment, inverse, pass, slice, lane, k, word);
+    let mut made = compress(&load(memory, before), &load(memory, other));
+    if pass > 0 {
+        xor_into(&mut made, &load(memory, here));
+    }
+    store(memory, here, &made);
+}
+
+/// Compute a segment: the blocks of one lane in one slice.
+#[total]
+fn fill_segment(
+    memory: &mut [u64], lanes: u64, segment: u64, inverse: u64, passes: u32,
+    pass: u32, slice: u64, lane: u64,
+)
+    requires shape { 0 < lanes × lanes < 2 ^ 24 × 2 ≤ segment × 4 * lanes * segment < 2 ^ 32 }
+    requires inverse { inverse ≡ 2 ^ 32 / lanes }
+    requires place { slice < 4 × lane < lanes }
+    requires size { length memory.old ≡ 128 * (4 * lanes * segment) }
+    ensures value {
+        memory.new ≡ specs.segment lanes segment passes memory.old pass slice lane
+            (segment - specs.start pass slice)
+    }
+{
+    let total = 4 * lanes * segment;
+    let mut k: u64 = if pass == 0 && slice == 0 { 2 } else { 0 };
+    if pass == 0 && slice < 2 {
+        // J_1 and J_2 come from address blocks, as in Argon2i.
+        let mut words = address_block(pass, lane, slice, total, passes, 1);
+        'public: while k < segment {
+            if k % 128 == 0 && k > 0 {
+                words = address_block(pass, lane, slice, total, passes, k / 128 + 1);
+            }
+            let word = words[(k % 128) as usize];
+            step(memory, lanes, segment, inverse, pass, slice, lane, k, word);
+            k += 1;
+        }
+    } else {
+        // They come from the block before, as in Argon2d.
+        'secret: while k < segment {
+            let before = 4 * segment * lane + previous(segment, slice * segment + k);
+            let word = memory[128 * before as usize];
+            step(memory, lanes, segment, inverse, pass, slice, lane, k, word);
+            k += 1;
+        }
+    }
+}
+
+/// Compute one slice in every lane, one lane after another.
+#[total]
+fn fill_slice(
+    memory: &mut [u64], lanes: u64, segment: u64, inverse: u64, passes: u32,
+    pass: u32, slice: u64,
+)
+    requires shape { 0 < lanes × lanes < 2 ^ 24 × 2 ≤ segment × 4 * lanes * segment < 2 ^ 32 }
+    requires inverse { inverse ≡ 2 ^ 32 / lanes }
+    requires place { slice < 4 }
+    requires size { length memory.old ≡ 128 * (4 * lanes * segment) }
+    ensures value {
+        memory.new ≡ specs.in_lanes lanes segment passes memory.old pass slice lanes
+    }
+{
+    let mut lane: u64 = 0;
+    while lane < lanes {
+        fill_segment(memory, lanes, segment, inverse, passes, pass, slice, lane);
+        lane += 1;
+    }
+}
+
+/// All passes over the memory (section 3.2, steps 5 and 6).
+#[total]
+fn fill_memory(memory: &mut [u64], lanes: u64, segment: u64, passes: u32)
+    requires shape { 0 < lanes × lanes < 2 ^ 24 × 2 ≤ segment × 4 * lanes * segment < 2 ^ 32 }
+    requires size { length memory.old ≡ 128 * (4 * lanes * segment) }
+    ensures value { memory.new ≡ specs.passes lanes segment passes memory.old passes }
+{
+    // A division by a public number, once for each call. `reduce` uses the result for every block.
+    let inverse = 0x1_0000_0000 / lanes;
+    let mut pass: u32 = 0;
+    while pass < passes {
+        let mut slice: u64 = 0;
+        while slice < 4 {
+            fill_slice(memory, lanes, segment, inverse, passes, pass, slice);
+            slice += 1;
+        }
+        pass += 1;
+    }
+}
+
+/// Write zeros over the whole memory.
+#[total]
+fn clear(memory: &mut [u64])
+    ensures value { memory.new ≡ specs.zeros (length memory.old) }
+{
+    let mut i: usize = 0;
+    while i < memory.len() {
+        memory[i] = 0;
+        i += 1;
+    }
+}
+
+/// The first two blocks of every lane (section 3.2, steps 3 and 4). `start` is H_0.
+#[total]
+fn start_lanes(memory: &mut [u64], lanes: u64, segment: u64, start: &[u8; 64])
+    requires shape { 0 < lanes × lanes < 2 ^ 24 × 2 ≤ segment × 4 * lanes * segment < 2 ^ 32 }
+    requires size { length memory.old ≡ 128 * (4 * lanes * segment) }
+    ensures value { memory.new ≡ specs.first_blocks lanes segment start.now lanes }
+{
+    clear(memory);
+    let mut lane: u64 = 0;
+    while lane < lanes {
+        store(memory, 4 * segment * lane, &first_block(start, 0, lane as u32));
+        store(memory, 4 * segment * lane + 1, &first_block(start, 1, lane as u32));
+        lane += 1;
+    }
+}
+
+/// The xor of the last column (section 3.2, step 7).
+#[total]
+fn last_column(memory: &[u64], lanes: u64, segment: u64) -> [u64; 128]
+    requires shape { 0 < lanes × lanes < 2 ^ 24 × 2 ≤ segment × 4 * lanes * segment < 2 ^ 32 }
+    requires size { length memory.now ≡ 128 * (4 * lanes * segment) }
+    ensures value { result ≡ specs.C segment memory.now (lanes - 1) }
+{
+    let mut sum = load(memory, 4 * segment - 1);
+    let mut lane: u64 = 1;
+    while lane < lanes {
+        xor_into(&mut sum, &load(memory, 4 * segment * lane + (4 * segment - 1)));
+        lane += 1;
+    }
+    sum
+}
+
+/// The number of words of memory that `argon2id` needs: 128 for each of the m' blocks, where m' is
+/// `memory_kib` rounded down to a multiple of 4 * `lanes`.
+///
+/// It is `None` if the RFC does not allow the two numbers, or if the result does not fit a `usize`.
+#[total]
+pub fn memory_words(memory_kib: u32, lanes: u32) -> Option<usize>
+    ensures needed {
+        (count : ℕ) → result ≡ Some count
+            → (1 ≤ lanes × lanes ≤ 2 ^ 24 - 1 × 8 * lanes ≤ memory_kib)
+                × (count ≡ 128 * specs.blocks memory_kib lanes)
+    }
+    ensures refused {
+        result ≡ None → 1 ≤ lanes × lanes ≤ 2 ^ 24 - 1 × 8 * lanes ≤ memory_kib
+            → 2 ^ usize_bits ≤ 128 * specs.blocks memory_kib lanes
+    }
+{
+    if lanes == 0 || lanes > 0xff_ffff || memory_kib < 8 * lanes {
+        return None;
+    }
+    let blocks = 4 * lanes * (memory_kib / (4 * lanes));
+    (blocks as usize).checked_mul(128)
+}
+
+/// Argon2id, version 0x13, RFC 9106: fill `out` with a tag derived from a password.
+///
+/// `secret` and `data` are the RFC's optional inputs K and X, and may be empty. `memory_kib` is the
+/// memory size m, `passes` the number of passes t and `lanes` the degree of parallelism p. The lanes
+/// are computed one after another on the calling thread. The length of `out` is the tag length. It
+/// is hashed too, so a shorter tag is not the start of a longer one.
+///
+/// `memory` needs at least `memory_words(memory_kib, lanes)` words. What it holds afterwards is
+/// secret and should be wiped.
+///
+/// It refuses inputs that section 3.1 does not allow and a `memory` that is too small: the result is
+/// false and `out` is unchanged. It does not enforce a minimum for the salt or the cost.
+///
+/// Not constant time: from the third slice of the first pass on, the places of `memory` that are
+/// read depend on the password. That is the design of Argon2id.
+#[total]
+pub fn argon2id(
+    password: &[u8], salt: &[u8], secret: &[u8], data: &[u8],
+    memory_kib: u32, passes: u32, lanes: u32,
+    memory: &mut [u64], out: &mut [u8],
+) -> bool
+    ensures accepts {
+        result ≡ true
+            ↔ (specs.Allowed password.now salt.now secret.now data.now lanes (length out.old)
+                    memory_kib passes
+                × (128 * specs.blocks memory_kib lanes ≤ length memory.old))
+    }
+    ensures filled {
+        result ≡ true
+            → out.new ≡ specs.argon2id password.now salt.now secret.now data.now lanes (length out.old)
+                memory_kib passes
+    }
+    ensures refused { result ≡ false → out.new ≡ out.old }
+    ensures size { length out.new ≡ length out.old }
+{
+    if password.len() as u64 > 0xffff_ffff || salt.len() as u64 > 0xffff_ffff {
+        return false;
+    }
+    if secret.len() as u64 > 0xffff_ffff || data.len() as u64 > 0xffff_ffff {
+        return false;
+    }
+    if passes == 0 || out.len() < 4 || out.len() as u64 > 0xffff_ffff {
+        return false;
+    }
+    let Some(needed) = memory_words(memory_kib, lanes) else { return false };
+    if memory.len() < needed {
+        return false;
+    }
+    let (blocks, _) = memory.split_at_mut(needed);
+    let count = lanes as u64;
+    let segment = (memory_kib / (4 * lanes)) as u64;
+    let start = start_hash(password, salt, secret, data, lanes, out.len() as u32, memory_kib, passes);
+    start_lanes(blocks, count, segment, &start);
+    fill_memory(blocks, count, segment, passes);
+    let last = last_column(blocks, count, segment);
+    fill_hash(&to_bytes(&last), out);
+    true
+}

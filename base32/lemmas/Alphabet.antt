@@ -1,0 +1,109 @@
+-- Facts about one character, and about a text character by character, for both alphabets.
+
+from Rattle.stack_base32.specs.Defs use
+    all_chars, char, is_char, marks, separator, tidy, upper, value
+from Rattle.stack_base32.specs.Lemmas.Packing use Fives
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, eqb, false, length, refl, true, ℕ, ⊤, ◌&&◌, ◌++◌, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+from std.List use map
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Booleans
+
+abbrev Flag : Bool → Type 0
+Flag true = ⊤
+Flag false = ⊥
+
+pub never : false ≡ true → ⊥
+never clash = subst Flag (sym clash) tt
+
+pub both : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+both true true _ = (refl, refl)
+both true false clash = absurd (never clash)
+both false b clash = absurd (never clash)
+
+pub joined : (a b : Bool) → a ≡ true → b ≡ true → (a && b) ≡ true
+joined a b is_a is_b = ap (λ x. x && b) is_a ∙ ap (λ x. true && x) is_b
+
+-- ---- One character
+
+-- The character of a value below 32 is in the alphabet,
+pub is_char-char : (hex : Bool) (v : ℕ) → v < 32 → is_char hex (char hex v) ≡ true
+is_char-char false v small = grind
+is_char-char true v small = grind
+
+-- and its value is the value that it was made from.
+pub value-char : (hex : Bool) (v : ℕ) → v < 32 → value hex (char hex v) ≡ v
+value-char false v small = grind
+value-char true v small = grind
+
+-- No byte has a value of 32 or more.
+pub value-small : (hex : Bool) (c : ℕ) → value hex c < 32
+value-small false c = grind
+value-small true c = grind
+
+-- A character in the alphabet is the character of its value,
+pub char-value : (hex : Bool) (c : ℕ) → is_char hex c ≡ true → char hex (value hex c) ≡ c
+char-value false c known = grind
+char-value true c known = grind
+
+-- and it is not the padding character.
+pub char-not_mark : (hex : Bool) (c : ℕ) → is_char hex c ≡ true → eqb c 61 ≡ false
+char-not_mark false c known = grind
+char-not_mark true c known = grind
+
+-- A character of section 6 is no space or hyphen, and is a capital if it is a letter.
+pub char-not_separator : (c : ℕ) → is_char false c ≡ true → separator c ≡ false
+char-not_separator c known = grind
+
+pub char-upper : (c : ℕ) → is_char false c ≡ true → upper c ≡ c
+char-upper c known = grind
+
+-- ---- Texts
+
+pub fives-values : (hex : Bool) (text : List ℕ) → Fives (map (value hex) text)
+fives-values hex [] = tt
+fives-values hex (c ∷ rest) = (value-small hex c, fives-values hex rest)
+
+pub values-chars :
+  (hex : Bool) (values : List ℕ) → Fives values → map (value hex) (map (char hex) values) ≡ values
+values-chars hex [] _ = refl
+values-chars hex (v ∷ rest) fits =
+  ap (λ h. h ∷ map (value hex) (map (char hex) rest)) (value-char hex v fits.0)
+  ∙ ap (λ t. v ∷ t) (values-chars hex rest fits.1)
+
+pub chars-values :
+  (hex : Bool) (text : List ℕ) → all_chars hex text ≡ true →
+  map (char hex) (map (value hex) text) ≡ text
+chars-values hex [] _ = refl
+chars-values hex (c ∷ rest) known =
+  let parts : (is_char hex c ≡ true) × (all_chars hex rest ≡ true) =
+    both (is_char hex c) (all_chars hex rest) known in
+  ap (λ h. h ∷ map (char hex) (map (value hex) rest)) (char-value hex c parts.0)
+  ∙ ap (λ t. c ∷ t) (chars-values hex rest parts.1)
+
+pub all_chars-chars :
+  (hex : Bool) (values : List ℕ) → Fives values → all_chars hex (map (char hex) values) ≡ true
+all_chars-chars hex [] _ = refl
+all_chars-chars hex (v ∷ rest) fits =
+  joined (is_char hex (char hex v)) (all_chars hex (map (char hex) rest))
+    (is_char-char hex v fits.0) (all_chars-chars hex rest fits.1)
+
+-- A text of characters has no = in it,
+pub marks-chars : (hex : Bool) (text : List ℕ) → all_chars hex text ≡ true → marks text ≡ 0
+marks-chars hex [] _ = refl
+marks-chars hex (c ∷ rest) known =
+  let parts : (is_char hex c ≡ true) × (all_chars hex rest ≡ true) =
+    both (is_char hex c) (all_chars hex rest) known in
+  let none : cond (eqb c 61) 1 0 ≡ 0 = ap (λ b. cond {A = ℕ} b 1 0) (char-not_mark hex c parts.0) in
+  omega (none, marks-chars hex rest parts.1)
+
+-- and nothing to tidy.
+pub tidy-chars : (text : List ℕ) → all_chars false text ≡ true → tidy text ≡ text
+tidy-chars [] _ = refl
+tidy-chars (c ∷ rest) known =
+  let parts : (is_char false c ≡ true) × (all_chars false rest ≡ true) =
+    both (is_char false c) (all_chars false rest) known in
+  ap (λ b. cond b (tidy rest) (upper c ∷ tidy rest)) (char-not_separator c parts.0)
+  ∙ ap (λ h. h ∷ tidy rest) (char-upper c parts.0)
+  ∙ ap (λ t. c ∷ t) (tidy-chars rest parts.1)

@@ -1,0 +1,790 @@
+//! Base32 of RFC 4648, with and without `=` padding, and a lenient reader for typed secrets.
+//! Every function works on values or caller-owned slices and allocates nothing.
+//!
+//! Lengths are public: of the bytes, of the text, and so also the number of `=` in it. The bytes and
+//! the other characters are secret. No branch, index or shift amount depends on them, and no division
+//! except by a constant power of two, which is a shift. The one exception is the last answer, whether
+//! the text was well formed. In the lenient functions the places of spaces and hyphens are public too.
+//!
+//! Inside this file `hex` picks the alphabet: false for section 6, true for section 7.
+
+ghost { from native.List use drop, get_or, replicate, take };
+ghost { from std.List use map };
+
+// ---- One character
+
+/// The character for a five-bit value. Each step adds what the alphabet jumps by at that value, and the
+/// last factor gives 0 for 32 and above.
+#[total]
+fn char_of(value: u8, hex: bool) -> u8
+    ensures { result ≡ specs.char hex value }
+{
+    let v = value as u32;
+    let c = if hex {
+        v + 48 + 7 * ((v >= 10) as u32)
+    } else {
+        v + 65 - 41 * ((v >= 26) as u32)
+    };
+    (c * ((v < 32) as u32)) as u8
+}
+
+/// The five-bit value of a character, with true. Any other byte gives (0, false).
+#[total]
+fn value_of(byte: u8, hex: bool) -> (u8, bool)
+    ensures value { result.0 ≡ specs.value hex byte }
+    ensures member { result.1 ≡ specs.is_char hex byte }
+    ensures small { result.0 < 32 }
+{
+    // `letter` and `digit` are 1 for a byte in that range and 0 for any other.
+    let b = byte as u32;
+    if hex {
+        let digit = ((b >= 48) as u32) - ((b >= 58) as u32);
+        let letter = ((b >= 65) as u32) - ((b >= 87) as u32);
+        let v = b * (digit + letter) - 48 * digit - 55 * letter;
+        (v as u8, digit + letter == 1)
+    } else {
+        let letter = ((b >= 65) as u32) - ((b >= 91) as u32);
+        let digit = ((b >= 50) as u32) - ((b >= 56) as u32);
+        let v = b * (letter + digit) - 65 * letter - 24 * digit;
+        (v as u8, letter + digit == 1)
+    }
+}
+
+/// The capital of a small letter, and any other byte as it is.
+#[total]
+fn upper_of(byte: u8) -> u8
+    ensures { result ≡ specs.upper byte }
+{
+    let b = byte as u32;
+    let small = ((b >= 97) as u32) - ((b >= 123) as u32);
+    (b - 32 * small) as u8
+}
+
+// ---- Bytes to characters
+
+/// The byte at `i`, or 0 after the end.
+#[total]
+fn get(input: &[u8], i: usize) -> u8
+    ensures { result ≡ get_or input.now i 0 }
+{
+    if i < input.len() { input[i] } else { 0 }
+}
+
+/// The eight characters for the first five bytes, with 0 for a missing byte.
+#[total]
+fn encode_group(input: &[u8], hex: bool) -> [u8; 8]
+    ensures {
+        result ≡ map (specs.char hex)
+            (specs.eight (get_or input.now 0 0) (get_or input.now 1 0) (get_or input.now 2 0)
+                (get_or input.now 3 0) (get_or input.now 4 0))
+    }
+{
+    let a = get(input, 0);
+    let b = get(input, 1);
+    let c = get(input, 2);
+    let d = get(input, 3);
+    let e = get(input, 4);
+    [
+        char_of(a / 8, hex),
+        char_of(a % 8 * 4 + b / 64, hex),
+        char_of(b / 2 % 32, hex),
+        char_of(b % 2 * 16 + c / 16, hex),
+        char_of(c % 16 * 2 + d / 128, hex),
+        char_of(d / 4 % 32, hex),
+        char_of(d % 4 * 8 + e / 32, hex),
+        char_of(e % 32, hex),
+    ]
+}
+
+/// Store the first `count` items at `at`. Nothing else changes.
+#[total]
+fn write(output: &mut [u8], at: usize, items: &[u8], count: usize)
+    requires small { count ≤ length items.now }
+    requires room { at + count ≤ length output.old }
+    ensures size { length output.new ≡ length output.old }
+    ensures before { take (at + count) output.new ≡ take at output.old ++ take count items.now }
+    ensures after { drop (at + count) output.new ≡ drop (at + count) output.old }
+{
+    let mut i = 0;
+    while i < count {
+        output[at + i] = items[i];
+        i += 1;
+    }
+}
+
+/// Store `=` from `start` up to `end`. Nothing else changes.
+#[total]
+fn fill(output: &mut [u8], start: usize, end: usize)
+    requires order { start ≤ end }
+    requires room { end ≤ length output.old }
+    ensures size { length output.new ≡ length output.old }
+    ensures before { take end output.new ≡ take start output.old ++ replicate (end - start) 61 }
+    ensures after { drop end output.new ≡ drop end output.old }
+{
+    let mut i = start;
+    while i < end {
+        output[i] = 61;
+        i += 1;
+    }
+}
+
+/// Write the text without padding, for which there must be room. Returns its length.
+#[total]
+fn write_text(input: &[u8], output: &mut [u8], hex: bool) -> usize
+    requires { length (specs.encode_unpadded hex input.now) ≤ length output.old }
+    ensures count { result ≡ length (specs.encode_unpadded hex input.now) }
+    ensures size { length output.new ≡ length output.old }
+    ensures text { take result output.new ≡ specs.encode_unpadded hex input.now }
+    ensures rest { drop result output.new ≡ drop result output.old }
+{
+    let mut at = 0;
+    let mut from = 0;
+    while from < input.len() {
+        let left = &input[from..];
+        let n = left.len();
+        let group = encode_group(left, hex);
+        let count = if n >= 5 { 8 } else { (8 * n + 4) / 5 };
+        write(output, at, &group, count);
+        at += count;
+        from += if n >= 5 { 5 } else { n };
+    }
+    at
+}
+
+/// The length of the text without padding for `n` bytes: eight characters for every five bytes, rounded
+/// up to a whole character. If that does not fit a `usize` the result is (0, false).
+#[total]
+pub fn encoded_len_unpadded(n: usize) -> (usize, bool)
+    ensures value { result.1 ≡ true → result.0 ≡ (8 * n + 4) / 5 }
+    ensures fits { (8 * n + 4) / 5 < 2 ^ usize_bits → result.1 ≡ true }
+    ensures overflow { result.1 ≡ false → result.0 ≡ 0 × 2 ^ usize_bits ≤ (8 * n + 4) / 5 }
+{
+    let tail = (8 * (n % 5) + 4) / 5;
+    match (n / 5).checked_mul(8) {
+        Some(whole) => match whole.checked_add(tail) {
+            Some(len) => (len, true),
+            None => (0, false),
+        },
+        None => (0, false),
+    }
+}
+
+/// The length of the text with padding for `n` bytes: eight characters for every five bytes, rounded up
+/// to a multiple of eight. If that does not fit a `usize` the result is (0, false).
+#[total]
+pub fn encoded_len(n: usize) -> (usize, bool)
+    ensures value { result.1 ≡ true → result.0 ≡ 8 * ((n + 4) / 5) }
+    ensures fits { 8 * ((n + 4) / 5) < 2 ^ usize_bits → result.1 ≡ true }
+    ensures overflow { result.1 ≡ false → result.0 ≡ 0 × 2 ^ usize_bits ≤ 8 * ((n + 4) / 5) }
+{
+    let groups = if n % 5 == 0 { n / 5 } else { n / 5 + 1 };
+    match groups.checked_mul(8) {
+        Some(len) => (len, true),
+        None => (0, false),
+    }
+}
+
+/// `encode_unpadded` for either alphabet.
+#[total]
+fn encode_unpadded_in(input: &[u8], output: &mut [u8], hex: bool) -> (usize, bool)
+    ensures size { length output.new ≡ length output.old }
+    ensures fits { (8 * length input.now + 4) / 5 ≤ length output.old → result.1 ≡ true }
+    ensures count {
+        result.1 ≡ true → result.0 ≡ (8 * length input.now + 4) / 5 × result.0 ≤ length output.old
+    }
+    ensures text { result.1 ≡ true → take result.0 output.new ≡ specs.encode_unpadded hex input.now }
+    ensures rest { result.1 ≡ true → drop result.0 output.new ≡ drop result.0 output.old }
+    ensures kept { result.1 ≡ false → result.0 ≡ 0 × output.new ≡ output.old }
+{
+    let (len, ok) = encoded_len_unpadded(input.len());
+    if !ok || len > output.len() {
+        return (0, false);
+    }
+    let end = write_text(input, output, hex);
+    (end, true)
+}
+
+/// `encode` for either alphabet.
+#[total]
+fn encode_in(input: &[u8], output: &mut [u8], hex: bool) -> (usize, bool)
+    ensures size { length output.new ≡ length output.old }
+    ensures fits { 8 * ((length input.now + 4) / 5) ≤ length output.old → result.1 ≡ true }
+    ensures count {
+        result.1 ≡ true → result.0 ≡ 8 * ((length input.now + 4) / 5) × result.0 ≤ length output.old
+    }
+    ensures text { result.1 ≡ true → take result.0 output.new ≡ specs.encode hex input.now }
+    ensures rest { result.1 ≡ true → drop result.0 output.new ≡ drop result.0 output.old }
+    ensures kept { result.1 ≡ false → result.0 ≡ 0 × output.new ≡ output.old }
+{
+    let (len, ok) = encoded_len(input.len());
+    if !ok || len > output.len() {
+        return (0, false);
+    }
+    let end = write_text(input, output, hex);
+    fill(output, end, len);
+    (len, true)
+}
+
+// ---- Characters to bytes
+
+/// The lowest `k` bits of a word.
+#[total]
+fn low_bits(x: u32, k: u32) -> u32
+    requires { k < 8 }
+    ensures { result ≡ x % 2 ^ k }
+{
+    x & ((1 << k) - 1)
+}
+
+/// Take in one more five-bit value, when `bits` bits are in `held`. If that makes a byte, store it at
+/// `at`. Returns the new `at`, `held` and `bits`. `bits` only depends on how many values came before.
+#[total]
+fn push(output: &mut [u8], at: usize, held: u32, bits: u32, value: u8) -> (usize, u32, u32)
+    requires bits { bits < 8 }
+    requires held { held < 2 ^ bits }
+    requires value { value < 32 }
+    requires room { 3 ≤ bits → at < length output.old }
+    ensures size { length output.new ≡ length output.old }
+    ensures few { result.2 < 8 }
+    ensures small { result.1 < 2 ^ result.2 }
+    ensures step {
+        (rest : List ℕ) →
+            take result.0 output.new ++ specs.stream result.1 result.2 rest
+                ≡ take at output.old ++ specs.stream held bits (value ∷ rest)
+    }
+    ensures count {
+        (rest : List ℕ) →
+            result.0 + length (specs.stream result.1 result.2 rest)
+                ≡ at + length (specs.stream held bits (value ∷ rest))
+    }
+    ensures onward { at ≤ result.0 }
+    ensures after { drop result.0 output.new ≡ drop result.0 output.old }
+{
+    let word = held * 32 + value as u32;
+    if bits >= 3 {
+        let k = bits - 3;
+        output[at] = (word >> k) as u8;
+        (at + 1, low_bits(word, k), k)
+    } else {
+        (at, word, bits + 5)
+    }
+}
+
+/// Whether `n` characters, the last of which has the value `last`, can end a text: no character is left
+/// over, and the bits that fill no byte are zero.
+#[total]
+fn good_end(n: usize, last: u8) -> bool
+    ensures { result ≡ (ltb (5 * n % 8) 5 && eqb (last % 2 ^ (5 * n % 8)) 0) }
+{
+    let spare = 5 * (n % 8) % 8;
+    if spare >= 5 {
+        return false;
+    }
+    low_bits(last as u32, spare as u32) == 0
+}
+
+/// Whether a text without padding is well formed. It reads every character, also after a bad one.
+#[total]
+fn check_text(text: &[u8], hex: bool) -> bool
+    ensures { result ≡ specs.valid_unpadded hex text.now }
+{
+    let mut good = true;
+    let mut last = 0;
+    for &c in text {
+        let (v, ok) = value_of(c, hex);
+        good = good & ok;
+        last = v;
+    }
+    good & good_end(text.len(), last)
+}
+
+/// Write the bytes of a text without padding, for which there must be room. Returns how many there are.
+#[total]
+fn read_text(text: &[u8], output: &mut [u8], hex: bool) -> usize
+    requires { length (specs.decode_unpadded hex text.now) ≤ length output.old }
+    ensures count { result ≡ length (specs.decode_unpadded hex text.now) }
+    ensures size { length output.new ≡ length output.old }
+    ensures bytes { take result output.new ≡ specs.decode_unpadded hex text.now }
+    ensures rest { drop result output.new ≡ drop result output.old }
+{
+    let mut at = 0;
+    let mut held = 0;
+    let mut bits = 0;
+    for &c in text {
+        let (v, _) = value_of(c, hex);
+        let (next, kept, more) = push(output, at, held, bits, v);
+        at = next;
+        held = kept;
+        bits = more;
+    }
+    at
+}
+
+/// The number of bytes for `n` characters, rounded down.
+#[total]
+fn bytes_for(n: usize) -> usize
+    ensures { result ≡ 5 * n / 8 }
+{
+    n / 8 * 5 + n % 8 * 5 / 8
+}
+
+/// The number of `=` in a text. This is public, as the length of the bytes is.
+#[total]
+fn count_marks(text: &[u8]) -> usize
+    ensures { result ≡ specs.marks text.now }
+{
+    let mut count: usize = 0;
+    for &c in text {
+        count += (c == 61) as usize;
+    }
+    count
+}
+
+/// The characters before the padding, with true. A text that is no multiple of eight long, or has eight
+/// `=` or more, gives (0, false).
+#[total]
+fn body_len(text: &[u8]) -> (usize, bool)
+    ensures ok { result.1 ≡ (eqb (length text.now % 8) 0 && ltb (specs.marks text.now) 8) }
+    ensures value { result.1 ≡ true → result.0 ≡ length text.now - specs.marks text.now }
+    ensures bound { result.0 ≤ length text.now }
+{
+    let marks = count_marks(text);
+    if text.len() % 8 != 0 || marks >= 8 {
+        return (0, false);
+    }
+    (text.len() - marks, true)
+}
+
+/// `decoded_len_unpadded` for either alphabet.
+#[total]
+fn measure_unpadded(text: &[u8], hex: bool) -> (usize, bool)
+    ensures valid { result.1 ≡ specs.valid_unpadded hex text.now }
+    ensures count { result.1 ≡ true → result.0 ≡ length (specs.decode_unpadded hex text.now) }
+    ensures rejected { result.1 ≡ false → result.0 ≡ 0 }
+{
+    if check_text(text, hex) { (bytes_for(text.len()), true) } else { (0, false) }
+}
+
+/// `decoded_len` for either alphabet.
+#[total]
+fn measure(text: &[u8], hex: bool) -> (usize, bool)
+    ensures valid { result.1 ≡ specs.valid hex text.now }
+    ensures count { result.1 ≡ true → result.0 ≡ length (specs.decode hex text.now) }
+    ensures rejected { result.1 ≡ false → result.0 ≡ 0 }
+{
+    let (len, ok) = body_len(text);
+    if !ok {
+        return (0, false);
+    }
+    measure_unpadded(&text[..len], hex)
+}
+
+/// `decode_unpadded` for either alphabet.
+#[total]
+fn decode_unpadded_in(text: &[u8], output: &mut [u8], hex: bool) -> (usize, bool)
+    ensures size { length output.new ≡ length output.old }
+    ensures valid {
+        result.1 ≡ (specs.valid_unpadded hex text.now
+            && leb (length (specs.decode_unpadded hex text.now)) (length output.old))
+    }
+    ensures exact {
+        (result.1 ≡ true)
+            ↔ ((bytes : List ℕ) × specs.Bytes bytes × (text.now ≡ specs.encode_unpadded hex bytes)
+                × (length bytes ≤ length output.old))
+    }
+    ensures count { result.1 ≡ true → result.0 ≡ length (specs.decode_unpadded hex text.now) }
+    ensures bytes { result.1 ≡ true → take result.0 output.new ≡ specs.decode_unpadded hex text.now }
+    ensures rest { result.1 ≡ true → drop result.0 output.new ≡ drop result.0 output.old }
+    ensures kept { result.1 ≡ false → result.0 ≡ 0 × output.new ≡ output.old }
+    ensures round_trip {
+        (bytes : List ℕ) → specs.Bytes bytes → text.now ≡ specs.encode_unpadded hex bytes →
+            length bytes ≤ length output.old →
+            result.0 ≡ length bytes × result.1 ≡ true × take (length bytes) output.new ≡ bytes
+    }
+{
+    let (count, ok) = measure_unpadded(text, hex);
+    if !ok || count > output.len() {
+        return (0, false);
+    }
+    let end = read_text(text, output, hex);
+    (end, true)
+}
+
+/// `decode` for either alphabet.
+#[total]
+fn decode_in(text: &[u8], output: &mut [u8], hex: bool) -> (usize, bool)
+    ensures size { length output.new ≡ length output.old }
+    ensures valid {
+        result.1 ≡ (specs.valid hex text.now
+            && leb (length (specs.decode hex text.now)) (length output.old))
+    }
+    ensures exact {
+        (result.1 ≡ true)
+            ↔ ((bytes : List ℕ) × specs.Bytes bytes × (text.now ≡ specs.encode hex bytes)
+                × (length bytes ≤ length output.old))
+    }
+    ensures count { result.1 ≡ true → result.0 ≡ length (specs.decode hex text.now) }
+    ensures bytes { result.1 ≡ true → take result.0 output.new ≡ specs.decode hex text.now }
+    ensures rest { result.1 ≡ true → drop result.0 output.new ≡ drop result.0 output.old }
+    ensures kept { result.1 ≡ false → result.0 ≡ 0 × output.new ≡ output.old }
+    ensures round_trip {
+        (bytes : List ℕ) → specs.Bytes bytes → text.now ≡ specs.encode hex bytes →
+            length bytes ≤ length output.old →
+            result.0 ≡ length bytes × result.1 ≡ true × take (length bytes) output.new ≡ bytes
+    }
+{
+    let (len, ok) = body_len(text);
+    if !ok {
+        return (0, false);
+    }
+    decode_unpadded_in(&text[..len], output, hex)
+}
+
+// ---- Typed text
+
+/// Whether a byte is a space or a hyphen.
+#[total]
+fn is_separator(byte: u8) -> bool
+    ensures { result ≡ specs.separator byte }
+{
+    (byte == 32) | (byte == 45)
+}
+
+/// The number of characters that are no separators, and how many of them are `=`.
+#[total]
+fn count_typed(text: &[u8]) -> (usize, usize)
+    ensures chars { result.0 ≡ length (specs.tidy text.now) }
+    ensures marks { result.1 ≡ specs.marks (specs.tidy text.now) }
+{
+    let mut chars: usize = 0;
+    let mut marks: usize = 0;
+    for &c in text {
+        if !is_separator(c) {
+            chars += 1;
+            marks += (c == 61) as usize;
+        }
+    }
+    (chars, marks)
+}
+
+/// Whether the first `len` characters of the tidied text are well formed without padding.
+#[total]
+fn check_typed(text: &[u8], len: usize) -> bool
+    requires { len ≤ length (specs.tidy text.now) }
+    ensures { result ≡ specs.valid_unpadded specs.base32 (take len (specs.tidy text.now)) }
+{
+    let mut good = true;
+    let mut last = 0;
+    let mut left = len;
+    for &c in text {
+        if !is_separator(c) && left > 0 {
+            let (v, ok) = value_of(upper_of(c), false);
+            good = good & ok;
+            last = v;
+            left -= 1;
+        }
+    }
+    good & good_end(len, last)
+}
+
+/// Write the bytes of the first `len` characters of the tidied text, for which there must be room.
+#[total]
+fn read_typed(text: &[u8], output: &mut [u8], len: usize) -> usize
+    requires {
+        length (specs.decode_unpadded specs.base32 (take len (specs.tidy text.now))) ≤ length output.old
+    }
+    ensures count {
+        result ≡ length (specs.decode_unpadded specs.base32 (take len (specs.tidy text.now)))
+    }
+    ensures size { length output.new ≡ length output.old }
+    ensures bytes {
+        take result output.new ≡ specs.decode_unpadded specs.base32 (take len (specs.tidy text.now))
+    }
+    ensures rest { drop result output.new ≡ drop result output.old }
+{
+    let mut at = 0;
+    let mut held = 0;
+    let mut bits = 0;
+    let mut left = len;
+    for &c in text {
+        if !is_separator(c) && left > 0 {
+            let (v, _) = value_of(upper_of(c), false);
+            let (next, kept, more) = push(output, at, held, bits, v);
+            at = next;
+            held = kept;
+            bits = more;
+            left -= 1;
+        }
+    }
+    at
+}
+
+/// The number of characters of a typed text before its padding, with true. If it has `=` at all, the
+/// padding has to be complete, as in `body_len`.
+#[total]
+fn typed_len(text: &[u8]) -> (usize, bool)
+    ensures bound { result.0 ≤ length (specs.tidy text.now) }
+    ensures valid {
+        result.1 ≡ true → specs.valid specs.base32 (specs.normalise text.now)
+            ≡ specs.valid_unpadded specs.base32 (take result.0 (specs.tidy text.now))
+    }
+    ensures bytes {
+        result.1 ≡ true → specs.decode specs.base32 (specs.normalise text.now)
+            ≡ specs.decode_unpadded specs.base32 (take result.0 (specs.tidy text.now))
+    }
+    ensures refused { result.1 ≡ false → specs.valid specs.base32 (specs.normalise text.now) ≡ false }
+{
+    let (chars, marks) = count_typed(text);
+    if marks != 0 && (chars % 8 != 0 || marks >= 8) {
+        return (0, false);
+    }
+    (chars - marks, true)
+}
+
+// ---- The public functions
+
+/// Write the Base32 text of `input` with `=` padding at the start of `output`.
+/// Returns (characters written, true). If `output` is too short for the whole text, leaves it
+/// unchanged and returns (0, false).
+#[total]
+pub fn encode(input: &[u8], output: &mut [u8]) -> (usize, bool)
+    ensures size { length output.new ≡ length output.old }
+    ensures fits { 8 * ((length input.now + 4) / 5) ≤ length output.old → result.1 ≡ true }
+    ensures count {
+        result.1 ≡ true → result.0 ≡ 8 * ((length input.now + 4) / 5) × result.0 ≤ length output.old
+    }
+    ensures text { result.1 ≡ true → take result.0 output.new ≡ specs.encode specs.base32 input.now }
+    ensures rest { result.1 ≡ true → drop result.0 output.new ≡ drop result.0 output.old }
+    ensures kept { result.1 ≡ false → result.0 ≡ 0 × output.new ≡ output.old }
+{
+    encode_in(input, output, false)
+}
+
+/// Write the Base32 text of `input` without padding at the start of `output`, as authenticator apps
+/// show their secrets. Otherwise like `encode`.
+#[total]
+pub fn encode_unpadded(input: &[u8], output: &mut [u8]) -> (usize, bool)
+    ensures size { length output.new ≡ length output.old }
+    ensures fits { (8 * length input.now + 4) / 5 ≤ length output.old → result.1 ≡ true }
+    ensures count {
+        result.1 ≡ true → result.0 ≡ (8 * length input.now + 4) / 5 × result.0 ≤ length output.old
+    }
+    ensures text { result.1 ≡ true → take result.0 output.new ≡ specs.encode_unpadded specs.base32 input.now }
+    ensures rest { result.1 ≡ true → drop result.0 output.new ≡ drop result.0 output.old }
+    ensures kept { result.1 ≡ false → result.0 ≡ 0 × output.new ≡ output.old }
+{
+    encode_unpadded_in(input, output, false)
+}
+
+/// The number of bytes that a text with padding stands for, with true. (0, false) if `decode` would
+/// not accept the text.
+#[total]
+pub fn decoded_len(text: &[u8]) -> (usize, bool)
+    ensures valid { result.1 ≡ specs.valid specs.base32 text.now }
+    ensures count { result.1 ≡ true → result.0 ≡ length (specs.decode specs.base32 text.now) }
+    ensures rejected { result.1 ≡ false → result.0 ≡ 0 }
+{
+    measure(text, false)
+}
+
+/// The number of bytes that a text without padding stands for, with true. (0, false) if
+/// `decode_unpadded` would not accept the text.
+#[total]
+pub fn decoded_len_unpadded(text: &[u8]) -> (usize, bool)
+    ensures valid { result.1 ≡ specs.valid_unpadded specs.base32 text.now }
+    ensures count { result.1 ≡ true → result.0 ≡ length (specs.decode_unpadded specs.base32 text.now) }
+    ensures rejected { result.1 ≡ false → result.0 ≡ 0 }
+{
+    measure_unpadded(text, false)
+}
+
+/// Write the bytes that a text with padding stands for at the start of `output`. Accepts exactly the
+/// texts that `encode` writes. Returns (bytes written, true). For any other text, or if `output` is too
+/// short for all the bytes, leaves `output` unchanged and returns (0, false).
+#[total]
+pub fn decode(text: &[u8], output: &mut [u8]) -> (usize, bool)
+    ensures size { length output.new ≡ length output.old }
+    ensures valid {
+        result.1 ≡ (specs.valid specs.base32 text.now
+            && leb (length (specs.decode specs.base32 text.now)) (length output.old))
+    }
+    ensures exact {
+        (result.1 ≡ true)
+            ↔ ((bytes : List ℕ) × specs.Bytes bytes × (text.now ≡ specs.encode specs.base32 bytes)
+                × (length bytes ≤ length output.old))
+    }
+    ensures count { result.1 ≡ true → result.0 ≡ length (specs.decode specs.base32 text.now) }
+    ensures bytes { result.1 ≡ true → take result.0 output.new ≡ specs.decode specs.base32 text.now }
+    ensures rest { result.1 ≡ true → drop result.0 output.new ≡ drop result.0 output.old }
+    ensures kept { result.1 ≡ false → result.0 ≡ 0 × output.new ≡ output.old }
+    ensures round_trip {
+        (bytes : List ℕ) → specs.Bytes bytes → text.now ≡ specs.encode specs.base32 bytes →
+            length bytes ≤ length output.old →
+            result.0 ≡ length bytes × result.1 ≡ true × take (length bytes) output.new ≡ bytes
+    }
+{
+    decode_in(text, output, false)
+}
+
+/// Write the bytes that a text without padding stands for. Accepts exactly the texts that
+/// `encode_unpadded` writes. Otherwise like `decode`.
+#[total]
+pub fn decode_unpadded(text: &[u8], output: &mut [u8]) -> (usize, bool)
+    ensures size { length output.new ≡ length output.old }
+    ensures valid {
+        result.1 ≡ (specs.valid_unpadded specs.base32 text.now
+            && leb (length (specs.decode_unpadded specs.base32 text.now)) (length output.old))
+    }
+    ensures exact {
+        (result.1 ≡ true)
+            ↔ ((bytes : List ℕ) × specs.Bytes bytes × (text.now ≡ specs.encode_unpadded specs.base32 bytes)
+                × (length bytes ≤ length output.old))
+    }
+    ensures count { result.1 ≡ true → result.0 ≡ length (specs.decode_unpadded specs.base32 text.now) }
+    ensures bytes { result.1 ≡ true → take result.0 output.new ≡ specs.decode_unpadded specs.base32 text.now }
+    ensures rest { result.1 ≡ true → drop result.0 output.new ≡ drop result.0 output.old }
+    ensures kept { result.1 ≡ false → result.0 ≡ 0 × output.new ≡ output.old }
+    ensures round_trip {
+        (bytes : List ℕ) → specs.Bytes bytes → text.now ≡ specs.encode_unpadded specs.base32 bytes →
+            length bytes ≤ length output.old →
+            result.0 ≡ length bytes × result.1 ≡ true × take (length bytes) output.new ≡ bytes
+    }
+{
+    decode_unpadded_in(text, output, false)
+}
+
+/// The number of bytes that a typed text stands for, with true. (0, false) if `decode_lenient` would not
+/// accept the text.
+#[total]
+pub fn decoded_len_lenient(text: &[u8]) -> (usize, bool)
+    ensures valid { result.1 ≡ specs.valid specs.base32 (specs.normalise text.now) }
+    ensures count { result.1 ≡ true → result.0 ≡ length (specs.decode specs.base32 (specs.normalise text.now)) }
+    ensures rejected { result.1 ≡ false → result.0 ≡ 0 }
+{
+    let (len, ok) = typed_len(text);
+    if !ok || !check_typed(text, len) {
+        return (0, false);
+    }
+    (bytes_for(len), true)
+}
+
+/// Read a secret that a person typed or pasted. The text is read as `specs.normalise` of it: spaces and
+/// hyphens are left out, small letters count as capitals, and if there is no `=` at all the padding is
+/// added. The result is what `decode` gives for that text. Nothing else is forgiven: another character, an
+/// incomplete padding, or unused bits that are not zero.
+///
+/// Returns (bytes written, true). Otherwise, or if `output` is too short for all the bytes, leaves `output`
+/// unchanged and returns (0, false). An empty text, or one of only spaces and hyphens, gives (0, true).
+#[total]
+pub fn decode_lenient(text: &[u8], output: &mut [u8]) -> (usize, bool)
+    ensures size { length output.new ≡ length output.old }
+    ensures valid {
+        result.1 ≡ (specs.valid specs.base32 (specs.normalise text.now)
+            && leb (length (specs.decode specs.base32 (specs.normalise text.now))) (length output.old))
+    }
+    ensures exact {
+        (result.1 ≡ true)
+            ↔ ((bytes : List ℕ) × specs.Bytes bytes × (specs.normalise text.now ≡ specs.encode specs.base32 bytes)
+                × (length bytes ≤ length output.old))
+    }
+    ensures count { result.1 ≡ true → result.0 ≡ length (specs.decode specs.base32 (specs.normalise text.now)) }
+    ensures bytes { result.1 ≡ true → take result.0 output.new ≡ specs.decode specs.base32 (specs.normalise text.now) }
+    ensures rest { result.1 ≡ true → drop result.0 output.new ≡ drop result.0 output.old }
+    ensures kept { result.1 ≡ false → result.0 ≡ 0 × output.new ≡ output.old }
+    ensures round_trip {
+        (bytes : List ℕ) → specs.Bytes bytes → specs.normalise text.now ≡ specs.encode specs.base32 bytes →
+            length bytes ≤ length output.old →
+            result.0 ≡ length bytes × result.1 ≡ true × take (length bytes) output.new ≡ bytes
+    }
+{
+    let (len, ok) = typed_len(text);
+    if !ok || !check_typed(text, len) || bytes_for(len) > output.len() {
+        return (0, false);
+    }
+    let end = read_typed(text, output, len);
+    (end, true)
+}
+
+// ---- The alphabet of section 7
+
+/// `encode` with the alphabet `0-9 A-V`.
+#[total]
+pub fn encode_hex(input: &[u8], output: &mut [u8]) -> (usize, bool)
+    ensures size { length output.new ≡ length output.old }
+    ensures fits { 8 * ((length input.now + 4) / 5) ≤ length output.old → result.1 ≡ true }
+    ensures count {
+        result.1 ≡ true → result.0 ≡ 8 * ((length input.now + 4) / 5) × result.0 ≤ length output.old
+    }
+    ensures text { result.1 ≡ true → take result.0 output.new ≡ specs.encode specs.base32hex input.now }
+    ensures rest { result.1 ≡ true → drop result.0 output.new ≡ drop result.0 output.old }
+    ensures kept { result.1 ≡ false → result.0 ≡ 0 × output.new ≡ output.old }
+{
+    encode_in(input, output, true)
+}
+
+/// `encode_unpadded` with the alphabet `0-9 A-V`.
+#[total]
+pub fn encode_hex_unpadded(input: &[u8], output: &mut [u8]) -> (usize, bool)
+    ensures size { length output.new ≡ length output.old }
+    ensures fits { (8 * length input.now + 4) / 5 ≤ length output.old → result.1 ≡ true }
+    ensures count {
+        result.1 ≡ true → result.0 ≡ (8 * length input.now + 4) / 5 × result.0 ≤ length output.old
+    }
+    ensures text { result.1 ≡ true → take result.0 output.new ≡ specs.encode_unpadded specs.base32hex input.now }
+    ensures rest { result.1 ≡ true → drop result.0 output.new ≡ drop result.0 output.old }
+    ensures kept { result.1 ≡ false → result.0 ≡ 0 × output.new ≡ output.old }
+{
+    encode_unpadded_in(input, output, true)
+}
+
+/// `decode` with the alphabet `0-9 A-V`.
+#[total]
+pub fn decode_hex(text: &[u8], output: &mut [u8]) -> (usize, bool)
+    ensures size { length output.new ≡ length output.old }
+    ensures valid {
+        result.1 ≡ (specs.valid specs.base32hex text.now
+            && leb (length (specs.decode specs.base32hex text.now)) (length output.old))
+    }
+    ensures exact {
+        (result.1 ≡ true)
+            ↔ ((bytes : List ℕ) × specs.Bytes bytes × (text.now ≡ specs.encode specs.base32hex bytes)
+                × (length bytes ≤ length output.old))
+    }
+    ensures count { result.1 ≡ true → result.0 ≡ length (specs.decode specs.base32hex text.now) }
+    ensures bytes { result.1 ≡ true → take result.0 output.new ≡ specs.decode specs.base32hex text.now }
+    ensures rest { result.1 ≡ true → drop result.0 output.new ≡ drop result.0 output.old }
+    ensures kept { result.1 ≡ false → result.0 ≡ 0 × output.new ≡ output.old }
+    ensures round_trip {
+        (bytes : List ℕ) → specs.Bytes bytes → text.now ≡ specs.encode specs.base32hex bytes →
+            length bytes ≤ length output.old →
+            result.0 ≡ length bytes × result.1 ≡ true × take (length bytes) output.new ≡ bytes
+    }
+{
+    decode_in(text, output, true)
+}
+
+/// `decode_unpadded` with the alphabet `0-9 A-V`.
+#[total]
+pub fn decode_hex_unpadded(text: &[u8], output: &mut [u8]) -> (usize, bool)
+    ensures size { length output.new ≡ length output.old }
+    ensures valid {
+        result.1 ≡ (specs.valid_unpadded specs.base32hex text.now
+            && leb (length (specs.decode_unpadded specs.base32hex text.now)) (length output.old))
+    }
+    ensures exact {
+        (result.1 ≡ true)
+            ↔ ((bytes : List ℕ) × specs.Bytes bytes × (text.now ≡ specs.encode_unpadded specs.base32hex bytes)
+                × (length bytes ≤ length output.old))
+    }
+    ensures count { result.1 ≡ true → result.0 ≡ length (specs.decode_unpadded specs.base32hex text.now) }
+    ensures bytes { result.1 ≡ true → take result.0 output.new ≡ specs.decode_unpadded specs.base32hex text.now }
+    ensures rest { result.1 ≡ true → drop result.0 output.new ≡ drop result.0 output.old }
+    ensures kept { result.1 ≡ false → result.0 ≡ 0 × output.new ≡ output.old }
+    ensures round_trip {
+        (bytes : List ℕ) → specs.Bytes bytes → text.now ≡ specs.encode_unpadded specs.base32hex bytes →
+            length bytes ≤ length output.old →
+            result.0 ≡ length bytes × result.1 ≡ true × take (length bytes) output.new ≡ bytes
+    }
+{
+    decode_unpadded_in(text, output, true)
+}

@@ -1,0 +1,145 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_xor, suc
+from Rattle.stack_argon2.crate.given use
+    clear-given, compress-given, fill_hash-given, fill_memory-given, fill_segment-given,
+    fill_slice-given, from_bytes-given, last_column-given, permute_at-given, start_lanes-given,
+    to_bytes-given, xor_into-given
+from Rattle.stack_argon2.specs.Defs use
+    C, V, address_block, columns, first_blocks, in_lanes, join, passes, registers, rows, segment, slices,
+    start, with_registers, zeros
+from Rattle.stack_argon2.specs.Lemmas.Parts use zipped
+from Rattle.stack_blake2b.specs.Defs use parse, serialize
+from RattleGenerated.Prelude use length, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≡◌, ◌≤◌
+from native.List use take
+
+-- The first loop reads n registers, and the second writes n.
+abbrev pub permute_at {𝓁} : permute_at-given {𝓁, _}
+permute_at = record {
+  read = λ now.
+    (now.n ≤ 8) × (length now.v ≡ 16)
+    × (take (2 * now.n) now.v ≡ registers now.first now.stride now.n now.args.r.old);
+  read-measure = λ now. 8 - now.n;
+  write = λ now.
+    (now.n ≤ 8) × (now.r.old ≡ with_registers now.first now.stride now.n now.v now.args.r.old);
+  write-measure = λ now. 8 - now.n;
+}
+
+-- After i words, the first i are xored.
+abbrev pub xor_into {𝓁} : xor_into-given {𝓁, _}
+xor_into = record {
+  loop-i = λ now. (now.i ≤ 128) × (now.sum.old ≡ zipped bit_xor now.i now.args.sum.old now.block.now);
+  loop-i-measure = λ now. 128 - now.i;
+}
+
+-- After i lines of Q, and then after i lines of Z.
+abbrev pub compress {𝓁} : compress-given {𝓁, _}
+compress = record {
+  rows = λ now. (now.i ≤ 8) × (now.z ≡ rows now.i now.r);
+  rows-measure = λ now. 8 - now.i;
+  columns = λ now. (now.i ≤ 8) × (now.z ≡ columns now.i (rows 8 now.r));
+  columns-measure = λ now. 8 - now.i;
+}
+
+-- After i turns, v is V_i and the output starts with W_1 to W_i.
+abbrev pub fill_hash {𝓁} : fill_hash-given {𝓁, _}
+fill_hash = record {
+  loop-len = λ now.
+    (1 ≤ now.i) × (32 * now.i + 32 < length now.args.out.old)
+    × (length now.out.old ≡ length now.args.out.old)
+    × (now.v ≡ V (length now.args.out.old) now.text.now now.i)
+    × (take (32 * now.i) now.out.old
+        ≡ join (λ i. take 32 (V (length now.args.out.old) now.text.now (suc i))) now.i);
+  loop-len-measure = λ now. length now.args.out - 32 * now.i;
+}
+
+-- After i words, the first i are read.
+abbrev pub from_bytes {𝓁} : from_bytes-given {𝓁, _}
+from_bytes = record {
+  loop-i = λ now.
+    (now.i ≤ 128) × (length now.words ≡ 128) × (take now.i now.words ≡ parse now.i now.bytes.now);
+  loop-i-measure = λ now. 128 - now.i;
+}
+
+-- After i words, the first 8 * i bytes are written.
+abbrev pub to_bytes {𝓁} : to_bytes-given {𝓁, _}
+to_bytes = record {
+  loop-i = λ now.
+    (now.i ≤ 128) × (length now.bytes ≡ 1024)
+    × (take (8 * now.i) now.bytes ≡ serialize (take now.i now.words.now));
+  loop-i-measure = λ now. 128 - now.i;
+}
+
+-- The blocks of the segment up to place k are computed. In the first loop, `words` is the last
+-- address block made, which is the one that holds word k unless k starts a new one.
+abbrev pub fill_segment {𝓁} : fill_segment-given {𝓁, _}
+fill_segment = record {
+  public = λ now.
+    (start now.pass now.slice ≤ now.k) × (now.k ≤ now.segment)
+    × (length now.memory.old ≡ 128 * (4 * now.lanes * now.segment))
+    × (now.words
+        ≡ address_block now.pass now.lane now.slice (4 * now.lanes * now.segment) now.passes
+            ((now.k - 1) / 128 + 1))
+    × (now.memory.old
+        ≡ segment now.lanes now.segment now.passes now.args.memory.old now.pass now.slice now.lane
+            (now.k - start now.pass now.slice));
+  public-measure = λ now. now.segment - now.k;
+  secret = λ now.
+    (start now.pass now.slice ≤ now.k) × (now.k ≤ now.segment)
+    × (length now.memory.old ≡ 128 * (4 * now.lanes * now.segment))
+    × (now.memory.old
+        ≡ segment now.lanes now.segment now.args.passes now.args.memory.old now.pass now.slice now.lane
+            (now.k - start now.pass now.slice));
+  secret-measure = λ now. now.segment - now.k;
+}
+
+-- The lanes before `lane` are done.
+abbrev pub fill_slice {𝓁} : fill_slice-given {𝓁, _}
+fill_slice = record {
+  loop-lane = λ now.
+    (now.lane ≤ now.lanes) × (length now.memory.old ≡ 128 * (4 * now.lanes * now.segment))
+    × (now.memory.old
+        ≡ in_lanes now.lanes now.segment now.passes now.args.memory.old now.pass now.slice now.lane);
+  loop-lane-measure = λ now. now.lanes - now.lane;
+}
+
+-- The passes before `pass`, and the slices before `slice`, are done.
+abbrev pub fill_memory {𝓁} : fill_memory-given {𝓁, _}
+fill_memory = record {
+  loop-pass = λ now.
+    (now.pass ≤ now.passes) × (length now.memory.old ≡ 128 * (4 * now.lanes * now.segment))
+    × (now.memory.old ≡ passes now.lanes now.segment now.passes now.args.memory.old now.pass);
+  loop-pass-measure = λ now. now.passes - now.pass;
+  loop-slice = λ now.
+    (now.slice ≤ 4) × (length now.memory.old ≡ 128 * (4 * now.lanes * now.segment))
+    × (now.memory.old
+        ≡ slices now.lanes now.segment now.passes
+            (passes now.lanes now.segment now.passes now.args.memory.old now.pass) now.pass now.slice);
+  loop-slice-measure = λ now. 4 - now.slice;
+}
+
+-- The first i words are zero.
+abbrev pub clear {𝓁} : clear-given {𝓁, _}
+clear = record {
+  loop-i = λ now.
+    (now.i ≤ length now.memory.old) × (length now.memory.old ≡ length now.args.memory.old)
+    × (take now.i now.memory.old ≡ zeros now.i);
+  loop-i-measure = λ now. length now.memory - now.i;
+}
+
+-- The lanes before `lane` have their first two blocks.
+abbrev pub start_lanes {𝓁} : start_lanes-given {𝓁, _}
+start_lanes = record {
+  loop-lane = λ now.
+    (now.lane ≤ now.lanes) × (length now.memory.old ≡ 128 * (4 * now.lanes * now.segment))
+    × (now.memory.old ≡ first_blocks now.lanes now.segment now.start.now now.lane);
+  loop-lane-measure = λ now. now.lanes - now.lane;
+}
+
+abbrev pub last_column {𝓁} : last_column-given {𝓁, _}
+last_column = record {
+  loop-lane = λ now.
+    (1 ≤ now.lane) × (now.lane ≤ now.lanes) × (now.sum ≡ C now.segment now.memory.now (now.lane - 1));
+  loop-lane-measure = λ now. now.lanes - now.lane;
+}

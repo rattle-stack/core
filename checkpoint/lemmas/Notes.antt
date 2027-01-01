@@ -1,0 +1,340 @@
+-- A note can be read in one way only.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.stack_base64.specs.Defs use Bytes, decode, encode, quad, sextet, valid
+from Rattle.stack_base64.specs.Lemmas.Canonical use encode-decode
+from Rattle.stack_base64.specs.Lemmas.RoundTrip use decode-encode, sextet-small, valid-encode
+from Rattle.stack_checkpoint.specs.Defs use
+    AllGood, AnyBy, By, EachBy, GoodLine, IsCheckpoint, Lacks, Line, Opens, Signed, SignedCheckpoint, SomeBytes,
+    block, em_dash, line_text
+from Rattle.stack_checkpoint.specs.Inside use LineOf, LineParts, SignaturesPass, no_blank, starts_newline
+from Rattle.stack_checkpoint.specs.Lemmas.Names use
+    bytes-append, checkpoint_unique, encode-injective, encode_lacks, first_part, joined, lacks_append, name_lacks, no_part,
+    same_parts, same_rest
+from Rattle.stack_checkpoint.types use Checkpoint, Key
+from native.Bool use eqb
+from native.Decide use ℕ_discrete
+from native.List use drop, length, length-append, length-drop, length-take_of_le, take, take-append-drop
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, List-discrete, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The bytes of a Base64 text
+
+pub bytes-quad : (w x y z : ℕ) → Bytes (quad w x y z)
+bytes-quad w x y z =
+  let a = sextet-small w in
+  let b = sextet-small x in
+  let c = sextet-small y in
+  let d = sextet-small z in
+  go (eqb z 61) (eqb y 61) a b c d
+  where
+    go : (p q : Bool) → sextet w < 64 → sextet x < 64 → sextet y < 64 → sextet z < 64
+      → Bytes (cond p (cond q [ sextet w * 4 + sextet x / 16 ]
+            [ sextet w * 4 + sextet x / 16, sextet x % 16 * 16 + sextet y / 4 ])
+          [ sextet w * 4 + sextet x / 16, sextet x % 16 * 16 + sextet y / 4, sextet y % 4 * 64 + sextet z ])
+    go true true a b c d = (omega only (a, b), tt)
+    go true false a b c d = (omega only (a, b), (omega only (b, c), tt))
+    go false q a b c d = (omega only (a, b), (omega only (b, c), (omega only (c, d), tt)))
+
+pub bytes-decode : (text : List ℕ) → Bytes (decode text)
+bytes-decode [] = tt
+bytes-decode (w ∷ []) = tt
+bytes-decode (w ∷ x ∷ []) = tt
+bytes-decode (w ∷ x ∷ y ∷ []) = tt
+bytes-decode (w ∷ x ∷ y ∷ z ∷ rest) = bytes-append (quad w x y z) (decode rest) (bytes-quad w x y z) (bytes-decode rest)
+
+pub bytes-take : (n : ℕ) (xs : List ℕ) → Bytes xs → Bytes (take n xs)
+bytes-take zero _ _ = tt
+bytes-take (suc n) [] _ = tt
+bytes-take (suc n) (x ∷ xs) all = (all.0, bytes-take n xs all.1)
+
+pub bytes-drop : (n : ℕ) (xs : List ℕ) → Bytes xs → Bytes (drop n xs)
+bytes-drop zero _ all = all
+bytes-drop (suc n) [] _ = tt
+bytes-drop (suc n) (x ∷ xs) all = bytes-drop n xs all.1
+
+-- ---- One line
+
+-- The line that a name and a Base64 text make.
+abbrev pub made : (name packed : List ℕ) → Line
+made name packed = record { name = name; id = take 4 (decode packed); signature = drop 4 (decode packed) }
+
+pub made_packed : (packed : List ℕ) → valid packed ≡ true
+  → encode (take 4 (decode packed) ++ drop 4 (decode packed)) ≡ packed
+made_packed packed ok = ap encode (take-append-drop 4 (decode packed)) ∙ encode-decode packed ok
+
+pub made_text :
+  (line name packed : List ℕ) → LineParts line name packed → line ≡ line_text (made name packed)
+made_text line name packed parts =
+  parts.0 ∙ ap (λ l. em_dash ++ (name ++ (32 ∷ l))) (sym (made_packed packed parts.2))
+
+pub made_good : (line name packed : List ℕ) → LineParts line name packed → GoodLine (made name packed)
+made_good line name packed parts =
+  let all = bytes-decode packed in
+  let size = parts.3 in
+  (parts.1,
+    (length-take_of_le 4 (decode packed) (omega only size), bytes-take 4 (decode packed) all),
+    bytes-drop 4 (decode packed) all,
+    omega only (length-drop 4 (decode packed), size))
+
+pub line_payload : (it : Line) → GoodLine it → Bytes (it.id ++ it.signature)
+line_payload it good = bytes-append it.id it.signature (good.1).1 good.2
+
+-- A well formed line has such parts.
+pub parts_of : (line : List ℕ) (it : Line) → GoodLine it → line ≡ line_text it
+  → LineParts line it.name (encode (it.id ++ it.signature))
+parts_of line it good is =
+  let all = line_payload it good in
+  (is, good.0, valid-encode (it.id ++ it.signature) all,
+    omega only (ap length (decode-encode (it.id ++ it.signature) all), length-append it.id it.signature,
+      (good.1).0, good.3))
+
+-- The parts are determined by the line.
+pub same_line_parts :
+  (line name packed name' packed' : List ℕ) → LineParts line name packed → LineParts line name' packed'
+  → (name ≡ name') × (packed ≡ packed')
+same_line_parts line name packed name' packed' one other =
+  first_part 32 name name' packed packed' (name_lacks 32 name (inr (inl refl)) (one.1).1)
+    (name_lacks 32 name' (inr (inl refl)) (other.1).1)
+    (same_rest em_dash (name ++ (32 ∷ packed)) (name' ++ (32 ∷ packed')) (sym one.0 ∙ other.0))
+
+-- So the line that is made is the only one.
+pub made_only :
+  (line name packed : List ℕ) (it : Line) → LineParts line name packed → GoodLine it → line ≡ line_text it
+  → made name packed ≡ it
+made_only line name packed it parts good is =
+  let all = line_payload it good in
+  let same = same_line_parts line name packed it.name (encode (it.id ++ it.signature)) parts (parts_of line it good is) in
+  let whole : take 4 (decode packed) ++ drop 4 (decode packed) ≡ it.id ++ it.signature =
+    take-append-drop 4 (decode packed) ∙ ap decode same.1 ∙ decode-encode (it.id ++ it.signature) all in
+  let fields = same_parts (take 4 (decode packed)) it.id (drop 4 (decode packed)) it.signature
+    (((made_good line name packed parts).1).0 ∙ sym (good.1).0) whole in
+  λ j. record { name = same.0 j; id = fields.0 j; signature = fields.1 j }
+
+pub line_unique :
+  (a b : Line) → GoodLine a → GoodLine b → line_text a ≡ line_text b → a ≡ b
+line_unique a b one other same =
+  let parts = parts_of (line_text a) a one refl in
+  sym (made_only (line_text a) a.name (encode (a.id ++ a.signature)) a parts one refl)
+    ∙ made_only (line_text a) a.name (encode (a.id ++ a.signature)) b parts other same
+
+-- A signature line has no newline.
+pub line_lacks : (it : Line) → GoodLine it → Lacks 10 (line_text it)
+line_lacks it good =
+  ((λ is. omega only is), ((λ is. omega only is), ((λ is. omega only is), ((λ is. omega only is),
+    lacks_append 10 it.name (32 ∷ encode (it.id ++ it.signature)) (name_lacks 10 it.name (inl refl) (good.0).1)
+      ((λ is. omega only is), encode_lacks (it.id ++ it.signature))))))
+
+-- ---- All the lines
+
+abbrev pub chain : List Line → List Line → List Line
+chain [] more = more
+chain (line ∷ rest) more = line ∷ chain rest more
+
+pub block-chain : (done more : List Line) → block (chain done more) ≡ block done ++ block more
+block-chain [] more = refl
+block-chain (line ∷ done) more =
+  ap (λ l. line_text line ++ (10 ∷ l)) (block-chain done more)
+    ∙ sym (append_assoc (line_text line) (10 ∷ block done) (block more))
+
+pub good-chain : (done more : List Line) → AllGood done → AllGood more → AllGood (chain done more)
+good-chain [] more _ all = all
+good-chain (line ∷ done) more one all = (one.0, good-chain done more one.1 all)
+
+pub each-chain :
+  (key : Key) (text : List ℕ) (done more : List Line) → EachBy key text done → EachBy key text more
+  → EachBy key text (chain done more)
+each-chain key text [] more _ all = all
+each-chain key text (line ∷ done) more one all = (one.0, each-chain key text done more one.1 all)
+
+pub any-chain :
+  (key : Key) (done more : List Line) → AnyBy key done ⊎ AnyBy key more → AnyBy key (chain done more)
+any-chain key [] more (inl none) = absurd none
+any-chain key [] more (inr some) = some
+any-chain key (line ∷ done) more (inl (inl it)) = inl it
+any-chain key (line ∷ done) more (inl (inr later)) = inr (any-chain key done more (inl later))
+any-chain key (line ∷ done) more (inr later) = inr (any-chain key done more (inr later))
+
+pub chain-any :
+  (key : Key) (done more : List Line) → AnyBy key (chain done more) → AnyBy key done ⊎ AnyBy key more
+chain-any key [] more some = inr some
+chain-any key (line ∷ done) more (inl it) = inl (inl it)
+chain-any key (line ∷ done) more (inr later) =
+  elim (chain-any key done more later) [ inl one ↦ inl (inr one) | inr other ↦ inr other ]
+
+pub chain-each :
+  (key : Key) (text : List ℕ) (done more : List Line) → EachBy key text (chain done more) → EachBy key text more
+chain-each key text [] more all = all
+chain-each key text (line ∷ done) more all = chain-each key text done more all.1
+
+-- If some lines of a block were read, the others are a block.
+pub read_lines :
+  (done all : List Line) (rest : List ℕ) → AllGood done → AllGood all → block all ≡ block done ++ rest
+  → (more : List Line) × (all ≡ chain done more) × AllGood more × (rest ≡ block more)
+read_lines [] all rest _ good is = (all, refl, good, sym is)
+read_lines (line ∷ done) [] rest _ _ is = absurd (cc only is)
+read_lines (line ∷ done) (first ∷ all) rest one other is =
+  let cut = first_part 10 (line_text first) (line_text line) (block all) (block done ++ rest)
+    (line_lacks first other.0) (line_lacks line one.0)
+    (is ∙ append_assoc (line_text line) (10 ∷ block done) rest) in
+  let later = read_lines done all rest one.1 other.1 cut.1 in
+  let head : first ≡ line = line_unique first line other.0 one.0 cut.0 in
+  (later.0, (λ j. head j ∷ later.1 j), later.2, later.3)
+
+-- What was read so far: `signed` says whether a line was the key's.
+abbrev pub Progress : Key → (text signatures rest : List ℕ) (signed : Bool) → Type 0
+Progress key text signatures rest signed =
+  (done : List Line) × (signatures ≡ block done ++ rest) × AllGood done × EachBy key text done
+  × (signed ≡ true → AnyBy key done) × (signed ≡ false → AnyBy key done → ⊥)
+
+-- ---- The blank line
+
+pub blank_inside : (front rest : List ℕ) → no_blank (front ++ (10 ∷ 10 ∷ rest)) ≡ true → ⊥
+blank_inside [] rest is = grind only is
+blank_inside (x ∷ front) rest is = blank_inside front rest (grind only is)
+
+-- The last blank line is determined.
+pub last_same :
+  (a a' b b' : List ℕ) → no_blank (10 ∷ b) ≡ true → no_blank (10 ∷ b') ≡ true
+  → a ++ (10 ∷ 10 ∷ b) ≡ a' ++ (10 ∷ 10 ∷ b') → (a ≡ a') × (b ≡ b')
+last_same [] [] b b' _ _ same = (refl, ap (drop 2) same)
+last_same [] (x ∷ a') b b' clear _ same =
+  absurd (blank_inside a' b' (subst (λ l. no_blank l ≡ true) (ap (drop 1) same) clear))
+last_same (x ∷ a) [] b b' _ clear same =
+  absurd (blank_inside a b (subst (λ l. no_blank l ≡ true) (sym (ap (drop 1) same)) clear))
+last_same (x ∷ a) (y ∷ a') b b' clear clear' same =
+  let tails = last_same a a' b b' clear clear' (ap (drop 1) same) in
+  let head : x ≡ y = cc only same in
+  ((λ i. head i ∷ tails.0 i), tails.1)
+
+-- No blank line is in a block.
+pub no_blank-lacks :
+  (a b : List ℕ) → Lacks 10 a → no_blank (10 ∷ b) ≡ true → 1 ≤ length a → no_blank (a ++ (10 ∷ b)) ≡ true
+no_blank-lacks [] b _ _ some = absurd (omega only some)
+no_blank-lacks (x ∷ []) b lacks clear _ = grind only (lacks.0, clear)
+no_blank-lacks (x ∷ y ∷ a) b lacks clear _ =
+  grind only (lacks.0, no_blank-lacks (y ∷ a) b lacks.1 clear omega)
+
+pub block_no_blank : (lines : List Line) → AllGood lines → no_blank (10 ∷ block lines) ≡ true
+block_no_blank [] _ = refl
+block_no_blank (line ∷ rest) good =
+  no_blank-lacks (line_text line) (block rest) (line_lacks line good.0) (block_no_blank rest good.1) omega
+
+-- The two parts of a note, found as the last blank line.
+pub opens_parts :
+  (key : Key) (note text a signatures : List ℕ) → Opens key note text → note ≡ a ++ (10 ∷ 10 ∷ signatures)
+  → no_blank (10 ∷ signatures) ≡ true → (text ≡ a ++ [ 10 ]) × SignaturesPass key (a ++ [ 10 ]) signatures
+opens_parts key note text a signatures is cut clear =
+  let front = is.final.0 in
+  let lines = is.lines in
+  let whole : a ++ (10 ∷ 10 ∷ signatures) ≡ front ++ (10 ∷ 10 ∷ block lines) =
+    sym cut ∙ is.layout ∙ ap (λ l. l ++ (10 ∷ block lines)) is.final.1
+      ∙ append_assoc front [ 10 ] (10 ∷ block lines) in
+  let same = last_same a front signatures (block lines) clear (block_no_blank lines is.good) whole in
+  let same_text : text ≡ a ++ [ 10 ] = is.final.1 ∙ ap (λ l. l ++ [ 10 ]) (sym same.0) in
+  (same_text, (lines, same.1, is.good, is.some_signature,
+    subst (λ t. EachBy key t lines) same_text is.all_signatures))
+
+-- One note has one text.
+pub opens_unique : (key : Key) (note a b : List ℕ) → Opens key note a → Opens key note b → a ≡ b
+opens_unique key note a b one other =
+  let front = one.final.0 in
+  let cut : note ≡ front ++ (10 ∷ 10 ∷ block one.lines) =
+    one.layout ∙ ap (λ l. l ++ (10 ∷ block one.lines)) one.final.1
+      ∙ append_assoc front [ 10 ] (10 ∷ block one.lines) in
+  one.final.1
+    ∙ sym (opens_parts key note b front (block one.lines) other cut (block_no_blank one.lines one.good)).0
+
+-- One note is one checkpoint.
+pub signed_unique :
+  (key : Key) (origin note : List ℕ) (a b : Checkpoint) → SignedCheckpoint key origin note a
+  → SignedCheckpoint key origin note b → a ≡ b
+signed_unique key origin note a b one other =
+  checkpoint_unique one.0 a b one.2
+    (subst (λ t. IsCheckpoint t b) (opens_unique key note other.0 one.0 other.1 one.1) other.2)
+
+-- ---- Reading the lines one after the other
+
+-- Whether a line is the key's can be decided.
+pub by_or_not : (key : Key) (line : Line) → By key line ⊎ (By key line → ⊥)
+by_or_not key line =
+  elim (List-discrete ℕ_discrete line.name key.name.now)
+    [ no other ↦ inr (λ by. other by.0)
+    | yes name ↦
+        elim (List-discrete ℕ_discrete line.id key.id)
+          [ no other ↦ inr (λ by. other by.1)
+          | yes id ↦ inl (name, id) ] ]
+
+-- One line more.
+pub progress_step :
+  (key : Key) (text signatures rest line later : List ℕ) (signed mine after : Bool)
+  → Progress key text signatures rest signed → rest ≡ line ++ (10 ∷ later) → LineOf key text line mine
+  → (after ≡ true → (signed ≡ true) ⊎ (mine ≡ true)) → (after ≡ false → (signed ≡ false) × (mine ≡ false))
+  → Progress key text signatures later after
+progress_step key text signatures rest line later signed mine after so_far cut one some none =
+  let done = so_far.0 in
+  let it = one.0 in
+  let last : List Line = it ∷ [] in
+  let here : rest ≡ (line_text it ++ [ 10 ]) ++ later =
+    cut ∙ ap (λ l. l ++ (10 ∷ later)) one.1 ∙ sym (append_assoc (line_text it) [ 10 ] later) in
+  ( chain done last
+  , so_far.1 ∙ ap (λ l. block done ++ l) here ∙ sym (append_assoc (block done) (line_text it ++ [ 10 ]) later)
+      ∙ ap (λ l. l ++ later) (sym (block-chain done last))
+  , good-chain done last so_far.2 (one.2, tt)
+  , each-chain key text done last so_far.3 (one.3, tt)
+  , (λ is. any-chain key done last
+      (elim (some is) [ inl before ↦ inl (so_far.4 before) | inr now ↦ inr (inl (one.4 now)) ]))
+  , (λ is any. elim (chain-any key done last any)
+      [ inl before ↦ so_far.5 (none is).0 before
+      | inr now ↦ elim now [ inl by ↦ one.5 (none is).1 by | inr nothing ↦ nothing ] ]))
+
+-- What is left of a right block is a right block.
+pub progress_rest :
+  (key : Key) (text signatures rest : List ℕ) (signed : Bool) → Progress key text signatures rest signed
+  → SignaturesPass key text signatures
+  → (more : List Line) × (rest ≡ block more) × AllGood more × EachBy key text more
+    × (signed ≡ false → AnyBy key more)
+progress_rest key text signatures rest signed so_far all =
+  let done = so_far.0 in
+  let later = read_lines done all.0 rest so_far.2 all.2 (sym all.1 ∙ so_far.1) in
+  ( later.0
+  , later.3
+  , later.2
+  , chain-each key text done later.0 (subst (EachBy key text) later.1 all.4)
+  , λ is. elim (chain-any key done later.0 (subst (AnyBy key) later.1 all.3))
+      [ inl before ↦ absurd (so_far.5 is before) | inr now ↦ now ])
+
+-- The next line has to end.
+pub rest_ends :
+  (key : Key) (text rest : List ℕ) (more : List Line) → rest ≡ block more → 0 < length rest → Lacks 10 rest → ⊥
+rest_ends key text rest [] is some _ = omega only (ap length is, some)
+rest_ends key text rest (line ∷ more) is _ lacks = no_part 10 rest (line_text line) (block more) lacks is
+
+-- The next line is right.
+pub rest_line :
+  (key : Key) (text rest line later : List ℕ) (more : List Line) → rest ≡ block more → AllGood more
+  → EachBy key text more → rest ≡ line ++ (10 ∷ later) → Lacks 10 line
+  → ((mine : Bool) → LineOf key text line mine → ⊥) → ⊥
+rest_line key text rest line later [] is _ _ cut _ _ =
+  absurd (omega only (ap length (sym cut ∙ is), length-append line (10 ∷ later)))
+rest_line key text rest line later (first ∷ more) is good each cut lacks refused =
+  let same = first_part 10 line (line_text first) later (block more) lacks (line_lacks first good.0) (sym cut ∙ is) in
+  elim (by_or_not key first)
+    [ inl by ↦ refused true (first, same.0, good.0, each.0, (λ _. by), (λ wrong _. cc only wrong))
+    | inr other ↦ refused false (first, same.0, good.0, each.0, (λ wrong. absurd (cc only wrong)), (λ _. other)) ]
+
+pub nothing_left : (key : Key) (rest : List ℕ) (more : List Line) → rest ≡ block more → length rest ≤ 0
+  → AnyBy key more → ⊥
+nothing_left key rest [] _ _ none = none
+nothing_left key rest (line ∷ more) is empty _ =
+  omega only (ap length is, empty, length-append (line_text line) (10 ∷ block more))
+
+-- All lines were read.
+pub all_read :
+  (key : Key) (text signatures rest : List ℕ) (signed : Bool) → Progress key text signatures rest signed
+  → length rest ≤ 0 → signed ≡ true → SignaturesPass key text signatures
+all_read key text signatures [] signed so_far _ is =
+  (so_far.0, so_far.1 ∙ append-nil (block so_far.0), so_far.2, so_far.4 is, so_far.3)
+all_read key text signatures (x ∷ rest) signed so_far empty _ = absurd (omega only empty)

@@ -1,0 +1,204 @@
+-- The formats of a verifier key, a signed note and a checkpoint, and what it means that an entry is in
+-- the log of a signed checkpoint. Written from https://c2sp.org/signed-note and
+-- https://c2sp.org/tlog-checkpoint, whose words are quoted below.
+-- A byte is a natural number below 256, and a text is the list of its bytes.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from Rattle.stack_base64.specs.Defs use Bytes, encode
+from Rattle.stack_checkpoint.types use Checkpoint, Key
+from Rattle.stack_ed25519.specs.Defs use verify
+from Rattle.stack_hex.specs.Defs use encode as hex
+from Rattle.stack_merkle.specs.Claims use AllEntries, Collision
+from Rattle.stack_merkle.specs.Defs use MTH
+from Rattle.stack_sha256.specs.Defs use sha256
+from native.Bool use eqb, leb
+from native.List use get_elem?, get_or, length, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ◌≡◌
+
+-- A given number of bytes.
+abbrev pub SomeBytes : (count : ℕ) → List ℕ → Type 0
+SomeBytes count list = (length list ≡ count) × Bytes list
+
+-- The byte is nowhere in the list.
+abbrev pub Lacks : (byte : ℕ) → List ℕ → Type 0
+Lacks byte [] = Unit {0}
+Lacks byte (first ∷ rest) = (first ≢ byte) × Lacks byte rest
+
+-- ---- Key names
+
+-- "Key names MUST be non-empty and MUST NOT contain any Unicode spaces or plus (U+002B) characters."
+-- The Unicode spaces are the characters with the property White_Space. In UTF-8 they are
+--   U+0009 to U+000D and U+0020   one byte, 9 to 13 and 32
+--   U+0085, U+00A0                194 133, 194 160
+--   U+1680                        225 154 128
+--   U+2000 to U+200A              226 128 128 to 226 128 138
+--   U+2028, U+2029, U+202F        226 128 168, 226 128 169, 226 128 175
+--   U+205F                        226 129 159
+--   U+3000                        227 128 128
+-- and the plus is 43. `forbidden a b c` says that a character like this starts with the byte a, where b
+-- and c are the two bytes after it, or 0 at the end of the text. In UTF-8 no other character has one of
+-- these inside it, since only its first byte can be 194 or above.
+abbrev pub forbidden : (a b c : ℕ) → Bool
+forbidden a b c =
+  (leb 9 a && leb a 13) || eqb a 32 || eqb a 43
+    || (eqb a 194 && (eqb b 133 || eqb b 160))
+    || (eqb a 225 && eqb b 154 && eqb c 128)
+    || (eqb a 226 && eqb b 128 && ((leb 128 c && leb c 138) || eqb c 168 || eqb c 169 || eqb c 175))
+    || (eqb a 226 && eqb b 129 && eqb c 159)
+    || (eqb a 227 && eqb b 128 && eqb c 128)
+
+abbrev pub plain_name : List ℕ → Bool
+plain_name [] = true
+plain_name (a ∷ rest) = not (forbidden a (get_or rest 0 0) (get_or rest 1 0)) && plain_name rest
+
+abbrev pub GoodName : List ℕ → Type 0
+GoodName name = (1 ≤ length name) × (plain_name name ≡ true)
+
+-- ---- Verifier keys
+
+-- "key ID = SHA-256(key name || 0x0A || 0x01 || 32-byte Ed25519 public key)[:4]"
+abbrev pub key_id : (name point : List ℕ) → List ℕ
+key_id name point = take 4 (sha256 (name ++ (10 ∷ 1 ∷ point)))
+
+-- "<key name>+hex(32-bit key ID)+base64(signature type || public key)", where the signature type of
+-- Ed25519 is the byte 0x01 and "The public key material for Ed25519 vkeys is the 32-byte Ed25519 public
+-- key". The hex digits are "lowercase". The plus is 43.
+pub record IsKey (text : List ℕ) (key : Key) : Type 0 where
+  pub layout : text ≡ key.name.now ++ (43 ∷ (hex key.id ++ (43 ∷ encode (1 ∷ key.point))))
+  pub name : GoodName key.name.now
+  pub utf8 : IsUtf8 key.name.now
+  pub id : key.id ≡ key_id key.name.now key.point
+  pub point : SomeBytes 32 key.point
+
+-- ---- Signature lines
+
+-- "Signatures are the base64 encoding of 4+n bytes. The first four bytes in the signature are the uint32
+-- key ID stored in big-endian order. The remaining n bytes are the result of using the specified key to
+-- sign the note text".
+pub record Line : Type 0 where
+  pub name : List ℕ
+  pub id : List ℕ
+  pub signature : List ℕ
+
+-- "em dash (U+2014), space (U+0020)".
+abbrev pub em_dash : List ℕ
+em_dash = 226 ∷ 128 ∷ 148 ∷ 32 ∷ []
+
+-- "signature lines of this form: em dash (U+2014), space (U+0020), key name, space, base64-encoded
+-- signature, newline." The newline is in `block`.
+abbrev pub line_text : Line → List ℕ
+line_text line = em_dash ++ (line.name ++ (32 ∷ encode (line.id ++ line.signature)))
+
+abbrev pub block : List Line → List ℕ
+block [] = []
+block (line ∷ rest) = line_text line ++ (10 ∷ block rest)
+
+-- Here n is at least 1, as in Go's package golang.org/x/mod/sumdb/note.
+abbrev pub GoodLine : Line → Type 0
+GoodLine line =
+  GoodName line.name × SomeBytes 4 line.id × Bytes line.signature × (1 ≤ length line.signature)
+
+abbrev pub AllGood : List Line → Type 0
+AllGood [] = Unit {0}
+AllGood (line ∷ rest) = GoodLine line × AllGood rest
+
+-- "The tuple of key name and key ID uniquely identifies the key that performed the signature".
+abbrev pub By : Key → Line → Type 0
+By key line = (line.name ≡ key.name.now) × (line.id ≡ key.id)
+
+-- "Ed25519 signatures are generated according to RFC 8032 over the note text." `verify` is the
+-- definition in the Ed25519 library, with the factor 8.
+abbrev pub Signed : Key → (text : List ℕ) → Line → Type 0
+Signed key text line =
+  (length line.signature ≡ 64) × (verify key.point text line.signature ≡ true)
+
+abbrev pub AnyBy : Key → List Line → Type 0
+AnyBy key [] = ⊥
+AnyBy key (line ∷ rest) = By key line ⊎ AnyBy key rest
+
+abbrev pub EachBy : Key → (text : List ℕ) → List Line → Type 0
+EachBy key text [] = Unit {0}
+EachBy key text (line ∷ rest) = (By key line → Signed key text line) × EachBy key text rest
+
+-- ---- Signed notes
+
+-- "MUST NOT contain any ASCII control characters (those below U+0020) other than newline."
+abbrev pub NoControls : List ℕ → Type 0
+NoControls [] = Unit {0}
+NoControls (first ∷ rest) = ((first ≡ 10) ⊎ (32 ≤ first)) × NoControls rest
+
+-- The note is well formed, `text` is its text, and it is signed by the key.
+pub record Opens (key : Key) (note text : List ℕ) : Type 0 where
+  -- "A signed note consists of a text ending in newline (U+000A), followed by a blank line (only a
+  -- newline), followed by one or more signature lines". "the text is separated from the signatures by
+  -- the last empty line in the note": no signature line is empty, so this can only be the last one.
+  pub lines : List Line
+  pub layout : note ≡ text ++ (10 ∷ block lines)
+  pub final : (front : List ℕ) × (text ≡ front ++ [ 10 ])
+  pub good : AllGood lines
+  -- "Signed notes MUST be valid UTF-8".
+  pub utf8 : IsUtf8 note
+  pub controls : NoControls note
+  -- "If no signature from a known key verifies successfully, clients MUST reject the note."
+  pub some_signature : AnyBy key lines
+  -- "If the key name and ID match a known key, verifiers MUST verify the signature. If a signature from a
+  -- known key fails to verify, clients SHOULD reject the whole note." Lines of other keys say nothing.
+  pub all_signatures : EachBy key text lines
+
+-- ---- Checkpoints
+
+-- "the base-10 representation of the integer with no extra leading zeros. Zero is encoded as `0`, not the
+-- empty string." The digit 0 is 48.
+abbrev pub AllDigits : List ℕ → Type 0
+AllDigits [] = Unit {0}
+AllDigits (d ∷ rest) = ((48 ≤ d) × (d ≤ 57)) × AllDigits rest
+
+abbrev pub digits_value : (so_far : ℕ) → List ℕ → ℕ
+digits_value so_far [] = so_far
+digits_value so_far (d ∷ rest) = digits_value (so_far * 10 + (d - 48)) rest
+
+abbrev pub NoLeadingZero : List ℕ → Type 0
+NoLeadingZero [] = Unit {0}
+NoLeadingZero (d ∷ []) = Unit {0}
+NoLeadingZero (d ∷ _ ∷ _) = d ≢ 48
+
+abbrev pub Decimal : (text : List ℕ) (n : ℕ) → Type 0
+Decimal text n = (1 ≤ length text) × AllDigits text × NoLeadingZero text × (digits_value 0 text ≡ n)
+
+-- Lines that end in a newline, none of them empty. `start` says that a line starts here.
+abbrev pub filled_lines : (start : Bool) → List ℕ → Bool
+filled_lines start [] = start
+filled_lines start (x ∷ rest) = cond (eqb x 10) (not start && filled_lines true rest) (filled_lines false rest)
+
+-- "The note text of a checkpoint is a sequence of at least three non-empty lines, separated by newlines":
+--   "The first line is the log's origin"
+--   "The second line is the tree size, the number of leaves in the tree encoded as an ASCII decimal."
+--   "The third line is the root hash, the base64 encoding of the root of the RFC 6962 Merkle hash tree"
+--   "Extension lines, if any, MUST be non-empty."
+-- The limit of 2^64 for the size is this library's. The page has none.
+pub record IsCheckpoint (text : List ℕ) (it : Checkpoint) : Type 0 where
+  pub digits : List ℕ
+  pub layout : text ≡ it.origin.now ++ (10 ∷ (digits ++ (10 ∷ (encode it.root ++ (10 ∷ it.extensions.now)))))
+  pub origin : (1 ≤ length it.origin.now) × Lacks 10 it.origin.now
+  pub size : Decimal digits it.size × (it.size < 2 ^ 64)
+  pub root : SomeBytes 32 it.root
+  pub extensions : filled_lines true it.extensions.now ≡ true
+
+-- ---- The log
+
+-- The note is signed by the key, and its text is this checkpoint, of the log with this origin.
+abbrev pub SignedCheckpoint : Key → (origin note : List ℕ) → Checkpoint → Type 0
+SignedCheckpoint key origin note it =
+  (text : List ℕ) × Opens key note text × IsCheckpoint text it × (it.origin.now ≡ origin)
+
+-- Whatever log D has the size and the root of the checkpoint, its entry number `index`, counted from 0, is
+-- `entry`. Or else there are two different strings of bytes with the same SHA-256, which is `Collision`.
+abbrev pub EntryOf : Checkpoint → (index : ℕ) (entry : List ℕ) → Type 0
+EntryOf it index entry =
+  (D : List (List ℕ)) → AllEntries D → length D ≡ it.size → it.root ≡ MTH D
+  → (get_elem? D index ≡ some entry) ⊎ Collision

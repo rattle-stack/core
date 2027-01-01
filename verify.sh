@@ -42,6 +42,9 @@ targets=(
     //scrypt:stack_scrypt
     //otp:stack_otp
     //agepass:stack_agepass
+    //argon2:stack_argon2
+    //base32:stack_base32
+    //checkpoint:stack_checkpoint
     //examples/roundtrip:roundtrip //examples/frame:frame //examples/cursor:cursor
     //examples/stream:stream //examples/compressed_receiver:compressed_receiver
     //examples/sealed:sealed //examples/minisign:minisign_verify //examples/age:age_decrypt
@@ -84,6 +87,9 @@ executables=(
     //scrypt/tests:scrypt_vectors
     //otp/tests:otp_vectors
     //agepass/tests:agepass_vectors
+    //argon2/tests:argon2_vectors
+    //base32/tests:base32_vectors
+    //checkpoint/tests:checkpoint_vectors
 )
 
 case "${1:-full}" in

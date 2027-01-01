@@ -31,6 +31,7 @@ A proof is only as good as its contract, so we [attacked our own contracts](docs
 | [CRC](crc/) | CRC-32 and CRC-16/CCITT-FALSE, equal to their bit-by-bit definitions. | None |
 | [Hex](hex/) | Encode bytes as hex text and decode it. A failed decode leaves the output unchanged. | None |
 | [Base64](base64/) | RFC 4648 Base64 with padding. Decoding rejects text that no encoder produces. | None |
+| [Base32](base32/) | RFC 4648 Base32, with and without padding. The strict decoder accepts exactly what the encoder writes. A lenient one reads secrets that a person typed, with spaces, hyphens and small letters. | None |
 | [Varint](varint/) | Read and write LEB128 integers of 32 and 64 bits at a cursor. | None |
 | [SLIP](slip/) | Frame and unframe packets for a serial link (RFC 1055). | None |
 | [Bits](bits/) | Align to a power of two, and get, set, extract or insert bit fields in a 32-bit word. | None |
@@ -53,15 +54,17 @@ A proof is only as good as its contract, so we [attacked our own contracts](docs
 | [age](age/) | Reads and writes the files that age encrypts to an X25519 recipient: the keys, the header and each chunk of the payload. The caller puts the chunks together. | aead, base64, hkdf, hmac, x25519 |
 | [Shamir](shamir/) | Split a secret into shares. Any k of them give it back, and fewer say nothing: for every possible secret, exactly one choice of the random bytes gives the same shares. Both are proved for every k. You bring the random bytes. | None |
 | [Merkle](merkle/) | Check that an entry is in a public log, and that the log only grew (RFC 9162, as in Certificate Transparency). If a false proof were accepted, the theorem hands you two different strings with the same SHA-256. | sha256, tagcmp |
+| [checkpoint](checkpoint/) | Checks an entry of a signed public log end to end: the key, the signed note, the checkpoint in it and the path to its root. Tested on a real entry of Go's checksum database, sum.golang.org. | base64, ed25519, hex, merkle, sha256 |
 | [scrypt](scrypt/) | Turn a password into a key with scrypt or PBKDF2-HMAC-SHA-256, proved equal to RFC 7914 and RFC 8018. You bring the memory. scrypt is not constant time, by design. | hmac, sha256 |
+| [Argon2id](argon2/) | Turn a password into a key or a password hash with Argon2id, proved equal to RFC 9106. You bring the memory. Argon2id is not constant time, by design. | blake2b |
 | [Login codes](otp/) | The codes of authenticator apps (HOTP and TOTP, RFC 4226 and RFC 6238). A code is accepted exactly when it is right for a time step in the window that is later than the last one used, so the same step never passes twice. | hmac, sha256 |
 | [agepass](agepass/) | Reads and writes the headers of [age](https://age-encryption.org) files with a passphrase. What it writes is proved to open again with the same passphrase, and it finds every header that the passphrase opens. `age` does the rest of the file. | aead, age, base64, chacha20, hkdf, hmac, poly1305, scrypt, sha256 |
 
-The cryptography libraries are proved equal to their published standards. The proofs do not cover timing, so a separate [timing test](timing/) runs the compiled code with different secrets and fails if any jump, memory address or division depends on them. The test leaves out `scrypt` itself and `agepass`, which calls it. `scrypt` reads memory at places that depend on the password by design. Nobody has audited these libraries. Do not protect real secrets with them.
+The cryptography libraries are proved equal to their published standards. The proofs do not cover timing, so a separate [timing test](timing/) runs the compiled code with different secrets and fails if any jump, memory address or division depends on them. The test leaves out `scrypt` itself, `agepass`, which calls it, and `argon2id`. `scrypt` and `argon2id` read memory at places that depend on the password by design. Nobody has audited these libraries. Do not protect real secrets with them.
 
 ## Start a project
 
-Download [core.json](https://github.com/rattle-stack/core/releases/download/v0.12.0/core.json) from the [0.12.0 release](https://github.com/rattle-stack/core/releases/tag/v0.12.0). In a Python 3.11+ virtual environment, run these commands in the directory containing the catalog.
+Download [core.json](https://github.com/rattle-stack/core/releases/download/v0.13.0/core.json) from the [0.13.0 release](https://github.com/rattle-stack/core/releases/tag/v0.13.0). In a Python 3.11+ virtual environment, run these commands in the directory containing the catalog.
 
 ```sh
 python3 -m pip install "rattle-init>=0.4,<1"
@@ -186,24 +189,24 @@ Now `src/lib.rt` can import `use stack_bytes::read_be;`. A module checkout conta
 
 ### Pin Core from GitHub
 
-Core is distributed as a [versioned source archive](https://github.com/rattle-stack/core/releases/tag/v0.12.0). Add the pin to the **root application’s** `MODULE.bazel`. Bazel ignores overrides in transitive modules.
+Core is distributed as a [versioned source archive](https://github.com/rattle-stack/core/releases/tag/v0.13.0). Add the pin to the **root application’s** `MODULE.bazel`. Bazel ignores overrides in transitive modules.
 
 ```python
 module(name = "consumer")
 
 bazel_dep(name = "rattle")
-bazel_dep(name = "rattlestack_core", version = "0.12.0")
+bazel_dep(name = "rattlestack_core", version = "0.13.0")
 archive_override(
     module_name = "rattlestack_core",
-    urls = ["https://github.com/rattle-stack/core/releases/download/v0.12.0/rattlestack-core-0.12.0.zip"],
-    sha256 = "1b7a4d4737ad04ebf1d2a83b1d443c03ecfecf8702eb4076fc2b0919da20f4a6",
-    strip_prefix = "rattlestack-core-0.12.0",
+    urls = ["https://github.com/rattle-stack/core/releases/download/v0.13.0/rattlestack-core-0.13.0.zip"],
+    sha256 = "619b92228964920a3526f1773557ebbdbbc5123d5a13125d04c53545fb1ed6a9",
+    strip_prefix = "rattlestack-core-0.13.0",
 )
 ```
 
-Use `@rattlestack_core//binary:stack_binary` to depend on the readers or `@rattlestack_core//linear:stack_linear` for vectors. The ZIP contains every crate but only selected targets and their dependencies enter the build. The [machine-readable catalog](https://github.com/rattle-stack/core/releases/download/v0.12.0/core.json) records targets, dependencies and source digests. Use the named ZIP rather than the automatic GitHub repository archives. Their contents and checksums differ.
+Use `@rattlestack_core//binary:stack_binary` to depend on the readers or `@rattlestack_core//linear:stack_linear` for vectors. The ZIP contains every crate but only selected targets and their dependencies enter the build. The [machine-readable catalog](https://github.com/rattle-stack/core/releases/download/v0.13.0/core.json) records targets, dependencies and source digests. Use the named ZIP rather than the automatic GitHub repository archives. Their contents and checksums differ.
 
-To compare the release catalog with an existing generated project, download [core.json](https://github.com/rattle-stack/core/releases/download/v0.12.0/core.json) alongside `packets/`. Run these commands from the directory containing both.
+To compare the release catalog with an existing generated project, download [core.json](https://github.com/rattle-stack/core/releases/download/v0.13.0/core.json) alongside `packets/`. Run these commands from the directory containing both.
 
 ```sh
 rattle-add --catalog core.json --print binary
@@ -231,9 +234,9 @@ List the package in your program's `Rattle.json`:
 {
   "packages": {
     "rattlestack": {
-      "version": "0.12.0",
-      "url": "https://github.com/rattle-stack/core/releases/download/v0.12.0/rattlestack-0.12.0.zip",
-      "sha256": "bcbbbbe4115f2e4bea8b53ac44ac597e0d59749679b1f0dca0a060b7adcc13f6"
+      "version": "0.13.0",
+      "url": "https://github.com/rattle-stack/core/releases/download/v0.13.0/rattlestack-0.13.0.zip",
+      "sha256": "d73b0c74d895b2d95eeeeb84cd50dc88a3ac0eead19c656d4ebbd424bcfcf410"
     }
   }
 }

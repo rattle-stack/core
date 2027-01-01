@@ -1,0 +1,257 @@
+-- The round trips, for both alphabets, without and with padding.
+--   decode-encode, valid-encode: the text of any bytes is well formed and gives the bytes back.
+--   encode-decode: encoding the bytes of a well-formed text gives that text back.
+-- So a well-formed text is the only text for its bytes, and `valid` accepts exactly the texts
+-- that `encode` can write (`valid-iff`).
+
+from Prim.Native.Nat use suc, zero
+from Rattle.stack_base32.specs.Defs use
+    Bytes, all_chars, char, decode, decode_unpadded, encode, encode_unpadded, last_or, marks, octets,
+    pad, quintets, unpad, valid, valid_unpadded, value
+from Rattle.stack_base32.specs.Lemmas.Alphabet use
+    all_chars-chars, both, chars-values, fives-values, joined, marks-chars, values-chars
+from Rattle.stack_base32.specs.Lemmas.Packing use
+    bytes-octets, fives-quintets, length-octets, length-quintets, octets-quintets, quintets-octets, size-quintets,
+    zeros-quintets
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, drop, eqb, false, length, ltb, refl, take, true, ℕ, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌,
+    ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌↔◌
+from native.Bool use eqb-eq-true_iff
+from native.List use
+    length-append, length-drop, length-map, length-replicate, length-take_of_le, replicate,
+    take-append-drop, take_left
+from std.List use map
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Without padding
+
+-- n bytes make ceil(8 * n / 5) characters.
+pub length-encode_unpadded :
+  (hex : Bool) (bytes : List ℕ) → length (encode_unpadded hex bytes) ≡ (8 * length bytes + 4) / 5
+length-encode_unpadded hex bytes = length-map (quintets bytes) (char hex) ∙ length-quintets bytes
+
+-- n characters make floor(5 * n / 8) bytes.
+pub length-decode_unpadded :
+  (hex : Bool) (text : List ℕ) → length (decode_unpadded hex text) ≡ 5 * length text / 8
+length-decode_unpadded hex text =
+  length-octets (map (value hex) text) ∙ ap (λ n. 5 * n / 8) (length-map text (value hex))
+
+pub decode-encode_unpadded :
+  (hex : Bool) (bytes : List ℕ) → Bytes bytes → decode_unpadded hex (encode_unpadded hex bytes) ≡ bytes
+decode-encode_unpadded hex bytes fits =
+  ap octets (values-chars hex (quintets bytes) (fives-quintets bytes fits)) ∙ octets-quintets bytes fits
+
+pub all_chars-encode_unpadded :
+  (hex : Bool) (bytes : List ℕ) → Bytes bytes → all_chars hex (encode_unpadded hex bytes) ≡ true
+all_chars-encode_unpadded hex bytes fits =
+  all_chars-chars hex (quintets bytes) (fives-quintets bytes fits)
+
+-- The three parts of a well-formed text.
+pub parts_unpadded :
+  (hex : Bool) (text : List ℕ) → valid_unpadded hex text ≡ true →
+  (5 * length text % 8 < 5) × (all_chars hex text ≡ true)
+  × (last_or 0 (map (value hex) text) % 2 ^ (5 * length text % 8) ≡ 0)
+parts_unpadded hex text known =
+  let size : Bool = ltb (5 * length text % 8) 5 in
+  let zeros : Bool = eqb (last_or 0 (map (value hex) text) % 2 ^ (5 * length text % 8)) 0 in
+  let outer : ((size && all_chars hex text) ≡ true) × (zeros ≡ true) =
+    both (size && all_chars hex text) zeros known in
+  let inner : (size ≡ true) × (all_chars hex text ≡ true) = both size (all_chars hex text) outer.0 in
+  let small : ltb (5 * length text % 8) 5 ≡ true = inner.0 in
+  ( grind only (small)
+  , inner.1
+  , (eqb-eq-true_iff (last_or 0 (map (value hex) text) % 2 ^ (5 * length text % 8)) 0).0 outer.1
+  )
+
+pub valid-encode_unpadded :
+  (hex : Bool) (bytes : List ℕ) → Bytes bytes → valid_unpadded hex (encode_unpadded hex bytes) ≡ true
+valid-encode_unpadded hex bytes fits =
+  let text : List ℕ = encode_unpadded hex bytes in
+  let same : length text ≡ length (quintets bytes) = length-map (quintets bytes) (char hex) in
+  let values : map (value hex) text ≡ quintets bytes =
+    values-chars hex (quintets bytes) (fives-quintets bytes fits) in
+  let size : 5 * length text % 8 < 5 = omega (same, size-quintets bytes) in
+  let zeros : last_or 0 (map (value hex) text) % 2 ^ (5 * length text % 8) ≡ 0 =
+    ap (λ n. last_or 0 (map (value hex) text) % 2 ^ (5 * n % 8)) same
+    ∙ ap (λ l. last_or 0 l % 2 ^ (5 * length (quintets bytes) % 8)) values
+    ∙ zeros-quintets bytes in
+  joined (ltb (5 * length text % 8) 5 && all_chars hex text)
+    (eqb (last_or 0 (map (value hex) text) % 2 ^ (5 * length text % 8)) 0)
+    (joined (ltb (5 * length text % 8) 5) (all_chars hex text)
+      (grind only (size)) (all_chars-encode_unpadded hex bytes fits))
+    ((eqb-eq-true_iff (last_or 0 (map (value hex) text) % 2 ^ (5 * length text % 8)) 0).1 zeros)
+
+pub encode-decode_unpadded :
+  (hex : Bool) (text : List ℕ) → valid_unpadded hex text ≡ true →
+  encode_unpadded hex (decode_unpadded hex text) ≡ text
+encode-decode_unpadded hex text known =
+  let parts :
+    (5 * length text % 8 < 5) × (all_chars hex text ≡ true)
+    × (last_or 0 (map (value hex) text) % 2 ^ (5 * length text % 8) ≡ 0) =
+    parts_unpadded hex text known in
+  let values : List ℕ = map (value hex) text in
+  let same : length values ≡ length text = length-map text (value hex) in
+  let zeros : last_or 0 values % 2 ^ (5 * length values % 8) ≡ 0 =
+    ap (λ n. last_or 0 values % 2 ^ (5 * n % 8)) same ∙ parts.2 in
+  ap (map (char hex))
+    (quintets-octets values (fives-values hex text) (omega (same, parts.0)) zeros)
+  ∙ chars-values hex text parts.1
+
+pub bytes-decode_unpadded : (hex : Bool) (text : List ℕ) → Bytes (decode_unpadded hex text)
+bytes-decode_unpadded hex text = bytes-octets (map (value hex) text) (fives-values hex text)
+
+-- A text is well formed exactly if it is the text of some bytes.
+pub valid-iff_unpadded :
+  (hex : Bool) (text : List ℕ) →
+  (valid_unpadded hex text ≡ true)
+    ↔ ((bytes : List ℕ) × Bytes bytes × (text ≡ encode_unpadded hex bytes))
+valid-iff_unpadded hex text =
+  ( λ known.
+      (decode_unpadded hex text, bytes-decode_unpadded hex text, sym (encode-decode_unpadded hex text known))
+  , λ made. ap (valid_unpadded hex) made.2 ∙ valid-encode_unpadded hex made.0 made.1
+  )
+
+-- ---- The padding character
+
+pub marks-append : (one other : List ℕ) → marks (one ++ other) ≡ marks one + marks other
+marks-append [] other = omega
+marks-append (c ∷ rest) other = omega (marks-append rest other)
+
+pub marks-replicate : (n : ℕ) → marks (replicate n 61) ≡ n
+unfolding replicate
+marks-replicate zero = refl
+marks-replicate (suc n) = omega (marks-replicate n)
+
+pub marks-le : (text : List ℕ) → marks text ≤ length text
+marks-le [] = omega
+marks-le (c ∷ rest) = first (eqb c 61) (marks-le rest)
+  where
+    first : (b : Bool) → marks rest ≤ length rest → cond b 1 0 + marks rest ≤ suc (length rest)
+    first true shorter = omega only shorter
+    first false shorter = omega only shorter
+
+-- A list with as many = as items has nothing else.
+pub only_marks : (text : List ℕ) → length text ≤ marks text → text ≡ replicate (length text) 61
+unfolding replicate
+only_marks [] _ = refl
+only_marks (c ∷ rest) full = first (eqb c 61) refl full (only_marks rest)
+  where
+    first :
+      (b : Bool) → eqb c 61 ≡ b → suc (length rest) ≤ cond b 1 0 + marks rest →
+      (length rest ≤ marks rest → rest ≡ replicate (length rest) 61) →
+      c ∷ rest ≡ 61 ∷ replicate (length rest) 61
+    first true is_mark room later =
+      ap (λ h. h ∷ rest) ((eqb-eq-true_iff c 61).0 is_mark)
+      ∙ ap (λ t. 61 ∷ t) (later (omega only room))
+    first false _ room _ = absurd (omega only (room, marks-le rest))
+
+-- ---- With padding
+
+-- A padded text is a multiple of eight long, and its = are those that were added.
+pub length-pad : (text : List ℕ) → length (pad text) ≡ length text + (8 - length text % 8) % 8
+length-pad text =
+  length-append text (replicate ((8 - length text % 8) % 8) 61)
+  ∙ ap (λ n. length text + n) (length-replicate ((8 - length text % 8) % 8) 61)
+
+pub marks-pad : (text : List ℕ) → marks text ≡ 0 → marks (pad text) ≡ (8 - length text % 8) % 8
+marks-pad text none =
+  omega (marks-append text (replicate ((8 - length text % 8) % 8) 61),
+    marks-replicate ((8 - length text % 8) % 8), none)
+
+-- n bytes make 8 * ceil(n / 5) characters.
+pub length-encode :
+  (hex : Bool) (bytes : List ℕ) → length (encode hex bytes) ≡ 8 * ((length bytes + 4) / 5)
+length-encode hex bytes =
+  omega (length-pad (encode_unpadded hex bytes), length-encode_unpadded hex bytes)
+
+pub unpad-pad : (text : List ℕ) → marks text ≡ 0 → unpad (pad text) ≡ text
+unpad-pad text none =
+  let back : length (pad text) - marks (pad text) ≡ length text =
+    omega (length-pad text, marks-pad text none) in
+  ap (λ n. take n (pad text)) back ∙ take_left text (replicate ((8 - length text % 8) % 8) 61)
+
+and_true : (b : Bool) → (true && true && b) ≡ b
+and_true true = refl
+and_true false = refl
+
+-- A text without = means the same with padding as without.
+pub valid-pad :
+  (hex : Bool) (text : List ℕ) → marks text ≡ 0 → valid hex (pad text) ≡ valid_unpadded hex text
+valid-pad hex text none =
+  let whole : length (pad text) % 8 ≡ 0 = omega (length-pad text) in
+  let few : marks (pad text) < 8 = omega (marks-pad text none) in
+  let is_whole : eqb (length (pad text) % 8) 0 ≡ true = (eqb-eq-true_iff (length (pad text) % 8) 0).1 whole in
+  let is_few : ltb (marks (pad text)) 8 ≡ true = grind only (few) in
+  ap (λ b. b && ltb (marks (pad text)) 8 && valid_unpadded hex (unpad (pad text))) is_whole
+  ∙ ap (λ b. true && b && valid_unpadded hex (unpad (pad text))) is_few
+  ∙ ap (λ t. true && true && valid_unpadded hex t) (unpad-pad text none)
+  ∙ and_true (valid_unpadded hex text)
+
+pub decode-pad :
+  (hex : Bool) (text : List ℕ) → marks text ≡ 0 → decode hex (pad text) ≡ decode_unpadded hex text
+decode-pad hex text none = ap (decode_unpadded hex) (unpad-pad text none)
+
+-- The three parts of a well-formed text with padding.
+pub parts :
+  (hex : Bool) (text : List ℕ) → valid hex text ≡ true →
+  (length text % 8 ≡ 0) × (marks text < 8) × (valid_unpadded hex (unpad text) ≡ true)
+parts hex text known =
+  let whole : Bool = eqb (length text % 8) 0 in
+  let few : Bool = ltb (marks text) 8 in
+  let outer : ((whole && few) ≡ true) × (valid_unpadded hex (unpad text) ≡ true) =
+    both (whole && few) (valid_unpadded hex (unpad text)) known in
+  let inner : (whole ≡ true) × (few ≡ true) = both whole few outer.0 in
+  let small : ltb (marks text) 8 ≡ true = inner.1 in
+  ((eqb-eq-true_iff (length text % 8) 0).0 inner.0, grind only (small), outer.1)
+
+-- A well-formed text is what padding adds to its characters.
+pub pad-unpad : (hex : Bool) (text : List ℕ) → valid hex text ≡ true → pad (unpad text) ≡ text
+pad-unpad hex text known =
+  let known_parts :
+    (length text % 8 ≡ 0) × (marks text < 8) × (valid_unpadded hex (unpad text) ≡ true) =
+    parts hex text known in
+  let n : ℕ = length text - marks text in
+  let back : List ℕ = drop n text in
+  let split : unpad text ++ back ≡ text = take-append-drop n text in
+  let size : length (unpad text) ≡ n = length-take_of_le n text omega in
+  let size_back : length back ≡ marks text = length-drop n text ∙ omega (marks-le text) in
+  let none : marks (unpad text) ≡ 0 =
+    marks-chars hex (unpad text) (parts_unpadded hex (unpad text) known_parts.2).1 in
+  let all_marks : length back ≤ marks back =
+    omega (size_back, none, marks-append (unpad text) back, ap marks split) in
+  let count : (8 - length (unpad text) % 8) % 8 ≡ length back =
+    omega (known_parts.0, known_parts.1, size, size_back, marks-le text) in
+  ap (λ k. unpad text ++ replicate k 61) count
+  ∙ ap (λ b. unpad text ++ b) (sym (only_marks back all_marks))
+  ∙ split
+
+pub decode-encode :
+  (hex : Bool) (bytes : List ℕ) → Bytes bytes → decode hex (encode hex bytes) ≡ bytes
+decode-encode hex bytes fits =
+  decode-pad hex (encode_unpadded hex bytes)
+    (marks-chars hex (encode_unpadded hex bytes) (all_chars-encode_unpadded hex bytes fits))
+  ∙ decode-encode_unpadded hex bytes fits
+
+pub valid-encode :
+  (hex : Bool) (bytes : List ℕ) → Bytes bytes → valid hex (encode hex bytes) ≡ true
+valid-encode hex bytes fits =
+  valid-pad hex (encode_unpadded hex bytes)
+    (marks-chars hex (encode_unpadded hex bytes) (all_chars-encode_unpadded hex bytes fits))
+  ∙ valid-encode_unpadded hex bytes fits
+
+pub encode-decode :
+  (hex : Bool) (text : List ℕ) → valid hex text ≡ true → encode hex (decode hex text) ≡ text
+encode-decode hex text known =
+  ap pad (encode-decode_unpadded hex (unpad text) (parts hex text known).2) ∙ pad-unpad hex text known
+
+pub bytes-decode : (hex : Bool) (text : List ℕ) → Bytes (decode hex text)
+bytes-decode hex text = bytes-decode_unpadded hex (unpad text)
+
+-- A text is well formed exactly if it is the padded text of some bytes.
+pub valid-iff :
+  (hex : Bool) (text : List ℕ) →
+  (valid hex text ≡ true) ↔ ((bytes : List ℕ) × Bytes bytes × (text ≡ encode hex bytes))
+valid-iff hex text =
+  ( λ known. (decode hex text, bytes-decode hex text, sym (encode-decode hex text known))
+  , λ made. ap (valid hex) made.2 ∙ valid-encode hex made.0 made.1
+  )

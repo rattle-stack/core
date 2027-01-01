@@ -1,0 +1,261 @@
+-- Facts about lists that the loops and the answers of the decoders use. None cites a goal.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, inl, inr, leb, length, ltb, refl, take, true,
+    ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌, ◌↔◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next, written_next
+from Rattle.stack_base32.specs.Defs use
+    Bytes, char, decode, decode_unpadded, eight, encode, encode_unpadded, marks, normalise, octets, pad,
+    quintets, separator, stream, tidy, unpad, upper, valid, valid_unpadded
+from Rattle.stack_base32.specs.Lemmas.Alphabet use both, joined, never
+from Rattle.stack_base32.specs.Lemmas.Packing use quintets-step, round_size
+from Rattle.stack_base32.specs.Lemmas.RoundTrip use decode-pad, marks-le, valid-pad
+from native.Bool use eqb-eq-true_iff
+from native.List use
+    drop-drop, drop-set_of_lt, drop_of_length-le, get_elem?, get_or, length-append, length-map,
+    length-replicate, map-take, replicate, replicate-append-replicate, set, take-length
+from std.List use append-nil, append_assoc, map
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Writing
+
+-- What is untouched after n places is untouched after m, if m is not less.
+pub drop_later :
+  (old orig : List ℕ) (n m : ℕ) → n ≤ m → drop n old ≡ drop n orig → drop m old ≡ drop m orig
+drop_later old orig n m order same =
+  let sum : n + (m - n) ≡ m = omega only order in
+  subst (λ k. drop k old ≡ drop k orig) sum
+    (sym (drop-drop (m - n) n old) ∙ ap (drop (m - n)) same ∙ drop-drop (m - n) n orig)
+
+-- One more item stored by write.
+pub write_step :
+  (orig old items : List ℕ) (at i i' v : ℕ) → i' ≡ i + 1 → at + i < length old →
+  get_elem? items i ≡ Some v →
+  take (at + i) old ≡ take at orig ++ take i items → drop (at + i) old ≡ drop (at + i) orig →
+  (take (at + i') (set old (at + i) v) ≡ take at orig ++ take i' items)
+  × (drop (at + i') (set old (at + i) v) ≡ drop (at + i') orig)
+write_step orig old items at i i' v next room found front back =
+  let n : at + i' ≡ at + i + 1 = omega only next in
+  ( ap (λ k. take k (set old (at + i) v)) n
+    ∙ written_next old (at + i) v room
+    ∙ ap (λ l. l ++ [ v ]) front
+    ∙ append_assoc (take at orig) (take i items) [ v ]
+    ∙ ap (λ l. take at orig ++ l) (sym (take_next items i found))
+    ∙ ap (λ k. take at orig ++ take k items) (sym next)
+  , drop-set_of_lt (at + i') old (at + i) v (omega only next)
+    ∙ drop_later old orig (at + i) (at + i') (omega only next) back
+  )
+
+-- One more = stored by fill.
+pub fill_step :
+  (orig old : List ℕ) (start i i' : ℕ) → i' ≡ i + 1 → start ≤ i → i < length old →
+  take i old ≡ take start orig ++ replicate (i - start) 61 → drop i old ≡ drop i orig →
+  (take i' (set old i 61) ≡ take start orig ++ replicate (i' - start) 61)
+  × (drop i' (set old i 61) ≡ drop i' orig)
+unfolding replicate
+fill_step orig old start i i' next order room front back =
+  let n : i - start + 1 ≡ i' - start = omega only (next, order) in
+  ( ap (λ k. take k (set old i 61)) next
+    ∙ written_next old i 61 room
+    ∙ ap (λ l. l ++ [ 61 ]) front
+    ∙ append_assoc (take start orig) (replicate (i - start) 61) [ 61 ]
+    ∙ ap (λ l. take start orig ++ l) (replicate-append-replicate (i - start) 1 61)
+    ∙ ap (λ k. take start orig ++ replicate k 61) n
+  , drop-set_of_lt i' old i 61 (omega only next)
+    ∙ drop_later old orig i i' (omega only next) back
+  )
+
+-- ---- The encoder's loop
+
+-- The characters of a list that is not empty: those of its first five bytes, then the rest.
+pub encode_step :
+  (hex : Bool) (l : List ℕ) → 0 < length l →
+  encode_unpadded hex l
+    ≡ take (round_size (length l))
+        (map (char hex)
+          (eight (get_or l 0 0) (get_or l 1 0) (get_or l 2 0) (get_or l 3 0) (get_or l 4 0)))
+      ++ encode_unpadded hex (drop 5 l)
+encode_step hex l some =
+  let group : List ℕ = eight (get_or l 0 0) (get_or l 1 0) (get_or l 2 0) (get_or l 3 0) (get_or l 4 0) in
+  let n : ℕ = round_size (length l) in
+  ap (map (char hex)) (quintets-step l some)
+  ∙ map_append (char hex) (take n group) (quintets (drop 5 l))
+  ∙ ap (λ front. front ++ encode_unpadded hex (drop 5 l)) (map-take (char hex) n group)
+  where
+    map_append :
+      (f : ℕ → ℕ) (one other : List ℕ) → map f (one ++ other) ≡ map f one ++ map f other
+    map_append f [] other = refl
+    map_append f (x ∷ rest) other = ap (λ t. f x ∷ t) (map_append f rest other)
+
+-- The start of the next round is five bytes on, or the end.
+pub next_five :
+  (l : List ℕ) (from from' n step : ℕ) → n ≡ length l - from → from' ≡ from + step →
+  ((5 ≤ n) × (step ≡ 5)) ⊎ ((n < 5) × (step ≡ n)) →
+  drop 5 (drop from l) ≡ drop from' l
+next_five l from from' n step size next (inl long) =
+  drop-drop 5 from l ∙ ap (λ k. drop k l) (omega only (next, long.1))
+next_five l from from' n step size next (inr short) =
+  drop-drop 5 from l
+  ∙ drop_of_length-le l {i = from + 5} (omega only (size, short.0))
+  ∙ sym (drop_of_length-le l {i = from'} (omega only (size, next, short.1)))
+
+-- A piece just written joins the text so far.
+pub join :
+  (old new piece later all : List ℕ) (at count : ℕ) →
+  take (at + count) new ≡ take at old ++ piece → take at old ++ (piece ++ later) ≡ all →
+  take (at + count) new ++ later ≡ all
+join old new piece later all at count written so_far =
+  ap (λ front. front ++ later) written ∙ append_assoc (take at old) piece later ∙ so_far
+
+-- When nothing is left, what is written is everything.
+pub finish :
+  (out later all : List ℕ) (at : ℕ) → later ≡ [] → take at out ++ later ≡ all →
+  at + length later ≡ length all → (at ≡ length all) × (take at out ≡ all)
+finish out later all at none so_far sum =
+  ( omega (ap length none, sum)
+  , sym (append-nil (take at out)) ∙ ap (λ l. take at out ++ l) (sym none) ∙ so_far
+  )
+
+-- ---- The decoder's loop
+
+-- A value that fills a byte.
+pub push_byte :
+  (old rest : List ℕ) (at held bits v word k low : ℕ) → 3 ≤ bits → at < length old →
+  word ≡ held * 32 + v → k ≡ bits - 3 → low ≡ word % 2 ^ k →
+  take (at + 1) (set old at (word / 2 ^ k)) ++ stream low k rest
+    ≡ take at old ++ stream held bits (v ∷ rest)
+push_byte old rest at held bits v word k low enough room is_word is_k is_low =
+  let fills : leb 3 bits ≡ true = grind only (enough) in
+  let bytes : stream held bits (v ∷ rest) ≡ (word / 2 ^ k) ∷ stream low k rest =
+    ap (λ b. cond b
+        ((held * 32 + v) / 2 ^ (bits - 3)
+          ∷ stream ((held * 32 + v) % 2 ^ (bits - 3)) (bits - 3) rest)
+        (stream (held * 32 + v) (bits + 5) rest)) fills
+    ∙ ap (λ w. w / 2 ^ (bits - 3) ∷ stream (w % 2 ^ (bits - 3)) (bits - 3) rest) (sym is_word)
+    ∙ ap (λ j. word / 2 ^ j ∷ stream (word % 2 ^ j) j rest) (sym is_k)
+    ∙ ap (λ h. word / 2 ^ k ∷ stream h k rest) (sym is_low) in
+  ap (λ front. front ++ stream low k rest) (written_next old at (word / 2 ^ k) room)
+  ∙ append_assoc (take at old) [ word / 2 ^ k ] (stream low k rest)
+  ∙ ap (λ l. take at old ++ l) (sym bytes)
+
+-- A value that does not.
+pub push_none :
+  (old rest : List ℕ) (at held bits v word : ℕ) → bits < 3 → word ≡ held * 32 + v →
+  take at old ++ stream word (bits + 5) rest ≡ take at old ++ stream held bits (v ∷ rest)
+push_none old rest at held bits v word few is_word =
+  let waits : leb 3 bits ≡ false = grind only (few) in
+  ap (λ l. take at old ++ l)
+    (ap (λ w. stream w (bits + 5) rest) is_word
+     ∙ sym (ap (λ b. cond b
+        ((held * 32 + v) / 2 ^ (bits - 3)
+          ∷ stream ((held * 32 + v) % 2 ^ (bits - 3)) (bits - 3) rest)
+        (stream (held * 32 + v) (bits + 5) rest)) waits))
+
+-- ---- Typed text
+
+-- The next character of the tidied text,
+pub typed_next :
+  (c left left' : ℕ) (rest : List ℕ) → separator c ≡ false → 0 < left → left' ≡ left - 1 →
+  take left (tidy (c ∷ rest)) ≡ upper c ∷ take left' (tidy rest)
+typed_next c zero left' rest _ some _ = absurd (omega only some)
+typed_next c (suc n) left' rest kept _ next =
+  ap (λ b. take (suc n) (cond b (tidy rest) (upper c ∷ tidy rest))) kept
+  ∙ ap (λ k. upper c ∷ take k (tidy rest)) (omega only next)
+
+-- and a character that is passed over.
+pub typed_skip :
+  (c left : ℕ) (rest : List ℕ) → (separator c ≡ true) ⊎ (left ≤ 0) →
+  take left (tidy (c ∷ rest)) ≡ take left (tidy rest)
+typed_skip c left rest (inl skipped) =
+  ap (λ b. take left (cond b (tidy rest) (upper c ∷ tidy rest))) skipped
+typed_skip c zero rest (inr _) = refl
+typed_skip c (suc n) rest (inr none) = absurd (omega only none)
+
+pub length-tidy : (text : List ℕ) → length (tidy text) ≤ length text
+length-tidy [] = omega
+length-tidy (c ∷ rest) = go (separator c) (length-tidy rest)
+  where
+    go :
+      (b : Bool) → length (tidy rest) ≤ length rest →
+      length (cond b (tidy rest) (upper c ∷ tidy rest)) ≤ suc (length rest)
+    go true shorter = omega only shorter
+    go false shorter = omega only shorter
+
+and_true : (b : Bool) → (true && true && b) ≡ b
+and_true true = refl
+and_true false = refl
+
+-- A typed text without =.
+pub typed_plain :
+  (text : List ℕ) (len : ℕ) → marks (tidy text) ≡ 0 → len ≡ length (tidy text) - marks (tidy text) →
+  (valid false (normalise text) ≡ valid_unpadded false (take len (tidy text)))
+  × (decode false (normalise text) ≡ decode_unpadded false (take len (tidy text)))
+typed_plain text len none is_len =
+  let t : List ℕ = tidy text in
+  let padded : normalise text ≡ pad t = ap (λ n. cond (eqb n 0) (pad t) t) none in
+  let all : take len t ≡ t = ap (λ n. take n t) (omega (is_len, none)) ∙ take-length t in
+  ( ap (valid false) padded ∙ valid-pad false t none ∙ ap (valid_unpadded false) (sym all)
+  , ap (decode false) padded ∙ decode-pad false t none ∙ ap (decode_unpadded false) (sym all)
+  )
+
+-- A typed text with some =.
+pub typed_padded :
+  (text : List ℕ) (len : ℕ) → ¬ (marks (tidy text) ≡ 0) → length (tidy text) % 8 ≡ 0 →
+  marks (tidy text) < 8 → len ≡ length (tidy text) - marks (tidy text) →
+  (valid false (normalise text) ≡ valid_unpadded false (take len (tidy text)))
+  × (decode false (normalise text) ≡ decode_unpadded false (take len (tidy text)))
+typed_padded text len some whole few is_len =
+  let t : List ℕ = tidy text in
+  let differs : eqb (marks t) 0 ≡ false = grind only (some) in
+  let same : normalise text ≡ t = ap (λ b. cond b (pad t) t) differs in
+  let is_whole : eqb (length t % 8) 0 ≡ true = (eqb-eq-true_iff (length t % 8) 0).1 whole in
+  let is_few : ltb (marks t) 8 ≡ true = grind only (few) in
+  let cut : unpad t ≡ take len t = ap (λ n. take n t) (sym is_len) in
+  ( ap (valid false) same
+    ∙ ap (λ b. b && ltb (marks t) 8 && valid_unpadded false (unpad t)) is_whole
+    ∙ ap (λ b. true && b && valid_unpadded false (unpad t)) is_few
+    ∙ and_true (valid_unpadded false (unpad t))
+    ∙ ap (valid_unpadded false) cut
+  , ap (decode false) same ∙ ap (decode_unpadded false) cut
+  )
+
+-- ---- What a decoder answers
+
+-- If a decoder says yes to a good text whose bytes fit, it says yes exactly to what the encoder
+-- writes for some bytes that fit.
+pub accepts :
+  (good ok : Bool) (bytes text : List ℕ) (room : ℕ) (enc : List ℕ → List ℕ) →
+  (good ≡ true) ↔ ((b : List ℕ) × Bytes b × (text ≡ enc b)) →
+  ((b : List ℕ) → Bytes b → text ≡ enc b → bytes ≡ b) →
+  ok ≡ (good && leb (length bytes) room) →
+  (ok ≡ true) ↔ ((b : List ℕ) × Bytes b × (text ≡ enc b) × (length b ≤ room))
+accepts good ok bytes text room enc iff back flag =
+  ( λ yes.
+      let two : (good ≡ true) × (leb (length bytes) room ≡ true) =
+        both good (leb (length bytes) room) (sym flag ∙ yes) in
+      let made : (b : List ℕ) × Bytes b × (text ≡ enc b) = iff.0 two.0 in
+      let same : length bytes ≡ length made.0 = ap length (back made.0 made.1 made.2) in
+      let fits : leb (length bytes) room ≡ true = two.1 in
+      let small : length bytes ≤ room = grind only (fits) in
+      (made.0, made.1, made.2, omega only (same, small))
+  , λ made.
+      let same : length bytes ≡ length made.0 = ap length (back made.0 made.1 made.2) in
+      let small : length bytes ≤ room = omega only (same, made.3) in
+      let fits : leb (length bytes) room ≡ true = grind only (small) in
+      flag ∙ joined good (leb (length bytes) room) (iff.1 (made.0, made.1, made.2)) fits
+  )
+
+-- And on the text of some bytes it gives those.
+pub returns_bytes :
+  (good ok : Bool) (bytes text out : List ℕ) (room n : ℕ) (enc : List ℕ → List ℕ) →
+  (good ≡ true) ↔ ((b : List ℕ) × Bytes b × (text ≡ enc b)) →
+  ((b : List ℕ) → Bytes b → text ≡ enc b → bytes ≡ b) →
+  ok ≡ (good && leb (length bytes) room) →
+  (ok ≡ true → n ≡ length bytes) → (ok ≡ true → take n out ≡ bytes) →
+  (b : List ℕ) → Bytes b → text ≡ enc b → length b ≤ room →
+  (n ≡ length b) × (ok ≡ true) × (take (length b) out ≡ b)
+returns_bytes good ok bytes text out room n enc iff back flag count written b fits same small =
+  let yes : ok ≡ true = (accepts good ok bytes text room enc iff back flag).1 (b, fits, same, small) in
+  let is_b : bytes ≡ b = back b fits same in
+  let size : n ≡ length b = count yes ∙ ap length is_b in
+  (size, yes, ap (λ k. take k out) (sym size) ∙ written yes ∙ is_b)

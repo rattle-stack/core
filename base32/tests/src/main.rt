@@ -1,0 +1,124 @@
+//! Use stack_base32 from another crate. The exit code is the number of the first
+//! failing case, and zero when every case passes.
+#![total]
+
+mod cases;
+
+use stack_base32::{
+    decode, decode_hex, decode_hex_unpadded, decode_lenient, decode_unpadded, decoded_len,
+    decoded_len_lenient, decoded_len_unpadded, encode, encode_hex, encode_hex_unpadded, encode_unpadded,
+    encoded_len, encoded_len_unpadded,
+};
+
+ghost { from native.List use take };
+
+/// Encode into `text`, then decode what was written into `back`. With room in both buffers this
+/// succeeds and gives the bytes back, for any input. Proved from the contracts.
+fn round_trip(input: &[u8], text: &mut [u8], back: &mut [u8]) -> (usize, bool)
+    ensures works {
+        8 * ((length input.now + 4) / 5) ≤ length text.old → length input.now ≤ length back.old →
+            result.1 ≡ true × result.0 ≡ length input.now × take (length input.now) back.new ≡ input.now
+    }
+{
+    let (n, ok) = encode(input, text);
+    if !ok {
+        return (0, false);
+    }
+    decode(&text[..n], back)
+}
+
+/// The same for a secret that is shown without padding and read as typed text.
+fn typed_round_trip(input: &[u8], text: &mut [u8], back: &mut [u8]) -> (usize, bool)
+    ensures works {
+        (8 * length input.now + 4) / 5 ≤ length text.old → length input.now ≤ length back.old →
+            result.1 ≡ true × result.0 ≡ length input.now × take (length input.now) back.new ≡ input.now
+    }
+{
+    let (n, ok) = encode_unpadded(input, text);
+    if !ok {
+        return (0, false);
+    }
+    decode_lenient(&text[..n], back)
+}
+
+fn check_len(kind: u8, n: usize, expected: usize, fits: bool) -> bool {
+    let (len, ok) = if kind == 0 { encoded_len(n) } else { encoded_len_unpadded(n) };
+    (len == expected) & (ok == fits)
+}
+
+fn check_encode(kind: u8, input: &[u8], output: &mut [u8], expected: &[u8], end: usize, fits: bool) -> bool {
+    let (n, ok) = if kind == 0 {
+        encode(input, output)
+    } else if kind == 1 {
+        encode_unpadded(input, output)
+    } else if kind == 2 {
+        encode_hex(input, output)
+    } else {
+        encode_hex_unpadded(input, output)
+    };
+    let actual: &[u8] = output;
+    (actual == expected) & (n == end) & (ok == fits)
+}
+
+fn check_decode(kind: u8, text: &[u8], output: &mut [u8], expected: &[u8], end: usize, accepted: bool) -> bool {
+    let (n, ok) = if kind == 0 {
+        decode(text, output)
+    } else if kind == 1 {
+        decode_unpadded(text, output)
+    } else if kind == 2 {
+        decode_hex(text, output)
+    } else if kind == 3 {
+        decode_hex_unpadded(text, output)
+    } else {
+        decode_lenient(text, output)
+    };
+    let actual: &[u8] = output;
+    (actual == expected) & (n == end) & (ok == accepted)
+}
+
+fn check_decoded_len(kind: u8, text: &[u8], expected: usize, valid: bool) -> bool {
+    let (n, ok) = if kind == 0 {
+        decoded_len(text)
+    } else if kind == 1 {
+        decoded_len_unpadded(text)
+    } else {
+        decoded_len_lenient(text)
+    };
+    (n == expected) & (ok == valid)
+}
+
+fn main() -> u8 {
+    // "foobar" from RFC 4648 section 10, through both buffers and back.
+    let mut text = [0u8; 16];
+    let mut back = [0u8; 6];
+    let (n, same) = round_trip(b"foobar", &mut text, &mut back);
+    if !same || n != 6 { return 1; }
+    let wire: &[u8] = &text;
+    let bytes: &[u8] = &back;
+    if wire != b"MZXW6YTBOI======" || bytes != b"foobar" { return 2; }
+    // The SHA-1 key of RFC 6238, appendix B, as an authenticator app shows it.
+    let mut shown = [0u8; 32];
+    let mut key = [0u8; 20];
+    let (size, read) = typed_round_trip(b"12345678901234567890", &mut shown, &mut key);
+    if !read || size != 20 { return 3; }
+    let secret: &[u8] = &shown;
+    if secret != b"GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ" { return 4; }
+    // The same key out of the link that an app reads from a QR code.
+    let link: &[u8] =
+        b"otpauth://totp/Example:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Example";
+    if link.len() != 83 { return 5; }
+    let mut scanned = [0u8; 20];
+    let (count, ok) = decode_unpadded(&link[36..68], &mut scanned);
+    let found: &[u8] = &scanned;
+    if !ok || count != 20 || found != b"12345678901234567890" { return 6; }
+    // And typed by hand, in groups of four.
+    let mut typed = [0u8; 20];
+    let (many, fine) = decode_lenient(b"gezd gnbv gy3t qojq gezd-gnbv-gy3t-qojq", &mut typed);
+    let entered: &[u8] = &typed;
+    if !fine || many != 20 || entered != b"12345678901234567890" { return 7; }
+    // The strict decoder does not take that.
+    let mut strict = [0u8; 20];
+    let (_, taken) = decode_unpadded(b"gezd gnbv gy3t qojq gezd-gnbv-gy3t-qojq", &mut strict);
+    if taken { return 8; }
+    cases::run()
+}
