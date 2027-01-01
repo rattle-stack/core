@@ -75,6 +75,7 @@ ABOUT = {
     "numbers": "Number theory above gcd: lemmas on Bezout's identity, modular inverses and lcm, with proved gcd and lcm functions",
     "otp": "One-time login codes: HOTP (RFC 4226) and TOTP (RFC 6238), with a check that never accepts a counter twice",
     "p256": "Check ECDSA signatures on the curve P-256 with SHA-256",
+    "passkey": "Check a passkey login on the server: the signature, the challenge, the origin and the sign count",
     "phc": "The string that a login server stores for a password, as the Argon2 reference program writes it",
     "poly1305": "The Poly1305 one-time authenticator of RFC 8439, whole or in blocks",
     "queue": "A first-in, first-out byte queue in a caller-owned buffer",

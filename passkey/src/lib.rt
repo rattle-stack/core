@@ -1,0 +1,510 @@
+//! Checks a passkey login on the server: "Verifying an Authentication Assertion", section 7.2 of Web
+//! Authentication Level 3, for keys on P-256 (ES256) and Ed25519 (EdDSA). The definitions are in
+//! `specs/Defs.antt`, with the numbers of the steps.
+//!
+//! The signature is checked first, over the bytes that came. Only then does anything read the JSON.
+
+use stack_json::{Kind, Lookup, Value, parse};
+use stack_p256::{decode_der, decode_uncompressed};
+use stack_sha256::sha256;
+
+ghost { from native.List use drop, take };
+ghost { from Rattle.stack_json.specs.Defs use ObjectText, Says };
+ghost { from Rattle.stack_jws.specs.Defs use encode };
+ghost { from Rattle.stack_jwt.specs.Defs use Absent, Found, Optional, Tells };
+ghost { from Rattle.stack_p256.specs.Defs use valid_key };
+ghost { from text.TextBytes use bytes };
+
+/// The most bytes of authenticator data that are accepted. Without extensions there are 37.
+pub const MAX_AUTHENTICATOR_DATA: usize = 1024;
+
+/// The most bytes of a challenge. The standard asks for at least 16.
+pub const MAX_CHALLENGE: usize = 768;
+
+/// The public key of a credential, as the server stored it at registration.
+#[derive(Clone, Copy)]
+pub enum PublicKey {
+    /// A key on P-256, as x and then y. Its signatures are ES256, in DER.
+    P256([u8; 64]),
+    /// An Ed25519 key. Its signatures are EdDSA, of 64 bytes.
+    Ed25519([u8; 32]),
+}
+
+/// What the server expects of every login.
+#[derive(Clone, Copy)]
+pub struct Policy<'a> {
+    /// The RP ID, a domain such as `example.org`.
+    pub rp_id: &'a [u8],
+    /// The origin of the page with the login, such as `https://example.org`. It is compared byte by byte.
+    pub origin: &'a [u8],
+    /// Whether the authenticator has to have verified the user, by a PIN or a fingerprint for example.
+    pub user_verification: bool,
+    /// The origin of the one page of another site that may show the login in a frame. None refuses every
+    /// login from such a frame.
+    pub top_origin: Option<&'a [u8]>,
+}
+
+impl<'a> Policy<'a> {
+    /// The strict policy: the user has to be verified, and the login is not in a frame of another site.
+    #[total]
+    pub fn new(rp_id: &'a [u8], origin: &'a [u8]) -> Policy<'a>
+        ensures rp_id { result.rp_id ≡ rp_id }
+        ensures origin { result.origin ≡ origin }
+        ensures user_verification { result.user_verification ≡ true }
+        ensures top_origin { result.top_origin ≡ None }
+    {
+        Policy { rp_id, origin, user_verification: true, top_origin: None }
+    }
+}
+
+/// What a login says of the credential.
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub struct Login {
+    /// The new sign count, which the server has to store.
+    pub sign_count: u32,
+    /// Whether the authenticator verified the user.
+    pub user_verified: bool,
+    /// Whether the key can be backed up, as passkeys that are synced between devices can. This never
+    /// changes for a credential.
+    pub backup_eligible: bool,
+    /// Whether the key is backed up now.
+    pub backed_up: bool,
+}
+
+/// Why a login is refused. `specs.Because` says what each of them means. Every one but the first two means
+/// that the signature is right.
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub enum Refusal {
+    /// The authenticator data has more than 1024 bytes, or the challenge has more than 768.
+    TooLong,
+    /// The signature is not right for this key and these bytes, or it is malformed.
+    Signature,
+    /// The client data is not a JSON object.
+    ClientData,
+    /// `type` is not `webauthn.get`, or is missing, or occurs twice.
+    WrongType,
+    /// `challenge` is another one, or is missing, or occurs twice.
+    Challenge,
+    /// `origin` is another one, or is missing, or occurs twice.
+    Origin,
+    /// `crossOrigin` is true and the policy has no top origin. Or it is no boolean, or occurs twice.
+    CrossOrigin,
+    /// `topOrigin` is not the one in the policy, or the policy has none. Or it is no string, or occurs twice.
+    TopOrigin,
+    /// The authenticator data is shorter than 37 bytes, has attested credential data, or has a length that
+    /// does not fit its flag for extensions.
+    AuthenticatorData,
+    /// The hash of the RP ID is another one.
+    RpId,
+    /// The user was not present.
+    NotPresent,
+    /// The user was not verified, and the policy requires it.
+    NotVerified,
+    /// The key is said to be backed up and not to be eligible for that.
+    BackupState,
+    /// The sign count is not greater than the stored one, and one of them is not zero. All else is right.
+    /// This is a sign of a cloned authenticator, and no proof of one. The standard leaves it to the server
+    /// what to do, so what the login says is here.
+    SignCount(Login),
+}
+
+// ---- Members of the client data
+
+/// Whether no member has the name.
+#[total]
+fn absent(object: Value<'_>, name: &[u8]) -> bool
+    ensures value {
+        (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → Tells result (Absent name.now members)
+    }
+{
+    match object.get(name) {
+        Lookup::Missing => true,
+        _ => false,
+    }
+}
+
+/// Whether a value is a string that says `wanted`.
+#[total]
+fn is_text(value: Value<'_>, wanted: &[u8]) -> bool
+    ensures value { Tells result (Says value.text.now wanted.now) }
+{
+    let Some(text) = value.string() else { return false; };
+    text.is(wanted)
+}
+
+/// Whether one member and no other has the name, and its value is a string that says `wanted`.
+#[total]
+fn says(object: Value<'_>, name: &[u8], wanted: &[u8]) -> bool
+    ensures value {
+        (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → Tells result (Found name.now (λ value. Says value wanted.now) members)
+    }
+{
+    let Lookup::One(value) = object.get(name) else { return false; };
+    is_text(value, wanted)
+}
+
+/// Whether a value is `false`, or `true` where that is allowed.
+#[total]
+fn cross_value(value: Value<'_>, top: Option<&[u8]>) -> bool
+    ensures value { Tells result (specs.CrossValue top value.text.now) }
+{
+    match value.kind() {
+        Kind::False => true,
+        Kind::True => top.is_some(),
+        _ => false,
+    }
+}
+
+/// Whether `crossOrigin` is as the policy wants it.
+#[total]
+fn cross_right(object: Value<'_>, top: Option<&[u8]>) -> bool
+    ensures value {
+        (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → Tells result (specs.CrossRight top members)
+    }
+{
+    match object.get(b"crossOrigin") {
+        Lookup::Missing => true,
+        Lookup::One(value) => cross_value(value, top),
+        _ => false,
+    }
+}
+
+/// Whether no member has the name, or only one and its value is a string that says `wanted`.
+#[total]
+fn says_or_absent(object: Value<'_>, name: &[u8], wanted: &[u8]) -> bool
+    ensures value {
+        (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → Tells result (Optional name.now (λ value. Says value wanted.now) members)
+    }
+{
+    match object.get(name) {
+        Lookup::Missing => true,
+        Lookup::One(value) => is_text(value, wanted),
+        _ => false,
+    }
+}
+
+/// Whether `topOrigin` is as the policy wants it.
+#[total]
+fn top_right(object: Value<'_>, top: Option<&[u8]>) -> bool
+    ensures value {
+        (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → Tells result (specs.TopRight top members)
+    }
+{
+    match top {
+        None => absent(object, b"topOrigin"),
+        Some(origin) => says_or_absent(object, b"topOrigin", origin),
+    }
+}
+
+/// The text without a byte order mark at its start.
+#[total]
+fn unmarked(text: &[u8]) -> &[u8]
+    ensures value { result.now ≡ specs.unmarked text.now }
+{
+    let [a, b, c, rest @ ..] = text else { return text; };
+    if *a == 0xef && *b == 0xbb && *c == 0xbf { rest } else { text }
+}
+
+/// What is wrong with the client data. None if nothing is. `challenge` is in base64url.
+#[total]
+fn client_fault(policy: &Policy<'_>, challenge: &[u8], client_data: &[u8]) -> Option<Refusal>
+    ensures right { result ≡ None → specs.ClientRight policy.now challenge.now client_data.now }
+    ensures wrong {
+        (why : types.Refusal) → result ≡ Some why → (stored : ℕ) (auth_data : List ℕ)
+            → specs.Fault why policy.now challenge.now stored auth_data client_data.now
+    }
+{
+    let Some(object) = parse(unmarked(client_data)) else { return Some(Refusal::ClientData); };
+    if object.members().is_none() {
+        return Some(Refusal::ClientData);
+    }
+    if !says(object, b"type", b"webauthn.get") {
+        return Some(Refusal::WrongType);
+    }
+    if !says(object, b"challenge", challenge) {
+        return Some(Refusal::Challenge);
+    }
+    if !says(object, b"origin", policy.origin) {
+        return Some(Refusal::Origin);
+    }
+    if !cross_right(object, policy.top_origin) {
+        return Some(Refusal::CrossOrigin);
+    }
+    if !top_right(object, policy.top_origin) {
+        return Some(Refusal::TopOrigin);
+    }
+    None
+}
+
+// ---- The authenticator data
+
+/// Whether the authenticator data has the form of an assertion.
+#[total]
+fn form_right(auth_data: &[u8]) -> bool
+    ensures value { Tells result (specs.FormRight auth_data.now) }
+{
+    if auth_data.len() < 37 {
+        return false;
+    }
+    let flags = auth_data[32];
+    if flags / 64 % 2 == 1 {
+        return false;
+    }
+    if flags / 128 % 2 == 1 { auth_data.len() > 37 } else { auth_data.len() == 37 }
+}
+
+/// What the authenticator data says.
+#[total]
+fn read_login(auth_data: &[u8]) -> Login
+    requires { 37 ≤ length auth_data.now }
+    ensures value { result ≡ specs.login_of auth_data.now }
+{
+    let flags = auth_data[32];
+    Login {
+        sign_count: auth_data[33] as u32 * 16777216 + auth_data[34] as u32 * 65536 + auth_data[35] as u32 * 256 + auth_data[36] as u32,
+        user_verified: flags / 4 % 2 == 1,
+        backup_eligible: flags / 8 % 2 == 1,
+        backed_up: flags / 16 % 2 == 1,
+    }
+}
+
+/// Whether two lists of public bytes are equal.
+#[total]
+fn same(one: &[u8], other: &[u8]) -> bool
+    ensures value { Tells result (one.now ≡ other.now) }
+{
+    one == other
+}
+
+/// What the authenticator data says, or what is wrong with it.
+#[total]
+fn check_authenticator(policy: &Policy<'_>, auth_data: &[u8]) -> Result<Login, Refusal>
+    ensures right {
+        (login : types.Login) → result ≡ Ok login
+            → (login ≡ specs.login_of auth_data.now) × specs.AuthenticatorRight policy.now auth_data.now
+    }
+    ensures wrong {
+        (why : types.Refusal) → result ≡ Err why → (text : List ℕ) (stored : ℕ) (client_data : List ℕ)
+            → specs.Fault why policy.now text stored auth_data.now client_data
+    }
+{
+    if !form_right(auth_data) {
+        return Err(Refusal::AuthenticatorData);
+    }
+    let login = read_login(auth_data);
+    if !same(auth_data.split_at(32).0, &sha256(policy.rp_id)) {
+        return Err(Refusal::RpId);
+    }
+    if auth_data[32] % 2 != 1 {
+        return Err(Refusal::NotPresent);
+    }
+    if policy.user_verification && !login.user_verified {
+        return Err(Refusal::NotVerified);
+    }
+    if login.backed_up && !login.backup_eligible {
+        return Err(Refusal::BackupState);
+    }
+    Ok(login)
+}
+
+// ---- The signature
+
+/// Write a list into the buffer at `at`. What is before it stays.
+#[total]
+fn append(buffer: &mut [u8], at: usize, list: &[u8])
+    requires { at + length list.now ≤ length buffer.old }
+    ensures size { length buffer.new ≡ length buffer.old }
+    ensures value { take (at + length list.now) buffer.new ≡ take at buffer.old ++ list.now }
+{
+    let mut i: usize = 0;
+    while i < list.len() {
+        buffer[at + i] = list[i];
+        i += 1;
+    }
+}
+
+/// Whether the signature of a message is right.
+#[total]
+fn signed_by(key: &PublicKey, message: &[u8], signature: &[u8]) -> bool
+    ensures value { Tells result (specs.SignedBy key.now message.now signature.now) }
+{
+    match key {
+        PublicKey::P256(key) => {
+            let Some(pair) = decode_der(signature) else { return false; };
+            stack_p256::verify(key, message, &pair)
+        }
+        PublicKey::Ed25519(key) => {
+            let Some(pair) = signature.as_array::<64>() else { return false; };
+            stack_ed25519::verify(key, message, pair)
+        }
+    }
+}
+
+/// Whether the signature of a login is right.
+#[total]
+fn signed(key: &PublicKey, auth_data: &[u8], client_data: &[u8], signature: &[u8]) -> bool
+    requires { length auth_data.now ≤ 1024 }
+    ensures value { Tells result (specs.Signed key.now auth_data.now client_data.now signature.now) }
+{
+    let hash = sha256(client_data);
+    let mut buffer = [0u8; 1056];
+    append(&mut buffer, 0, auth_data);
+    append(&mut buffer, auth_data.len(), &hash);
+    signed_by(key, buffer.split_at(auth_data.len() + 32).0, signature)
+}
+
+// ---- The whole login
+
+/// The code of `verify`, which adds the clause `complete`.
+#[total]
+fn judge(
+    key: &PublicKey, policy: &Policy<'_>, challenge: &[u8], stored_count: u32, authenticator_data: &[u8],
+    client_data: &[u8], signature: &[u8],
+) -> Result<Login, Refusal>
+    ensures accepted {
+        (login : types.Login) → result ≡ Ok login
+            → (login ≡ specs.login_of authenticator_data.now)
+                × specs.Accepted key.now policy.now challenge.now stored_count authenticator_data.now
+                    client_data.now signature.now
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → specs.Because why key.now policy.now challenge.now stored_count authenticator_data.now
+                client_data.now signature.now
+    }
+{
+    if authenticator_data.len() > MAX_AUTHENTICATOR_DATA {
+        return Err(Refusal::TooLong);
+    }
+    let mut buffer = [0u8; 1024];
+    let Some(size) = stack_jws::encode(challenge, &mut buffer) else { return Err(Refusal::TooLong); };
+    if !signed(key, authenticator_data, client_data, signature) {
+        return Err(Refusal::Signature);
+    }
+    if let Some(why) = client_fault(policy, buffer.split_at(size).0, client_data) {
+        return Err(why);
+    }
+    let login = match check_authenticator(policy, authenticator_data) {
+        Ok(login) => login,
+        Err(why) => return Err(why),
+    };
+    if login.sign_count <= stored_count && (login.sign_count != 0 || stored_count != 0) {
+        return Err(Refusal::SignCount(login));
+    }
+    Ok(login)
+}
+
+/// Check a login, which the standard calls an authentication assertion.
+///
+/// - `key` is the public key of the credential that the browser named, from the server's own records. The
+///   server has to see to it that the credential belongs to the user.
+/// - `challenge` is what this server sent for this login: random bytes, used once. They come before base64url.
+/// - `stored_count` is the sign count in the server's record of the credential.
+/// - The other three are `authenticatorData`, `clientDataJSON` and `signature` of the response, as bytes.
+///
+/// After `Ok` the server has to store the new sign count.
+#[total]
+pub fn verify(
+    key: &PublicKey, policy: &Policy<'_>, challenge: &[u8], stored_count: u32, authenticator_data: &[u8],
+    client_data: &[u8], signature: &[u8],
+) -> Result<Login, Refusal>
+    ensures accepted {
+        (login : types.Login) → result ≡ Ok login
+            → (login ≡ specs.login_of authenticator_data.now)
+                × specs.Accepted key.now policy.now challenge.now stored_count authenticator_data.now
+                    client_data.now signature.now
+    }
+    ensures complete {
+        specs.Accepted key.now policy.now challenge.now stored_count authenticator_data.now client_data.now
+                signature.now
+            → result ≡ Ok (specs.login_of authenticator_data.now)
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → specs.Because why key.now policy.now challenge.now stored_count authenticator_data.now
+                client_data.now signature.now
+    }
+{
+    judge(key, policy, challenge, stored_count, authenticator_data, client_data, signature)
+}
+
+// ---- Public keys from registration
+
+/// The key on P-256 in a COSE_Key.
+#[total]
+fn decode_p256(bytes: &[u8]) -> Option<[u8; 64]>
+    ensures found {
+        (key : List ℕ) → result ≡ Some key
+            → (bytes.now ≡ specs.cose_of (types.P256 key)) × (valid_key key ≡ true)
+    }
+    ensures complete {
+        (key : List ℕ) → length key ≡ 64 → valid_key key ≡ true → bytes.now ≡ specs.cose_of (types.P256 key)
+            → result ≡ Some key
+    }
+{
+    if bytes.len() != 77 {
+        return None;
+    }
+    let (head, rest) = bytes.split_at(10);
+    let (x, more) = rest.split_at(32);
+    let (middle, y) = more.split_at(3);
+    if !same(head, &[0xa5, 1, 2, 3, 0x26, 0x20, 1, 0x21, 0x58, 0x20]) {
+        return None;
+    }
+    if !same(middle, &[0x22, 0x58, 0x20]) {
+        return None;
+    }
+    let mut point = [4u8; 65];
+    append(&mut point, 1, x);
+    append(&mut point, 33, y);
+    decode_uncompressed(&point)
+}
+
+/// The Ed25519 key in a COSE_Key.
+#[total]
+fn decode_ed25519(bytes: &[u8]) -> Option<[u8; 32]>
+    ensures found { (key : List ℕ) → result ≡ Some key → bytes.now ≡ specs.cose_of (types.Ed25519 key) }
+    ensures complete {
+        (key : List ℕ) → length key ≡ 32 → bytes.now ≡ specs.cose_of (types.Ed25519 key) → result ≡ Some key
+    }
+{
+    if bytes.len() != 42 {
+        return None;
+    }
+    let (head, rest) = bytes.split_at(10);
+    if !same(head, &[0xa4, 1, 1, 3, 0x27, 0x20, 6, 0x21, 0x58, 0x20]) {
+        return None;
+    }
+    let Some(key) = rest.as_array::<32>() else { return None; };
+    Some(*key)
+}
+
+/// Read the public key of a new credential: the bytes of `credentialPublicKey` in the attested credential
+/// data, a COSE_Key in the CTAP2 canonical form. None for every other form, curve and algorithm, for extra
+/// bytes, and for a P-256 key that is not a point of the curve.
+///
+/// This does not check a registration.
+#[total]
+pub fn decode_cose_key(bytes: &[u8]) -> Option<PublicKey>
+    ensures found {
+        (key : types.PublicKey) → result ≡ Some key → (bytes.now ≡ specs.cose_of key) × specs.KeyRight key
+    }
+    ensures complete {
+        (key : types.PublicKey) → specs.KeyRight key → bytes.now ≡ specs.cose_of key → result ≡ Some key
+    }
+{
+    if let Some(key) = decode_p256(bytes) {
+        return Some(PublicKey::P256(key));
+    }
+    match decode_ed25519(bytes) {
+        Some(key) => Some(PublicKey::Ed25519(key)),
+        None => None,
+    }
+}

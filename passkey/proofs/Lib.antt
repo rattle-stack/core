@@ -1,0 +1,375 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from Rattle.stack_ed25519.specs.Defs use verify as ed25519_verify
+from Rattle.stack_json.specs.Defs use JsonOf, ObjectText, Says
+from Rattle.stack_json.specs.Lemmas.Sayings use appended
+from Rattle.stack_jws.specs.Defs use encode
+from Rattle.stack_jwt.specs.Defs use Absent, Fails, Found, ObjectOf, Optional, Tells
+from Rattle.stack_jwt.specs.Lemmas.Members use
+    Answers, answers, not-both, not-so, object-same, one-found, one-optional, repeated-absent, repeated-found,
+    say-not, say-so, so
+from Rattle.stack_p256.specs.Defs use decode_uncompressed, der, valid_key
+from Rattle.stack_p256.specs.Defs use verify as p256_verify
+from Rattle.stack_passkey.crate.needs use
+    absent-returns-goal, append-loop-i-init-goal, append-loop-i-preserved-goal, append-returns-goal,
+    client_fault-returns-clause-right-goal, client_fault-returns-then-is_none-clause-wrong-goal,
+    client_fault-returns-then-not-says-2-clause-wrong-goal, client_fault-returns-then-not-says-3-clause-wrong-goal,
+    client_fault-returns-then-not-says-clause-wrong-goal, cross_right-returns-goal,
+    decode_p256-returns-clause-complete-goal, decode_p256-returns-clause-found-goal,
+    judge-returns-in-Err-clause-refused-goal, judge-returns-in-Some-clause-refused-goal,
+    says-returns-else-get-goal, says-returns-goal, says_or_absent-returns-goal, signed_by-returns-goal,
+    verify-returns-clause-complete-goal
+from Rattle.stack_passkey.specs.Defs use
+    Because, ChallengeRight, CrossRight, CrossValue, Fault, OriginRight, SignedBy, TopRight, TypeRight, cose_of,
+    p256_head, p256_middle, unmarked
+from Rattle.stack_passkey.specs.Lemmas.Bytes use
+    der-once, p256-parts, p256-text, point-decoded, point-is, valid-some
+from Rattle.stack_passkey.specs.Lemmas.Rules use answer-right, because-fault
+from Rattle.stack_passkey.types use Challenge, ClientData, Ed25519, Origin, P256, WrongType
+from native.List use drop, length, length-append, length-drop, length-set, length-take_of_le, replicate, take, take_of_length-le
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+pub ruleset default_tactic = (with_elements)
+
+-- What `is_none` tells of an option.
+abbrev empty : {A : Type 0} → Option A → Bool
+empty (some _) = false
+empty none = true
+
+some-there : {A : Type 0} (found : Option A) → empty found ≡ false → (it : A) × (found ≡ some it)
+some-there (some it) _ = (it, refl)
+some-there none is = absurd (cc only is)
+
+none-there : {A : Type 0} (found : Option A) → empty found ≡ true → found ≡ none
+none-there (some it) is = absurd (cc only is)
+none-there none _ = refl
+
+-- ---- Members of the client data
+
+pub absent-returns {𝓁} : absent-returns-goal {𝓁}
+absent-returns known members object =
+  let name : List ℕ = known.args.name.now in
+  let It : Type 0 = Absent name members in
+  let found : Answers name members known.get.result =
+    answers known.args.object.text.now name known.get.result known.get.ensures.one known.get.ensures.missing
+      known.get.ensures.repeated known.get.ensures.not_object members object in
+  elim known.match-get.branch
+    [ inl way ↦ say-so known.match-get.value It way.value-is (subst (Answers name members) way.in-Missing.is found)
+    | inr way ↦ say-not known.match-get.value It way.value-is (λ none'. elim way.in_default.is
+        [ inl one ↦
+            not-both name members (λ _. Unit {0}) none'
+              (one.field-0.text.now, subst (Answers name members) one.is found, tt)
+        | inr (inl twice) ↦ repeated-absent name members (subst (Answers name members) twice.is found) none'
+        | inr (inr other) ↦ subst (Answers name members) other.is found ]) ]
+
+pub says-returns-else-get {𝓁} : says-returns-else-get-goal {𝓁}
+says-returns-else-get known members object it =
+  let name : List ℕ = known.args.name.now in
+  let Kind : List ℕ → Type 0 = λ value. Says value known.args.wanted.now in
+  let found : Answers name members known.get-value.result =
+    answers known.args.object.text.now name known.get-value.result known.get-value.ensures.one known.get-value.ensures.missing
+      known.get-value.ensures.repeated known.get-value.ensures.not_object members object in
+  elim known.in_default.is
+    [ inl none' ↦ not-both name members Kind (subst (Answers name members) none'.is found) it
+    | inr (inl twice) ↦ repeated-found name members Kind (subst (Answers name members) twice.is found) it
+    | inr (inr other) ↦ subst (Answers name members) other.is found ]
+
+pub says-returns {𝓁} : says-returns-goal {𝓁}
+says-returns known members object =
+  let value = known.in-One.field-0 in
+  one-found known.args.name.now members (λ value. Says value known.args.wanted.now) value.text.now known.is_text.result
+    (known.get-value.ensures.one value known.in-One.is members object) known.is_text.ensures.value
+
+pub cross_right-returns {𝓁} : cross_right-returns-goal {𝓁}
+cross_right-returns known members object =
+  let name : List ℕ = bytes "crossOrigin" in
+  let Kind : List ℕ → Type 0 = CrossValue known.args.top in
+  let It : Type 0 = Optional name Kind members in
+  let answer : Bool = known.match-get.value in
+  let found : Answers name members known.get.result =
+    answers known.args.object.text.now name known.get.result known.get.ensures.one known.get.ensures.missing
+      known.get.ensures.repeated known.get.ensures.not_object members object in
+  elim known.match-get.branch
+    [ inl way ↦ say-so answer It way.value-is (inl (subst (Answers name members) way.in-Missing.is found))
+    | inr (inl way) ↦
+        subst (λ b. Tells b It) (sym way.value-is)
+          (one-optional name members Kind way.in-One.field-0.text.now way.cross_value.result
+            (subst (Answers name members) way.in-One.is found) way.cross_value.ensures.value)
+    | inr (inr way) ↦ say-not answer It way.value-is (λ it. elim way.in_default.is
+        [ inl twice ↦
+            let two = subst (Answers name members) twice.is found in
+            elim it
+              [ inl none' ↦ repeated-absent name members two none'
+              | inr one ↦ repeated-found name members Kind two one ]
+        | inr other ↦ subst (Answers name members) other.is found ]) ]
+
+pub says_or_absent-returns {𝓁} : says_or_absent-returns-goal {𝓁}
+says_or_absent-returns known members object =
+  let name : List ℕ = known.args.name.now in
+  let Kind : List ℕ → Type 0 = λ value. Says value known.args.wanted.now in
+  let It : Type 0 = Optional name Kind members in
+  let answer : Bool = known.match-get.value in
+  let found : Answers name members known.get.result =
+    answers known.args.object.text.now name known.get.result known.get.ensures.one known.get.ensures.missing
+      known.get.ensures.repeated known.get.ensures.not_object members object in
+  elim known.match-get.branch
+    [ inl way ↦ say-so answer It way.value-is (inl (subst (Answers name members) way.in-Missing.is found))
+    | inr (inl way) ↦
+        subst (λ b. Tells b It) (sym way.value-is)
+          (one-optional name members Kind way.in-One.field-0.text.now way.is_text.result
+            (subst (Answers name members) way.in-One.is found) way.is_text.ensures.value)
+    | inr (inr way) ↦ say-not answer It way.value-is (λ it. elim way.in_default.is
+        [ inl twice ↦
+            let two = subst (Answers name members) twice.is found in
+            elim it
+              [ inl none' ↦ repeated-absent name members two none'
+              | inr one ↦ repeated-found name members Kind two one ]
+        | inr other ↦ subst (Answers name members) other.is found ]) ]
+
+-- The object that was read, when one of its members is not right.
+fails-by :
+  (text read value : List ℕ) (Wanted : List (List ℕ) → Type 0) (answer : Bool) → read ≡ text → JsonOf 128 value read
+  → ((members : List (List ℕ)) × ObjectText 127 members value) → answer ≡ false
+  → ((members : List (List ℕ)) → ObjectText 127 members value → Tells answer (Wanted members)) → Fails text Wanted
+fails-by text read value Wanted answer same is (members, object) no' told =
+  (members, (value, subst (JsonOf 128 value) same is, object), not-so answer (Wanted members) no' (told members object))
+
+pub client_fault-returns-then-is_none-clause-wrong {𝓁} : client_fault-returns-then-is_none-clause-wrong-goal {𝓁}
+client_fault-returns-then-is_none-clause-wrong known why is stored auth_data =
+  let value = known.in-Some.field-0 in
+  let text : List ℕ = known.args.client_data.now in
+  let read = known.parse-object.ensures.parsed value known.in-Some.is in
+  let same : ClientData ≡ why = cc only is in
+  subst (λ w. Fault w known.args.policy.now known.args.challenge.now stored auth_data text) same
+    (λ members object.
+      known.members.ensures.refused
+        (none-there known.members.result (sym known.is_none.ensures.value ∙ known.if-is_none.is)) members
+        (object-same known.unmarked.result.now value.text.now members read
+          (subst (λ l. ObjectOf l members) (sym known.unmarked.ensures.value) object)))
+
+pub client_fault-returns-then-not-says-clause-wrong {𝓁} : client_fault-returns-then-not-says-clause-wrong-goal {𝓁}
+client_fault-returns-then-not-says-clause-wrong known why is stored auth_data =
+  let value = known.in-Some.field-0 in
+  let text : List ℕ = known.args.client_data.now in
+  let (start, there) = some-there known.members.result (sym known.is_none.ensures.value ∙ known.if-is_none.is) in
+  let same : WrongType ≡ why = cc only is in
+  subst (λ w. Fault w known.args.policy.now known.args.challenge.now stored auth_data text) same
+    (fails-by (unmarked text) known.unmarked.result.now value.text.now TypeRight known.says.result
+      known.unmarked.ensures.value (known.parse-object.ensures.parsed value known.in-Some.is)
+      (known.members.ensures.object start there) known.if-not-says.is known.says.ensures.value)
+
+pub client_fault-returns-then-not-says-2-clause-wrong {𝓁} : client_fault-returns-then-not-says-2-clause-wrong-goal {𝓁}
+client_fault-returns-then-not-says-2-clause-wrong known why is stored auth_data =
+  let value = known.in-Some.field-0 in
+  let text : List ℕ = known.args.client_data.now in
+  let (start, there) = some-there known.members.result (sym known.is_none.ensures.value ∙ known.if-is_none.is) in
+  let same : Challenge ≡ why = cc only is in
+  subst (λ w. Fault w known.args.policy.now known.args.challenge.now stored auth_data text) same
+    (fails-by (unmarked text) known.unmarked.result.now value.text.now (ChallengeRight known.args.challenge.now)
+      known.says-2.result known.unmarked.ensures.value (known.parse-object.ensures.parsed value known.in-Some.is)
+      (known.members.ensures.object start there) known.if-not-says-2.is known.says-2.ensures.value)
+
+pub client_fault-returns-then-not-says-3-clause-wrong {𝓁} : client_fault-returns-then-not-says-3-clause-wrong-goal {𝓁}
+client_fault-returns-then-not-says-3-clause-wrong known why is stored auth_data =
+  let value = known.in-Some.field-0 in
+  let text : List ℕ = known.args.client_data.now in
+  let (start, there) = some-there known.members.result (sym known.is_none.ensures.value ∙ known.if-is_none.is) in
+  let same : Origin ≡ why = cc only is in
+  subst (λ w. Fault w known.args.policy.now known.args.challenge.now stored auth_data text) same
+    (fails-by (unmarked text) known.unmarked.result.now value.text.now (OriginRight known.args.policy.now.origin.now)
+      known.says-3.result known.unmarked.ensures.value (known.parse-object.ensures.parsed value known.in-Some.is)
+      (known.members.ensures.object start there) known.if-not-says-3.is known.says-3.ensures.value)
+
+pub client_fault-returns-clause-right {𝓁} : client_fault-returns-clause-right-goal {𝓁}
+client_fault-returns-clause-right known _ =
+  let value = known.in-Some.field-0 in
+  let policy = known.args.policy.now in
+  let read = known.parse-object.ensures.parsed value known.in-Some.is in
+  let (start, there) = some-there known.members.result (sym known.is_none.ensures.value ∙ known.if-is_none.is) in
+  let (members, object) = known.members.ensures.object start there in
+  record {
+    members = members;
+    object = subst (λ l. ObjectOf l members) known.unmarked.ensures.value (value.text.now, read, object);
+    type_right = so known.says.result (TypeRight members) known.if-not-says.is (known.says.ensures.value members object);
+    challenge = so known.says-2.result (ChallengeRight known.args.challenge.now members) known.if-not-says-2.is
+      (known.says-2.ensures.value members object);
+    origin = so known.says-3.result (OriginRight policy.origin.now members) known.if-not-says-3.is
+      (known.says-3.ensures.value members object);
+    cross_origin = so known.cross_right.result (CrossRight policy.top_origin members) known.if-not-cross_right.is
+      (known.cross_right.ensures.value members object);
+    top_origin = so known.top_right.result (TopRight policy.top_origin members) known.if-not-top_right.is
+      (known.top_right.ensures.value members object)
+  }
+
+-- ---- The signature
+
+pub append-loop-i-init {𝓁} : append-loop-i-init-goal {𝓁}
+append-loop-i-init known =
+  let at = known.args.at in
+  let old = known.args.buffer.old in
+  let place : at + 0 ≡ at = omega in
+  (omega, refl, ap (λ n. take n old) place ∙ sym (append-nil (take at old)))
+
+pub append-loop-i-preserved {𝓁} : append-loop-i-preserved-goal {𝓁}
+append-loop-i-preserved known =
+  let i = known.loop-i.i in
+  let list = known.args.list.now in
+  let at = known.args.at in
+  let inside : i < length list = omega only (known.loop-i-test.is, known.len.ensures.value) in
+  let fits : at + i < length known.loop-i.buffer =
+    omega only (inside, known.requires, known.loop-i.invariant.1) in
+  (omega only (inside, known.i.is),
+    length-set known.loop-i.buffer (at + i) known.element-list.value ∙ known.loop-i.invariant.1,
+    appended known.loop-i.buffer (take at known.args.buffer.old) list at i known.i.result
+      known.element-list.value fits known.i.is known.element-list.is known.loop-i.invariant.2)
+
+pub append-returns {𝓁} : append-returns-goal {𝓁}
+append-returns known =
+  let i = known.loop-i.i in
+  let list = known.args.list.now in
+  let at = known.args.at in
+  let all : i ≡ length list =
+    omega only (known.loop-i-test.is, known.len.ensures.value, known.loop-i.invariant.0) in
+  let full : length list ≤ i = omega only all in
+  ap (take (at + length list)) known.end-buffer
+    ∙ ap (λ n. take (at + n) known.loop-i.buffer) (sym all) ∙ known.loop-i.invariant.2
+    ∙ ap (λ l. take at known.args.buffer.old ++ l) (take_of_length-le list full)
+
+-- One pair has this DER form, so the check of that pair decides.
+der-told :
+  (key message signature pair : List ℕ) (answer : Bool) → length pair ≡ 64 → signature ≡ der pair
+  → answer ≡ p256_verify key message pair → Tells answer (SignedBy (P256 key) message signature)
+der-told key message signature pair true size is good = (pair, size, is, sym good)
+der-told key message signature pair false size is bad = λ (pair', size', is', good).
+  absurd (cc only (bad, good, ap (p256_verify key message) (der-once pair pair' size size' (sym is ∙ is'))))
+
+array-told :
+  (key message signature pair : List ℕ) (answer : Bool) → length pair ≡ 64 → pair ≡ signature
+  → answer ≡ ed25519_verify key message pair → Tells answer (SignedBy (Ed25519 key) message signature)
+array-told key message signature pair true size is good =
+  (ap length (sym is) ∙ size, ap (ed25519_verify key message) (sym is) ∙ sym good)
+array-told key message signature pair false size is bad = λ (_, good).
+  absurd (cc only (bad, good, ap (ed25519_verify key message) is))
+
+pub signed_by-returns {𝓁} : signed_by-returns-goal {𝓁}
+signed_by-returns known =
+  let message : List ℕ = known.args.message.now in
+  let signature : List ℕ = known.args.signature.now in
+  elim known.match-key.branch
+    [ inl way ↦
+        subst (λ k. Tells known.match-key.value (SignedBy k message signature)) (sym way.in-P256.is)
+          (der-told way.in-P256.field-0 message signature way.in-Some.field-0 known.match-key.value
+            way.ranges-value-field-0.pair-length (way.decode_der-pair.ensures.some way.in-Some.field-0 way.in-Some.is)
+            (way.value-is ∙ way.verify.ensures.value))
+    | inr way ↦
+        subst (λ k. Tells known.match-key.value (SignedBy k message signature)) (sym way.in-Ed25519.is)
+          (array-told way.in-Ed25519.field-0 message signature way.in-Some-as_array.field-0.now known.match-key.value
+            way.ranges-pair.pair-length (grind only (way.as_array-pair.ensures.value, way.in-Some-as_array.is))
+            (way.value-is ∙ way.verify-in-Ed25519.ensures.value)) ]
+
+-- ---- The whole login
+
+pub judge-returns-in-Some-clause-refused {𝓁} : judge-returns-in-Some-clause-refused-goal {𝓁}
+judge-returns-in-Some-clause-refused known why is =
+  let key = known.args.key.now in
+  let policy = known.args.policy.now in
+  let challenge : List ℕ = known.args.challenge.now in
+  let stored : ℕ = known.args.stored_count in
+  let auth_data : List ℕ = known.args.authenticator_data.now in
+  let client_data : List ℕ = known.args.client_data.now in
+  let found = known.in-Some-client_fault.field-0 in
+  let same : found ≡ why = cc only is in
+  let text : known.split_at.result.0.now ≡ encode challenge =
+    known.split_at.ensures.front ∙ (known.encode-size.ensures.text known.in-Some.field-0 known.in-Some.is).2 in
+  subst (λ w. Because w key policy challenge stored auth_data client_data known.args.signature.now) same
+    (because-fault found key policy challenge stored auth_data client_data known.args.signature.now
+      (so known.signed.result _ known.if-not-signed.is known.signed.ensures.value)
+      (subst (λ t. Fault found policy t stored auth_data client_data) text
+        (known.client_fault.ensures.wrong found known.in-Some-client_fault.is stored auth_data)))
+
+pub judge-returns-in-Err-clause-refused {𝓁} : judge-returns-in-Err-clause-refused-goal {𝓁}
+judge-returns-in-Err-clause-refused known why is =
+  let key = known.args.key.now in
+  let policy = known.args.policy.now in
+  let challenge : List ℕ = known.args.challenge.now in
+  let stored : ℕ = known.args.stored_count in
+  let auth_data : List ℕ = known.args.authenticator_data.now in
+  let client_data : List ℕ = known.args.client_data.now in
+  let found = known.in-Err.field-0 in
+  let same : found ≡ why = cc only is in
+  subst (λ w. Because w key policy challenge stored auth_data client_data known.args.signature.now) same
+    (because-fault found key policy challenge stored auth_data client_data known.args.signature.now
+      (so known.signed.result _ known.if-not-signed.is known.signed.ensures.value)
+      (known.check_authenticator.ensures.wrong found known.in-Err.is (encode challenge) stored client_data))
+
+pub verify-returns-clause-complete {𝓁} : verify-returns-clause-complete-goal {𝓁}
+verify-returns-clause-complete known is =
+  answer-right known.args.key.now known.args.policy.now known.args.challenge.now known.args.stored_count
+    known.args.authenticator_data.now known.args.client_data.now known.args.signature.now known.judge.result
+    (λ login found. (known.judge.ensures.accepted login found).0) known.judge.ensures.refused is
+
+-- ---- Public keys from registration
+
+-- What the code has read: the key x and y decides the answer.
+p256-answer :
+  (text one two x y : List ℕ) → length text ≡ 77 → x ≡ take 32 (drop 10 text) → y ≡ drop 3 (drop 32 (drop 10 text))
+  → length two ≡ 65 → take (1 + length x) one ≡ take 1 (replicate 65 4) ++ x
+  → take (33 + length y) two ≡ take 33 one ++ y
+  → (length x ≡ 32) × (decode_uncompressed two ≡ cond (valid_key (x ++ y)) (some (x ++ y)) none)
+p256-answer text one two x y long x_is y_is size first second =
+  let rest : length (drop 10 text) ≡ 67 = omega only (length-drop 10 text, long) in
+  let size_x : length x ≡ 32 = ap length x_is ∙ length-take_of_le 32 (drop 10 text) (omega only rest) in
+  let size_y : length y ≡ 32 =
+    omega only (ap length y_is, length-drop 3 (drop 32 (drop 10 text)), length-drop 32 (drop 10 text), rest) in
+  (size_x,
+    point-decoded two (x ++ y) (point-is one two x y size size_x size_y first second)
+      (omega only (length-append x y, size_x, size_y)))
+
+pub decode_p256-returns-clause-found {𝓁} : decode_p256-returns-clause-found-goal {𝓁}
+decode_p256-returns-clause-found known key is =
+  let text : List ℕ = known.args.bytes.now in
+  let x : List ℕ = known.split_at-x.result.0.now in
+  let y : List ℕ = known.split_at-middle.result.1.now in
+  let x_is : x ≡ take 32 (drop 10 text) =
+    known.split_at-x.ensures.front ∙ ap (take 32) known.split_at-head.ensures.rest in
+  let more_is : known.split_at-x.result.1.now ≡ drop 32 (drop 10 text) =
+    known.split_at-x.ensures.rest ∙ ap (drop 32) known.split_at-head.ensures.rest in
+  let y_is : y ≡ drop 3 (drop 32 (drop 10 text)) = known.split_at-middle.ensures.rest ∙ ap (drop 3) more_is in
+  let long : length text ≡ 77 = omega only (known.len.ensures.value, known.if-len-ne77.is) in
+  let (size, answer) =
+    p256-answer text known.borrow-append.new known.borrow-append-2.new x y long x_is y_is
+      known.ranges-returned-point-2.point-length known.append.ensures.value known.append-2.ensures.value in
+  let (same, valid) =
+    valid-some (x ++ y) key (valid_key (x ++ y)) (sym answer ∙ sym known.decode_uncompressed.ensures.value ∙ is) in
+  let head : take 10 text ≡ p256_head =
+    sym known.split_at-head.ensures.front ∙ so known.same.result _ known.if-not-same.is known.same.ensures.value in
+  let middle : take 3 (drop 32 (drop 10 text)) ≡ p256_middle =
+    ap (take 3) (sym more_is) ∙ sym known.split_at-middle.ensures.front
+      ∙ so known.same-2.result _ known.if-not-same-2.is known.same-2.ensures.value in
+  (p256-text text x y size head x_is middle y_is ∙ ap (λ k. cose_of (P256 k)) same, ap valid_key (sym same) ∙ valid)
+
+pub decode_p256-returns-clause-complete {𝓁} : decode_p256-returns-clause-complete-goal {𝓁}
+decode_p256-returns-clause-complete known key size valid is =
+  let text : List ℕ = known.args.bytes.now in
+  let x : List ℕ = known.split_at-x.result.0.now in
+  let y : List ℕ = known.split_at-middle.result.1.now in
+  let x_is : x ≡ take 32 (drop 10 text) =
+    known.split_at-x.ensures.front ∙ ap (take 32) known.split_at-head.ensures.rest in
+  let more_is : known.split_at-x.result.1.now ≡ drop 32 (drop 10 text) =
+    known.split_at-x.ensures.rest ∙ ap (drop 32) known.split_at-head.ensures.rest in
+  let y_is : y ≡ drop 3 (drop 32 (drop 10 text)) = known.split_at-middle.ensures.rest ∙ ap (drop 3) more_is in
+  let long : length text ≡ 77 = omega only (known.len.ensures.value, known.if-len-ne77.is) in
+  let (_, answer) =
+    p256-answer text known.borrow-append.new known.borrow-append-2.new x y long x_is y_is
+      known.ranges-returned-point-2.point-length known.append.ensures.value known.append-2.ensures.value in
+  let same : x ++ y ≡ key = (λ i. x_is i ++ y_is i) ∙ p256-parts text key size is in
+  known.decode_uncompressed.ensures.value ∙ answer ∙ ap (λ k. cond (valid_key k) (some k) none) same
+    ∙ ap (λ b. cond b (some key) none) valid

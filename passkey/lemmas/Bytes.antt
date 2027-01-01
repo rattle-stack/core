@@ -1,0 +1,123 @@
+-- Signatures in DER and public keys in COSE, cut into their parts.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+from Rattle.stack_p256.specs.Defs use content, decode_uncompressed, der, fit, integer, valid_key
+from Rattle.stack_p256.specs.Lemmas.Der use written
+from Rattle.stack_passkey.specs.Defs use cose_of, p256_head, p256_middle
+from Rattle.stack_passkey.types use P256
+from native.Bool use eqb
+from native.List use drop, length, length-append, length-drop, length-take_of_le, replicate, take, take-append-drop, take_of_length-le
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- DER
+
+tail-of : List ℕ → List ℕ
+tail-of [] = []
+tail-of (_ ∷ rest) = rest
+
+head-of : List ℕ → ℕ
+head-of [] = 0
+head-of (first ∷ _) = first
+
+pub front-same : (xs ys : List ℕ) (n : ℕ) → n ≡ length xs → take n (xs ++ ys) ≡ xs
+front-same xs ys n is = subst (λ m. take m (xs ++ ys) ≡ xs) (sym is) (whole xs ys)
+  where
+    whole : (a b : List ℕ) → take (length a) (a ++ b) ≡ a
+    whole [] b = refl
+    whole (x ∷ a) b = ap (λ l. x ∷ l) (whole a b)
+
+pub back-same : (xs ys : List ℕ) (n : ℕ) → n ≡ length xs → drop n (xs ++ ys) ≡ ys
+back-same xs ys n is = subst (λ m. drop m (xs ++ ys) ≡ ys) (sym is) (whole xs ys)
+  where
+    whole : (a b : List ℕ) → drop (length a) (a ++ b) ≡ b
+    whole [] b = refl
+    whole (x ∷ a) b = whole a b
+
+integers-same :
+  (a b a' b' : List ℕ) → integer a ++ integer b ≡ integer a' ++ integer b'
+  → (content a ≡ content a') × (content b ≡ content b')
+unfolding integer tail-of head-of
+integers-same a b a' b' same =
+  let sizes : length (content a) ≡ length (content a') = ap (λ l. head-of (tail-of l)) same in
+  let rests : content a ++ integer b ≡ content a' ++ integer b' = ap (λ l. tail-of (tail-of l)) same in
+  let first : content a ≡ content a' =
+    sym (front-same (content a) (integer b) (length (content a)) refl)
+      ∙ ap (take (length (content a))) rests ∙ front-same (content a') (integer b') (length (content a)) sizes in
+  let second : integer b ≡ integer b' =
+    sym (back-same (content a) (integer b) (length (content a)) refl)
+      ∙ ap (drop (length (content a))) rests ∙ back-same (content a') (integer b') (length (content a)) sizes in
+  (first, ap (λ l. tail-of (tail-of l)) second)
+
+pub der-once : (one other : List ℕ) → length one ≡ 64 → length other ≡ 64 → der one ≡ der other → one ≡ other
+unfolding der tail-of
+der-once one other size size' same =
+  let parts = integers-same (take 32 one) (drop 32 one) (take 32 other) (drop 32 other)
+    (ap (λ l. tail-of (tail-of l)) same) in
+  let a : length (take 32 one) ≡ 32 = length-take_of_le 32 one (omega only size) in
+  let a' : length (take 32 other) ≡ 32 = length-take_of_le 32 other (omega only size') in
+  let b : length (drop 32 one) ≡ 32 = omega only (length-drop 32 one, size) in
+  let b' : length (drop 32 other) ≡ 32 = omega only (length-drop 32 other, size') in
+  let first : take 32 one ≡ take 32 other =
+    sym (written (take 32 one) a).1 ∙ ap fit parts.0 ∙ (written (take 32 other) a').1 in
+  let second : drop 32 one ≡ drop 32 other =
+    sym (written (drop 32 one) b).1 ∙ ap fit parts.1 ∙ (written (drop 32 other) b').1 in
+  sym (take-append-drop 32 one) ∙ (λ i. first i ++ second i) ∙ take-append-drop 32 other
+
+-- ---- COSE_Key on P-256
+
+-- The 65 bytes that the code puts together: the byte 4, x and y.
+pub point-is :
+  (one two x y : List ℕ) → length two ≡ 65 → length x ≡ 32 → length y ≡ 32
+  → take (1 + length x) one ≡ take 1 (replicate 65 4) ++ x → take (33 + length y) two ≡ take 33 one ++ y
+  → two ≡ 4 ∷ (x ++ y)
+unfolding replicate
+point-is one two x y size size_x size_y first second =
+  let few : length two ≤ 33 + length y = omega only (size, size_y) in
+  let place : 33 ≡ 1 + length x = omega only size_x in
+  sym (take_of_length-le two few) ∙ second ∙ ap (λ n. take n one ++ y) place ∙ ap (λ l. l ++ y) first
+
+pub point-decoded :
+  (point key : List ℕ) → point ≡ 4 ∷ key → length key ≡ 64
+  → decode_uncompressed point ≡ cond (valid_key key) (some key) none
+unfolding decode_uncompressed
+point-decoded point key is size =
+  ap decode_uncompressed is ∙ ap (λ n. cond (eqb n 64 && valid_key key) (some key) none) size
+
+pub valid-some : (key found : List ℕ) (valid : Bool) → cond valid (some key) none ≡ some found
+  → (key ≡ found) × (valid ≡ true)
+valid-some key found true is = (cc only is, refl)
+valid-some key found false is = absurd (cc only is)
+
+-- The text, when its parts are right.
+pub p256-text :
+  (text x y : List ℕ) → length x ≡ 32 → take 10 text ≡ p256_head → x ≡ take 32 (drop 10 text)
+  → take 3 (drop 32 (drop 10 text)) ≡ p256_middle → y ≡ drop 3 (drop 32 (drop 10 text))
+  → text ≡ cose_of (P256 (x ++ y))
+p256-text text x y size head x_is middle y_is =
+  let rest : List ℕ = drop 10 text in
+  let more : List ℕ = drop 32 rest in
+  let more_is : more ≡ p256_middle ++ y =
+    sym (take-append-drop 3 more) ∙ (λ i. middle i ++ sym y_is i) in
+  let rest_is : rest ≡ x ++ (p256_middle ++ y) =
+    sym (take-append-drop 32 rest) ∙ (λ i. sym x_is i ++ more_is i) in
+  let front : take 32 (x ++ y) ≡ x = front-same x y 32 (sym size) in
+  let back : drop 32 (x ++ y) ≡ y = back-same x y 32 (sym size) in
+  sym (take-append-drop 10 text) ∙ (λ i. head i ++ rest_is i)
+    ∙ (λ i. p256_head ++ (sym front i ++ (p256_middle ++ sym back i)))
+
+-- The parts of the text for a key.
+pub p256-parts :
+  (text key : List ℕ) → length key ≡ 64 → text ≡ cose_of (P256 key)
+  → take 32 (drop 10 text) ++ drop 3 (drop 32 (drop 10 text)) ≡ key
+p256-parts text key size is =
+  let x : List ℕ = take 32 key in
+  let y : List ℕ = drop 32 key in
+  let size_x : 32 ≡ length x = sym (length-take_of_le 32 key (omega only size)) in
+  let rest : drop 10 text ≡ x ++ (p256_middle ++ y) = ap (drop 10) is in
+  let front : take 32 (drop 10 text) ≡ x = ap (take 32) rest ∙ front-same x (p256_middle ++ y) 32 size_x in
+  let back : drop 32 (drop 10 text) ≡ p256_middle ++ y =
+    ap (drop 32) rest ∙ back-same x (p256_middle ++ y) 32 size_x in
+  (λ i. front i ++ ap (drop 3) back i) ∙ take-append-drop 32 key

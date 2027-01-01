@@ -71,6 +71,7 @@ TESTS = [
     ("jwk/tests", "jwk_vectors", "jwk"),
     ("mldsa/tests", "mldsa_vectors", "mldsa"),
     ("p256/tests", "p256_vectors", "p256"),
+    ("passkey/tests", "passkey_vectors", "passkey"),
 ]
 FOLDERS = ("src", "specs", "lemmas", "proofs")
 MODULE = """bazel_dep(name = "rattle")

@@ -1,0 +1,69 @@
+//! Use stack_passkey from another crate. The exit code is the number of the first failing case, and zero when
+//! every case passes.
+#![total]
+
+mod cases;
+
+use stack_passkey::{Login, Policy, PublicKey, Refusal, decode_cose_key, verify};
+
+ghost { use Rattle.stack_passkey.types as passkey };
+ghost { from Rattle.stack_passkey.specs.Defs use Counted };
+
+/// Check a login with the strict policy. What comes back was accepted, so the user was verified and the
+/// count is one that the stored count allows. Proved from the contract of `verify`.
+fn log_in(
+    key: &PublicKey, rp_id: &[u8], origin: &[u8], challenge: &[u8], stored: u32, auth_data: &[u8],
+    client_data: &[u8], signature: &[u8],
+) -> Option<Login>
+    ensures verified { (login : passkey.Login) → result ≡ Some login → login.user_verified ≡ true }
+    ensures counted { (login : passkey.Login) → result ≡ Some login → Counted stored login.sign_count }
+{
+    let policy = Policy::new(rp_id, origin);
+    match verify(key, &policy, challenge, stored, auth_data, client_data, signature) {
+        Ok(login) => Some(login),
+        Err(_) => None,
+    }
+}
+
+/// A policy from plain values. An empty top origin stands for none.
+fn policy<'a>(rp_id: &'a [u8], origin: &'a [u8], user_verification: bool, top: &'a [u8]) -> Policy<'a> {
+    Policy { rp_id, origin, user_verification, top_origin: if top.len() == 0 { None } else { Some(top) } }
+}
+
+fn login(sign_count: u32, user_verified: bool, backup_eligible: bool, backed_up: bool) -> Login {
+    Login { sign_count, user_verified, backup_eligible, backed_up }
+}
+
+/// Whether `verify` gives the expected answer.
+fn answers(
+    key: &PublicKey, policy: &Policy<'_>, challenge: &[u8], stored: u32, auth_data: &[u8], client_data: &[u8],
+    signature: &[u8], expected: Result<Login, Refusal>,
+) -> bool {
+    match (verify(key, policy, challenge, stored, auth_data, client_data, signature), expected) {
+        (Ok(one), Ok(other)) => one == other,
+        (Err(one), Err(other)) => one == other,
+        _ => false,
+    }
+}
+
+fn same(one: &[u8], other: &[u8]) -> bool {
+    one == other
+}
+
+/// Whether `decode_cose_key` gives the expected key.
+fn reads_key(bytes: &[u8], expected: Option<PublicKey>) -> bool {
+    match (decode_cose_key(bytes), expected) {
+        (Some(PublicKey::P256(one)), Some(PublicKey::P256(other))) => same(&one, &other),
+        (Some(PublicKey::Ed25519(one)), Some(PublicKey::Ed25519(other))) => same(&one, &other),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn main() -> u8 {
+    let nobody = PublicKey::Ed25519([0u8; 32]);
+    if log_in(&nobody, b"example.org", b"https://example.org", b"", 0, b"", b"", b"").is_some() {
+        return 255;
+    }
+    cases::run()
+}

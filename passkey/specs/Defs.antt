@@ -1,0 +1,235 @@
+-- What a right passkey login is: "Verifying an Authentication Assertion", section 7.2 of Web Authentication
+-- Level 3, W3C Recommendation of 25 August 2026 (https://www.w3.org/TR/webauthn-3/). Step numbers and section
+-- numbers are those of that document. A byte is a natural number below 256, and a text is the list of its
+-- bytes.
+--
+-- JSON is that of stack_json, and base64url that of stack_jws. `ObjectOf`, `Absent`, `Found` and `Optional`
+-- are those of stack_jwt: an object with these members, no member of a name, and exactly one.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_ed25519.specs.Defs use verify as ed25519_verify
+from Rattle.stack_json.specs.Defs use Says, false-text, true-text
+from Rattle.stack_jws.specs.Defs use encode
+from Rattle.stack_jwt.specs.Defs use Absent, Fails, Found, ObjectOf, Optional
+from Rattle.stack_p256.specs.Defs use der, valid_key
+from Rattle.stack_p256.specs.Defs use verify as p256_verify
+from Rattle.stack_passkey.types use
+    AuthenticatorData, BackupState, Challenge, ClientData, CrossOrigin, Ed25519, Login, NotPresent, NotVerified,
+    Origin, P256, Policy, PublicKey, Refusal, RpId, SignCount, Signature, TooLong, TopOrigin, WrongType
+from Rattle.stack_sha256.specs.Defs use sha256
+from RattleOwnership.References use RefValue
+from native.Bool use eqb
+from native.List use drop, get_or, length, take
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- The client data, steps 8 to 14
+
+-- Step 8: "any leading byte order mark (BOM) must be stripped". In UTF-8 that is 239, 187, 191.
+abbrev pub unmarked : List ℕ → List ℕ
+unmarked [] = []
+unmarked (a ∷ []) = a ∷ []
+unmarked (a ∷ b ∷ []) = a ∷ b ∷ []
+unmarked (a ∷ b ∷ c ∷ rest) = cond (eqb a 239 && eqb b 187 && eqb c 191) rest (a ∷ b ∷ c ∷ rest)
+
+-- Step 10: "Verify that the value of C.type is the string webauthn.get."
+abbrev pub TypeRight : (members : List (List ℕ)) → Type 0
+TypeRight = Found (bytes "type") (λ value. Says value (bytes "webauthn.get"))
+
+-- Step 11: "Verify that the value of C.challenge equals the base64url encoding of pkOptions.challenge."
+-- `text` is that encoding.
+abbrev pub ChallengeRight : (text : List ℕ) (members : List (List ℕ)) → Type 0
+ChallengeRight text = Found (bytes "challenge") (λ value. Says value text)
+
+-- Step 12: "Verify that the value of C.origin is an origin expected by the Relying Party." One origin is
+-- expected, and it is compared byte by byte.
+abbrev pub OriginRight : (origin : List ℕ) (members : List (List ℕ)) → Type 0
+OriginRight origin = Found (bytes "origin") (λ value. Says value origin)
+
+-- Step 13: "If C.crossOrigin is present and set to true, verify that the Relying Party expects this
+-- credential to be used within an iframe that is not same-origin with its ancestors." It does if the policy
+-- names a top origin. Any value but true and false is refused.
+abbrev pub CrossValue : (top : Option (RefValue (List ℕ))) (value : List ℕ) → Type 0
+CrossValue none value = value ≡ false-text
+CrossValue (some _) value = (value ≡ true-text) ⊎ (value ≡ false-text)
+
+abbrev pub CrossRight : (top : Option (RefValue (List ℕ))) (members : List (List ℕ)) → Type 0
+CrossRight top = Optional (bytes "crossOrigin") (CrossValue top)
+
+-- Step 14: "If C.topOrigin is present", verify the same, and "that the value of C.topOrigin matches the
+-- origin of a page that the Relying Party expects to be sub-framed within".
+abbrev pub TopRight : (top : Option (RefValue (List ℕ))) (members : List (List ℕ)) → Type 0
+TopRight none = Absent (bytes "topOrigin")
+TopRight (some origin) = Optional (bytes "topOrigin") (λ value. Says value origin.now)
+
+-- Steps 8 to 14.
+pub record ClientRight (policy : Policy) (challenge_text client_data : List ℕ) : Type 0 where
+  pub members : List (List ℕ)
+  pub object : ObjectOf (unmarked client_data) members
+  pub type_right : TypeRight members
+  pub challenge : ChallengeRight challenge_text members
+  pub origin : OriginRight policy.origin.now members
+  pub cross_origin : CrossRight policy.top_origin members
+  pub top_origin : TopRight policy.top_origin members
+
+-- ---- The authenticator data, section 6.1: 32 bytes of rpIdHash, one of flags, four of signCount
+
+-- One bit of the flags. "Bit 0 is the least significant bit."
+abbrev pub flag : (bit : ℕ) (auth_data : List ℕ) → Bool
+flag bit auth_data = eqb (get_or auth_data 32 0 / 2 ^ bit % 2) 1
+
+-- "Signature counter, 32-bit unsigned big-endian integer."
+abbrev pub sign_count : (auth_data : List ℕ) → ℕ
+sign_count auth_data =
+  get_or auth_data 33 0 * 2 ^ 24 + get_or auth_data 34 0 * 2 ^ 16 + get_or auth_data 35 0 * 2 ^ 8 + get_or auth_data 36 0
+
+-- "The authenticator data structure is a byte array of 37 bytes or more". "For assertion signatures, the AT
+-- flag MUST NOT be set and the attestedCredentialData MUST NOT be included." Without the ED flag "it is
+-- always 37 bytes long", and with it something follows. What follows is not looked at, so it may be anything.
+abbrev pub FormRight : (auth_data : List ℕ) → Type 0
+FormRight auth_data =
+  (37 ≤ length auth_data) × (flag 6 auth_data ≡ false)
+  × (((flag 7 auth_data ≡ false) × (length auth_data ≡ 37)) ⊎ ((flag 7 auth_data ≡ true) × (37 < length auth_data)))
+
+-- Step 15: "Verify that the rpIdHash in authData is the SHA-256 hash of the RP ID expected by the Relying
+-- Party."
+abbrev pub RpIdRight : (rp_id auth_data : List ℕ) → Type 0
+RpIdRight rp_id auth_data = take 32 auth_data ≡ sha256 rp_id
+
+-- Step 16: "Verify that the UP bit of the flags in authData is set."
+abbrev pub PresentRight : (auth_data : List ℕ) → Type 0
+PresentRight auth_data = flag 0 auth_data ≡ true
+
+-- Step 17: "If user verification was determined to be required, verify that the UV bit of the flags in
+-- authData is set. Otherwise, ignore the value of the UV flag."
+abbrev pub VerifiedRight : (required : Bool) (auth_data : List ℕ) → Type 0
+VerifiedRight required auth_data = required ≡ true → flag 2 auth_data ≡ true
+
+-- Step 18: "If the BE bit of the flags in authData is not set, verify that the BS bit is not set."
+abbrev pub BackupRight : (auth_data : List ℕ) → Type 0
+BackupRight auth_data = flag 3 auth_data ≡ false → flag 4 auth_data ≡ false
+
+-- Steps 15 to 18.
+pub record AuthenticatorRight (policy : Policy) (auth_data : List ℕ) : Type 0 where
+  pub form : FormRight auth_data
+  pub rp_id : RpIdRight policy.rp_id.now auth_data
+  pub present : PresentRight auth_data
+  pub verified : VerifiedRight policy.user_verification auth_data
+  pub backup : BackupRight auth_data
+
+-- What a login says. The caller needs it for steps 19 and 24.
+abbrev pub login_of : (auth_data : List ℕ) → Login
+login_of auth_data = record {
+  sign_count = sign_count auth_data;
+  user_verified = flag 2 auth_data;
+  backup_eligible = flag 3 auth_data;
+  backed_up = flag 4 auth_data
+}
+
+-- ---- The signature, steps 20 and 21
+
+-- With ES256 the signature is an Ecdsa-Sig-Value in DER (section 6.5.5). With EdDSA it has 64 bytes.
+abbrev pub SignedBy : PublicKey → (message signature : List ℕ) → Type 0
+SignedBy (P256 key) message signature =
+  (pair : List ℕ) × (length pair ≡ 64) × (signature ≡ der pair) × (p256_verify key message pair ≡ true)
+SignedBy (Ed25519 key) message signature =
+  (length signature ≡ 64) × (ed25519_verify key message signature ≡ true)
+
+-- "Verify that sig is a valid signature over the binary concatenation of authData and hash", where hash is
+-- "a hash over the cData using SHA-256".
+abbrev pub Signed : PublicKey → (auth_data client_data signature : List ℕ) → Type 0
+Signed key auth_data client_data = SignedBy key (auth_data ++ sha256 client_data)
+
+-- ---- The sign count, step 22
+
+-- "If authData.signCount is nonzero or credentialRecord.signCount is nonzero", then the new one has to be
+-- "greater than credentialRecord.signCount".
+abbrev pub Counted : (stored new : ℕ) → Type 0
+Counted stored new = ((stored ≡ 0) × (new ≡ 0)) ⊎ (stored < new)
+
+-- ---- The whole login
+
+-- The limits are those of this library: 1024 bytes of authenticator data, and 768 bytes of challenge.
+abbrev pub Fits : (challenge auth_data : List ℕ) → Type 0
+Fits challenge auth_data = (length auth_data ≤ 1024) × (length challenge ≤ 768)
+
+-- Steps 8 to 22 hold, and the limits are kept.
+pub record Accepted (key : PublicKey) (policy : Policy) (challenge : List ℕ) (stored : ℕ)
+    (auth_data client_data signature : List ℕ) : Type 0 where
+  pub fits : Fits challenge auth_data
+  pub client : ClientRight policy (encode challenge) client_data
+  pub authenticator : AuthenticatorRight policy auth_data
+  pub signed : Signed key auth_data client_data signature
+  pub counted : Counted stored (sign_count auth_data)
+
+-- ---- Why a login is refused
+
+-- What is wrong with a login whose signature is right.
+abbrev pub Fault :
+  Refusal → Policy → (challenge_text : List ℕ) (stored : ℕ) (auth_data client_data : List ℕ) → Type 0
+Fault TooLong policy text stored auth_data client_data = ⊥
+Fault Signature policy text stored auth_data client_data = ⊥
+Fault ClientData policy text stored auth_data client_data =
+  (members : List (List ℕ)) → ObjectOf (unmarked client_data) members → ⊥
+Fault WrongType policy text stored auth_data client_data = Fails (unmarked client_data) TypeRight
+Fault Challenge policy text stored auth_data client_data = Fails (unmarked client_data) (ChallengeRight text)
+Fault Origin policy text stored auth_data client_data = Fails (unmarked client_data) (OriginRight policy.origin.now)
+Fault CrossOrigin policy text stored auth_data client_data = Fails (unmarked client_data) (CrossRight policy.top_origin)
+Fault TopOrigin policy text stored auth_data client_data = Fails (unmarked client_data) (TopRight policy.top_origin)
+Fault AuthenticatorData policy text stored auth_data client_data = FormRight auth_data → ⊥
+Fault RpId policy text stored auth_data client_data = RpIdRight policy.rp_id.now auth_data → ⊥
+Fault NotPresent policy text stored auth_data client_data = PresentRight auth_data → ⊥
+Fault NotVerified policy text stored auth_data client_data = VerifiedRight policy.user_verification auth_data → ⊥
+Fault BackupState policy text stored auth_data client_data = BackupRight auth_data → ⊥
+-- All else is right, and the count is not.
+Fault (SignCount login) policy text stored auth_data client_data =
+  (login ≡ login_of auth_data) × ClientRight policy text client_data × AuthenticatorRight policy auth_data
+  × (Counted stored (sign_count auth_data) → ⊥)
+
+-- What each refusal says. Every one but the first two goes only to a login whose signature is right.
+abbrev pub Because :
+  Refusal → PublicKey → Policy → (challenge : List ℕ) (stored : ℕ) (auth_data client_data signature : List ℕ) → Type 0
+Because TooLong key policy challenge stored auth_data client_data signature = Fits challenge auth_data → ⊥
+Because Signature key policy challenge stored auth_data client_data signature =
+  Signed key auth_data client_data signature → ⊥
+Because why key policy challenge stored auth_data client_data signature =
+  Signed key auth_data client_data signature × Fault why policy (encode challenge) stored auth_data client_data
+
+-- ---- Public keys, as registration delivers them
+
+-- A COSE_Key (RFC 9052 section 7) "using the CTAP2 canonical CBOR encoding form" (section 6.5.1), which gives
+-- each key one text. First ES256 on P-256, by RFC 9053 section 7.1.1:
+--   A5        a map of 5 pairs
+--   01 02     kty: EC2
+--   03 26     alg: -7, ES256
+--   20 01     crv: P-256
+--   21 58 20  x: 32 bytes
+--   22 58 20  y: 32 bytes
+abbrev pub p256_head : List ℕ
+p256_head = 165 ∷ 1 ∷ 2 ∷ 3 ∷ 38 ∷ 32 ∷ 1 ∷ 33 ∷ 88 ∷ 32 ∷ []
+
+abbrev pub p256_middle : List ℕ
+p256_middle = 34 ∷ 88 ∷ 32 ∷ []
+
+-- And EdDSA with Ed25519, by RFC 9053 section 7.2:
+--   A4        a map of 4 pairs
+--   01 01     kty: OKP
+--   03 27     alg: -8, EdDSA
+--   20 06     crv: Ed25519
+--   21 58 20  x: 32 bytes
+abbrev pub ed25519_head : List ℕ
+ed25519_head = 164 ∷ 1 ∷ 1 ∷ 3 ∷ 39 ∷ 32 ∷ 6 ∷ 33 ∷ 88 ∷ 32 ∷ []
+
+abbrev pub cose_of : PublicKey → List ℕ
+cose_of (P256 key) = p256_head ++ (take 32 key ++ (p256_middle ++ drop 32 key))
+cose_of (Ed25519 key) = ed25519_head ++ key
+
+-- A key has its length, and one on P-256 is a point of the curve. Whether 32 bytes are a point of Ed25519
+-- is not asked here. The check of a signature refuses them if they are not.
+abbrev pub KeyRight : PublicKey → Type 0
+KeyRight (P256 key) = (length key ≡ 64) × (valid_key key ≡ true)
+KeyRight (Ed25519 key) = length key ≡ 32
