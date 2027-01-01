@@ -1,0 +1,154 @@
+-- What the program claims.
+
+from Prim.Native.Nat use suc, ℕ, ◌<◌, ◌≤◌
+from Rattle.stack_age.specs.Defs use payload_key
+pub from Rattle.stack_age.specs.Payload use Payload, last_chunk, next_chunk
+from Rattle.stack_agepass.specs.Defs use IsHeader, Shape
+pub from Rattle.std.specs.System.Io use Own, all_calls
+from Rattle.std.specs.System.Io use Exchange, Reads, WritesOn, bytes_read, is_transfer
+from RattleIntegers.Integer use negsuc, pos
+from native.Bool use eqb
+from native.List use length, take
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+from text.TextBytes use bytes
+
+-- The calls after `before` are reads of `file`, and these are the bytes that they gave. One that fails gives
+-- none.
+pub data ReadsOn (file : ℕ) (before : List Exchange) : (after : List Exchange) (bytes : List ℕ) → Type 0 where
+  no_read_yet : ReadsOn file before before []
+  one_more_read : {middle after : List Exchange} {bytes : List ℕ} {size : ℕ}
+      → ReadsOn file before middle bytes
+      → (it : Reads file size middle after)
+      → ReadsOn file before after (bytes ++ bytes_read it.call)
+
+-- The last of them found the end. So these are all the bytes that there were.
+abbrev pub ReadsAll : (file : ℕ) (before after : List Exchange) (bytes : List ℕ) → Type 0
+ReadsAll file before after bytes =
+  (middle : List Exchange) × (size : ℕ) × ReadsOn file before middle bytes
+  × (it : Reads file size middle after) × (it.call.result ≡ pos 0)
+
+-- The last call gave an error, or was a write to `file` that took nothing.
+abbrev pub HasFailed : (file : ℕ) → List Exchange → Type 0
+HasFailed file calls =
+  (earlier : List Exchange) × (last : Exchange) × (earlier ++ [ last ] ≡ calls)
+  × (((error : ℕ) × (last.result ≡ negsuc error))
+    ⊎ ((is_transfer "write" file last ≡ true) × (last.result ≡ pos 0)))
+
+-- The passphrase file holds one line that is not empty, with or without one newline (10) after it. The
+-- newline is not a part of the passphrase. No carriage return (13) may be in it.
+abbrev pub is_line : List ℕ → Bool
+is_line [] = true
+is_line (c ∷ rest) = cond (eqb c 10 || eqb c 13) false (is_line rest)
+
+abbrev pub PassphraseText : (passphrase text : List ℕ) → Type 0
+PassphraseText passphrase text =
+  (0 < length passphrase) × (is_line passphrase ≡ true)
+  × ((text ≡ passphrase) ⊎ (text ≡ passphrase ++ [ 10 ]))
+
+-- The logarithm of the largest work factor that the program accepts.
+abbrev pub most : ℕ
+most = 20
+
+-- The file is a header that the passphrase opens, a nonce of 16 bytes and the chunks of `text`.
+pub record Decrypts (passphrase file text : List ℕ) : Type 0 where
+  pub header : List ℕ
+  pub log_n : ℕ
+  pub file_key : List ℕ
+  pub nonce : List ℕ
+  pub boxes : List ℕ
+  pub whole : file ≡ header ++ (nonce ++ boxes)
+  pub within : log_n ≤ most
+  pub opens : IsHeader passphrase file_key log_n header
+  pub nonce_size : length nonce ≡ 16
+  pub payload : Payload (payload_key file_key nonce) 0 boxes text
+
+-- The header that the file starts with is one that the passphrase opens.
+abbrev pub Unlocks : (passphrase file file_key : List ℕ) (size : ℕ) → Type 0
+Unlocks passphrase file file_key size =
+  (log_n : ℕ) × (log_n ≤ most) × (size ≤ length file) × IsHeader passphrase file_key log_n (take size file)
+
+-- Why a file is refused, by exit code.
+pub data Refuses (passphrase file : List ℕ) : (status : ℕ) → Type 0 where
+  -- No start of the file is a header that the passphrase opens, to any key and with any work factor.
+  wrong : ((file_key header rest : List ℕ) (log_n : ℕ)
+          → file ≡ header ++ rest → IsHeader passphrase file_key log_n header → ⊥)
+      → Refuses passphrase file 1
+  -- The memory that the header asks for could not be had. The contract says no more about this one.
+  no_memory : Refuses passphrase file 4
+  -- No start of the file has the shape of a header for a passphrase.
+  other_file : ((header rest salt body covered mac : List ℕ) (log_n : ℕ)
+          → file ≡ header ++ rest → Shape header salt log_n body covered mac → ⊥)
+      → Refuses passphrase file 5
+  -- The header is well formed and asks for more than the limit.
+  too_costly : (size log_n : ℕ) (salt body covered mac : List ℕ)
+      → Shape (take size file) salt log_n body covered mac
+      → most < log_n
+      → Refuses passphrase file 6
+  -- The passphrase opens the header, and what follows is not right.
+  damaged : (file_key : List ℕ) (size : ℕ) → Unlocks passphrase file file_key size → Refuses passphrase file 7
+
+-- What goes to standard error, by exit code. Nothing in it comes from a file.
+abbrev pub message : (status : ℕ) → List ℕ
+message status =
+  cond (eqb status 1) (bytes "The passphrase is wrong, or the file's header is damaged.\n")
+    (cond (eqb status 2) (bytes "Descriptor 3 has to give the passphrase, on one line.\n")
+      (cond (eqb status 3) (bytes "A read or a write failed.\n")
+        (cond (eqb status 4) (bytes "There is not enough memory for the file's work factor.\n")
+          (cond (eqb status 5) (bytes "This is not an age file for a passphrase, or it is armored.\n")
+            (cond (eqb status 6) (bytes "The file's work factor is above 2^20, the limit of this program.\n")
+              (bytes "The passphrase is right, but the file is damaged or cut short.\n"))))))
+
+-- So far the program has only read: first the passphrase file, on descriptor 3, and then its input.
+abbrev pub Quiet : List Exchange → Type 0
+Quiet calls =
+  (middle : List Exchange) × (some_passphrase some_file : List ℕ)
+  × ReadsOn 3 [] middle some_passphrase × ReadsOn 0 middle calls some_file
+
+-- The program has read a passphrase file and all its input, and done nothing else.
+pub record HasRead (calls : List Exchange) (passphrase file : List ℕ) : Type 0 where
+  pub middle : List Exchange
+  pub passphrase_text : List ℕ
+  pub passphrase_read : ReadsAll 3 [] middle passphrase_text
+  pub is_passphrase : PassphraseText passphrase passphrase_text
+  pub file_read : ReadsAll 0 middle calls file
+
+-- After that, the input decrypts to `text`, and each call since then was a write to standard output of
+-- what was left of that text. Now `left` is left.
+pub record Reporting (calls : List Exchange) (left : List ℕ) : Type 0 where
+  pub reads : List Exchange
+  pub passphrase : List ℕ
+  pub file : List ℕ
+  pub text : List ℕ
+  pub has_read : HasRead reads passphrase file
+  pub decrypts : Decrypts passphrase file text
+  pub writes : WritesOn 1 text reads calls left
+
+-- Why the program gives up with an exit code.
+pub data GivesUp (calls : List Exchange) : (status : ℕ) → Type 0 where
+  -- There is no passphrase. Nothing was written.
+  no_passphrase : Quiet calls → GivesUp calls 2
+  -- A read failed. Nothing was written.
+  not_read : Quiet calls → GivesUp calls 3
+  -- The file is refused. Nothing was written.
+  refused : {passphrase file : List ℕ} {status : ℕ}
+      → HasRead calls passphrase file → Refuses passphrase file status → GivesUp calls status
+  -- The whole file was right, and a write of its text failed.
+  not_written : {left : List ℕ} → Reporting calls left → HasFailed 1 calls → GivesUp calls 3
+
+-- It gave up at `before`, and each call since then was a write of the message to standard error.
+abbrev pub Explains : (status : ℕ) → List Exchange → Type 0
+Explains status calls =
+  (before : List Exchange) × (left : List ℕ) × GivesUp before status
+  × WritesOn 2 (message status) before calls left
+
+-- At every moment.
+abbrev pub Allowed : List Exchange → Type 0
+Allowed calls = Quiet calls ⊎ (((left : List ℕ) × Reporting calls left) ⊎ ((status : ℕ) × Explains status calls))
+
+-- 0 means that the whole text is written. Any other code is explained, by one of the reasons above.
+abbrev pub Exits : (status : ℕ) → List Exchange → Type 0
+Exits status calls =
+  ((status ≡ 0) × Reporting calls []) ⊎ (((status ≡ 0) → ⊥) × Explains status calls)

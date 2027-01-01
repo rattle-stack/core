@@ -1,0 +1,139 @@
+-- The steps of the proofs, stated on plain lists.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, take_next, written_next
+from Rattle.stack_sshsig.specs.Defs use Lacks, is_space, lines, number, string, visible
+from Rattle.stack_sshsig.specs.Lemmas.Armor use visible-append
+from native.List use
+    drop, get_elem?, length, length-append, length-drop, set, take, take-append-drop, take_of_length-le
+from std.Bool use cond, false, true
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Copying
+
+pub copied :
+  (out from : List ℕ) (i next v : ℕ) → i < length out → next ≡ i + 1 → get_elem? from i ≡ some v
+  → take i out ≡ take i from → take next (set out i v) ≡ take next from
+copied out from i next v fits is found before =
+  ap (λ n. take n (set out i v)) is ∙ written_next out i v fits ∙ ap (λ l. l ++ [ v ]) before
+    ∙ sym (take_next from i found) ∙ ap (λ n. take n from) (sym is)
+
+pub appended :
+  (buffer start list : List ℕ) (at i next v : ℕ) → at + i < length buffer → next ≡ i + 1
+  → get_elem? list i ≡ some v → take (at + i) buffer ≡ start ++ take i list
+  → take (at + next) (set buffer (at + i) v) ≡ start ++ take next list
+appended buffer start list at i next v fits is found before =
+  let place : at + next ≡ (at + i) + 1 = omega only is in
+  ap (λ n. take n (set buffer (at + i) v)) place ∙ written_next buffer (at + i) v fits
+    ∙ ap (λ l. l ++ [ v ]) before ∙ append_assoc start (take i list) [ v ]
+    ∙ ap (λ l. start ++ l) (sym (take_next list i found) ∙ ap (λ n. take n list) (sym is))
+
+-- ---- Cutting
+
+pub lacks-end : (byte v : ℕ) (list : List ℕ) → Lacks byte list → v ≢ byte → Lacks byte (list ++ [ v ])
+lacks-end byte v [] _ other = (other, tt)
+lacks-end byte v (x ∷ list) lacks other = (lacks.0, lacks-end byte v list lacks.1 other)
+
+-- A line, the newline at place i, and the rest.
+pub cut_at :
+  (text : List ℕ) (i : ℕ) → get_elem? text i ≡ some 10 → text ≡ take i text ++ (10 ∷ drop (i + 1) text)
+cut_at text i found =
+  sym (take-append-drop i text) ∙ ap (λ l. take i text ++ l) (drop_next text i found)
+
+take_none : (n : ℕ) → take {A = ℕ} n [] ≡ []
+take_none zero = refl
+take_none (suc n) = refl
+
+pub take_both : (m n : ℕ) (list : List ℕ) → take (m + n) list ≡ take m list ++ take n (drop m list)
+take_both zero n list = ap (λ k. take k list) omega
+take_both (suc m) n [] = take_none (suc m + n) ∙ sym (take_none n)
+take_both (suc m) n (x ∷ list) =
+  let place : suc m + n ≡ suc (m + n) = omega in
+  ap (λ k. take k (x ∷ list)) place ∙ ap (λ l. x ∷ l) (take_both m n list)
+
+-- ---- White space
+
+-- The next character of a text, without the white space.
+pub visible_next :
+  (text : List ℕ) (i next v : ℕ) → next ≡ i + 1 → get_elem? text i ≡ some v
+  → visible (take next text) ≡ visible (take i text) ++ visible [ v ]
+visible_next text i next v is found =
+  ap (λ n. visible (take n text)) is ∙ ap visible (take_next text i found)
+    ∙ visible-append (take i text) [ v ]
+
+pub visible_kept : (v : ℕ) → is_space v ≡ false → visible [ v ] ≡ [ v ]
+visible_kept v is = ap (λ b. cond b [] [ v ]) is
+
+pub visible_gone : (v : ℕ) → is_space v ≡ true → visible [ v ] ≡ []
+visible_gone v is = ap (λ b. cond b [] [ v ]) is
+
+-- A character that does not fit any more.
+pub visible_more :
+  (text : List ℕ) (i v : ℕ) → get_elem? text i ≡ some v → is_space v ≡ false
+  → length (visible (take i text)) < length (visible text)
+visible_more text i v found is =
+  let whole : visible text ≡ visible (take i text) ++ (v ∷ visible (drop (i + 1) text)) =
+    ap visible (cut_any text i v found) ∙ visible-append (take i text) (v ∷ drop (i + 1) text)
+      ∙ ap (λ b. visible (take i text)
+          ++ cond b (visible (drop (i + 1) text)) (v ∷ visible (drop (i + 1) text))) is in
+  omega only (ap length whole, length-append (visible (take i text)) (v ∷ visible (drop (i + 1) text)))
+  where
+    cut_any :
+      (text : List ℕ) (i v : ℕ) → get_elem? text i ≡ some v → text ≡ take i text ++ (v ∷ drop (i + 1) text)
+    cut_any text i v found =
+      sym (take-append-drop i text) ∙ ap (λ l. take i text ++ l) (drop_next text i found)
+
+-- ---- Lines of 70 characters
+
+-- What is written, and the lines that are left, are the whole.
+abbrev pub Left : (to room : ℕ) (buffer tail whole : List ℕ) (total : ℕ) → Type 0
+Left to room buffer tail whole total =
+  (to + length (lines room tail) ≡ total) × (take to buffer ++ lines room tail ≡ whole)
+
+pub turned :
+  (to to' room room' : ℕ) (buffer buffer' rest whole : List ℕ) (v total : ℕ)
+  → Left to room buffer (v ∷ rest) whole total → room ≡ 0 → to' ≡ to + 1 → room' ≡ 70
+  → take to' buffer' ≡ take to buffer ++ [ 10 ] → Left to' room' buffer' (v ∷ rest) whole total
+turned to to' room room' buffer buffer' rest whole v total left none next full wrote =
+  let now = subst (λ r. Left to r buffer (v ∷ rest) whole total) none left in
+  subst (λ r. Left to' r buffer' (v ∷ rest) whole total) (sym full)
+    (omega only (now.0, next),
+      ap (λ l. l ++ (v ∷ lines 69 rest)) wrote ∙ append_assoc (take to buffer) [ 10 ] (v ∷ lines 69 rest) ∙ now.1)
+
+pub pushed :
+  (to to' room room' : ℕ) (buffer buffer' rest whole : List ℕ) (v total : ℕ)
+  → Left to room buffer (v ∷ rest) whole total → ¬ (room ≡ 0) → to' ≡ to + 1 → room' ≡ room - 1
+  → take to' buffer' ≡ take to buffer ++ [ v ] → Left to' room' buffer' rest whole total
+pushed to to' zero room' buffer buffer' rest whole v total left some_room next less wrote = absurd (some_room refl)
+pushed to to' (suc room) room' buffer buffer' rest whole v total left _ next less wrote =
+  let same : room' ≡ room = omega only less in
+  subst (λ r. Left to' r buffer' rest whole total) (sym same)
+    (omega only (left.0, next),
+      ap (λ l. l ++ lines room rest) wrote ∙ append_assoc (take to buffer) [ v ] (lines room rest) ∙ left.1)
+
+-- There is at least one more character to write.
+pub fits_one :
+  (to room : ℕ) (buffer rest whole : List ℕ) (v total : ℕ) → Left to room buffer (v ∷ rest) whole total
+  → to + 1 ≤ total
+fits_one to zero buffer rest whole v total left = omega only left.0
+fits_one to (suc room) buffer rest whole v total left = omega only left.0
+
+-- ---- Fields, one after the other
+
+pub four : (a b c d e : List ℕ) → (((a ++ b) ++ c) ++ d) ++ e ≡ a ++ (b ++ (c ++ (d ++ e)))
+four a b c d e =
+  append_assoc ((a ++ b) ++ c) d e ∙ append_assoc (a ++ b) c (d ++ e) ∙ append_assoc a b (c ++ (d ++ e))
+
+pub five : (a b c d e f : List ℕ) → ((((a ++ b) ++ c) ++ d) ++ e) ++ f ≡ a ++ (b ++ (c ++ (d ++ (e ++ f))))
+five a b c d e f = append_assoc (((a ++ b) ++ c) ++ d) e f ∙ four a b c d (e ++ f)
+
+-- A length below 65536 is two bytes after two zeros.
+pub small_number : (n : ℕ) → n ≤ 256 → 0 ∷ 0 ∷ (n / 256) ∷ (n % 256) ∷ [] ≡ number n
+small_number n fits =
+  let a : 0 ≡ n / 16777216 % 256 = omega only fits in
+  let b : 0 ≡ n / 65536 % 256 = omega only fits in
+  let c : n / 256 ≡ n / 256 % 256 = omega only fits in
+  λ i. a i ∷ b i ∷ c i ∷ (n % 256) ∷ []

@@ -1,0 +1,32 @@
+//! Seal secret bytes with a secret ephemeral key and a secret PSK, and open them with a secret key.
+//! Refuse a forged tag, and export a secret. `timing/trace.py` replaces the marker.
+#![total]
+
+use stack_hpke::{derive_key_pair, seal_base, setup_psk_r, setup_psk_s};
+
+const SECRET: [u8; 32] = *b"RATTLESTACK-TIMING-SECRET-BYTES!";
+
+fn main() -> u8 {
+    let secret = SECRET;
+    let (own, public) = derive_key_pair(&secret);
+    let mut data = secret;
+    let first = match seal_base(&secret, &public, b"info", b"aad", &mut data) {
+        Some((enc, tag)) => enc[0] ^ tag[15],
+        None => 1,
+    };
+    let Some((enc, mut sender)) = setup_psk_s(&secret, &public, b"info", &secret, b"name") else { return 2; };
+    let Some(mut recipient) = setup_psk_r(&enc, &own, b"info", &secret, b"name") else { return 3; };
+    let mut text = secret;
+    let Some(tag) = sender.seal(b"aad", &mut text) else { return 4; };
+    // Which byte of the forged tag is wrong depends on the secret, so a comparison that stops early is caught.
+    let place = secret[0] % 16;
+    let mut forged = tag;
+    for i in 0..16 {
+        forged[i] = tag[i] ^ ((i as u8 == place) as u8);
+    }
+    let refused = recipient.open(b"aad", &mut text, &forged);
+    let opened = recipient.open(b"aad", &mut text, &tag);
+    let mut shared = [0u8; 40];
+    let done = recipient.export(b"label", &mut shared);
+    first ^ data[0] ^ text[31] ^ shared[39] ^ (refused as u8) ^ (opened as u8) ^ (done as u8)
+}

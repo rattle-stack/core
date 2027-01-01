@@ -1,0 +1,355 @@
+//! The key schedule and the two contexts, sections 5.1 to 5.3 of the RFC.
+
+use stack_aead::{open, seal};
+
+use crate::kdf::{append, labeled_expand, labeled_expand_32, labeled_extract};
+use crate::kem::{decap, encap};
+
+
+ghost { from text.TextBytes use bytes };
+ghost { use Rattle.stack_aead.specs.Defs as aead };
+
+/// What a context holds, section 5.2.
+#[derive(Drop)]
+pub(crate) struct State {
+    pub(crate) key: [u8; 32],
+    pub(crate) base_nonce: [u8; 12],
+    pub(crate) seq: u64,
+    pub(crate) exporter_secret: [u8; 32],
+}
+
+/// The sender's context. It seals messages, and cannot open any. It cannot be copied, since two copies
+/// would use the same nonces.
+#[derive(Drop)]
+pub struct SenderContext {
+    pub(crate) state: State,
+}
+
+/// The recipient's context. It opens messages in the order in which they were sealed.
+#[derive(Drop)]
+pub struct RecipientContext {
+    pub(crate) state: State,
+}
+
+/// The suite_id outside the KEM, section 5.1: "HPKE", kem_id, kdf_id and aead_id.
+#[total]
+fn hpke_suite_id() -> [u8; 10]
+    ensures value { result ≡ specs.HPKE_suite_id }
+{
+    [0x48, 0x50, 0x4b, 0x45, 0x00, 0x20, 0x00, 0x01, 0x00, 0x03]
+}
+
+/// key_schedule_context, section 5.1: the mode and two hashes.
+#[total]
+fn schedule_context(mode: u8, info: &[u8], psk_id: &[u8]) -> [u8; 65]
+    ensures value { result ≡ specs.key_schedule_context mode info.now psk_id.now }
+{
+    let suite = hpke_suite_id();
+    let psk_id_hash = labeled_extract(&suite, &[], b"psk_id_hash", psk_id);
+    let info_hash = labeled_extract(&suite, &[], b"info_hash", info);
+    let mut context = [mode; 65];
+    append(&mut context, 1, &psk_id_hash);
+    append(&mut context, 33, &info_hash);
+    context
+}
+
+/// KeySchedule(mode, shared_secret, info, psk, psk_id), section 5.1.
+#[total]
+fn key_schedule(mode: u8, shared_secret: &[u8; 32], info: &[u8], psk: &[u8], psk_id: &[u8]) -> State
+    ensures value {
+        specs.context result ≡ specs.KeySchedule mode shared_secret.now info.now psk.now psk_id.now
+    }
+{
+    let suite = hpke_suite_id();
+    let context = schedule_context(mode, info, psk_id);
+    let secret = labeled_extract(&suite, shared_secret, b"secret", psk);
+    let key = labeled_expand_32(&suite, &secret, b"key", &context);
+    let mut base_nonce = [0u8; 12];
+    labeled_expand(&suite, &secret, b"base_nonce", &context, &mut base_nonce);
+    let exporter_secret = labeled_expand_32(&suite, &secret, b"exp", &context);
+    State { key, base_nonce, seq: 0, exporter_secret }
+}
+
+/// A sequence number as 12 bytes, the most significant first.
+#[total]
+fn sequence_bytes(seq: u64) -> [u8; 12]
+    ensures value { result ≡ specs.I2OSP seq 12 }
+{
+    [
+        0,
+        0,
+        0,
+        0,
+        (seq / 0x100000000000000 % 256) as u8,
+        (seq / 0x1000000000000 % 256) as u8,
+        (seq / 0x10000000000 % 256) as u8,
+        (seq / 0x100000000 % 256) as u8,
+        (seq / 0x1000000 % 256) as u8,
+        (seq / 0x10000 % 256) as u8,
+        (seq / 0x100 % 256) as u8,
+        (seq % 256) as u8,
+    ]
+}
+
+/// ComputeNonce(seq), section 5.2.
+#[total]
+fn compute_nonce(base_nonce: &[u8; 12], seq: u64) -> [u8; 12]
+    ensures value { result ≡ specs.ComputeNonce base_nonce.now seq }
+{
+    let seq_bytes = sequence_bytes(seq);
+    let mut nonce = [0u8; 12];
+    let mut i: usize = 0;
+    while i < 12 {
+        nonce[i] = base_nonce[i] ^ seq_bytes[i];
+        i += 1;
+    }
+    nonce
+}
+
+impl SenderContext {
+    /// ContextS.Seal(aad, pt), section 5.2. Encrypt `data` in place and return its tag, and count the
+    /// message. The RFC's ct is `data` and then the tag.
+    ///
+    /// None for the message after number 2^64 - 2, and for a text longer than 64 * (2^32 - 1) bytes.
+    /// `data` is then still the plaintext, so do not send it.
+    #[total]
+    pub fn seal(&mut self, aad: &[u8], data: &mut [u8]) -> Option<[u8; 16]>
+        ensures value {
+            (tag : List ℕ) → result ≡ Some tag
+                → data.new ++ tag ≡ specs.ContextSeal (specs.context self.old.state) aad.now data.old
+        }
+        ensures counted {
+            result ≢ None → specs.context self.new.state ≡ specs.IncrementSeq (specs.context self.old.state)
+        }
+        ensures refused {
+            result ≡ None
+                → ((self.old.state.seq ≡ specs.max_seq) ⊎ (aead.max_length < length data.old))
+                    × (data.new ≡ data.old) × (self.new ≡ self.old)
+        }
+        ensures allowed {
+            result ≢ None → (self.old.state.seq < specs.max_seq) × (length data.old ≤ aead.max_length)
+        }
+        ensures size { length data.new ≡ length data.old }
+    {
+        let seq = self.state.seq;
+        if seq == 0xffff_ffff_ffff_ffff {
+            return None;
+        }
+        let nonce = compute_nonce(&self.state.base_nonce, seq);
+        let (tag, ok) = seal(&self.state.key, &nonce, aad, data);
+        if !ok {
+            return None;
+        }
+        self.state.seq = seq + 1;
+        Some(tag)
+    }
+
+    /// Context.Export(exporter_context, L), section 5.3, where L is the length of `out`.
+    /// More than 255 * 32 bytes are refused: the result is false and `out` is unchanged.
+    #[total]
+    pub fn export(&self, exporter_context: &[u8], out: &mut [u8]) -> bool
+        ensures value {
+            result ≡ true
+                → out.new ≡ specs.Export (specs.context self.now.state) exporter_context.now (length out.old)
+        }
+        ensures refused { result ≡ false → out.new ≡ out.old }
+        ensures limit { result ≡ true ↔ length out.old ≤ 255 * 32 }
+        ensures size { length out.new ≡ length out.old }
+    {
+        labeled_expand(&hpke_suite_id(), &self.state.exporter_secret, b"sec", exporter_context, out)
+    }
+}
+
+impl RecipientContext {
+    /// ContextR.Open(aad, ct), section 5.2. The RFC's ct is `data` and then `tag`. If the tag is right
+    /// for the next message of this context, decrypt `data` in place and count the message.
+    ///
+    /// Otherwise the result is false, and `data` and the context are as they were.
+    #[total]
+    pub fn open(&mut self, aad: &[u8], data: &mut [u8], tag: &[u8; 16]) -> bool
+        ensures opened {
+            result ≡ true
+                → specs.ContextOpens (specs.context self.old.state) aad.now (data.old ++ tag.now) data.new
+        }
+        ensures counted {
+            result ≡ true → specs.context self.new.state ≡ specs.IncrementSeq (specs.context self.old.state)
+        }
+        ensures allowed { result ≡ true → self.old.state.seq < specs.max_seq }
+        ensures kept { result ≡ false → (data.new ≡ data.old) × (self.new ≡ self.old) }
+        ensures accepts {
+            (text : List ℕ) → self.old.state.seq < specs.max_seq
+                → specs.ContextOpens (specs.context self.old.state) aad.now (data.old ++ tag.now) text
+                → (result ≡ true) × (data.new ≡ text)
+        }
+        ensures round_trip {
+            (text : List ℕ) → self.old.state.seq < specs.max_seq → length text ≤ aead.max_length
+                → data.old ++ tag.now ≡ specs.ContextSeal (specs.context self.old.state) aad.now text
+                → (result ≡ true) × (data.new ≡ text)
+        }
+        ensures size { length data.new ≡ length data.old }
+    {
+        let seq = self.state.seq;
+        if seq == 0xffff_ffff_ffff_ffff {
+            return false;
+        }
+        let nonce = compute_nonce(&self.state.base_nonce, seq);
+        if !open(&self.state.key, &nonce, aad, data, tag) {
+            return false;
+        }
+        self.state.seq = seq + 1;
+        true
+    }
+
+    /// Context.Export(exporter_context, L), section 5.3, where L is the length of `out`.
+    /// More than 255 * 32 bytes are refused: the result is false and `out` is unchanged.
+    #[total]
+    pub fn export(&self, exporter_context: &[u8], out: &mut [u8]) -> bool
+        ensures value {
+            result ≡ true
+                → out.new ≡ specs.Export (specs.context self.now.state) exporter_context.now (length out.old)
+        }
+        ensures refused { result ≡ false → out.new ≡ out.old }
+        ensures limit { result ≡ true ↔ length out.old ≤ 255 * 32 }
+        ensures size { length out.new ≡ length out.old }
+    {
+        labeled_expand(&hpke_suite_id(), &self.state.exporter_secret, b"sec", exporter_context, out)
+    }
+}
+
+/// Both kinds of SetupS, sections 5.1.1 and 5.1.2. None if X25519 gives zero.
+#[total]
+fn setup_s(
+    mode: u8, ephemeral: &[u8; 32], recipient: &[u8; 32], info: &[u8], psk: &[u8], psk_id: &[u8],
+) -> Option<([u8; 32], SenderContext)>
+    ensures value {
+        (enc : List ℕ) (made : types.context-SenderContext) → result ≡ Some (enc, made)
+            → (enc ≡ (specs.Encap ephemeral.now recipient.now).1)
+                × (specs.context made.state
+                    ≡ specs.KeySchedule mode (specs.Encap ephemeral.now recipient.now).0 info.now psk.now psk_id.now)
+    }
+    ensures accepted { result ≢ None → specs.Refused ephemeral.now recipient.now → ⊥ }
+    ensures refused { result ≡ None → specs.Refused ephemeral.now recipient.now }
+{
+    let Some((shared, enc)) = encap(ephemeral, recipient) else {
+        return None;
+    };
+    let state = key_schedule(mode, &shared, info, psk, psk_id);
+    Some((enc, SenderContext { state }))
+}
+
+/// Both kinds of SetupR, sections 5.1.1 and 5.1.2. None if X25519 gives zero.
+#[total]
+fn setup_r(
+    mode: u8, enc: &[u8; 32], secret: &[u8; 32], info: &[u8], psk: &[u8], psk_id: &[u8],
+) -> Option<RecipientContext>
+    ensures value {
+        (made : types.context-RecipientContext) → result ≡ Some made
+            → specs.context made.state
+                ≡ specs.KeySchedule mode (specs.Decap enc.now secret.now) info.now psk.now psk_id.now
+    }
+    ensures accepted { result ≢ None → specs.Refused secret.now enc.now → ⊥ }
+    ensures refused { result ≡ None → specs.Refused secret.now enc.now }
+{
+    let Some(shared) = decap(enc, secret) else {
+        return None;
+    };
+    let state = key_schedule(mode, &shared, info, psk, psk_id);
+    Some(RecipientContext { state })
+}
+
+/// SetupBaseS(pkR, info), section 5.1.1: the 32 bytes `enc` to send along, and the sender's context.
+///
+/// `ephemeral` has to be 32 fresh random bytes for every call. `recipient` is the public key. None only
+/// if X25519 gives zero, which no honest public key does.
+#[total]
+pub fn setup_base_s(ephemeral: &[u8; 32], recipient: &[u8; 32], info: &[u8]) -> Option<([u8; 32], SenderContext)>
+    ensures value {
+        (enc : List ℕ) (made : types.context-SenderContext) → result ≡ Some (enc, made)
+            → (enc ≡ (specs.SetupBaseS ephemeral.now recipient.now info.now).0)
+                × (specs.context made.state ≡ (specs.SetupBaseS ephemeral.now recipient.now info.now).1)
+    }
+    ensures accepted { result ≢ None → specs.Refused ephemeral.now recipient.now → ⊥ }
+    ensures refused { result ≡ None → specs.Refused ephemeral.now recipient.now }
+{
+    setup_s(0, ephemeral, recipient, info, &[], &[])
+}
+
+/// SetupBaseR(enc, skR, info), section 5.1.1. None only if X25519 gives zero: the message must be refused.
+///
+/// `agrees` has two premises. `enc` is the public key of some `ephemeral`, and X25519 gives both sides
+/// the same bytes. The second is a fact about the curve that is not proved here.
+#[total]
+pub fn setup_base_r(enc: &[u8; 32], secret: &[u8; 32], info: &[u8]) -> Option<RecipientContext>
+    ensures value {
+        (made : types.context-RecipientContext) → result ≡ Some made
+            → specs.context made.state ≡ specs.SetupBaseR enc.now secret.now info.now
+    }
+    ensures agrees {
+        (made : types.context-RecipientContext) (ephemeral : List ℕ) → result ≡ Some made
+            → enc.now ≡ specs.pk ephemeral
+            → specs.DH secret.now enc.now ≡ specs.DH ephemeral (specs.pk secret.now)
+            → specs.context made.state ≡ (specs.SetupBaseS ephemeral (specs.pk secret.now) info.now).1
+    }
+    ensures accepted { result ≢ None → specs.Refused secret.now enc.now → ⊥ }
+    ensures refused { result ≡ None → specs.Refused secret.now enc.now }
+{
+    setup_r(0, enc, secret, info, &[], &[])
+}
+
+/// SetupPSKS(pkR, info, psk, psk_id), section 5.1.2. As `setup_base_s`, with a key `psk` that both sides
+/// already have, and its name `psk_id`. The RFC asks for at least 32 bytes of entropy in `psk`: a
+/// password is not enough. None also if `psk` or `psk_id` is empty.
+#[total]
+pub fn setup_psk_s(
+    ephemeral: &[u8; 32], recipient: &[u8; 32], info: &[u8], psk: &[u8], psk_id: &[u8],
+) -> Option<([u8; 32], SenderContext)>
+    ensures value {
+        (enc : List ℕ) (made : types.context-SenderContext) → result ≡ Some (enc, made)
+            → (enc ≡ (specs.SetupPSKS ephemeral.now recipient.now info.now psk.now psk_id.now).0)
+                × (specs.context made.state
+                    ≡ (specs.SetupPSKS ephemeral.now recipient.now info.now psk.now psk_id.now).1)
+    }
+    ensures accepted {
+        result ≢ None
+            → (specs.Refused ephemeral.now recipient.now → ⊥) × specs.VerifyPSKInputs 1 psk.now psk_id.now
+    }
+    ensures refused {
+        result ≡ None
+            → specs.VerifyPSKInputs 1 psk.now psk_id.now → specs.Refused ephemeral.now recipient.now
+    }
+{
+    if psk.len() == 0 || psk_id.len() == 0 {
+        return None;
+    }
+    setup_s(1, ephemeral, recipient, info, psk, psk_id)
+}
+
+/// SetupPSKR(enc, skR, info, psk, psk_id), section 5.1.2. As `setup_base_r`. None also if `psk` or
+/// `psk_id` is empty.
+#[total]
+pub fn setup_psk_r(
+    enc: &[u8; 32], secret: &[u8; 32], info: &[u8], psk: &[u8], psk_id: &[u8],
+) -> Option<RecipientContext>
+    ensures value {
+        (made : types.context-RecipientContext) → result ≡ Some made
+            → specs.context made.state ≡ specs.SetupPSKR enc.now secret.now info.now psk.now psk_id.now
+    }
+    ensures agrees {
+        (made : types.context-RecipientContext) (ephemeral : List ℕ) → result ≡ Some made
+            → enc.now ≡ specs.pk ephemeral
+            → specs.DH secret.now enc.now ≡ specs.DH ephemeral (specs.pk secret.now)
+            → specs.context made.state
+                ≡ (specs.SetupPSKS ephemeral (specs.pk secret.now) info.now psk.now psk_id.now).1
+    }
+    ensures accepted {
+        result ≢ None → (specs.Refused secret.now enc.now → ⊥) × specs.VerifyPSKInputs 1 psk.now psk_id.now
+    }
+    ensures refused {
+        result ≡ None → specs.VerifyPSKInputs 1 psk.now psk_id.now → specs.Refused secret.now enc.now
+    }
+{
+    if psk.len() == 0 || psk_id.len() == 0 {
+        return None;
+    }
+    setup_r(1, enc, secret, info, psk, psk_id)
+}

@@ -28,7 +28,7 @@ jobs:
     timeout-minutes: 75
     env:
       # Libraries added after 0.3.0. Each has tests/reference.py and tests/negative.sh.
-      NEWER: spans numbers inverse calendar checksum slip hex crc varint bits base64 sha256 chacha20 tagcmp siphash hmac hkdf poly1305 blake2s aead x25519 sha512 sha3 ed25519 blake2b minisig age shamir merkle scrypt otp agepass argon2 base32 checkpoint
+      NEWER: spans numbers inverse calendar checksum slip hex crc varint bits base64 sha256 chacha20 tagcmp siphash hmac hkdf poly1305 blake2s aead x25519 sha512 sha3 ed25519 blake2b minisig age shamir merkle scrypt otp agepass argon2 base32 checkpoint hpke sshsig
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -129,6 +129,29 @@ jobs:
           name: minisign_verify-x86_64-linux
           path: ${{ runner.temp }}/command/
           if-no-files-found: error
+      - name: Lock and open files with a passphrase, and agree with the age program
+        run: |
+          D=bazel-bin/examples/age_passphrase_decrypt/age_passphrase_decrypt
+          E=bazel-bin/examples/age_passphrase_encrypt/age_passphrase_encrypt
+          python3 -B examples/age_passphrase_decrypt/tests/check.py "$D" --large --age age
+          python3 -B examples/age_passphrase_encrypt/tests/check.py "$E" --decrypt "$D" --age age
+          for name in age_passphrase_encrypt age_passphrase_decrypt; do
+            mkdir "$RUNNER_TEMP/$name"
+            cp "bazel-bin/examples/$name/$name" "$RUNNER_TEMP/$name/$name-x86_64-linux"
+            sha256sum "$RUNNER_TEMP/$name/$name-x86_64-linux"
+          done
+      - name: Keep the encrypting command for passphrases that was proved and tested
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: age_passphrase_encrypt-x86_64-linux
+          path: ${{ runner.temp }}/age_passphrase_encrypt/
+          if-no-files-found: error
+      - name: Keep the decrypting command for passphrases that was proved and tested
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: age_passphrase_decrypt-x86_64-linux
+          path: ${{ runner.temp }}/age_passphrase_decrypt/
+          if-no-files-found: error
       - name: Require rejection of a square root missing its reciprocal
         run: bash math/tests/negative.sh
       - name: Require rejection of a cursor read with the wrong boundary
@@ -153,6 +176,10 @@ jobs:
         run: bash examples/stream/negative.sh
       - name: Reject partial receiver output on invalid or oversized data
         run: bash examples/compressed_receiver/negative.sh
+      - name: Reject a nonce used twice, and a file that lost its end
+        run: |
+          bash examples/age_passphrase_encrypt/tests/negative.sh
+          bash examples/age_passphrase_decrypt/tests/negative.sh
       - name: Reject the deliberately wrong copy in each newer library
         run: |
           for library in $NEWER; do

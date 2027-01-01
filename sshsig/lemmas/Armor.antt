@@ -1,0 +1,129 @@
+-- An armored text stands for one blob at most, and the text that a signer writes stands for its blob.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌≤◌
+from Rattle.stack_base64.specs.Defs use Bytes, char, encode
+from Rattle.stack_sshsig.specs.Defs use
+    Armored, Last, NewLine, begin, end, is_space, lines, text_of, visible
+from Rattle.stack_sshsig.specs.Lemmas.Lists use encode-injective, same_front, same_rest
+from native.List use drop, length
+from std.Bool use false, true
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- One blob at most
+
+-- The last item, and 0 for an empty list.
+abbrev final : List ℕ → ℕ
+final [] = 0
+final (x ∷ []) = x
+final (x ∷ y ∷ rest) = final (y ∷ rest)
+
+final_of : (a : List ℕ) (x : ℕ) (b : List ℕ) → final (a ++ (x ∷ b)) ≡ final (x ∷ b)
+final_of [] x b = refl
+final_of (y ∷ []) x b = refl
+final_of (y ∷ z ∷ a) x b = final_of (z ∷ a) x b
+
+abbrev footer : List ℕ
+footer = 10 ∷ end
+
+-- Different last items.
+differ :
+  (a a' : List ℕ) (x x' : ℕ) (b b' : List ℕ) → final (x ∷ b) ≢ final (x' ∷ b')
+  → a ++ (x ∷ b) ≡ a' ++ (x' ∷ b') → ⊥
+differ a a' x x' b b' apart same =
+  apart (sym (final_of a x b) ∙ ap final same ∙ final_of a' x' b')
+
+-- LF and CRLF after the footer.
+mixed : (a a' : List ℕ) → a ++ (footer ++ [ 10 ]) ≡ a' ++ (footer ++ (13 ∷ 10 ∷ [])) → ⊥
+mixed a a' same =
+  let regrouped : (a ++ footer) ++ [ 10 ] ≡ (a' ++ (footer ++ [ 13 ])) ++ [ 10 ] =
+    append_assoc a footer [ 10 ] ∙ same ∙ sym (append_assoc a' (footer ++ [ 13 ]) [ 10 ]) in
+  differ a a' 10 10 end (end ++ [ 13 ]) (λ is. omega only is) (same_front _ _ [ 10 ] regrouped)
+
+pub footer_unique :
+  (a a' last last' : List ℕ) → Last last → Last last'
+  → a ++ (10 ∷ (end ++ last)) ≡ a' ++ (10 ∷ (end ++ last')) → a ≡ a'
+footer_unique a a' last last' one other same = go one other
+  where
+    at :
+      (l l' : List ℕ) → last ≡ l → last' ≡ l' → a ++ (10 ∷ (end ++ l)) ≡ a' ++ (10 ∷ (end ++ l'))
+    at l l' p q = (λ i. a ++ (10 ∷ (end ++ sym p i))) ∙ same ∙ (λ i. a' ++ (10 ∷ (end ++ q i)))
+    go : Last last → Last last' → a ≡ a'
+    go (inl p) (inl q) = same_front a a' _ (at _ _ p q)
+    go (inl p) (inr (inl q)) = absurd (differ a a' 10 10 _ _ (λ is. omega only is) (at _ _ p q))
+    go (inl p) (inr (inr q)) = absurd (differ a a' 10 10 _ _ (λ is. omega only is) (at _ _ p q))
+    go (inr (inl p)) (inl q) = absurd (differ a a' 10 10 _ _ (λ is. omega only is) (at _ _ p q))
+    go (inr (inr p)) (inl q) = absurd (differ a a' 10 10 _ _ (λ is. omega only is) (at _ _ p q))
+    go (inr (inl p)) (inr (inl q)) = same_front a a' _ (at _ _ p q)
+    go (inr (inr p)) (inr (inr q)) = same_front a a' _ (at _ _ p q)
+    go (inr (inl p)) (inr (inr q)) = absurd (mixed a a' (at _ _ p q))
+    go (inr (inr p)) (inr (inl q)) = absurd (mixed a' a (sym (at _ _ p q)))
+
+pub header_unique :
+  (first first' a a' : List ℕ) → NewLine first → NewLine first'
+  → begin ++ (first ++ a) ≡ begin ++ (first' ++ a') → a ≡ a'
+header_unique first first' a a' one other same = go one other
+  where
+    at : (l l' : List ℕ) → first ≡ l → first' ≡ l' → l ++ a ≡ l' ++ a'
+    at l l' p q = (λ i. sym p i ++ a) ∙ same_rest begin _ _ same ∙ (λ i. q i ++ a')
+    go : NewLine first → NewLine first' → a ≡ a'
+    go (inl p) (inl q) = ap (drop 1) (at _ _ p q)
+    go (inr p) (inr q) = ap (drop 2) (at _ _ p q)
+    go (inl p) (inr q) = absurd (grind only (at _ _ p q))
+    go (inr p) (inl q) = absurd (grind only (at _ _ p q))
+
+-- What is between the header and the footer is determined.
+pub body_unique :
+  (text first body last content : List ℕ) → NewLine first → Last last
+  → text ≡ begin ++ (first ++ (body ++ (10 ∷ (end ++ last)))) → Armored text content
+  → visible body ≡ encode content
+body_unique text first body last content nl la is other =
+  ap visible (footer_unique body other.1 last other.2 la other.5
+    (header_unique first other.0 _ _ nl other.4 (sym is ∙ other.3))) ∙ other.6
+
+pub content_unique :
+  (text one other : List ℕ) → Bytes one → Bytes other → Armored text one → Armored text other → one ≡ other
+content_unique text one other all all' a b =
+  encode-injective one other all all'
+    (sym a.6 ∙ body_unique text a.0 a.1 a.2 other a.4 a.5 a.3 b)
+
+-- ---- White space
+
+pub visible-append : (a b : List ℕ) → visible (a ++ b) ≡ visible a ++ visible b
+visible-append [] b = refl
+visible-append (c ∷ a) b = grind (visible-append a b)
+
+-- No white space.
+abbrev pub Solid : List ℕ → Type 0
+Solid [] = Unit {0}
+Solid (c ∷ rest) = (is_space c ≡ false) × Solid rest
+
+char_solid : (v : ℕ) → is_space (char v) ≡ false
+char_solid v = grind
+
+pub encode_solid : (list : List ℕ) → Solid (encode list)
+encode_solid [] = tt
+encode_solid (a ∷ []) = (char_solid (a / 4), (char_solid (a % 4 * 16), (refl, (refl, tt))))
+encode_solid (a ∷ b ∷ []) =
+  (char_solid (a / 4), (char_solid (a % 4 * 16 + b / 16), (char_solid (b % 16 * 4), (refl, tt))))
+encode_solid (a ∷ b ∷ c ∷ rest) =
+  (char_solid (a / 4), (char_solid (a % 4 * 16 + b / 16), (char_solid (b % 16 * 4 + c / 64),
+    (char_solid (c % 64), encode_solid rest))))
+
+pub visible-lines : (room : ℕ) (list : List ℕ) → Solid list → visible (lines room list) ≡ list
+visible-lines room [] _ = refl
+visible-lines zero (c ∷ rest) solid = grind (solid.0, visible-lines 69 rest solid.1)
+visible-lines (suc room) (c ∷ rest) solid = grind (solid.0, visible-lines room rest solid.1)
+
+-- One newline for every 70 characters at most.
+pub length-lines : (room : ℕ) (list : List ℕ) → room ≤ 70 → length (lines room list) * 70 + room ≤ 71 * length list + 70
+length-lines room [] fits = omega only fits
+length-lines zero (c ∷ rest) fits = omega only (length-lines 69 rest omega)
+length-lines (suc room) (c ∷ rest) fits = omega only (length-lines room rest (omega only fits))
+
+-- The text of a signer is an armored text, and the blob is what it holds.
+pub text_armored : (content : List ℕ) → Armored (text_of content) content
+text_armored content =
+  (10 ∷ [], lines 70 (encode content), 10 ∷ [], refl, inl refl, inr (inl refl),
+    visible-lines 70 (encode content) (encode_solid content))

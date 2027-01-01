@@ -1,0 +1,332 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Steps
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.stack_aead.specs.Defs use Opens, decrypt, max_length, tag
+from Rattle.stack_hkdf.specs.Defs use T, expand
+from Rattle.stack_hmac.specs.Defs use hmac
+from Rattle.stack_hpke.crate.needs use
+    context-compute_nonce-loop-i-preserved-goal,
+    context-impl-RecipientContext-open-returns-clause-accepts-goal,
+    context-impl-RecipientContext-open-returns-clause-round_trip-goal,
+    context-impl-RecipientContext-open-returns-then-not-open-clause-accepts-goal,
+    context-impl-RecipientContext-open-returns-then-not-open-clause-round_trip-goal,
+    context-key_schedule-returns-goal, context-schedule_context-returns-goal,
+    kdf-append-loop-i-init-goal, kdf-append-loop-i-preserved-goal, kdf-append-returns-goal,
+    kdf-labeled_expand-loop-count-preserved-goal, kdf-labeled_expand-returns-clause-filled-goal,
+    kdf-labeled_extract-returns-goal, kdf-next_block-returns-goal,
+    single-open_base-returns-clause-accepts-goal, single-open_base-returns-clause-round_trip-goal,
+    single-open_psk-returns-clause-accepts-goal, single-open_psk-returns-clause-round_trip-goal,
+    single-seal_base-returns-else-seal-clause-refused-goal,
+    single-seal_psk-returns-else-seal-clause-refused-goal
+from Rattle.stack_hpke.crate.proofs.Steps use
+    appended, expand_done, expand_step, first_block, later_block, regroup, two_bytes, used_part,
+    used_place, written, xor_next
+from Rattle.stack_hpke.specs.Defs use
+    Context, ContextOpens, ContextSeal, Decap, Encap, HPKE_suite_id, I2OSP, KeySchedule, LabeledExpand,
+    LabeledExtract, key_schedule_context, max_seq, mode_base, mode_psk
+from Rattle.stack_hpke.specs.Lemmas.RoundTrip use opens-parts, seal-opens, starts
+from Rattle.stack_hpke.specs.States use context
+from native.List use length, length-replicate, length-set, length-take_of_le, replicate, set, take, take_of_length-le
+from std.Bool use Bool, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+pub ruleset default_tactic = (auto)
+
+pub kdf-append-loop-i-init {𝓁} : kdf-append-loop-i-init-goal {𝓁}
+kdf-append-loop-i-init known =
+  let at = known.args.at in
+  let old = known.args.buffer.old in
+  let place : at + 0 ≡ at = omega in
+  (omega, refl, ap (λ n. take n old) place ∙ sym (append-nil (take at old)))
+
+pub kdf-append-loop-i-preserved {𝓁} : kdf-append-loop-i-preserved-goal {𝓁}
+kdf-append-loop-i-preserved known =
+  let i = known.loop-i.i in
+  let list = known.args.list.now in
+  let at = known.args.at in
+  let inside : i < length list = omega only (known.loop-i-test.is, known.len.ensures.value) in
+  let fits : at + i < length known.loop-i.buffer =
+    omega only (inside, known.requires, known.loop-i.invariant.1) in
+  ( omega only (inside, known.i.is)
+  , length-set known.loop-i.buffer (at + i) known.element-list.value ∙ known.loop-i.invariant.1
+  , appended known.loop-i.buffer (take at known.args.buffer.old) list at i known.i.result
+      known.element-list.value fits known.i.is known.element-list.is known.loop-i.invariant.2
+  )
+
+pub kdf-append-returns {𝓁} : kdf-append-returns-goal {𝓁}
+kdf-append-returns known =
+  let i = known.loop-i.i in
+  let list = known.args.list.now in
+  let at = known.args.at in
+  let all : i ≡ length list =
+    omega only (known.loop-i-test.is, known.len.ensures.value, known.loop-i.invariant.0) in
+  let full : length list ≤ i = omega only all in
+  ap (take (at + length list)) known.end-buffer
+    ∙ ap (λ n. take (at + n) known.loop-i.buffer) (sym all) ∙ known.loop-i.invariant.2
+    ∙ ap (λ l. take at known.args.buffer.old ++ l) (take_of_length-le list full)
+
+pub kdf-labeled_extract-returns {𝓁} : kdf-labeled_extract-returns-goal {𝓁}
+unfolding LabeledExtract
+kdf-labeled_extract-returns known =
+  let key = known.args.salt.now in
+  let version = bytes "HPKE-v1" in
+  let suite = known.args.suite_id.now in
+  let label = known.args.label.now in
+  let ikm = known.args.ikm.now in
+  let one = known.update.ensures.appended key [] known.new-mac.ensures.keyed in
+  let two = known.update-2.ensures.appended key version one in
+  let three = known.update-3.ensures.appended key (version ++ suite) two in
+  let all = known.update-4.ensures.appended key ((version ++ suite) ++ label) three in
+  known.finish.ensures.value key (version ++ suite ++ label ++ ikm) all
+
+pub kdf-next_block-returns {𝓁} : kdf-next_block-returns-goal {𝓁}
+kdf-next_block-returns known key keyed =
+  let previous = known.args.previous.now in
+  let size = known.args.size.now in
+  let version = bytes "HPKE-v1" in
+  let suite = known.args.suite_id.now in
+  let label = known.args.label.now in
+  let info = known.args.info.now in
+  let a = known.update.ensures.appended key [] keyed in
+  let b = known.update-2.ensures.appended key previous a in
+  let c = known.update-3.ensures.appended key (previous ++ size) b in
+  let d = known.update-4.ensures.appended key ((previous ++ size) ++ version) c in
+  let e = known.update-5.ensures.appended key (((previous ++ size) ++ version) ++ suite) d in
+  let f = known.update-6.ensures.appended key ((((previous ++ size) ++ version) ++ suite) ++ label) e in
+  let g = known.update-7.ensures.appended key (((((previous ++ size) ++ version) ++ suite) ++ label) ++ info) f in
+  known.finish.ensures.value key
+      ((((((previous ++ size) ++ version) ++ suite) ++ label) ++ info) ++ [ known.args.counter ]) g
+    ∙ ap (hmac key) (regroup previous size version suite label info [ known.args.counter ])
+
+pub kdf-labeled_expand-loop-count-preserved {𝓁} : kdf-labeled_expand-loop-count-preserved-goal {𝓁}
+kdf-labeled_expand-loop-count-preserved known =
+  let prk = known.args.prk.now in
+  let len = known.len-len.result in
+  let info : List ℕ =
+    (len / 256 ∷ len % 256 ∷ []) ++ bytes "HPKE-v1" ++ known.args.suite_id.now ++ known.args.label.now
+      ++ known.args.info.now in
+  let out = known.loop-count.out in
+  let n = known.loop-count.count in
+  let k = known.count.result in
+  let new = known.borrow-append.new in
+  let made_bytes = known.if-count-eq0.block in
+  let left = known.left.result in
+  let used = known.if-left-lt32.used in
+  let list = known.split_at.result.0.now in
+  let kept = known.loop-count.invariant in
+  let inside : 32 * n < len = known.loop-count-test.is in
+  let keyed = known.new-keyed.ensures.keyed in
+  let whole : length made_bytes ≡ 32 = known.ranges-if-count-eq0.block-length in
+  let made : made_bytes ≡ T prk info k =
+    elim known.if-count-eq0.branch
+      [ inl way ↦
+          first_block prk info made_bytes n known.counter.result k way.if-count-eq0.is known.counter.is known.count.is
+            (way.block-is ∙ way.next_block-block.ensures.value prk keyed)
+      | inr way ↦
+          let some_before : 1 ≤ n = grind only (way.if-count-eq0.is) in
+          later_block prk info made_bytes known.loop-count.block n known.counter.result k
+            (kept.2.0 some_before) known.counter.is known.count.is
+            (way.block-is ∙ way.next_block-block-else-count-eq0.ensures.value prk keyed)
+      ] in
+  let cut : ((left < 32) × (used ≡ left)) ⊎ ((32 ≤ left) × (used ≡ 32)) =
+    elim known.if-left-lt32.branch
+      [ inl way ↦ inl (way.if-left-lt32.is, way.used-is) | inr way ↦ inr (way.if-left-lt32.is, way.used-is) ] in
+  let few : used ≤ length made_bytes =
+    elim cut [ inl few ↦ omega only (few, whole) | inr all ↦ omega only (all, whole) ] in
+  let front : list ≡ take used made_bytes = known.split_at.ensures.front in
+  let size : length list ≡ used = ap length front ∙ length-take_of_le used made_bytes few in
+  let long : length new ≡ len = known.append.ensures.size ∙ kept.0 in
+  let step : take (32 * n + 32) new ≡ take (32 * n) out ++ take (len - 32 * n) made_bytes =
+    used_place new (32 * n) len left used long known.left.is inside cut
+      ∙ ap (λ m. take (32 * n + m) new) (sym size) ∙ known.append.ensures.value
+      ∙ ap (λ l. take (32 * n) out ++ l)
+          (front ∙ used_part made_bytes left used whole cut ∙ ap (λ m. take m made_bytes) known.left.is) in
+  ( long
+  , omega only (known.count.is, inside)
+  , ((λ _. made), expand_step prk info out new made_bytes n k len known.count.is made kept.2.1 step)
+  )
+
+pub kdf-labeled_expand-returns-clause-filled {𝓁} : kdf-labeled_expand-returns-clause-filled-goal {𝓁}
+unfolding LabeledExpand
+kdf-labeled_expand-returns-clause-filled known _ =
+  let prk = known.args.prk.now in
+  let len = known.len-len.result in
+  let rest = bytes "HPKE-v1" ++ known.args.suite_id.now ++ known.args.label.now ++ known.args.info.now in
+  let out = known.loop-count.out in
+  let kept = known.loop-count.invariant in
+  let small : len < 65536 = omega only known.if-len.is in
+  known.end-out
+    ∙ expand_done prk ((len / 256 ∷ len % 256 ∷ []) ++ rest) out known.loop-count.count len kept.0
+        known.loop-count-test.is kept.1 kept.2.1
+    ∙ ap (λ b. expand prk (b ++ rest) len) (two_bytes len small)
+    ∙ ap (λ n. expand prk (I2OSP n 2 ++ rest) n) known.len-len.ensures.value
+
+pub context-schedule_context-returns {𝓁} : context-schedule_context-returns-goal {𝓁}
+unfolding replicate
+context-schedule_context-returns known =
+  let mode = known.args.mode in
+  let id_hash = known.labeled_extract-psk_id_hash.result in
+  let info_hash = known.labeled_extract-info_hash.result in
+  let suite = known.hpke_suite_id-suite.ensures.value in
+  let out = known.borrow-append-2.new in
+  let first : take 33 known.borrow-append.new ≡ [ mode ] ++ id_hash =
+    written (replicate 65 mode) known.borrow-append.new [ mode ] id_hash 1 33
+      (omega only known.labeled_extract-psk_id_hash.range-length) refl known.append.ensures.value in
+  let second : take 65 out ≡ ([ mode ] ++ id_hash) ++ info_hash =
+    written known.borrow-append.new out ([ mode ] ++ id_hash) info_hash 33 65
+      (omega only known.labeled_extract-info_hash.range-length) first known.append-2.ensures.value in
+  let full : length out ≤ 65 = omega only known.ranges-returned-context-2.context-length in
+  sym (take_of_length-le out full) ∙ second
+    ∙ (λ i. mode ∷
+        (known.labeled_extract-psk_id_hash.ensures.value
+            ∙ ap (λ s. LabeledExtract s [] (bytes "psk_id_hash") known.args.psk_id.now) suite) i
+          ++ (known.labeled_extract-info_hash.ensures.value
+            ∙ ap (λ s. LabeledExtract s [] (bytes "info_hash") known.args.info.now) suite) i)
+
+pub context-key_schedule-returns {𝓁} : context-key_schedule-returns-goal {𝓁}
+unfolding KeySchedule
+context-key_schedule-returns known =
+  let suite = known.hpke_suite_id-suite.ensures.value in
+  let shared = known.args.shared_secret.now in
+  let psk = known.args.psk.now in
+  let around = known.schedule_context-context.ensures.value in
+  let secret : known.labeled_extract-secret.result ≡ LabeledExtract HPKE_suite_id shared (bytes "secret") psk =
+    known.labeled_extract-secret.ensures.value ∙ ap (λ s. LabeledExtract s shared (bytes "secret") psk) suite in
+  let fits : length (replicate {A = ℕ} 12 0) ≤ 255 * 32 = omega only (length-replicate {A = ℕ} 12 0) in
+  let key = known.labeled_expand_32-key.ensures.value
+    ∙ λ i. LabeledExpand (suite i) (secret i) (bytes "key") (around i) 32 in
+  let nonce = known.labeled_expand.ensures.filled (known.labeled_expand.ensures.limit.1 fits)
+    ∙ λ i. LabeledExpand (suite i) (secret i) (bytes "base_nonce") (around i) (length-replicate {A = ℕ} 12 0 i) in
+  let exporter = known.labeled_expand_32-exporter_secret.ensures.value
+    ∙ λ i. LabeledExpand (suite i) (secret i) (bytes "exp") (around i) 32 in
+  λ i. record { key = key i; base_nonce = nonce i; seq = 0; exporter_secret = exporter i }
+
+pub context-compute_nonce-loop-i-preserved {𝓁} : context-compute_nonce-loop-i-preserved-goal {𝓁}
+context-compute_nonce-loop-i-preserved known =
+  let i = known.loop-i.i in
+  let a = known.args.base_nonce.now in
+  let b = known.sequence_bytes-seq_bytes.result in
+  let inside = known.loop-i-test.is in
+  let room : i < length known.loop-i.nonce = omega only (inside, known.ranges-loop-i.nonce-length) in
+  let in_a : i ≤ length a = omega only (inside, known.ranges.base_nonce-length) in
+  let in_b : i ≤ length b = omega only (inside, known.sequence_bytes-seq_bytes.range-length) in
+  ( omega only (inside, known.i.is)
+  , xor_next known.loop-i.nonce a b i known.i.result known.element-base_nonce.value known.element-seq_bytes.value
+      known.i.is room known.element-base_nonce.is known.element-seq_bytes.is
+      (length-take_of_le i a in_a ∙ sym (length-take_of_le i b in_b)) known.loop-i.invariant.1
+  )
+
+pub context-impl-RecipientContext-open-returns-then-not-open-clause-accepts {𝓁} :
+  context-impl-RecipientContext-open-returns-then-not-open-clause-accepts-goal {𝓁}
+context-impl-RecipientContext-open-returns-then-not-open-clause-accepts known text _ opens =
+  let c = context known.args.self.old.state in
+  let held = known.args.data.old in
+  let aad = known.args.aad.now in
+  let mac = known.args.tag.now in
+  let parts = opens-parts c aad held mac text known.ranges.tag-length opens in
+  let right : mac ≡ tag c.key known.compute_nonce-nonce.result aad held =
+    parts.1 ∙ ap (λ n. tag c.key n aad held) (sym known.compute_nonce-nonce.ensures.value) in
+  absurd (cc only (known.open.ensures.accepts parts.0 right, known.if-not-open.is))
+
+pub context-impl-RecipientContext-open-returns-then-not-open-clause-round_trip {𝓁} :
+  context-impl-RecipientContext-open-returns-then-not-open-clause-round_trip-goal {𝓁}
+context-impl-RecipientContext-open-returns-then-not-open-clause-round_trip known text below fits is =
+  let c = context known.args.self.old.state in
+  let aad = known.args.aad.now in
+  context-impl-RecipientContext-open-returns-then-not-open-clause-accepts known text below
+    (subst (λ ct. ContextOpens c aad ct text) (sym is) (seal-opens c aad text fits))
+
+pub context-impl-RecipientContext-open-returns-clause-accepts {𝓁} :
+  context-impl-RecipientContext-open-returns-clause-accepts-goal {𝓁}
+context-impl-RecipientContext-open-returns-clause-accepts known text _ opens =
+  let c = context known.args.self.old.state in
+  let held = known.args.data.old in
+  let parts = opens-parts c known.args.aad.now held known.args.tag.now text known.ranges.tag-length opens in
+  ( refl
+  , known.end-data ∙ known.open.ensures.value known.if-not-open.is
+      ∙ ap (λ n. decrypt c.key n held) known.compute_nonce-nonce.ensures.value ∙ sym parts.2
+  )
+
+pub context-impl-RecipientContext-open-returns-clause-round_trip {𝓁} :
+  context-impl-RecipientContext-open-returns-clause-round_trip-goal {𝓁}
+context-impl-RecipientContext-open-returns-clause-round_trip known text below fits is =
+  let c = context known.args.self.old.state in
+  let aad = known.args.aad.now in
+  context-impl-RecipientContext-open-returns-clause-accepts known text below
+    (subst (λ ct. ContextOpens c aad ct text) (sym is) (seal-opens c aad text fits))
+
+-- The two reasons to refuse a text, without the one that a new context rules out.
+too_long : (seq : ℕ) (Other : Type 0) → seq ≡ 0 → (seq ≡ max_seq) ⊎ Other → Other
+too_long seq Other new (inl full) = absurd (omega only (new, full))
+too_long seq Other new (inr long) = long
+
+pub single-seal_base-returns-else-seal-clause-refused {𝓁} : single-seal_base-returns-else-seal-clause-refused-goal {𝓁}
+single-seal_base-returns-else-seal-clause-refused known _ =
+  let made = known.in-Some.field-0 in
+  let setup = known.setup_base_s-enc.ensures.value made.0 made.1 known.in-Some.is in
+  let new = starts (context made.1.state) mode_base (Encap known.args.ephemeral.now known.args.recipient.now).0
+    known.args.info.now [] [] setup.1 in
+  inr (too_long made.1.state.seq _ new (known.seal-tag.ensures.refused known.in-None-seal.is).0)
+
+pub single-open_base-returns-clause-accepts {𝓁} : single-open_base-returns-clause-accepts-goal {𝓁}
+single-open_base-returns-clause-accepts known text _ opens =
+  let made = known.in-Some.field-0 in
+  let setup = known.setup_base_r-context.ensures.value made known.in-Some.is in
+  let new = starts (context made.state) mode_base (Decap known.args.enc.now known.args.secret.now)
+    known.args.info.now [] [] setup in
+  let below : made.state.seq < max_seq = omega only new in
+  let opened = known.open.ensures.accepts text below
+    (subst (λ c. ContextOpens c known.args.aad.now (known.args.data.old ++ known.args.tag.now) text) (sym setup)
+      opens) in
+  (opened.0, known.end-data ∙ opened.1)
+
+pub single-open_base-returns-clause-round_trip {𝓁} : single-open_base-returns-clause-round_trip-goal {𝓁}
+single-open_base-returns-clause-round_trip known ephemeral text theirs agree _ fits is =
+  let made = known.in-Some.field-0 in
+  let setup = known.setup_base_r-context.ensures.value made known.in-Some.is in
+  let same = known.setup_base_r-context.ensures.agrees made ephemeral known.in-Some.is theirs agree in
+  let new = starts (context made.state) mode_base (Decap known.args.enc.now known.args.secret.now)
+    known.args.info.now [] [] setup in
+  let below : made.state.seq < max_seq = omega only new in
+  let opened = known.open.ensures.round_trip text below fits
+    (is ∙ ap (λ c. ContextSeal c known.args.aad.now text) (sym same)) in
+  (opened.0, known.end-data ∙ opened.1)
+
+pub single-seal_psk-returns-else-seal-clause-refused {𝓁} : single-seal_psk-returns-else-seal-clause-refused-goal {𝓁}
+single-seal_psk-returns-else-seal-clause-refused known _ _ =
+  let made = known.in-Some.field-0 in
+  let setup = known.setup_psk_s-enc.ensures.value made.0 made.1 known.in-Some.is in
+  let new = starts (context made.1.state) mode_psk (Encap known.args.ephemeral.now known.args.recipient.now).0
+    known.args.info.now known.args.psk.now known.args.psk_id.now setup.1 in
+  inr (too_long made.1.state.seq _ new (known.seal-tag.ensures.refused known.in-None-seal.is).0)
+
+pub single-open_psk-returns-clause-accepts {𝓁} : single-open_psk-returns-clause-accepts-goal {𝓁}
+single-open_psk-returns-clause-accepts known text _ _ opens =
+  let made = known.in-Some.field-0 in
+  let setup = known.setup_psk_r-context.ensures.value made known.in-Some.is in
+  let new = starts (context made.state) mode_psk (Decap known.args.enc.now known.args.secret.now)
+    known.args.info.now known.args.psk.now known.args.psk_id.now setup in
+  let below : made.state.seq < max_seq = omega only new in
+  let opened = known.open.ensures.accepts text below
+    (subst (λ c. ContextOpens c known.args.aad.now (known.args.data.old ++ known.args.tag.now) text) (sym setup)
+      opens) in
+  (opened.0, known.end-data ∙ opened.1)
+
+pub single-open_psk-returns-clause-round_trip {𝓁} : single-open_psk-returns-clause-round_trip-goal {𝓁}
+single-open_psk-returns-clause-round_trip known ephemeral text theirs agree _ _ fits is =
+  let made = known.in-Some.field-0 in
+  let setup = known.setup_psk_r-context.ensures.value made known.in-Some.is in
+  let same = known.setup_psk_r-context.ensures.agrees made ephemeral known.in-Some.is theirs agree in
+  let new = starts (context made.state) mode_psk (Decap known.args.enc.now known.args.secret.now)
+    known.args.info.now known.args.psk.now known.args.psk_id.now setup in
+  let below : made.state.seq < max_seq = omega only new in
+  let opened = known.open.ensures.round_trip text below fits
+    (is ∙ ap (λ c. ContextSeal c known.args.aad.now text) (sym same)) in
+  (opened.0, known.end-data ∙ opened.1)

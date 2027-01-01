@@ -1,0 +1,103 @@
+//! LabeledExtract and LabeledExpand, section 4 of the RFC. Nothing is joined in memory, so the inputs
+//! that come from the caller may have any length.
+
+use stack_hmac::Hmac;
+
+/// Write a list into the buffer at `at`. What is before it stays.
+#[total]
+pub(crate) fn append(buffer: &mut [u8], at: usize, list: &[u8])
+    requires { at + length list.now ≤ length buffer.old }
+    ensures size { length buffer.new ≡ length buffer.old }
+    ensures value { take (at + length list.now) buffer.new ≡ take at buffer.old ++ list.now }
+{
+    let mut i: usize = 0;
+    while i < list.len() {
+        buffer[at + i] = list[i];
+        i += 1;
+    }
+}
+
+/// LabeledExtract(salt, label, ikm), section 4.
+#[total]
+pub(crate) fn labeled_extract(suite_id: &[u8], salt: &[u8], label: &[u8], ikm: &[u8]) -> [u8; 32]
+    ensures value { result ≡ specs.LabeledExtract suite_id.now salt.now label.now ikm.now }
+{
+    let mut mac = Hmac::new(salt);
+    mac.update(b"HPKE-v1");
+    mac.update(suite_id);
+    mac.update(label);
+    mac.update(ikm);
+    mac.finish()
+}
+
+/// One block of HKDF-Expand, RFC 5869, section 2.3, for `labeled_info`, whose first two bytes are `size`.
+/// `previous` is empty for the first block.
+#[total]
+fn next_block(
+    keyed: &Hmac, previous: &[u8], size: &[u8; 2], suite_id: &[u8], label: &[u8], info: &[u8], counter: u8,
+) -> [u8; 32]
+    ensures value {
+        (key : List ℕ) → Represents keyed.now key []
+            → result ≡ block key previous.now
+                (size.now ++ bytes "HPKE-v1" ++ suite_id.now ++ label.now ++ info.now) counter
+    }
+{
+    let mut mac = *keyed;
+    mac.update(previous);
+    mac.update(size);
+    mac.update(b"HPKE-v1");
+    mac.update(suite_id);
+    mac.update(label);
+    mac.update(info);
+    mac.update(&[counter]);
+    mac.finish()
+}
+
+ghost { from Rattle.stack_hmac.specs.Stream use Represents };
+ghost { from Rattle.stack_hkdf.specs.Defs use block };
+ghost { from text.TextBytes use bytes };
+
+/// LabeledExpand(prk, label, info, L), section 4, where L is the length of `out`.
+/// More than 255 * 32 bytes are refused: the result is false and `out` is unchanged.
+#[total]
+pub(crate) fn labeled_expand(suite_id: &[u8], prk: &[u8; 32], label: &[u8], info: &[u8], out: &mut [u8]) -> bool
+    ensures filled {
+        result ≡ true
+            → out.new ≡ specs.LabeledExpand suite_id.now prk.now label.now info.now (length out.old)
+    }
+    ensures refused { result ≡ false → out.new ≡ out.old }
+    ensures limit { result ≡ true ↔ length out.old ≤ 255 * 32 }
+    ensures size { length out.new ≡ length out.old }
+{
+    let len = out.len();
+    if len > 255 * 32 {
+        return false;
+    }
+    let size = [(len / 256) as u8, (len % 256) as u8];
+    let keyed = Hmac::new(prk);
+    let mut block = [0u8; 32];
+    let mut count: usize = 0;
+    while 32 * count < len {
+        let counter = (count + 1) as u8;
+        block = if count == 0 {
+            next_block(&keyed, &[], &size, suite_id, label, info, counter)
+        } else {
+            next_block(&keyed, &block, &size, suite_id, label, info, counter)
+        };
+        let left = len - 32 * count;
+        let used = if left < 32 { left } else { 32 };
+        append(out, 32 * count, block.split_at(used).0);
+        count += 1;
+    }
+    true
+}
+
+/// LabeledExpand with 32 bytes of output.
+#[total]
+pub(crate) fn labeled_expand_32(suite_id: &[u8], prk: &[u8; 32], label: &[u8], info: &[u8]) -> [u8; 32]
+    ensures value { result ≡ specs.LabeledExpand suite_id.now prk.now label.now info.now 32 }
+{
+    let mut out = [0u8; 32];
+    labeled_expand(suite_id, prk, label, info, &mut out);
+    out
+}

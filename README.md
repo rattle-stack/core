@@ -48,9 +48,11 @@ A proof is only as good as its contract, so we [attacked our own contracts](docs
 | [HKDF](hkdf/) | Derive keys with HKDF-SHA-256, extract and expand. | hmac, sha256 |
 | [Poly1305](poly1305/) | The RFC 8439 one-time authenticator, whole or in blocks. | None |
 | [AEAD](aead/) | ChaCha20-Poly1305 of RFC 8439: encrypt and authenticate in place. Opening is proved to accept exactly the right tag, and to give the message back. | chacha20, poly1305, tagcmp |
+| [HPKE](hpke/) | Encrypt to a public key with HPKE (RFC 9180), in base mode and PSK mode, with X25519 and ChaCha20-Poly1305. The round trip is proved on one named condition about the curve. | aead, chacha20, hkdf, hmac, poly1305, sha256, x25519 |
 | [X25519](x25519/) | Agree on a shared secret, equal to the procedure of RFC 7748 for every key. Derive keys from it with HKDF. | None |
 | [Ed25519](ed25519/) | Public keys, signatures and their verification, equal to the procedure of RFC 8032 for every input. The mathematics of the curve is not part of the proof. | sha512 |
 | [minisig](minisig/) | Reads minisign keys and signature files, and accepts exactly the signatures that its written definition does. Signs too, and checks each signature before it is returned. Commands [check](examples/minisign/) and [sign](examples/minisign_sign/) files. | base64, ed25519 |
+| [SSH signatures](sshsig/) | Check and make the signatures of `ssh-keygen -Y sign`, which git uses for signed commits, for `ssh-ed25519` keys. It accepts exactly the files that the written format allows. | base64, ed25519, sha256, sha512 |
 | [age](age/) | Reads and writes the files that age encrypts to an X25519 recipient: the keys, the header and each chunk of the payload. The caller puts the chunks together. | aead, base64, hkdf, hmac, x25519 |
 | [Shamir](shamir/) | Split a secret into shares. Any k of them give it back, and fewer say nothing: for every possible secret, exactly one choice of the random bytes gives the same shares. Both are proved for every k. You bring the random bytes. | None |
 | [Merkle](merkle/) | Check that an entry is in a public log, and that the log only grew (RFC 9162, as in Certificate Transparency). If a false proof were accepted, the theorem hands you two different strings with the same SHA-256. | sha256, tagcmp |
@@ -60,7 +62,7 @@ A proof is only as good as its contract, so we [attacked our own contracts](docs
 | [Login codes](otp/) | The codes of authenticator apps (HOTP and TOTP, RFC 4226 and RFC 6238). A code is accepted exactly when it is right for a time step in the window that is later than the last one used, so the same step never passes twice. | hmac, sha256 |
 | [agepass](agepass/) | Reads and writes the headers of [age](https://age-encryption.org) files with a passphrase. What it writes is proved to open again with the same passphrase, and it finds every header that the passphrase opens. `age` does the rest of the file. | aead, age, base64, chacha20, hkdf, hmac, poly1305, scrypt, sha256 |
 
-The cryptography libraries are proved equal to their published standards. The proofs do not cover timing, so a separate [timing test](timing/) runs the compiled code with different secrets and fails if any jump, memory address or division depends on them. The test leaves out `scrypt` itself, `agepass`, which calls it, and `argon2id`. `scrypt` and `argon2id` read memory at places that depend on the password by design. Nobody has audited these libraries. Do not protect real secrets with them.
+The cryptography libraries are proved equal to their published standards. The proofs do not cover timing, so a separate [timing test](timing/) runs the compiled code with different secrets and fails if any jump, memory address or division depends on them. The test leaves out `scrypt` itself, `agepass`, which calls it, and `argon2id`. `scrypt` and `argon2id` read memory at places that depend on the password by design. It also leaves out `minisig` and `sshsig`: their signers hand the secret to `ed25519`, which the test covers, and then check their own signature in a time that depends on that signature, which is public. Nobody has audited these libraries. Do not protect real secrets with them.
 
 ## Start a project
 
@@ -114,6 +116,8 @@ A truncated word returns the original cursor, zero and `false`. A zero word can 
 [Decrypt an age file](examples/age/) with a command whose whole program is proved. It writes nothing unless every byte of the file is right.
 
 [Encrypt an age file](examples/age_encrypt/) with its counterpart. Its contract names the exact file for the random bytes that it got, and says when the recipient can open it.
+
+[Lock a file with a passphrase](examples/age_passphrase_encrypt/) and [open it](examples/age_passphrase_decrypt/), with two commands whose whole programs are proved. They work with `age -p` and `age -d`, at the same strength. What one locks, the other is proved to open.
 
 [Steer with f32 vectors](examples/float_vectors/) where each contract says how every step rounds. Three wrong versions pass all the tests, and the proof refuses them.
 

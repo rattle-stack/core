@@ -1,0 +1,77 @@
+//! DHKEM(X25519, HKDF-SHA256), sections 4.1 and 7.1.3 of the RFC.
+
+use stack_x25519::{shared_secret, x25519_base};
+
+use crate::kdf::{append, labeled_expand_32, labeled_extract};
+
+ghost { from text.TextBytes use bytes };
+
+/// The suite_id inside the KEM, section 4.1: "KEM" and then kem_id in two bytes.
+#[total]
+fn kem_suite_id() -> [u8; 5]
+    ensures value { result ≡ specs.KEM_suite_id }
+{
+    [0x4b, 0x45, 0x4d, 0x00, 0x20]
+}
+
+/// DeriveKeyPair(ikm), section 7.1.3: a secret key and its public key. `ikm` should be at least 32
+/// bytes with at least 32 bytes of entropy. The same `ikm` always gives the same pair.
+#[total]
+pub fn derive_key_pair(ikm: &[u8]) -> ([u8; 32], [u8; 32])
+    ensures secret { result.0 ≡ (specs.DeriveKeyPair ikm.now).0 }
+    ensures public { result.1 ≡ (specs.DeriveKeyPair ikm.now).1 }
+{
+    let suite = kem_suite_id();
+    let dkp_prk = labeled_extract(&suite, &[], b"dkp_prk", ikm);
+    let secret = labeled_expand_32(&suite, &dkp_prk, b"sk", &[]);
+    let public = x25519_base(&secret);
+    (secret, public)
+}
+
+/// ExtractAndExpand(dh, kem_context), section 4.1, where kem_context is `enc` and then `public`.
+#[total]
+fn extract_and_expand(dh: &[u8; 32], enc: &[u8; 32], public: &[u8; 32]) -> [u8; 32]
+    ensures value { result ≡ specs.ExtractAndExpand dh.now (enc.now ++ public.now) }
+{
+    let suite = kem_suite_id();
+    let mut kem_context = [0u8; 64];
+    append(&mut kem_context, 0, enc);
+    append(&mut kem_context, 32, public);
+    let eae_prk = labeled_extract(&suite, &[], b"eae_prk", dh);
+    labeled_expand_32(&suite, &eae_prk, b"shared_secret", &kem_context)
+}
+
+/// Encap(pkR), section 4.1: the shared secret, and enc. None if X25519 gives zero, section 7.1.4.
+#[total]
+pub(crate) fn encap(ephemeral: &[u8; 32], recipient: &[u8; 32]) -> Option<([u8; 32], [u8; 32])>
+    ensures value {
+        (shared enc : List ℕ) → result ≡ Some (shared, enc)
+            → (shared ≡ (specs.Encap ephemeral.now recipient.now).0)
+                × (enc ≡ (specs.Encap ephemeral.now recipient.now).1)
+    }
+    ensures accepted { result ≢ None → specs.Refused ephemeral.now recipient.now → ⊥ }
+    ensures refused { result ≡ None → specs.Refused ephemeral.now recipient.now }
+{
+    let (dh, zero) = shared_secret(ephemeral, recipient);
+    if zero {
+        return None;
+    }
+    let enc = x25519_base(ephemeral);
+    let shared = extract_and_expand(&dh, &enc, recipient);
+    Some((shared, enc))
+}
+
+/// Decap(enc, skR), section 4.1. None if X25519 gives zero, section 7.1.4.
+#[total]
+pub(crate) fn decap(enc: &[u8; 32], secret: &[u8; 32]) -> Option<[u8; 32]>
+    ensures value { (shared : List ℕ) → result ≡ Some shared → shared ≡ specs.Decap enc.now secret.now }
+    ensures accepted { result ≢ None → specs.Refused secret.now enc.now → ⊥ }
+    ensures refused { result ≡ None → specs.Refused secret.now enc.now }
+{
+    let (dh, zero) = shared_secret(secret, enc);
+    if zero {
+        return None;
+    }
+    let public = x25519_base(secret);
+    Some(extract_and_expand(&dh, enc, &public))
+}

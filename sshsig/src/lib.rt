@@ -1,0 +1,471 @@
+//! SSH signatures, the format of `ssh-keygen -Y sign` and `-Y verify`, which git uses for signed commits.
+//! Only for keys of the type ssh-ed25519.
+//!
+//! `parse_public_key` reads a line of a .pub file, `verify` decides whether an armored signature is right
+//! for a key, a namespace and a message, and `sign` writes one. The definitions are in `specs/Defs.antt`,
+//! from OpenSSH's PROTOCOL.sshsig. What checks a signature handles nothing secret, and its time depends on
+//! all of it.
+
+use stack_base64::{decode, encode};
+use stack_sha256::sha256;
+use stack_sha512::sha512;
+
+ghost { from native.List use drop, take };
+ghost { from text.TextBytes use bytes };
+ghost { from Rattle.stack_base64.specs.Defs use Bytes };
+ghost { from Rattle.stack_base64.specs.Defs use encode as base64 };
+ghost { from Rattle.stack_sha512.specs.Defs use sha512 as hash512 };
+ghost { from Rattle.stack_ed25519.specs.Defs use verify as ed25519_verify };
+
+/// The longest namespace, in bytes.
+pub const LONGEST_NAMESPACE: usize = 256;
+
+/// The longest file that `sign` writes, in bytes.
+pub const LONGEST_FILE: usize = 635;
+
+/// N bytes of a list, from the given place on.
+#[total]
+fn part<const N: usize>(list: &[u8], from: usize) -> [u8; N]
+    requires { from + N ≤ length list.now }
+    ensures value { result ≡ take N (drop from list.now) }
+{
+    let mut out = [0u8; N];
+    let mut i: usize = 0;
+    while i < N {
+        out[i] = list[from + i];
+        i += 1;
+    }
+    out
+}
+
+/// Write a list into the buffer at `at`, and return where it ends. What is before it stays.
+#[total]
+fn add(buffer: &mut [u8], at: usize, list: &[u8]) -> usize
+    requires { at + length list.now ≤ length buffer.old }
+    ensures end { result ≡ at + length list.now }
+    ensures size { length buffer.new ≡ length buffer.old }
+    ensures value { take result buffer.new ≡ take at buffer.old ++ list.now }
+{
+    let mut i: usize = 0;
+    while i < list.len() {
+        buffer[at + i] = list[i];
+        i += 1;
+    }
+    at + list.len()
+}
+
+/// The same for a list with its length before it, as four bytes.
+#[total]
+fn add_string(buffer: &mut [u8], at: usize, list: &[u8]) -> usize
+    requires { length list.now ≤ 256 × at + 4 + length list.now ≤ length buffer.old }
+    ensures end { result ≡ at + 4 + length list.now }
+    ensures size { length buffer.new ≡ length buffer.old }
+    ensures value { take result buffer.new ≡ take at buffer.old ++ specs.string list.now }
+{
+    let count = list.len();
+    let size: [u8; 4] = [0, 0, (count / 256) as u8, (count % 256) as u8];
+    let middle = add(buffer, at, &size);
+    add(buffer, middle, list)
+}
+
+/// The same for a text that is cut into lines of 70 characters. There is no newline after the last one.
+#[total]
+fn add_lines(buffer: &mut [u8], at: usize, list: &[u8]) -> usize
+    requires { at + length (specs.lines 70 list.now) ≤ length buffer.old }
+    ensures end { result ≡ at + length (specs.lines 70 list.now) }
+    ensures size { length buffer.new ≡ length buffer.old }
+    ensures value { take result buffer.new ≡ take at buffer.old ++ specs.lines 70 list.now }
+{
+    let mut to = at;
+    let mut room: usize = 70;
+    let mut i: usize = 0;
+    while i < list.len() {
+        if room == 0 {
+            to = add(buffer, to, b"\n");
+            room = 70;
+        }
+        to = add(buffer, to, &[list[i]]);
+        room -= 1;
+        i += 1;
+    }
+    to
+}
+
+/// Whether two lists of bytes are equal.
+#[total]
+fn same(one: &[u8], other: &[u8]) -> bool
+    ensures yes { result ≡ true → one.now ≡ other.now }
+    ensures no { result ≡ false → one.now ≡ other.now → ⊥ }
+{
+    one == other
+}
+
+/// What follows a prefix. None if the text does not start with it.
+#[total]
+fn after<'a>(text: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]>
+    ensures found { (rest : _) → result ≡ Some rest → text.now ≡ prefix.now ++ rest.now }
+    ensures refused { result ≡ None → (rest : List ℕ) → text.now ≡ prefix.now ++ rest → ⊥ }
+{
+    if text.len() < prefix.len() {
+        return None;
+    }
+    let (front, rest) = text.split_at(prefix.len());
+    if same(front, prefix) { Some(rest) } else { None }
+}
+
+/// What comes before a suffix. None if the text does not end with it.
+#[total]
+fn before<'a>(text: &'a [u8], suffix: &[u8]) -> Option<&'a [u8]>
+    ensures found { (front : _) → result ≡ Some front → text.now ≡ front.now ++ suffix.now }
+    ensures refused { result ≡ None → (front : List ℕ) → text.now ≡ front ++ suffix.now → ⊥ }
+{
+    if text.len() < suffix.len() {
+        return None;
+    }
+    let (front, back) = text.split_at(text.len() - suffix.len());
+    if same(back, suffix) { Some(front) } else { None }
+}
+
+/// The text before the first newline and the text after it. None if there is no newline.
+#[total]
+fn cut(text: &[u8]) -> Option<(&[u8], &[u8])>
+    ensures found {
+        (line rest : _) → result ≡ Some (line, rest)
+            → text.now ≡ line.now ++ (10 ∷ rest.now) × specs.Lacks 10 line.now
+    }
+    ensures missing { result ≡ None → specs.Lacks 10 text.now }
+{
+    let mut end: usize = 0;
+    while end < text.len() {
+        if text[end] == 10 {
+            return Some((text.split_at(end).0, text.split_at(end + 1).1));
+        }
+        end += 1;
+    }
+    None
+}
+
+/// The last line, with its newline taken off if it has one. None if anything follows that newline.
+#[total]
+fn last_line(text: &[u8]) -> Option<&[u8]>
+    ensures found { (line : _) → result ≡ Some line → specs.Ended text.now line.now × specs.Lacks 10 line.now }
+    ensures refused { result ≡ None → (line : List ℕ) → specs.Ended text.now line → specs.Lacks 10 line → ⊥ }
+{
+    match cut(text) {
+        None => Some(text),
+        Some((line, rest)) => if rest.len() == 0 { Some(line) } else { None },
+    }
+}
+
+/// Whether a byte is white space.
+#[total]
+fn is_space(byte: u8) -> bool
+    ensures value { result ≡ specs.is_space byte }
+{
+    (9 <= byte && byte <= 13) || byte == 32
+}
+
+/// Copy a text without its white space to the start of `out`, and return its length. None if it does not fit.
+#[total]
+fn squeeze(text: &[u8], out: &mut [u8]) -> Option<usize>
+    ensures size { length out.new ≡ length out.old }
+    ensures found {
+        (count : ℕ) → result ≡ Some count → (count ≤ length out.old) × (take count out.new ≡ specs.visible text.now)
+    }
+    ensures refused { result ≡ None → length out.old < length (specs.visible text.now) }
+{
+    let mut count: usize = 0;
+    let mut i: usize = 0;
+    while i < text.len() {
+        let byte = text[i];
+        if !is_space(byte) {
+            if count >= out.len() {
+                return None;
+            }
+            out[count] = byte;
+            count += 1;
+        }
+        i += 1;
+    }
+    Some(count)
+}
+
+/// What follows the header and the end of its line.
+#[total]
+fn after_header(text: &[u8]) -> Option<&[u8]>
+    ensures found {
+        (rest : _) → result ≡ Some rest
+            → (first : List ℕ) × specs.NewLine first × text.now ≡ specs.begin ++ (first ++ rest.now)
+    }
+    ensures refused {
+        result ≡ None → (first rest : List ℕ) → specs.NewLine first → text.now ≡ specs.begin ++ (first ++ rest) → ⊥
+    }
+{
+    if let Some(rest) = after(text, b"-----BEGIN SSH SIGNATURE-----\n") {
+        return Some(rest);
+    }
+    after(text, b"-----BEGIN SSH SIGNATURE-----\r\n")
+}
+
+/// What comes before the newline of the footer. None if there is no footer or anything follows it, other
+/// than the end of its line.
+#[total]
+fn before_footer(text: &[u8]) -> Option<&[u8]>
+    ensures found {
+        (body : _) → result ≡ Some body
+            → (last : List ℕ) × specs.Last last × text.now ≡ body.now ++ (10 ∷ (specs.end ++ last))
+    }
+    ensures refused {
+        result ≡ None → (body last : List ℕ) → specs.Last last → text.now ≡ body ++ (10 ∷ (specs.end ++ last)) → ⊥
+    }
+{
+    if let Some(body) = before(text, b"\n-----END SSH SIGNATURE-----\n") {
+        return Some(body);
+    }
+    if let Some(body) = before(text, b"\n-----END SSH SIGNATURE-----") {
+        return Some(body);
+    }
+    before(text, b"\n-----END SSH SIGNATURE-----\r\n")
+}
+
+/// Write the blob of an armored text to the start of `out`, and return its length. None if the text is not
+/// the armor of a blob of up to 426 bytes.
+#[total]
+fn dearmor(text: &[u8], out: &mut [u8; 426]) -> Option<usize>
+    ensures found {
+        (count : ℕ) → result ≡ Some count → (count ≤ 426) × specs.Armored text.now (take count out.new)
+    }
+    ensures refused {
+        result ≡ None → (list : List ℕ) → Bytes list → length list ≤ 426 → specs.Armored text.now list → ⊥
+    }
+{
+    let Some(rest) = after_header(text) else { return None; };
+    let Some(body) = before_footer(rest) else { return None; };
+    let mut packed = [0u8; 568];
+    let Some(size) = squeeze(body, &mut packed) else { return None; };
+    let (count, ok) = decode(packed.split_at(size).0, out);
+    if ok { Some(count) } else { None }
+}
+
+/// Write everything in a blob that comes before the 64 bytes of the signature, and return its length.
+#[total]
+fn write_head(key: &[u8; 32], namespace: &[u8], algorithm: &[u8; 6], out: &mut [u8; 426]) -> usize
+    requires { length namespace.now ≤ 256 }
+    ensures end { result ≡ 106 + length namespace.now }
+    ensures value { take result out.new ≡ specs.head key.now namespace.now algorithm.now }
+{
+    let a = add(out, 0, b"SSHSIG\0\0\0\x01\0\0\0\x33\0\0\0\x0bssh-ed25519");
+    let b = add_string(out, a, key);
+    let c = add_string(out, b, namespace);
+    let d = add_string(out, c, b"");
+    let e = add_string(out, d, algorithm);
+    add(out, e, b"\0\0\0\x53\0\0\0\x0bssh-ed25519\0\0\0\x40")
+}
+
+/// Write the data that is signed, and return its length.
+#[total]
+fn write_data(namespace: &[u8], algorithm: &[u8; 6], digest: &[u8], out: &mut [u8; 348]) -> usize
+    requires { length namespace.now ≤ 256 × length digest.now ≤ 64 }
+    ensures within { result ≤ 348 }
+    ensures value { take result out.new ≡ specs.signed_data namespace.now algorithm.now digest.now }
+{
+    let a = add(out, 0, b"SSHSIG");
+    let b = add_string(out, a, namespace);
+    let c = add_string(out, b, b"");
+    let d = add_string(out, c, algorithm);
+    add_string(out, d, digest)
+}
+
+/// The signature in an armored text that is for this key, this namespace and this hash algorithm. None if
+/// the text is not. It is not yet verified.
+#[total]
+fn signature_in(key: &[u8; 32], namespace: &[u8], algorithm: &[u8; 6], text: &[u8]) -> Option<[u8; 64]>
+    requires { length namespace.now ≤ 256 }
+    ensures found {
+        (signature : List ℕ) → result ≡ Some signature
+            → specs.Armored text.now (specs.blob key.now namespace.now algorithm.now signature)
+                × specs.SomeBytes 64 signature
+    }
+    ensures refused {
+        result ≡ None → (signature : List ℕ) → specs.SomeBytes 64 signature
+            → specs.Armored text.now (specs.blob key.now namespace.now algorithm.now signature) → ⊥
+    }
+{
+    let mut blob = [0u8; 426];
+    let Some(count) = dearmor(text, &mut blob) else { return None; };
+    if count != 170 + namespace.len() {
+        return None;
+    }
+    let mut head = [0u8; 426];
+    let size = write_head(key, namespace, algorithm, &mut head);
+    if !same(blob.split_at(size).0, head.split_at(size).0) {
+        return None;
+    }
+    let signature: [u8; 64] = part(&blob, size);
+    Some(signature)
+}
+
+/// Whether the Ed25519 signature is right for the signed data.
+#[total]
+fn passes(key: &[u8; 32], namespace: &[u8], algorithm: &[u8; 6], digest: &[u8], signature: &[u8; 64]) -> bool
+    requires { length namespace.now ≤ 256 × length digest.now ≤ 64 }
+    ensures value {
+        result ≡ ed25519_verify key.now (specs.signed_data namespace.now algorithm.now digest.now) signature.now
+    }
+{
+    let mut data = [0u8; 348];
+    let size = write_data(namespace, algorithm, digest, &mut data);
+    stack_ed25519::verify(key, data.split_at(size).0, signature)
+}
+
+/// The two public verifiers of a hash in one.
+#[total]
+fn check(key: &[u8; 32], namespace: &[u8], algorithm: &[u8; 6], digest: &[u8], file: &[u8]) -> bool
+    requires { length digest.now ≤ 64 }
+    ensures sound { result ≡ true → specs.Accepted key.now namespace.now algorithm.now digest.now file.now }
+    ensures complete { specs.Accepted key.now namespace.now algorithm.now digest.now file.now → result ≡ true }
+{
+    if namespace.len() == 0 {
+        return false;
+    }
+    if namespace.len() > LONGEST_NAMESPACE {
+        return false;
+    }
+    let Some(signature) = signature_in(key, namespace, algorithm, file) else { return false; };
+    passes(key, namespace, algorithm, digest, &signature)
+}
+
+/// Whether what follows the Base64 of a public key is nothing or a space and a comment.
+#[total]
+fn is_comment(line: &[u8]) -> bool
+    ensures yes { result ≡ true → (line.now ≡ []) ⊎ ((comment : List ℕ) × line.now ≡ 32 ∷ comment) }
+    ensures no { result ≡ false → (line.now ≡ []) ⊎ ((comment : List ℕ) × line.now ≡ 32 ∷ comment) → ⊥ }
+{
+    if line.len() == 0 {
+        return true;
+    }
+    line[0] == 32
+}
+
+/// The key in a line `ssh-ed25519 BASE64` or `ssh-ed25519 BASE64 comment`, with or without a newline at its
+/// end. None for any other text.
+#[total]
+pub fn parse_public_key(line: &[u8]) -> Option<[u8; 32]>
+    ensures parsed { (key : List ℕ) → result ≡ Some key → specs.IsPublicKey line.now key }
+    ensures refused { result ≡ None → (key : List ℕ) → specs.IsPublicKey line.now key → ⊥ }
+{
+    let Some(text) = after(line, b"ssh-ed25519 ") else { return None; };
+    if text.len() < 68 {
+        return None;
+    }
+    let (packed, rest) = text.split_at(68);
+    let Some(comment) = last_line(rest) else { return None; };
+    if !is_comment(comment) {
+        return None;
+    }
+    let mut blob = [0u8; 51];
+    let (count, ok) = decode(packed, &mut blob);
+    if !ok {
+        return None;
+    }
+    if count != 51 {
+        return None;
+    }
+    if !same(blob.split_at(19).0, b"\0\0\0\x0bssh-ed25519\0\0\0\x20") {
+        return None;
+    }
+    let key: [u8; 32] = part(&blob, 19);
+    Some(key)
+}
+
+/// Whether `file` is a signature by `key`, for `namespace`, of a message with this SHA-512 hash. False for
+/// a signature that was made with SHA-256.
+#[total]
+pub fn verify_sha512(key: &[u8; 32], namespace: &[u8], digest: &[u8; 64], file: &[u8]) -> bool
+    ensures sound { result ≡ true → specs.Accepted key.now namespace.now (bytes "sha512") digest.now file.now }
+    ensures complete { specs.Accepted key.now namespace.now (bytes "sha512") digest.now file.now → result ≡ true }
+{
+    check(key, namespace, b"sha512", digest, file)
+}
+
+/// Whether `file` is a signature by `key`, for `namespace`, of a message with this SHA-256 hash. False for
+/// a signature that was made with SHA-512, as ssh-keygen does if it is not told otherwise.
+#[total]
+pub fn verify_sha256(key: &[u8; 32], namespace: &[u8], digest: &[u8; 32], file: &[u8]) -> bool
+    ensures sound { result ≡ true → specs.Accepted key.now namespace.now (bytes "sha256") digest.now file.now }
+    ensures complete { specs.Accepted key.now namespace.now (bytes "sha256") digest.now file.now → result ≡ true }
+{
+    check(key, namespace, b"sha256", digest, file)
+}
+
+/// Whether `file` is a signature by `key`, for `namespace`, of `message`, with either hash algorithm.
+#[total]
+pub fn verify(key: &[u8; 32], namespace: &[u8], message: &[u8], file: &[u8]) -> bool
+    ensures sound { result ≡ true → specs.Verifies key.now namespace.now message.now file.now }
+    ensures complete { specs.Verifies key.now namespace.now message.now file.now → result ≡ true }
+{
+    if verify_sha512(key, namespace, &sha512(message), file) {
+        return true;
+    }
+    verify_sha256(key, namespace, &sha256(message), file)
+}
+
+/// Write the armored text of a blob, and return its length.
+#[total]
+fn write(blob: &[u8], out: &mut [u8; 635]) -> usize
+    requires { length blob.now ≤ 426 }
+    ensures within { result ≤ 635 }
+    ensures value { take result out.new ≡ specs.text_of blob.now }
+{
+    let mut text = [0u8; 568];
+    let (count, _) = encode(blob, &mut text);
+    let a = add(out, 0, b"-----BEGIN SSH SIGNATURE-----\n");
+    let b = add_lines(out, a, text.split_at(count).0);
+    add(out, b, b"\n-----END SSH SIGNATURE-----\n")
+}
+
+/// Sign a message, given its SHA-512 hash. Writes the file at the start of `out` and returns its length.
+/// None if the namespace is empty or longer than 256 bytes, or if the new signature does not verify, which
+/// would mean that the computer made a mistake.
+#[total]
+pub fn sign_sha512(seed: &[u8; 32], namespace: &[u8], digest: &[u8; 64], out: &mut [u8; 635]) -> Option<usize>
+    ensures signed {
+        (size : ℕ) → result ≡ Some size
+            → (size ≤ 635) × specs.Signs seed.now namespace.now digest.now (take size out.new)
+    }
+    ensures refused { result ≡ None → (text : List ℕ) → specs.Signs seed.now namespace.now digest.now text → ⊥ }
+    ensures kept { result ≡ None → out.new ≡ out.old }
+{
+    if namespace.len() == 0 {
+        return None;
+    }
+    if namespace.len() > LONGEST_NAMESPACE {
+        return None;
+    }
+    let key = stack_ed25519::public_key(seed);
+    let mut data = [0u8; 348];
+    let length = write_data(namespace, b"sha512", digest, &mut data);
+    let signature = stack_ed25519::sign(seed, data.split_at(length).0);
+    if !passes(&key, namespace, b"sha512", digest, &signature) {
+        return None;
+    }
+    let mut blob = [0u8; 426];
+    let size = write_head(&key, namespace, b"sha512", &mut blob);
+    let count = add(&mut blob, size, &signature);
+    Some(write(blob.split_at(count).0, out))
+}
+
+/// Sign a message. The same as `sign_sha512` for the SHA-512 hash of the message.
+#[total]
+pub fn sign(seed: &[u8; 32], namespace: &[u8], message: &[u8], out: &mut [u8; 635]) -> Option<usize>
+    ensures signed {
+        (size : ℕ) → result ≡ Some size
+            → (size ≤ 635) × specs.Signs seed.now namespace.now (hash512 message.now) (take size out.new)
+    }
+    ensures refused {
+        result ≡ None → (text : List ℕ) → specs.Signs seed.now namespace.now (hash512 message.now) text → ⊥
+    }
+    ensures kept { result ≡ None → out.new ≡ out.old }
+{
+    sign_sha512(seed, namespace, &sha512(message), out)
+}

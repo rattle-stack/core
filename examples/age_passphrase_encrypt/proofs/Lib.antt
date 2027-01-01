@@ -1,0 +1,508 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Events
+pub mod Steps
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.age_passphrase_encrypt.crate.needs use
+    draw-returns-goal, encrypt-returns-clause-encrypted-goal, main-draw-random-always-goal,
+    main-fail-always-goal, main-fail-else-draw-always-goal, main-fail-else-read_all-always-goal,
+    main-fail-else-read_passphrase-always-goal, main-fail-else-room-always-goal,
+    main-fail-then-not-print-always-goal, main-print-always-goal, main-read_all-text-always-goal,
+    main-read_all-typed-always-goal, main-returns-else-draw-goal, main-returns-else-read_all-2-goal,
+    main-returns-else-read_all-goal, main-returns-else-read_passphrase-goal, main-returns-else-room-goal,
+    main-returns-goal, main-returns-then-not-print-goal, print-loop-bytes-init-goal,
+    print-loop-bytes-preserved-goal, print-returns-goal, print-returns-in-Err-goal,
+    print-returns-then-written-eq0-goal, print-write-always-goal, read_all-loop-file-init-goal,
+    read_all-loop-file-preserved-goal, read_all-read-always-goal, read_all-returns-in-Err-goal,
+    read_all-returns-then-count-eq0-goal, read_passphrase-returns-clause-read-goal,
+    seal_payload-loop-last-preserved-goal, seal_payload-returns-then-last-clause-sealed-goal
+from Rattle.age_passphrase_encrypt.crate.proofs.Events use
+    explained, only_reads, quiet_first, quiet_second, was_count, was_error, write_failed,
+    wrote_nothing
+from Rattle.age_passphrase_encrypt.crate.proofs.Steps use
+    is_empty, join, take_drop, take_more, take_one
+from Rattle.age_passphrase_encrypt.specs use
+    Decrypts, Encrypts, EncryptsWith, HasFailed, Payload, PassphraseText, ReadsOn, Sending, is_line, last_chunk, next_chunk, no_memory,
+    no_passphrase, no_random, no_read_yet, not_read, not_written, one_more_read
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from Rattle.stack_age.specs.Defs use ChunkOpens, payload_key
+from Rattle.std.specs.System.Io use Exchange, WritesOn, count_of, no_write_yet, one_more_write
+from Rattle.std.specs.Lemmas.Claims use only_own
+from RattleIntegers.Integer use pos
+from RattleStatements.Proofs.OwnCalls use own_steps
+from RattleLinuxSignatures.Signatures use named
+from RattleSpecs.SystemCalls use IsAnswer
+from Rattle.stack_agepass.specs.Defs use header
+from native.List use drop, get_elem?, get_or, length, length-drop, length-take_of_le, replicate, take, take_of_length-le
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, transport, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (with_elements)
+
+pub seal_payload-loop-last-preserved {𝓁} : seal_payload-loop-last-preserved-goal {𝓁}
+seal_payload-loop-last-preserved known =
+  let key = known.args.key.now in
+  let text = known.args.text.now in
+  let at = known.loop-last.at in
+  let rest = drop at text in
+  let out = known.loop-last.out in
+  let count = known.loop-last.count in
+  let sent = known.borrow.new in
+  let mac = known.unwrap-tag.result in
+  let piece = take 65536 rest in
+  let rest-is : known.split_at-rest.result.1.now ≡ rest = known.split_at-rest.ensures.rest in
+  let long : 65536 < length rest =
+    grind only (known.last.is, known.if-last-2.is, known.len.ensures.value, ap length rest-is) in
+  let size-is : known.if-last.size ≡ 65536 =
+    elim known.if-last.branch
+      [ inl way ↦ absurd (cc only (way.if-last.is, known.if-last-2.is)) | inr way ↦ way.size-is ] in
+  let chunk-is : known.as_mut_slice.result.old ≡ piece =
+    known.as_mut_slice.ensures.before ∙ known.add.ensures.value
+      ∙ ap (λ l. l ++ known.split_at.result.0.now) known.new-chunk.ensures.value
+      ∙ known.split_at.ensures.front ∙ (λ k. take (size-is k) (rest-is k)) in
+  let opens : ChunkOpens key count false (sent ++ mac) piece =
+    subst (λ b. ChunkOpens key count b (sent ++ mac) piece) known.if-last-2.is
+      (subst (ChunkOpens key count known.last.result (sent ++ mac)) chunk-is
+        (known.seal_chunk.ensures.opens mac known.unwrap-tag.ensures.value)) in
+  let full : length piece ≡ 65536 = length-take_of_le 65536 rest (omega only long) in
+  let new-is : known.borrow-add-3.new ≡ out ++ (sent ++ mac) =
+    known.add-3.ensures.value
+      ∙ ap (λ l. l ++ mac)
+          (known.add-2.ensures.value
+            ∙ ap (λ l. out ++ l) (known.as_slice.ensures.value ∙ known.as_mut_slice.ensures.after ∙ known.end-value))
+      ∙ join out sent mac in
+  let place : take known.at.result text ≡ take at text ++ piece =
+    ap (λ n. take n text) known.at.is ∙ take_more at 65536 text in
+  let count-is : known.count.result ≡ suc count = omega only known.count.is in
+  (omega only (known.at.is, long, length-drop at text),
+    omega only (known.at.is, known.count.is, known.loop-last.invariant.1),
+    inr (omega only (known.at.is, long, length-drop at text)),
+    λ boxes more is_payload.
+      subst (Payload key 0 (known.borrow-add-3.new ++ boxes))
+        (sym (ap (λ l. l ++ more) place ∙ join (take at text) piece more))
+        (subst (λ l. Payload key 0 l (take at text ++ (piece ++ more)))
+          (sym (ap (λ l. l ++ boxes) new-is ∙ join out (sent ++ mac) boxes))
+          (known.loop-last.invariant.3 ((sent ++ mac) ++ boxes) (piece ++ more)
+            (next_chunk full opens (subst (λ n. Payload key n boxes more) count-is is_payload)))))
+
+pub seal_payload-returns-then-last-clause-sealed {𝓁} : seal_payload-returns-then-last-clause-sealed-goal {𝓁}
+seal_payload-returns-then-last-clause-sealed known =
+  let key = known.args.key.now in
+  let text = known.args.text.now in
+  let at = known.loop-last.at in
+  let rest = drop at text in
+  let out = known.loop-last.out in
+  let count = known.loop-last.count in
+  let sent = known.borrow.new in
+  let mac = known.unwrap-tag.result in
+  let rest-is : known.split_at-rest.result.1.now ≡ rest = known.split_at-rest.ensures.rest in
+  let high : length rest ≤ 65536 =
+    grind only (known.last.is, known.if-last-2.is, known.len.ensures.value, ap length rest-is) in
+  let size-is : known.if-last.size ≡ length rest =
+    elim known.if-last.branch
+      [ inl way ↦ way.size-is ∙ way.len-size.ensures.value ∙ ap length rest-is
+      | inr way ↦ absurd (cc only (way.if-last.is, known.if-last-2.is)) ] in
+  let all : length rest ≤ length rest = omega in
+  let chunk-is : known.as_mut_slice.result.old ≡ rest =
+    known.as_mut_slice.ensures.before ∙ known.add.ensures.value
+      ∙ ap (λ l. l ++ known.split_at.result.0.now) known.new-chunk.ensures.value
+      ∙ known.split_at.ensures.front ∙ (λ k. take (size-is k) (rest-is k)) ∙ take_of_length-le rest all in
+  let opens : ChunkOpens key count true (sent ++ mac) rest =
+    subst (λ b. ChunkOpens key count b (sent ++ mac) rest) known.if-last-2.is
+      (subst (ChunkOpens key count known.last.result (sent ++ mac)) chunk-is
+        (known.seal_chunk.ensures.opens mac known.unwrap-tag.ensures.value)) in
+  let some_text : (count ≡ 0) ⊎ (0 < length rest) =
+    elim known.loop-last.invariant.2
+      [ inl first ↦ inl first | inr more ↦ inr (omega only (more, length-drop at text)) ] in
+  let new-is : known.borrow-add-3.new ≡ out ++ (sent ++ mac) =
+    known.add-3.ensures.value
+      ∙ ap (λ l. l ++ mac)
+          (known.add-2.ensures.value
+            ∙ ap (λ l. out ++ l) (known.as_slice.ensures.value ∙ known.as_mut_slice.ensures.after ∙ known.end-value))
+      ∙ join out sent mac in
+  subst (Payload key 0 known.borrow-add-3.new) (take_drop at text)
+    (subst (λ l. Payload key 0 l (take at text ++ rest)) (sym new-is)
+      (known.loop-last.invariant.3 (sent ++ mac) rest (last_chunk high some_text opens)))
+
+pub encrypt-returns-clause-encrypted {𝓁} : encrypt-returns-clause-encrypted-goal {𝓁}
+encrypt-returns-clause-encrypted known =
+  let passphrase = known.args.passphrase.now in
+  let random = known.args.random.now in
+  let text = known.args.text.now in
+  let salt = known.secrets-salt.result.0 in
+  let file_key = known.secrets-salt.result.1 in
+  let nonce = known.secrets-salt.result.2 in
+  let size = known.write_header-size.result in
+  let boxes = known.seal_payload-boxes.result in
+  let file = known.borrow-add-3.new in
+  let start = take size known.borrow-write_header.new in
+  let some_bytes : 0 < size = known.write_header-size.ensures.accepts omega known.requires omega in
+  let start-is : start ≡ header passphrase file_key salt 18 = (known.write_header-size.ensures.value some_bytes).2 in
+  let plain : file ≡ start ++ (nonce ++ boxes) =
+    known.add-3.ensures.value
+      ∙ (λ k. (known.add-2.ensures.value
+            ∙ ap (λ l. l ++ nonce)
+                (known.add.ensures.value
+                  ∙ (λ i. known.new-out.ensures.value i ++ known.split_at.ensures.front i))) k
+          ++ known.as_slice.ensures.value k)
+      ∙ join start nonce boxes in
+  let payload : Payload (payload_key file_key nonce) 0 boxes text =
+    subst (λ k. Payload k 0 boxes text) known.payload_key.ensures.value known.seal_payload-boxes.ensures.sealed in
+  let made : EncryptsWith passphrase salt file_key nonce text file =
+    record {
+      boxes = boxes;
+      whole = plain ∙ ap (λ l. l ++ (nonce ++ boxes)) start-is;
+      payload = payload;
+      opens = record {
+        header = start;
+        log_n = 18;
+        file_key = file_key;
+        nonce = nonce;
+        boxes = boxes;
+        whole = plain;
+        within = omega;
+        opens = known.write_header-size.ensures.opens some_bytes;
+        nonce_size = known.secrets-salt.range-field-2-length;
+        payload = payload;
+      };
+    } in
+  let drawn = known.secrets-salt.ensures in
+  transport (λ k. EncryptsWith passphrase (drawn.salt k) (drawn.file_key k) (drawn.nonce k) text file) made
+
+pub draw-returns {𝓁} : draw-returns-goal {𝓁}
+unfolding replicate
+draw-returns known =
+  let random = known.borrow-getrandom.new in
+  let done = known.getrandom.ensures.io in
+  let it = done.0 in
+  let got = get_or it.call.received 0 [] in
+  elim known.if-getrandom-eq48.branch
+    [ inl way ↦
+        let all : it.call.result ≡ pos 48 = sym done.1.0 ∙ way.if-getrandom-eq48.is in
+        let enough = (subst (IsAnswer (named "getrandom") it.call) all it.is_call.1).0 in
+        let short : length random ≤ length got = omega only (enough, known.ranges-returned-random.random-length) in
+        rw way.value-is (record {
+          plain = tt;
+          io = (it, all, known.ranges-returned-random.random-length,
+            sym done.1.1.0.1 ∙ take_of_length-le random short);
+        })
+    | inr way ↦ rw way.value-is (record { plain = tt; io = it }) ]
+
+pub read_all-loop-file-init {𝓁} : read_all-loop-file-init-goal {𝓁}
+read_all-loop-file-init known =
+  subst (ReadsOn known.args.file known.io.old known.io.old) (sym known.new-bytes.ensures.value) no_read_yet
+
+pub read_all-returns-in-Err {𝓁} : read_all-returns-in-Err-goal {𝓁}
+read_all-returns-in-Err known =
+  let done = known.read.ensures.io in
+  record { plain = tt; io = (_, one_more_read known.loop-file.invariant done.0) }
+
+pub read_all-returns-then-count-eq0 {𝓁} : read_all-returns-then-count-eq0-goal {𝓁}
+read_all-returns-then-count-eq0 known =
+  let done = known.read.ensures.io in
+  let answered = was_count done.0.call.result _ (sym done.2 ∙ known.in-Ok.is) ∙ ap pos known.if-count-eq0.is in
+  record { plain = tt; io = (known.loop-file.io, _, known.loop-file.invariant, done.0, answered) }
+
+pub read_all-loop-file-preserved {𝓁} : read_all-loop-file-preserved-goal {𝓁}
+read_all-loop-file-preserved known =
+  let done = known.read.ensures.io in
+  let count = known.in-Ok.field-0 in
+  let answered = was_count done.0.call.result _ (sym done.2 ∙ known.in-Ok.is) in
+  let piece : known.split_at.result.0.now ≡ _ =
+    known.split_at.ensures.front
+      ∙ ap (λ n. take n known.borrow-read.new) (sym (ap (λ r. count_of (record done.0.call { result = r })) answered))
+      ∙ done.1 in
+  subst (ReadsOn known.args.file known.io.old known.read.io)
+    (sym (known.add.ensures.value ∙ ap (λ l. known.loop-file.bytes ++ l) piece))
+    (one_more_read known.loop-file.invariant done.0)
+
+pub read_all-read-always {𝓁} : read_all-read-always-goal {𝓁}
+read_all-read-always known = own_steps λ now it. (_, one_more_read known.loop-file.invariant it)
+
+pub print-loop-bytes-init {𝓁} : print-loop-bytes-init-goal {𝓁}
+print-loop-bytes-init known = no_write_yet
+
+pub print-write-always {𝓁} : print-write-always-goal {𝓁}
+print-write-always known =
+  own_steps λ now it. (_, one_more_write _ now known.loop-bytes.bytes.now known.loop-bytes.invariant it)
+
+pub print-returns-in-Err {𝓁} : print-returns-in-Err-goal {𝓁}
+print-returns-in-Err known =
+  let written = known.write.ensures.io in
+  let error = was_error written.0.call.result _ (sym written.1 ∙ known.in-Err.is) in
+  record {
+    plain = tt;
+    io = ((_, one_more_write _ _ known.loop-bytes.bytes.now known.loop-bytes.invariant written.0),
+      write_failed written.0 error.0 error.1);
+  }
+
+pub print-returns-then-written-eq0 {𝓁} : print-returns-then-written-eq0-goal {𝓁}
+print-returns-then-written-eq0 known =
+  let written = known.write.ensures.io in
+  let answered =
+    was_count written.0.call.result _ (sym written.1 ∙ known.in-Ok.is) ∙ ap pos known.if-written-eq0.is in
+  record {
+    plain = tt;
+    io = ((_, one_more_write _ _ known.loop-bytes.bytes.now known.loop-bytes.invariant written.0),
+      wrote_nothing written.0 answered);
+  }
+
+pub print-loop-bytes-preserved {𝓁} : print-loop-bytes-preserved-goal {𝓁}
+print-loop-bytes-preserved known =
+  let written = known.write.ensures.io in
+  let it = written.0 in
+  let waiting = known.loop-bytes.bytes.now in
+  let counts = was_count it.call.result _ (sym written.1 ∙ known.in-Ok.is) in
+  subst (WritesOn known.args.file known.args.text.now known.io.old known.write.io)
+    (ap (λ answer. drop (count_of (record it.call { result = answer })) waiting) counts
+      ∙ sym known.split_at-bytes.ensures.rest)
+    (one_more_write _ _ waiting known.loop-bytes.invariant it)
+
+pub print-returns {𝓁} : print-returns-goal {𝓁}
+print-returns known =
+  let now = known.loop-bytes in
+  let none : length now.bytes.now ≤ 0 = omega only (known.loop-bytes-test.is, known.len.ensures.value) in
+  record {
+    plain = tt;
+    io = subst (WritesOn known.args.file known.args.text.now known.io.old now.io) (is_empty now.bytes.now none) now.invariant;
+  }
+
+pub read_passphrase-returns-clause-read {𝓁} : read_passphrase-returns-clause-read-goal {𝓁}
+read_passphrase-returns-clause-read known passphrase is =
+  let text = known.args.text.now in
+  let size = known.after-if-size-gt0.size in
+  let found : known.split_at-passphrase.result.0.now ≡ passphrase = cc only is in
+  let front : take size text ≡ passphrase = sym known.split_at-passphrase.ensures.front ∙ found in
+  let some_text : 0 < length passphrase =
+    omega only (known.if-len-eq0.is, known.len.ensures.value, ap length found) in
+  let single : is_line passphrase ≡ true = subst (λ l. is_line l ≡ true) found
+      (grind only (known.loop-c.invariant, known.next.ensures.value, known.in-None.is)) in
+  let all : length text ≡ known.len-size.result = sym known.len-size.ensures.value in
+  (some_text, single, elim known.after-if-size-gt0.branch
+    [ inl way ↦
+        let last : get_elem? text size ≡ some 10 =
+          ap (get_elem? text) (way.size-is ∙ way.size.is) ∙ way.element-text.is ∙ ap some way.if-text-eq10.is in
+        let short : length text ≤ size + 1 = omega only (all, way.size-is, way.size.is, way.if-size-gt0.is) in
+        inr (sym (take_of_length-le text short) ∙ take_one text size last ∙ ap (λ l. l ++ [ 10 ]) front)
+    | inr way ↦
+        let short : length text ≤ size = omega only (all, way.size-is) in
+        inl (sym (take_of_length-le text short) ∙ front) ])
+
+pub main-read_all-typed-always {𝓁} : main-read_all-typed-always-goal {𝓁}
+main-read_all-typed-always known =
+  own_steps λ now it. inl (inl (quiet_first it.1))
+
+pub main-fail-always {𝓁} : main-fail-always-goal {𝓁}
+main-fail-always known =
+  let first = rw known.in-None.is at known.read_all-typed.ensures.io in
+  own_steps λ now it. inr (inr (3, (known.read_all-typed.io, it.0, not_read (quiet_first first.1), it.1)))
+
+pub main-returns-else-read_all {𝓁} : main-returns-else-read_all-goal {𝓁}
+main-returns-else-read_all known _ ends =
+  let first = rw known.in-None.is at known.read_all-typed.ensures.io in
+  let said = known.fail.ensures in
+  rw (only_own ends) (record {
+    plain = tt;
+    io = explained (not_read (quiet_first first.1)) (λ clash. absurd (omega only clash)) said.plain.code said.io;
+  })
+
+pub main-fail-else-read_passphrase-always {𝓁} : main-fail-else-read_passphrase-always-goal {𝓁}
+main-fail-else-read_passphrase-always known =
+  let first = only_reads (rw known.in-Some.is at known.read_all-typed.ensures.io) in
+  own_steps λ now it. inr (inr (2, (known.read_all-typed.io, it.0, no_passphrase (quiet_first first.1), it.1)))
+
+pub main-returns-else-read_passphrase {𝓁} : main-returns-else-read_passphrase-goal {𝓁}
+main-returns-else-read_passphrase known _ ends =
+  let first = only_reads (rw known.in-Some.is at known.read_all-typed.ensures.io) in
+  let said = known.fail-else-read_passphrase.ensures in
+  rw (only_own ends) (record {
+    plain = tt;
+    io = explained (no_passphrase (quiet_first first.1)) (λ clash. absurd (omega only clash)) said.plain.code said.io;
+  })
+
+pub main-read_all-text-always {𝓁} : main-read_all-text-always-goal {𝓁}
+main-read_all-text-always known =
+  let first = only_reads (rw known.in-Some.is at known.read_all-typed.ensures.io) in
+  own_steps λ now it. inl (inl (quiet_second first.1 it.1))
+
+pub main-fail-else-read_all-always {𝓁} : main-fail-else-read_all-always-goal {𝓁}
+main-fail-else-read_all-always known =
+  let first = only_reads (rw known.in-Some.is at known.read_all-typed.ensures.io) in
+  let then = rw known.in-None-read_all.is at known.read_all-text.ensures.io in
+  own_steps λ now it. inr (inr (3, (known.read_all-text.io, it.0, not_read (quiet_second first.1 then.1), it.1)))
+
+pub main-returns-else-read_all-2 {𝓁} : main-returns-else-read_all-2-goal {𝓁}
+main-returns-else-read_all-2 known _ ends =
+  let first = only_reads (rw known.in-Some.is at known.read_all-typed.ensures.io) in
+  let then = rw known.in-None-read_all.is at known.read_all-text.ensures.io in
+  let said = known.fail-else-read_all.ensures in
+  rw (only_own ends) (record {
+    plain = tt;
+    io = explained (not_read (quiet_second first.1 then.1)) (λ clash. absurd (omega only clash)) said.plain.code said.io;
+  })
+
+pub main-fail-else-room-always {𝓁} : main-fail-else-room-always-goal {𝓁}
+main-fail-else-room-always known =
+  let first = only_reads (rw known.in-Some.is at known.read_all-typed.ensures.io) in
+  let then = only_reads (rw known.in-Some-read_all.is at known.read_all-text.ensures.io) in
+  own_steps λ now it. inr (inr (4, (known.read_all-text.io, it.0, no_memory (quiet_second first.1 then.1), it.1)))
+
+pub main-returns-else-room {𝓁} : main-returns-else-room-goal {𝓁}
+main-returns-else-room known _ ends =
+  let first = only_reads (rw known.in-Some.is at known.read_all-typed.ensures.io) in
+  let then = only_reads (rw known.in-Some-read_all.is at known.read_all-text.ensures.io) in
+  let said = known.fail-else-room.ensures in
+  rw (only_own ends) (record {
+    plain = tt;
+    io = explained (no_memory (quiet_second first.1 then.1)) (λ clash. absurd (omega only clash)) said.plain.code said.io;
+  })
+
+pub main-draw-random-always {𝓁} : main-draw-random-always-goal {𝓁}
+main-draw-random-always known =
+  let first = only_reads (rw known.in-Some.is at known.read_all-typed.ensures.io) in
+  let then = only_reads (rw known.in-Some-read_all.is at known.read_all-text.ensures.io) in
+  own_steps λ now it. inl (inr (known.read_all-text.io, quiet_second first.1 then.1, it))
+
+pub main-fail-else-draw-always {𝓁} : main-fail-else-draw-always-goal {𝓁}
+main-fail-else-draw-always known =
+  let first = only_reads (rw known.in-Some.is at known.read_all-typed.ensures.io) in
+  let then = only_reads (rw known.in-Some-read_all.is at known.read_all-text.ensures.io) in
+  let asked = rw known.in-None-draw.is at known.draw-random.ensures.io in
+  own_steps λ now it. inr (inr (5, (known.draw-random.io, it.0, no_random (known.read_all-text.io, quiet_second first.1 then.1, asked), it.1)))
+
+pub main-returns-else-draw {𝓁} : main-returns-else-draw-goal {𝓁}
+main-returns-else-draw known _ ends =
+  let first = only_reads (rw known.in-Some.is at known.read_all-typed.ensures.io) in
+  let then = only_reads (rw known.in-Some-read_all.is at known.read_all-text.ensures.io) in
+  let asked = rw known.in-None-draw.is at known.draw-random.ensures.io in
+  let said = known.fail-else-draw.ensures in
+  rw (only_own ends) (record {
+    plain = tt;
+    io = explained (no_random (known.read_all-text.io, quiet_second first.1 then.1, asked)) (λ clash. absurd (omega only clash)) said.plain.code said.io;
+  })
+
+pub main-print-always {𝓁} : main-print-always-goal {𝓁}
+main-print-always known =
+  let sending : (calls : List Exchange) (left : List ℕ)
+      → WritesOn 1 known.as_slice-3.result.now known.draw-random.io calls left → Sending calls left =
+    λ calls left writes. record {
+      middle = known.read_all-typed.io;
+      reads = known.read_all-text.io;
+      drawn = known.draw-random.io;
+      passphrase_text = known.in-Some.field-0;
+      passphrase = known.in-Some-read_passphrase.field-0.now;
+      text = known.in-Some-read_all.field-0;
+      random = known.in-Some-draw.field-0;
+      file = known.encrypt-file.result;
+      passphrase_read = rw known.in-Some.is at known.read_all-typed.ensures.io;
+      is_passphrase =
+        subst (PassphraseText known.in-Some-read_passphrase.field-0.now) known.as_slice.ensures.value
+          (known.read_passphrase-passphrase.ensures.read known.in-Some-read_passphrase.field-0.now
+            known.in-Some-read_passphrase.is);
+      text_read = rw known.in-Some-read_all.is at known.read_all-text.ensures.io;
+      draws = rw known.in-Some-draw.is at known.draw-random.ensures.io;
+      encrypts =
+        subst
+          (λ l. Encrypts known.in-Some-read_passphrase.field-0.now known.in-Some-draw.field-0 l known.encrypt-file.result)
+          known.as_slice-2.ensures.value known.encrypt-file.ensures.encrypted;
+      writes = subst (λ l. WritesOn 1 l known.draw-random.io calls left) known.as_slice-3.ensures.value writes;
+    } in
+  own_steps λ now it. inr (inl (it.0, sending now it.0 it.1))
+
+pub main-fail-then-not-print-always {𝓁} : main-fail-then-not-print-always-goal {𝓁}
+main-fail-then-not-print-always known =
+  let sending : (calls : List Exchange) (left : List ℕ)
+      → WritesOn 1 known.as_slice-3.result.now known.draw-random.io calls left → Sending calls left =
+    λ calls left writes. record {
+      middle = known.read_all-typed.io;
+      reads = known.read_all-text.io;
+      drawn = known.draw-random.io;
+      passphrase_text = known.in-Some.field-0;
+      passphrase = known.in-Some-read_passphrase.field-0.now;
+      text = known.in-Some-read_all.field-0;
+      random = known.in-Some-draw.field-0;
+      file = known.encrypt-file.result;
+      passphrase_read = rw known.in-Some.is at known.read_all-typed.ensures.io;
+      is_passphrase =
+        subst (PassphraseText known.in-Some-read_passphrase.field-0.now) known.as_slice.ensures.value
+          (known.read_passphrase-passphrase.ensures.read known.in-Some-read_passphrase.field-0.now
+            known.in-Some-read_passphrase.is);
+      text_read = rw known.in-Some-read_all.is at known.read_all-text.ensures.io;
+      draws = rw known.in-Some-draw.is at known.draw-random.ensures.io;
+      encrypts =
+        subst
+          (λ l. Encrypts known.in-Some-read_passphrase.field-0.now known.in-Some-draw.field-0 l known.encrypt-file.result)
+          known.as_slice-2.ensures.value known.encrypt-file.ensures.encrypted;
+      writes = subst (λ l. WritesOn 1 l known.draw-random.io calls left) known.as_slice-3.ensures.value writes;
+    } in
+  let done = rw known.if-not-print.is at known.print.ensures.io in
+  own_steps λ now it. inr (inr (3, (known.print.io, it.0, not_written (sending known.print.io done.0.0 done.0.1) done.1, it.1)))
+
+pub main-returns-then-not-print {𝓁} : main-returns-then-not-print-goal {𝓁}
+main-returns-then-not-print known _ ends =
+  let sending : (calls : List Exchange) (left : List ℕ)
+      → WritesOn 1 known.as_slice-3.result.now known.draw-random.io calls left → Sending calls left =
+    λ calls left writes. record {
+      middle = known.read_all-typed.io;
+      reads = known.read_all-text.io;
+      drawn = known.draw-random.io;
+      passphrase_text = known.in-Some.field-0;
+      passphrase = known.in-Some-read_passphrase.field-0.now;
+      text = known.in-Some-read_all.field-0;
+      random = known.in-Some-draw.field-0;
+      file = known.encrypt-file.result;
+      passphrase_read = rw known.in-Some.is at known.read_all-typed.ensures.io;
+      is_passphrase =
+        subst (PassphraseText known.in-Some-read_passphrase.field-0.now) known.as_slice.ensures.value
+          (known.read_passphrase-passphrase.ensures.read known.in-Some-read_passphrase.field-0.now
+            known.in-Some-read_passphrase.is);
+      text_read = rw known.in-Some-read_all.is at known.read_all-text.ensures.io;
+      draws = rw known.in-Some-draw.is at known.draw-random.ensures.io;
+      encrypts =
+        subst
+          (λ l. Encrypts known.in-Some-read_passphrase.field-0.now known.in-Some-draw.field-0 l known.encrypt-file.result)
+          known.as_slice-2.ensures.value known.encrypt-file.ensures.encrypted;
+      writes = subst (λ l. WritesOn 1 l known.draw-random.io calls left) known.as_slice-3.ensures.value writes;
+    } in
+  let done = rw known.if-not-print.is at known.print.ensures.io in
+  let said = known.fail-then-not-print.ensures in
+  rw (only_own ends) (record {
+    plain = tt;
+    io = explained (not_written (sending known.print.io done.0.0 done.0.1) done.1) (λ clash. absurd (omega only clash)) said.plain.code said.io;
+  })
+
+pub main-returns {𝓁} : main-returns-goal {𝓁}
+main-returns known _ ends =
+  let sending : (calls : List Exchange) (left : List ℕ)
+      → WritesOn 1 known.as_slice-3.result.now known.draw-random.io calls left → Sending calls left =
+    λ calls left writes. record {
+      middle = known.read_all-typed.io;
+      reads = known.read_all-text.io;
+      drawn = known.draw-random.io;
+      passphrase_text = known.in-Some.field-0;
+      passphrase = known.in-Some-read_passphrase.field-0.now;
+      text = known.in-Some-read_all.field-0;
+      random = known.in-Some-draw.field-0;
+      file = known.encrypt-file.result;
+      passphrase_read = rw known.in-Some.is at known.read_all-typed.ensures.io;
+      is_passphrase =
+        subst (PassphraseText known.in-Some-read_passphrase.field-0.now) known.as_slice.ensures.value
+          (known.read_passphrase-passphrase.ensures.read known.in-Some-read_passphrase.field-0.now
+            known.in-Some-read_passphrase.is);
+      text_read = rw known.in-Some-read_all.is at known.read_all-text.ensures.io;
+      draws = rw known.in-Some-draw.is at known.draw-random.ensures.io;
+      encrypts =
+        subst
+          (λ l. Encrypts known.in-Some-read_passphrase.field-0.now known.in-Some-draw.field-0 l known.encrypt-file.result)
+          known.as_slice-2.ensures.value known.encrypt-file.ensures.encrypted;
+      writes = subst (λ l. WritesOn 1 l known.draw-random.io calls left) known.as_slice-3.ensures.value writes;
+    } in
+  rw (only_own ends) (record {
+    plain = tt;
+    io = inl (refl, sending known.print.io [] (rw known.if-not-print.is at known.print.ensures.io));
+  })

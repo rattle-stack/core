@@ -62,6 +62,8 @@ TESTS = [
     ("argon2/tests", "argon2_vectors", "argon2"),
     ("base32/tests", "base32_vectors", "base32"),
     ("checkpoint/tests", "checkpoint_vectors", "checkpoint"),
+    ("hpke/tests", "hpke_vectors", "hpke"),
+    ("sshsig/tests", "sshsig_vectors", "sshsig"),
 ]
 FOLDERS = ("src", "specs", "lemmas", "proofs")
 MODULE = """bazel_dep(name = "rattle")

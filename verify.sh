@@ -45,10 +45,14 @@ targets=(
     //argon2:stack_argon2
     //base32:stack_base32
     //checkpoint:stack_checkpoint
+    //hpke:stack_hpke
+    //sshsig:stack_sshsig
     //examples/roundtrip:roundtrip //examples/frame:frame //examples/cursor:cursor
     //examples/stream:stream //examples/compressed_receiver:compressed_receiver
     //examples/sealed:sealed //examples/minisign:minisign_verify //examples/age:age_decrypt
     //examples/age_encrypt:age_encrypt //examples/minisign_sign:minisign_sign
+    //examples/age_passphrase_encrypt:age_passphrase_encrypt
+    //examples/age_passphrase_decrypt:age_passphrase_decrypt
 )
 executables=(
     //ascii/tests:ascii_vectors //math/tests:rsqrt_vectors //binary/tests:binary_vectors //linear/tests:linear_vectors
@@ -90,6 +94,8 @@ executables=(
     //argon2/tests:argon2_vectors
     //base32/tests:base32_vectors
     //checkpoint/tests:checkpoint_vectors
+    //hpke/tests:hpke_vectors
+    //sshsig/tests:sshsig_vectors
 )
 
 case "${1:-full}" in

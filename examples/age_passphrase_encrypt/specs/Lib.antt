@@ -1,0 +1,159 @@
+-- What the program claims.
+
+from Prim.Native.Nat use suc, ℕ, ◌<◌, ◌≤◌
+from Rattle.stack_age.specs.Defs use payload_key
+pub from Rattle.stack_agepass.specs.Defs use Fits
+pub from Rattle.stack_age.specs.Payload use Payload, last_chunk, next_chunk
+from Rattle.stack_agepass.specs.Defs use IsHeader, header
+pub from Rattle.std.specs.System.Io use Own, all_calls
+from Rattle.std.specs.System.Linux use Appends, request
+from Rattle.std.specs.System.Io use Exchange, Reads, WritesOn, bytes_read, is_transfer
+from RattleIntegers.Integer use negsuc, pos
+from native.Bool use eqb
+from native.List use drop, get_or, length, take
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+from text.TextBytes use bytes
+
+-- The calls after `before` are reads of `file`, and these are the bytes that they gave. One that fails gives
+-- none.
+pub data ReadsOn (file : ℕ) (before : List Exchange) : (after : List Exchange) (bytes : List ℕ) → Type 0 where
+  no_read_yet : ReadsOn file before before []
+  one_more_read : {middle after : List Exchange} {bytes : List ℕ} {size : ℕ}
+      → ReadsOn file before middle bytes
+      → (it : Reads file size middle after)
+      → ReadsOn file before after (bytes ++ bytes_read it.call)
+
+-- The last of them found the end. So these are all the bytes that there were.
+abbrev pub ReadsAll : (file : ℕ) (before after : List Exchange) (bytes : List ℕ) → Type 0
+ReadsAll file before after bytes =
+  (middle : List Exchange) × (size : ℕ) × ReadsOn file before middle bytes
+  × (it : Reads file size middle after) × (it.call.result ≡ pos 0)
+
+-- The last call gave an error, or was a write to `file` that took nothing.
+abbrev pub HasFailed : (file : ℕ) → List Exchange → Type 0
+HasFailed file calls =
+  (earlier : List Exchange) × (last : Exchange) × (earlier ++ [ last ] ≡ calls)
+  × (((error : ℕ) × (last.result ≡ negsuc error))
+    ⊎ ((is_transfer "write" file last ≡ true) × (last.result ≡ pos 0)))
+
+-- The passphrase file holds one line that is not empty, with or without one newline (10) after it. The
+-- newline is not a part of the passphrase. No carriage return (13) may be in it.
+abbrev pub is_line : List ℕ → Bool
+is_line [] = true
+is_line (c ∷ rest) = cond (eqb c 10 || eqb c 13) false (is_line rest)
+
+abbrev pub PassphraseText : (passphrase text : List ℕ) → Type 0
+PassphraseText passphrase text =
+  (0 < length passphrase) × (is_line passphrase ≡ true)
+  × ((text ≡ passphrase) ⊎ (text ≡ passphrase ++ [ 10 ]))
+
+-- The logarithm of the largest work factor that `age_passphrase_decrypt` accepts.
+abbrev pub most : ℕ
+most = 20
+
+-- What `age_passphrase_decrypt` is proved against, word for word: the file is a header that the passphrase
+-- opens, a nonce of 16 bytes and the chunks of `text`.
+pub record Decrypts (passphrase file text : List ℕ) : Type 0 where
+  pub header : List ℕ
+  pub log_n : ℕ
+  pub file_key : List ℕ
+  pub nonce : List ℕ
+  pub boxes : List ℕ
+  pub whole : file ≡ header ++ (nonce ++ boxes)
+  pub within : log_n ≤ most
+  pub opens : IsHeader passphrase file_key log_n header
+  pub nonce_size : length nonce ≡ 16
+  pub payload : Payload (payload_key file_key nonce) 0 boxes text
+
+-- The file for this passphrase and this text, with this salt, file key and nonce. scrypt's N is 2^18.
+pub record EncryptsWith (passphrase salt file_key nonce text file : List ℕ) : Type 0 where
+  pub boxes : List ℕ
+  pub whole : file ≡ header passphrase file_key salt 18 ++ (nonce ++ boxes)
+  pub payload : Payload (payload_key file_key nonce) 0 boxes text
+  -- The same passphrase decrypts the file to the same text.
+  pub opens : Decrypts passphrase file text
+
+-- The 48 random bytes are the salt, the file key and the nonce, each used for that alone.
+abbrev pub Encrypts : (passphrase random text file : List ℕ) → Type 0
+Encrypts passphrase random =
+  EncryptsWith passphrase (take 16 random) (take 16 (drop 16 random)) (take 16 (drop 32 random))
+
+-- What goes to standard error, by exit code. Nothing in it comes from a file.
+abbrev pub message : (status : ℕ) → List ℕ
+message status =
+  cond (eqb status 2) (bytes "Descriptor 3 has to give the passphrase, on one line.\n")
+    (cond (eqb status 3) (bytes "A read or a write failed.\n")
+      (cond (eqb status 4) (bytes "There are not 256 MiB of memory for scrypt.\n")
+        (bytes "The kernel gave no random bytes.\n")))
+
+-- One call of getrandom for 48 bytes, with no flags.
+abbrev pub Asks : (before after : List Exchange) → Type 0
+Asks = Appends (request "getrandom" [ 48, 0 ] [])
+
+-- The kernel gave all 48, and these are they.
+abbrev pub Draws : (before after : List Exchange) (random : List ℕ) → Type 0
+Draws before after random =
+  (it : Asks before after) × (it.call.result ≡ pos 48) × (length random ≡ 48)
+  × (get_or it.call.received 0 [] ≡ random)
+
+-- So far the program has only read: first the passphrase file, on descriptor 3, and then its input.
+abbrev pub Quiet : List Exchange → Type 0
+Quiet calls =
+  (middle : List Exchange) × (some_passphrase some_file : List ℕ)
+  × ReadsOn 3 [] middle some_passphrase × ReadsOn 0 middle calls some_file
+
+-- And then it has asked for random bytes, once.
+abbrev pub Asked : List Exchange → Type 0
+Asked calls = (reads : List Exchange) × Quiet reads × Asks reads calls
+
+-- The program has read a passphrase file and all its input, and then asked once for random bytes. They and
+-- what it read make `file`, and each call since then was a write to standard output of what was left
+-- of that file. Now `left` is left.
+pub record Sending (calls : List Exchange) (left : List ℕ) : Type 0 where
+  pub middle : List Exchange
+  pub reads : List Exchange
+  pub drawn : List Exchange
+  pub passphrase_text : List ℕ
+  pub passphrase : List ℕ
+  pub text : List ℕ
+  pub random : List ℕ
+  pub file : List ℕ
+  pub passphrase_read : ReadsAll 3 [] middle passphrase_text
+  pub is_passphrase : PassphraseText passphrase passphrase_text
+  pub text_read : ReadsAll 0 middle reads text
+  pub draws : Draws reads drawn random
+  pub encrypts : Encrypts passphrase random text file
+  pub writes : WritesOn 1 file drawn calls left
+
+-- Why the program gives up with an exit code.
+pub data GivesUp (calls : List Exchange) : (status : ℕ) → Type 0 where
+  -- There is no passphrase. Nothing was written.
+  no_passphrase : Quiet calls → GivesUp calls 2
+  -- A read failed. Nothing was written.
+  not_read : Quiet calls → GivesUp calls 3
+  -- There is not enough memory. Nothing was written.
+  no_memory : Quiet calls → GivesUp calls 4
+  -- The kernel did not give the random bytes. Nothing was written.
+  no_random : Asked calls → GivesUp calls 5
+  -- A write of the file failed.
+  not_written : {left : List ℕ} → Sending calls left → HasFailed 1 calls → GivesUp calls 3
+
+-- It gave up at `before`, and each call since then was a write of the message to standard error.
+abbrev pub Explains : (status : ℕ) → List Exchange → Type 0
+Explains status calls =
+  (before : List Exchange) × (left : List ℕ) × GivesUp before status
+  × WritesOn 2 (message status) before calls left
+
+-- At every moment.
+abbrev pub Allowed : List Exchange → Type 0
+Allowed calls =
+  (Quiet calls ⊎ Asked calls)
+  ⊎ (((left : List ℕ) × Sending calls left) ⊎ ((status : ℕ) × Explains status calls))
+
+-- 0 means that the whole file is written. Any other code is explained, by one of the reasons above.
+abbrev pub Exits : (status : ℕ) → List Exchange → Type 0
+Exits status calls =
+  ((status ≡ 0) × Sending calls []) ⊎ (((status ≡ 0) → ⊥) × Explains status calls)

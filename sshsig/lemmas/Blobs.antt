@@ -1,0 +1,97 @@
+-- The blob is its head and then the signature. So everything but those 64 bytes is known before a file
+-- is read, and two signatures never have the same blob.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌/◌, ◌<◌
+from Rattle.stack_base64.specs.Defs use Bytes
+from Rattle.stack_sshsig.specs.Defs use SomeBytes, blob, head, key_blob, number, signature_blob, string
+from Rattle.stack_sshsig.specs.Lemmas.Lists use bytes-append, same_rest
+from native.List use length, length-append
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+pub number_bytes : (n : ℕ) → Bytes (number n)
+number_bytes n = (omega, (omega, (omega, (omega, tt))))
+
+pub string_bytes : (list : List ℕ) → Bytes list → Bytes (string list)
+string_bytes list all = bytes-append (number (length list)) list (number_bytes (length list)) all
+
+pub key_blob_size : (key : List ℕ) → length key ≡ 32 → length (key_blob key) ≡ 51
+key_blob_size key size = omega only size
+
+pub signature_blob_size : (signature : List ℕ) → length signature ≡ 64 → length (signature_blob signature) ≡ 83
+signature_blob_size signature size = omega only size
+
+pub blob_is :
+  (key namespace algorithm signature : List ℕ) → length key ≡ 32 → length signature ≡ 64
+  → blob key namespace algorithm signature ≡ head key namespace algorithm ++ signature
+blob_is key namespace algorithm signature sk ss =
+  let tag = string (bytes "ssh-ed25519") in
+  let last = number 83 ++ (tag ++ number 64) in
+  let c = string algorithm ++ last in
+  let b = string namespace ++ (string [] ++ c) in
+  let start : List ℕ → List ℕ = λ l. bytes "SSHSIG" ++ (number 1 ++ (number 51 ++ (tag ++ l))) in
+  let sizes : blob key namespace algorithm signature
+      ≡ start (string key ++ (string namespace ++ (string [] ++ (string algorithm ++ (last ++ signature))))) =
+    λ i. bytes "SSHSIG" ++ (number 1 ++ ((number (key_blob_size key sk i) ++ (tag ++ string key))
+      ++ (string namespace ++ (string [] ++ (string algorithm
+        ++ (number (signature_blob_size signature ss i) ++ (tag ++ (number (ss i) ++ signature)))))))) in
+  sizes ∙ sym (
+    ap (λ l. start (number (length key) ++ l)) (append_assoc key b signature)
+    ∙ ap (λ l. start (string key ++ (number (length namespace) ++ l))) (append_assoc namespace (string [] ++ c) signature)
+    ∙ ap (λ l. start (string key ++ (string namespace ++ (string [] ++ (number (length algorithm) ++ l)))))
+        (append_assoc algorithm last signature))
+
+pub head_size :
+  (key namespace algorithm : List ℕ) → length key ≡ 32 → length algorithm ≡ 6
+  → length (head key namespace algorithm) ≡ 106 + length namespace
+head_size key namespace algorithm sk sa =
+  let tag = string (bytes "ssh-ed25519") in
+  let last = number 83 ++ (tag ++ number 64) in
+  let c = string algorithm ++ last in
+  omega only (sk, sa, length-append key (string namespace ++ (string [] ++ c)),
+    length-append namespace (string [] ++ c), length-append algorithm last)
+
+pub blob_size :
+  (key namespace algorithm signature : List ℕ)
+  → length key ≡ 32 → length algorithm ≡ 6 → length signature ≡ 64
+  → length (blob key namespace algorithm signature) ≡ 170 + length namespace
+blob_size key namespace algorithm signature sk sa ss =
+  ap length (blob_is key namespace algorithm signature sk ss)
+    ∙ omega only (length-append (head key namespace algorithm) signature, ss,
+        head_size key namespace algorithm sk sa)
+
+small : Bytes (bytes "ssh-ed25519")
+small = (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, tt)))))))))))
+
+pub tag_bytes : Bytes (string (bytes "ssh-ed25519"))
+tag_bytes = string_bytes (bytes "ssh-ed25519") small
+
+pub blob_bytes :
+  (key namespace algorithm signature : List ℕ)
+  → Bytes key → Bytes namespace → Bytes algorithm → Bytes signature
+  → Bytes (blob key namespace algorithm signature)
+blob_bytes key namespace algorithm signature k n a s =
+  let name = string (bytes "ssh-ed25519") in
+  let one = string (signature_blob signature) in
+  let two = string algorithm ++ one in
+  let three = string [] ++ two in
+  let four = string namespace ++ three in
+  let five = string (key_blob key) ++ four in
+  bytes-append (bytes "SSHSIG") (number 1 ++ five) (omega, (omega, (omega, (omega, (omega, (omega, tt))))))
+    (bytes-append (number 1) five (number_bytes 1)
+      (bytes-append (string (key_blob key)) four
+        (string_bytes (key_blob key) (bytes-append name (string key) tag_bytes (string_bytes key k)))
+        (bytes-append (string namespace) three (string_bytes namespace n)
+          (bytes-append (string []) two (string_bytes [] tt)
+            (bytes-append (string algorithm) one (string_bytes algorithm a)
+              (string_bytes (signature_blob signature)
+                (bytes-append name (string signature) tag_bytes (string_bytes signature s))))))))
+
+-- One blob is one signature.
+pub signature_unique :
+  (key namespace algorithm one other : List ℕ) → length key ≡ 32 → length one ≡ 64 → length other ≡ 64
+  → blob key namespace algorithm one ≡ blob key namespace algorithm other → one ≡ other
+signature_unique key namespace algorithm one other sk so st same =
+  same_rest (head key namespace algorithm) one other
+    (sym (blob_is key namespace algorithm one sk so) ∙ same ∙ blob_is key namespace algorithm other sk st)

@@ -1,0 +1,147 @@
+//! The single-shot functions, section 6.1 of the RFC.
+
+use crate::context::{setup_base_r, setup_base_s, setup_psk_r, setup_psk_s};
+
+ghost { use Rattle.stack_aead.specs.Defs as aead };
+
+/// SealBase, section 6.1: one message with its own setup. Encrypt `data` in place, and return `enc` and the
+/// tag. The RFC's ct is `data` and then the tag.
+///
+/// `ephemeral` has to be 32 fresh random bytes for every call. None if `setup_base_s` refuses, or for a
+/// text longer than 64 * (2^32 - 1) bytes. `data` is then still the plaintext, so do not send it.
+#[total]
+pub fn seal_base(
+    ephemeral: &[u8; 32], recipient: &[u8; 32], info: &[u8], aad: &[u8], data: &mut [u8],
+) -> Option<([u8; 32], [u8; 16])>
+    ensures value {
+        (enc tag : List ℕ) → result ≡ Some (enc, tag)
+            → (enc ≡ (specs.SealBase ephemeral.now recipient.now info.now aad.now data.old).0)
+                × (data.new ++ tag ≡ (specs.SealBase ephemeral.now recipient.now info.now aad.now data.old).1)
+    }
+    ensures allowed {
+        result ≢ None
+            → (specs.Refused ephemeral.now recipient.now → ⊥) × (length data.old ≤ aead.max_length)
+    }
+    ensures refused {
+        result ≡ None
+            → specs.Refused ephemeral.now recipient.now ⊎ (aead.max_length < length data.old)
+    }
+    ensures kept { result ≡ None → data.new ≡ data.old }
+    ensures size { length data.new ≡ length data.old }
+{
+    let Some((enc, mut context)) = setup_base_s(ephemeral, recipient, info) else {
+        return None;
+    };
+    let Some(tag) = context.seal(aad, data) else {
+        return None;
+    };
+    Some((enc, tag))
+}
+
+/// OpenBase, section 6.1: one message with its own setup. The RFC's ct is `data` and then `tag`. If the tag
+/// is right, decrypt `data` in place. Otherwise the result is false and `data` is as it was.
+///
+/// `round_trip` has the two premises of `setup_base_r`.
+#[total]
+pub fn open_base(
+    enc: &[u8; 32], secret: &[u8; 32], info: &[u8], aad: &[u8], data: &mut [u8], tag: &[u8; 16],
+) -> bool
+    ensures opened {
+        result ≡ true
+            → specs.ContextOpens (specs.SetupBaseR enc.now secret.now info.now) aad.now (data.old ++ tag.now) data.new
+    }
+    ensures allowed {
+        result ≡ true → specs.Refused secret.now enc.now → ⊥
+    }
+    ensures accepts {
+        (text : List ℕ) → (specs.Refused secret.now enc.now → ⊥)
+            → specs.ContextOpens (specs.SetupBaseR enc.now secret.now info.now) aad.now (data.old ++ tag.now) text
+            → (result ≡ true) × (data.new ≡ text)
+    }
+    ensures round_trip {
+        (ephemeral text : List ℕ) → enc.now ≡ specs.pk ephemeral
+            → specs.DH secret.now enc.now ≡ specs.DH ephemeral (specs.pk secret.now)
+            → (specs.Refused secret.now enc.now → ⊥) → length text ≤ aead.max_length
+            → data.old ++ tag.now
+                ≡ (specs.SealBase ephemeral (specs.pk secret.now) info.now aad.now text).1
+            → (result ≡ true) × (data.new ≡ text)
+    }
+    ensures kept { result ≡ false → data.new ≡ data.old }
+    ensures size { length data.new ≡ length data.old }
+{
+    let Some(mut context) = setup_base_r(enc, secret, info) else {
+        return false;
+    };
+    context.open(aad, data, tag)
+}
+
+/// SealPSK, section 6.1: one message with its own setup. Encrypt `data` in place, and return `enc` and the
+/// tag. The RFC's ct is `data` and then the tag.
+///
+/// `ephemeral` has to be 32 fresh random bytes for every call. None if `setup_psk_s` refuses, or for a
+/// text longer than 64 * (2^32 - 1) bytes. `data` is then still the plaintext, so do not send it.
+#[total]
+pub fn seal_psk(
+    ephemeral: &[u8; 32], recipient: &[u8; 32], info: &[u8], aad: &[u8], data: &mut [u8], psk: &[u8], psk_id: &[u8],
+) -> Option<([u8; 32], [u8; 16])>
+    ensures value {
+        (enc tag : List ℕ) → result ≡ Some (enc, tag)
+            → (enc ≡ (specs.SealPSK ephemeral.now recipient.now info.now aad.now data.old psk.now psk_id.now).0)
+                × (data.new ++ tag ≡ (specs.SealPSK ephemeral.now recipient.now info.now aad.now data.old psk.now psk_id.now).1)
+    }
+    ensures allowed {
+        result ≢ None
+            → (specs.Refused ephemeral.now recipient.now → ⊥) × (length data.old ≤ aead.max_length) × specs.VerifyPSKInputs 1 psk.now psk_id.now
+    }
+    ensures refused {
+        result ≡ None
+            → specs.VerifyPSKInputs 1 psk.now psk_id.now → specs.Refused ephemeral.now recipient.now ⊎ (aead.max_length < length data.old)
+    }
+    ensures kept { result ≡ None → data.new ≡ data.old }
+    ensures size { length data.new ≡ length data.old }
+{
+    let Some((enc, mut context)) = setup_psk_s(ephemeral, recipient, info, psk, psk_id) else {
+        return None;
+    };
+    let Some(tag) = context.seal(aad, data) else {
+        return None;
+    };
+    Some((enc, tag))
+}
+
+/// OpenPSK, section 6.1: one message with its own setup. The RFC's ct is `data` and then `tag`. If the tag
+/// is right, decrypt `data` in place. Otherwise the result is false and `data` is as it was.
+///
+/// `round_trip` has the two premises of `setup_psk_r`.
+#[total]
+pub fn open_psk(
+    enc: &[u8; 32], secret: &[u8; 32], info: &[u8], aad: &[u8], data: &mut [u8], tag: &[u8; 16], psk: &[u8], psk_id: &[u8],
+) -> bool
+    ensures opened {
+        result ≡ true
+            → specs.ContextOpens (specs.SetupPSKR enc.now secret.now info.now psk.now psk_id.now) aad.now (data.old ++ tag.now) data.new
+    }
+    ensures allowed {
+        result ≡ true → (specs.Refused secret.now enc.now → ⊥) × specs.VerifyPSKInputs 1 psk.now psk_id.now
+    }
+    ensures accepts {
+        (text : List ℕ) → (specs.Refused secret.now enc.now → ⊥) → specs.VerifyPSKInputs 1 psk.now psk_id.now
+            → specs.ContextOpens (specs.SetupPSKR enc.now secret.now info.now psk.now psk_id.now) aad.now (data.old ++ tag.now) text
+            → (result ≡ true) × (data.new ≡ text)
+    }
+    ensures round_trip {
+        (ephemeral text : List ℕ) → enc.now ≡ specs.pk ephemeral
+            → specs.DH secret.now enc.now ≡ specs.DH ephemeral (specs.pk secret.now)
+            → (specs.Refused secret.now enc.now → ⊥) → specs.VerifyPSKInputs 1 psk.now psk_id.now → length text ≤ aead.max_length
+            → data.old ++ tag.now
+                ≡ (specs.SealPSK ephemeral (specs.pk secret.now) info.now aad.now text psk.now psk_id.now).1
+            → (result ≡ true) × (data.new ≡ text)
+    }
+    ensures kept { result ≡ false → data.new ≡ data.old }
+    ensures size { length data.new ≡ length data.old }
+{
+    let Some(mut context) = setup_psk_r(enc, secret, info, psk, psk_id) else {
+        return false;
+    };
+    context.open(aad, data, tag)
+}

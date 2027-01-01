@@ -1,0 +1,94 @@
+-- Facts about lists of bytes that the other files use.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from Rattle.stack_base64.specs.Defs use Bytes, encode
+from Rattle.stack_base64.specs.Lemmas.RoundTrip use decode-encode
+from Rattle.stack_base64.specs.Defs use decode
+from Rattle.stack_sshsig.specs.Defs use Ended, Lacks, SomeBytes
+from native.List use drop, length, length-append, take
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Cutting a list in one way only
+
+-- What follows a prefix is determined.
+pub same_rest : (front a b : List ℕ) → front ++ a ≡ front ++ b → a ≡ b
+same_rest [] a b same = same
+same_rest (x ∷ front) a b same = same_rest front a b (ap (drop 1) same)
+
+-- Two parts are determined by the whole and the length of the first.
+pub same_parts :
+  (a a' b b' : List ℕ) → length a ≡ length a' → a ++ b ≡ a' ++ b' → (a ≡ a') × (b ≡ b')
+same_parts [] [] b b' _ same = (refl, same)
+same_parts [] (x ∷ a') b b' size _ = absurd (omega only size)
+same_parts (x ∷ a) [] b b' size _ = absurd (omega only size)
+same_parts (x ∷ a) (y ∷ a') b b' size same =
+  let tails = same_parts a a' b b' (omega only size) (ap (drop 1) same) in
+  let head : x ≡ y = cc only same in
+  ((λ i. head i ∷ tails.0 i), tails.1)
+
+-- What comes before a suffix is determined.
+pub same_front : (a a' b : List ℕ) → a ++ b ≡ a' ++ b → a ≡ a'
+same_front a a' b same =
+  (same_parts a a' b b (omega only (ap length same, length-append a b, length-append a' b)) same).0
+
+pub front : (n : ℕ) (a b : List ℕ) → length a ≡ n → take n (a ++ b) ≡ a
+front n a b size = subst (λ m. take m (a ++ b) ≡ a) size (whole a b)
+  where
+    whole : (a b : List ℕ) → take (length a) (a ++ b) ≡ a
+    whole [] b = refl
+    whole (x ∷ a) b = ap (λ l. x ∷ l) (whole a b)
+
+pub back : (n : ℕ) (a b : List ℕ) → length a ≡ n → drop n (a ++ b) ≡ b
+back n a b size = subst (λ m. drop m (a ++ b) ≡ b) size (whole a b)
+  where
+    whole : (a b : List ℕ) → drop (length a) (a ++ b) ≡ b
+    whole [] b = refl
+    whole (x ∷ a) b = whole a b
+
+-- ---- Bytes
+
+pub bytes-append : (a b : List ℕ) → Bytes a → Bytes b → Bytes (a ++ b)
+bytes-append [] b _ all = all
+bytes-append (x ∷ a) b all all' = (all.0, bytes-append a b all.1 all')
+
+pub joined :
+  (m n : ℕ) (a b : List ℕ) → SomeBytes m a → SomeBytes n b → SomeBytes (m + n) (a ++ b)
+joined m n a b one other =
+  (omega only (length-append a b, one.0, other.0), bytes-append a b one.1 other.1)
+
+pub bytes-take : (n : ℕ) (list : List ℕ) → Bytes list → Bytes (take n list)
+bytes-take zero list _ = tt
+bytes-take (suc n) [] _ = tt
+bytes-take (suc n) (x ∷ list) all = (all.0, bytes-take n list all.1)
+
+-- Base64 gives different texts to different bytes.
+pub encode-injective : (a b : List ℕ) → Bytes a → Bytes b → encode a ≡ encode b → a ≡ b
+encode-injective a b all all' same = sym (decode-encode a all) ∙ ap decode same ∙ decode-encode b all'
+
+-- ---- Lines
+
+pub first_line :
+  (byte : ℕ) (a a' b b' : List ℕ) → Lacks byte a → Lacks byte a' → a ++ (byte ∷ b) ≡ a' ++ (byte ∷ b')
+  → (a ≡ a') × (b ≡ b')
+first_line byte [] [] b b' _ _ same = (refl, ap (drop 1) same)
+first_line byte [] (x ∷ a') b b' _ lacks same = absurd (lacks.0 (cc only same))
+first_line byte (x ∷ a) [] b b' lacks _ same = absurd (lacks.0 (cc only same))
+first_line byte (x ∷ a) (y ∷ a') b b' lacks lacks' same =
+  let tails = first_line byte a a' b b' lacks.1 lacks'.1 (ap (drop 1) same) in
+  let head : x ≡ y = cc only same in
+  ((λ i. head i ∷ tails.0 i), tails.1)
+
+pub no_line : (byte : ℕ) (text a b : List ℕ) → Lacks byte text → text ≡ a ++ (byte ∷ b) → ⊥
+no_line byte [] [] b _ same = absurd (cc only same)
+no_line byte [] (x ∷ a) b _ same = absurd (cc only same)
+no_line byte (y ∷ text) [] b lacks same = lacks.0 (cc only same)
+no_line byte (y ∷ text) (x ∷ a) b lacks same = no_line byte text a b lacks.1 (ap (drop 1) same)
+
+pub ended_same :
+  (rest a b : List ℕ) → Ended rest a → Ended rest b → Lacks 10 a → Lacks 10 b → a ≡ b
+ended_same rest a b (inl p) (inl q) _ _ = sym p ∙ q
+ended_same rest a b (inl p) (inr q) lacks _ = absurd (no_line 10 a b [] lacks (sym p ∙ q))
+ended_same rest a b (inr p) (inl q) _ lacks = absurd (no_line 10 b a [] lacks (sym q ∙ p))
+ended_same rest a b (inr p) (inr q) lacks lacks' = (first_line 10 a b [] [] lacks lacks' (sym p ∙ q)).0

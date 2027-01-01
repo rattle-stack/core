@@ -1,0 +1,77 @@
+-- The recipient gets the sender's context, and opens what the sender sealed.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌≤◌
+from Rattle.stack_aead.specs.Defs use Opens, encrypt, max_length, tag
+from Rattle.stack_aead.specs.Lemmas.RoundTrip use open-seal
+from Rattle.stack_hpke.specs.Defs use
+    ComputeNonce, Context, ContextOpens, ContextSeal, DH, Decap, Encap, ExtractAndExpand, KeySchedule,
+    SetupBaseR, SetupBaseS, SetupPSKR, SetupPSKS, mode_base, mode_psk, pk
+from Rattle.stack_poly1305.specs.Defs use poly1305
+from native.List use length, length-append
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Section 4.1. Decap gives Encap's shared secret if both sides of X25519 get to the same bytes. That
+-- premise is a fact about the curve, and nothing here proves it.
+pub decap-encap :
+  (skE skR pkR : List ℕ) → pkR ≡ pk skR → DH skR (pk skE) ≡ DH skE pkR
+  → Decap (Encap skE pkR).1 skR ≡ (Encap skE pkR).0
+decap-encap skE skR pkR theirs agree =
+  λ i. ExtractAndExpand (agree i) (pk skE ++ sym theirs i)
+
+-- A context starts at message 0.
+pub starts :
+  (c : Context) (mode : ℕ) (shared_secret info psk psk_id : List ℕ)
+  → c ≡ KeySchedule mode shared_secret info psk psk_id → c.seq ≡ 0
+unfolding KeySchedule
+starts c mode shared_secret info psk psk_id is = λ i. (is i).seq
+
+-- The headline for the two setups: the recipient's context is the sender's.
+pub setup-base-agrees :
+  (skE skR pkR info : List ℕ) → pkR ≡ pk skR → DH skR (pk skE) ≡ DH skE pkR
+  → SetupBaseR (SetupBaseS skE pkR info).0 skR info ≡ (SetupBaseS skE pkR info).1
+setup-base-agrees skE skR pkR info theirs agree =
+  ap (λ s. KeySchedule mode_base s info [] []) (decap-encap skE skR pkR theirs agree)
+
+pub setup-psk-agrees :
+  (skE skR pkR info psk psk_id : List ℕ) → pkR ≡ pk skR → DH skR (pk skE) ≡ DH skE pkR
+  → SetupPSKR (SetupPSKS skE pkR info psk psk_id).0 skR info psk psk_id
+      ≡ (SetupPSKS skE pkR info psk psk_id).1
+setup-psk-agrees skE skR pkR info psk psk_id theirs agree =
+  ap (λ s. KeySchedule mode_psk s info psk psk_id) (decap-encap skE skR pkR theirs agree)
+
+-- A tag has 16 bytes, so a ciphertext can be taken apart in only one way.
+pub length-tag : (key nonce aad sent : List ℕ) → length (tag key nonce aad sent) ≡ 16
+unfolding tag poly1305
+length-tag key nonce aad sent = refl
+
+same-front : (a b c d : List ℕ) → length a ≡ length c → a ++ b ≡ c ++ d → (a ≡ c) × (b ≡ d)
+same-front [] b [] d _ is = (refl, is)
+same-front [] b (_ ∷ _) d size _ = absurd (omega only size)
+same-front (_ ∷ _) b [] d size _ = absurd (omega only size)
+same-front (x ∷ a) b (y ∷ c) d size is =
+  let less : length a ≡ length c = omega only size in
+  let head : x ≡ y = cc only is in
+  let rest : a ++ b ≡ c ++ d = cc only is in
+  let both = same-front a b c d less rest in
+  ((λ i. head i ∷ both.0 i), both.1)
+
+pub opens-parts :
+  (c : Context) (aad held mac text : List ℕ) → length mac ≡ 16 → ContextOpens c aad (held ++ mac) text
+  → Opens c.key (ComputeNonce c.base_nonce c.seq) aad held mac text
+opens-parts c aad held mac text size opens =
+  let sent = opens.0 in
+  let other = opens.1 in
+  let same : length held ≡ length sent =
+    omega only (length-append held mac, length-append sent other, ap length opens.2, size, opens.3) in
+  let parts = same-front held mac sent other same opens.2 in
+  subst (λ d. Opens c.key (ComputeNonce c.base_nonce c.seq) aad d mac text) (sym parts.0)
+    (subst (λ m. Opens c.key (ComputeNonce c.base_nonce c.seq) aad sent m text) (sym parts.1) opens.4)
+
+-- The headline for a message: what a context seals, an equal context opens, and only to that text.
+pub seal-opens :
+  (c : Context) (aad text : List ℕ) → length text ≤ max_length → ContextOpens c aad (ContextSeal c aad text) text
+seal-opens c aad text fits =
+  let nonce = ComputeNonce c.base_nonce c.seq in
+  let sent = encrypt c.key nonce text in
+  (sent, tag c.key nonce aad sent, refl, length-tag c.key nonce aad sent, open-seal c.key nonce aad text fits)

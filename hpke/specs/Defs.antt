@@ -1,0 +1,208 @@
+-- HPKE, from RFC 9180, on lists of bytes, for one suite: DHKEM(X25519, HKDF-SHA256), HKDF-SHA256 and
+-- ChaCha20Poly1305. A byte is a natural number below 256. The names are the RFC's. X25519, HKDF and the
+-- AEAD are the definitions of the crates stack_x25519, stack_hkdf and stack_aead.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌≤◌
+from Rattle.stack_aead.specs.Defs use Opens, encrypt, tag
+from Rattle.stack_hkdf.specs.Defs use expand, extract
+from Rattle.stack_x25519.specs.Defs use X25519, basepoint
+from native.List use length, replicate
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+from text.TextBytes use bytes
+
+-- Section 3. I2OSP(n, w): the number n as w bytes, the most significant first.
+abbrev pub I2OSP : (n w : ℕ) → List ℕ
+I2OSP n zero = []
+I2OSP n (suc w) = n / 256 ^ w % 256 ∷ I2OSP n w
+
+-- Section 3. xor(a, b), for two strings of one length.
+abbrev pub xor : (a b : List ℕ) → List ℕ
+xor [] _ = []
+xor (x ∷ a) [] = []
+xor (x ∷ a) (y ∷ b) = bit_xor x y ∷ xor a b
+
+-- Section 7: kem_id, kdf_id and aead_id (tables 2, 3 and 5), and the lengths that belong to them.
+abbrev pub kem_id : ℕ
+kem_id = 0x0020
+
+abbrev pub kdf_id : ℕ
+kdf_id = 0x0001
+
+abbrev pub aead_id : ℕ
+aead_id = 0x0003
+
+abbrev pub Nsecret : ℕ
+Nsecret = 32
+
+abbrev pub Nsk : ℕ
+Nsk = 32
+
+abbrev pub Nh : ℕ
+Nh = 32
+
+abbrev pub Nk : ℕ
+Nk = 32
+
+abbrev pub Nn : ℕ
+Nn = 12
+
+abbrev pub Nt : ℕ
+Nt = 16
+
+-- Section 4. The RFC leaves suite_id implicit. Here it is the first argument.
+--   labeled_ikm = concat("HPKE-v1", suite_id, label, ikm)
+--   return Extract(salt, labeled_ikm)
+unfoldable pub LabeledExtract : (suite_id salt label ikm : List ℕ) → List ℕ
+LabeledExtract suite_id salt label ikm = extract salt (bytes "HPKE-v1" ++ suite_id ++ label ++ ikm)
+
+--   labeled_info = concat(I2OSP(L, 2), "HPKE-v1", suite_id, label, info)
+--   return Expand(prk, labeled_info, L)
+unfoldable pub LabeledExpand : (suite_id prk label info : List ℕ) (L : ℕ) → List ℕ
+LabeledExpand suite_id prk label info L =
+  expand prk (I2OSP L 2 ++ bytes "HPKE-v1" ++ suite_id ++ label ++ info) L
+
+-- Section 4.1. suite_id = concat("KEM", I2OSP(kem_id, 2)), inside the KEM.
+abbrev pub KEM_suite_id : List ℕ
+KEM_suite_id = bytes "KEM" ++ I2OSP kem_id 2
+
+-- Section 5.1. suite_id = concat("HPKE", I2OSP(kem_id, 2), I2OSP(kdf_id, 2), I2OSP(aead_id, 2)).
+abbrev pub HPKE_suite_id : List ℕ
+HPKE_suite_id = bytes "HPKE" ++ I2OSP kem_id 2 ++ I2OSP kdf_id 2 ++ I2OSP aead_id 2
+
+-- Section 7.1. The public key of a private key, and DH, are X25519. Section 7.1.1 and 7.1.2:
+-- serializing and deserializing a key changes nothing.
+abbrev pub pk : (skX : List ℕ) → List ℕ
+pk skX = X25519 skX basepoint
+
+abbrev pub DH : (skX pkY : List ℕ) → List ℕ
+DH skX pkY = X25519 skX pkY
+
+-- Section 7.1.4. "recipients MUST check whether the Diffie-Hellman shared secret is the all-zero value
+-- and abort if so". What follows is meant for keys that are not refused.
+abbrev pub Refused : (skX pkY : List ℕ) → Type 0
+Refused skX pkY = DH skX pkY ≡ replicate 32 0
+
+-- Section 7.1.3. DeriveKeyPair(ikm) for X25519: the pair (skX, pkX).
+abbrev pub DeriveKeyPair : (ikm : List ℕ) → List ℕ × List ℕ
+DeriveKeyPair ikm =
+  let dkp_prk = LabeledExtract KEM_suite_id [] (bytes "dkp_prk") ikm in
+  let sk = LabeledExpand KEM_suite_id dkp_prk (bytes "sk") [] Nsk in
+  (sk, pk sk)
+
+-- Section 4.1.
+abbrev pub ExtractAndExpand : (dh kem_context : List ℕ) → List ℕ
+ExtractAndExpand dh kem_context =
+  let eae_prk = LabeledExtract KEM_suite_id [] (bytes "eae_prk") dh in
+  LabeledExpand KEM_suite_id eae_prk (bytes "shared_secret") kem_context Nsecret
+
+-- Section 4.1. Encap(pkR) gives (shared_secret, enc). The RFC draws skE at random. Here it is the
+-- first argument.
+abbrev pub Encap : (skE pkR : List ℕ) → List ℕ × List ℕ
+Encap skE pkR =
+  let enc = pk skE in
+  (ExtractAndExpand (DH skE pkR) (enc ++ pkR), enc)
+
+abbrev pub Decap : (enc skR : List ℕ) → List ℕ
+Decap enc skR = ExtractAndExpand (DH skR enc) (enc ++ pk skR)
+
+-- Section 5.2. What a context holds.
+pub record Context : Type 0 where
+  pub key : List ℕ
+  pub base_nonce : List ℕ
+  pub seq : ℕ
+  pub exporter_secret : List ℕ
+
+-- Section 5, table 1.
+abbrev pub mode_base : ℕ
+mode_base = 0x00
+
+abbrev pub mode_psk : ℕ
+mode_psk = 0x01
+
+-- Section 5.1. VerifyPSKInputs raises an exception in three cases, and the modes without a sender's key
+-- leave these: psk and psk_id come together, never in base mode, and always in PSK mode. This says that
+-- none of the three is raised.
+abbrev pub got : List ℕ → Bool
+got [] = false
+got (_ ∷ _) = true
+
+abbrev pub VerifyPSKInputs : (mode : ℕ) (psk psk_id : List ℕ) → Type 0
+VerifyPSKInputs mode psk psk_id =
+  (got psk ≡ got psk_id) × (got psk ≡ true → mode ≡ mode_psk) × (got psk ≡ false → mode ≡ mode_base)
+
+-- Section 5.1. KeySchedule(mode, shared_secret, info, psk, psk_id), after VerifyPSKInputs.
+abbrev pub key_schedule_context : (mode : ℕ) (info psk_id : List ℕ) → List ℕ
+key_schedule_context mode info psk_id =
+  let psk_id_hash = LabeledExtract HPKE_suite_id [] (bytes "psk_id_hash") psk_id in
+  let info_hash = LabeledExtract HPKE_suite_id [] (bytes "info_hash") info in
+  [ mode ] ++ psk_id_hash ++ info_hash
+
+unfoldable pub KeySchedule : (mode : ℕ) (shared_secret info psk psk_id : List ℕ) → Context
+KeySchedule mode shared_secret info psk psk_id =
+  let context = key_schedule_context mode info psk_id in
+  let secret = LabeledExtract HPKE_suite_id shared_secret (bytes "secret") psk in
+  record {
+    key = LabeledExpand HPKE_suite_id secret (bytes "key") context Nk;
+    base_nonce = LabeledExpand HPKE_suite_id secret (bytes "base_nonce") context Nn;
+    seq = 0;
+    exporter_secret = LabeledExpand HPKE_suite_id secret (bytes "exp") context Nh
+  }
+
+-- Section 5.1.1. The sender gets (enc, context).
+abbrev pub SetupBaseS : (skE pkR info : List ℕ) → List ℕ × Context
+SetupBaseS skE pkR info =
+  ((Encap skE pkR).1, KeySchedule mode_base (Encap skE pkR).0 info [] [])
+
+abbrev pub SetupBaseR : (enc skR info : List ℕ) → Context
+SetupBaseR enc skR info = KeySchedule mode_base (Decap enc skR) info [] []
+
+-- Section 5.1.2.
+abbrev pub SetupPSKS : (skE pkR info psk psk_id : List ℕ) → List ℕ × Context
+SetupPSKS skE pkR info psk psk_id =
+  ((Encap skE pkR).1, KeySchedule mode_psk (Encap skE pkR).0 info psk psk_id)
+
+abbrev pub SetupPSKR : (enc skR info psk psk_id : List ℕ) → Context
+SetupPSKR enc skR info psk psk_id = KeySchedule mode_psk (Decap enc skR) info psk psk_id
+
+-- Section 5.2. Context.ComputeNonce(seq) = xor(base_nonce, I2OSP(seq, Nn)).
+abbrev pub ComputeNonce : (base_nonce : List ℕ) (seq : ℕ) → List ℕ
+ComputeNonce base_nonce seq = xor base_nonce (I2OSP seq Nn)
+
+-- Section 5.2. IncrementSeq, for a sequence number below the limit.
+abbrev pub IncrementSeq : Context → Context
+IncrementSeq c =
+  record { key = c.key; base_nonce = c.base_nonce; seq = c.seq + 1; exporter_secret = c.exporter_secret }
+
+-- "Implementations MAY use a sequence number that is shorter than the nonce length [..], but MUST raise
+-- an error if the sequence number overflows." Here it has 64 bits. A context whose number is max_seq
+-- neither seals nor opens.
+abbrev pub max_seq : ℕ
+max_seq = 2 ^ 64 - 1
+
+-- Section 5.2. ContextS.Seal(aad, pt), the ciphertext with its tag of Nt bytes at the end.
+abbrev pub ContextSeal : Context → (aad pt : List ℕ) → List ℕ
+ContextSeal c aad pt =
+  let nonce = ComputeNonce c.base_nonce c.seq in
+  let sent = encrypt c.key nonce pt in
+  sent ++ tag c.key nonce aad sent
+
+-- Section 5.2. ContextR.Open(aad, ct) gives pt, and no OpenError.
+abbrev pub ContextOpens : Context → (aad ct pt : List ℕ) → Type 0
+ContextOpens c aad ct pt =
+  (sent mac : List ℕ) × (ct ≡ sent ++ mac) × (length mac ≡ Nt)
+  × Opens c.key (ComputeNonce c.base_nonce c.seq) aad sent mac pt
+
+-- Section 5.3. Context.Export(exporter_context, L), for L ≤ 255 * Nh.
+abbrev pub Export : Context → (exporter_context : List ℕ) (L : ℕ) → List ℕ
+Export c exporter_context L = LabeledExpand HPKE_suite_id c.exporter_secret (bytes "sec") exporter_context L
+
+-- Section 6.1. Seal<MODE> gives (enc, ct).
+abbrev pub SealBase : (skE pkR info aad pt : List ℕ) → List ℕ × List ℕ
+SealBase skE pkR info aad pt =
+  ((SetupBaseS skE pkR info).0, ContextSeal (SetupBaseS skE pkR info).1 aad pt)
+
+abbrev pub SealPSK : (skE pkR info aad pt psk psk_id : List ℕ) → List ℕ × List ℕ
+SealPSK skE pkR info aad pt psk psk_id =
+  ((SetupPSKS skE pkR info psk psk_id).0, ContextSeal (SetupPSKS skE pkR info psk psk_id).1 aad pt)

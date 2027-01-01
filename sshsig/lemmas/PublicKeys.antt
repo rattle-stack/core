@@ -1,0 +1,46 @@
+-- The places of the parts of a public key line. The Base64 of an Ed25519 key always has 68 characters.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
+from Rattle.stack_base64.specs.Defs use Bytes, encode
+from Rattle.stack_base64.specs.Lemmas.RoundTrip use length-encode
+from Rattle.stack_sshsig.specs.Defs use IsPublicKey, SomeBytes, key_blob, number, string
+from Rattle.stack_sshsig.specs.Lemmas.Blobs use key_blob_size, string_bytes, tag_bytes
+from Rattle.stack_sshsig.specs.Lemmas.Lists use back, bytes-append, encode-injective, front, same_parts, same_rest
+from native.List use drop, length, length-append, take
+from std.List use List, ◌++◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- What comes before the 32 bytes of the key.
+abbrev pub key_head : List ℕ
+key_head = string (bytes "ssh-ed25519") ++ number 32
+
+pub key_blob_is : (key : List ℕ) → length key ≡ 32 → key_blob key ≡ key_head ++ key
+key_blob_is key size = ap (λ n. string (bytes "ssh-ed25519") ++ (number n ++ key)) size
+
+pub key_blob_bytes : (key : List ℕ) → Bytes key → Bytes (key_blob key)
+key_blob_bytes key all = bytes-append (string (bytes "ssh-ed25519")) (string key) tag_bytes (string_bytes key all)
+
+pub encoded_size : (key : List ℕ) → length key ≡ 32 → length (encode (key_blob key)) ≡ 68
+encoded_size key size = omega only (length-encode (key_blob key), key_blob_size key size)
+
+-- The text after the key type is the Base64 of the key and the rest.
+pub places :
+  (line text key : List ℕ) → line ≡ bytes "ssh-ed25519 " ++ text → (is : IsPublicKey line key)
+  → (take 68 text ≡ encode (key_blob key)) × (drop 68 text ≡ is.0) × (68 ≤ length text)
+places line text key starts is =
+  let size = encoded_size key is.6.0 in
+  let whole : text ≡ encode (key_blob key) ++ is.0 =
+    same_rest (bytes "ssh-ed25519 ") text (encode (key_blob key) ++ is.0) (sym starts ∙ is.2) in
+  (ap (take 68) whole ∙ front 68 (encode (key_blob key)) is.0 size,
+    ap (drop 68) whole ∙ back 68 (encode (key_blob key)) is.0 size,
+    omega only (ap length whole, length-append (encode (key_blob key)) is.0, size))
+
+-- One line is one key.
+pub key_unique : (line one other : List ℕ) → IsPublicKey line one → IsPublicKey line other → one ≡ other
+key_unique line one other a b =
+  let start = places line (encode (key_blob one) ++ a.0) one a.2 a in
+  let same = places line (encode (key_blob one) ++ a.0) other a.2 b in
+  let blobs = encode-injective (key_blob one) (key_blob other) (key_blob_bytes one a.6.1)
+    (key_blob_bytes other b.6.1) (sym start.0 ∙ same.0) in
+  same_rest key_head one other (sym (key_blob_is one a.6.0) ∙ blobs ∙ key_blob_is other b.6.0)

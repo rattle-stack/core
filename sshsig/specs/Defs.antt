@@ -1,0 +1,158 @@
+-- SSH signatures, from PROTOCOL.sshsig of OpenSSH, whose words are quoted below, for keys of the type
+-- ssh-ed25519 (RFC 8709). A byte is a natural number below 256, and a text is the list of its bytes.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌/◌, ◌≤◌
+from Rattle.stack_base64.specs.Defs use Bytes, encode
+from Rattle.stack_ed25519.specs.Defs use public_key, sign, verify
+from Rattle.stack_sha256.specs.Defs use sha256
+from Rattle.stack_sha512.specs.Defs use sha512
+from native.Bool use eqb, leb
+from native.List use length
+from std.Bool use Bool, cond, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌, ◌⊎◌
+from std.Path use ◌≡◌
+from text.TextBytes use bytes
+
+-- A given number of bytes.
+abbrev pub SomeBytes : (count : ℕ) → List ℕ → Type 0
+SomeBytes count list = (length list ≡ count) × Bytes list
+
+-- ---- The blob
+
+-- RFC 4251, section 5. A uint32 is four bytes, the most significant first. A string is its length as
+-- a uint32 and then its bytes.
+abbrev pub number : ℕ → List ℕ
+number n = (n / 16777216 % 256) ∷ (n / 65536 % 256) ∷ (n / 256 % 256) ∷ (n % 256) ∷ []
+
+abbrev pub string : List ℕ → List ℕ
+string list = number (length list) ++ list
+
+-- RFC 8709, section 4: string "ssh-ed25519", string key. The key has 32 bytes.
+abbrev pub key_blob : (key : List ℕ) → List ℕ
+key_blob key = string (bytes "ssh-ed25519") ++ string key
+
+-- RFC 8709, section 6: string "ssh-ed25519", string signature. The signature has 64 bytes.
+abbrev pub signature_blob : (signature : List ℕ) → List ℕ
+signature_blob signature = string (bytes "ssh-ed25519") ++ string signature
+
+-- "2. Blob format": byte[6] MAGIC_PREAMBLE, uint32 SIG_VERSION, string publickey, string namespace,
+-- string reserved, string hash_algorithm, string signature. The version is 1. The document says that
+-- implementations "should ignore the reserved field if it is not empty". Here a file with a reserved field
+-- that is not empty is no signature. OpenSSH always writes an empty one.
+abbrev pub blob : (key namespace algorithm signature : List ℕ) → List ℕ
+blob key namespace algorithm signature =
+  bytes "SSHSIG" ++ (number 1 ++ (string (key_blob key) ++ (string namespace ++ (string [] ++
+    (string algorithm ++ string (signature_blob signature))))))
+
+-- "3. Signed Data": byte[6] MAGIC_PREAMBLE, string namespace, string reserved, string hash_algorithm,
+-- string H(message).
+abbrev pub signed_data : (namespace algorithm digest : List ℕ) → List ℕ
+signed_data namespace algorithm digest =
+  bytes "SSHSIG" ++ (string namespace ++ (string [] ++ (string algorithm ++ string digest)))
+
+-- ---- The armor
+
+-- What C calls white space: tab (9), newline (10), the codes 11 and 12, carriage return (13), space (32).
+abbrev pub is_space : ℕ → Bool
+is_space c = (leb 9 c && leb c 13) || eqb c 32
+
+-- A text without its white space.
+abbrev pub visible : List ℕ → List ℕ
+visible [] = []
+visible (c ∷ rest) = cond (is_space c) (visible rest) (c ∷ visible rest)
+
+-- The end of a line: LF, or CR and LF.
+abbrev pub NewLine : List ℕ → Type 0
+NewLine line = (line ≡ 10 ∷ []) ⊎ (line ≡ 13 ∷ 10 ∷ [])
+
+-- What may follow the footer.
+abbrev pub Last : List ℕ → Type 0
+Last last = (last ≡ []) ⊎ NewLine last
+
+abbrev pub begin : List ℕ
+begin = bytes "-----BEGIN SSH SIGNATURE-----"
+
+abbrev pub end : List ℕ
+end = bytes "-----END SSH SIGNATURE-----"
+
+-- "1. Armored format". The text starts with the header and the end of its line. The footer comes
+-- "immediately after a newline", and only the end of its line may follow it. What is between them is the
+-- Base64 of the blob, with any white space in it. The document wants the header at the start and the footer
+-- at the end. It leaves the line breaks open: the lines "SHOULD" have 76 characters, and OpenSSH writes 70.
+abbrev pub Armored : (text content : List ℕ) → Type 0
+Armored text content =
+  (first body last : List ℕ)
+  × (text ≡ begin ++ (first ++ (body ++ (10 ∷ (end ++ last)))))
+  × NewLine first × Last last
+  × (visible body ≡ encode content)
+
+-- ---- Verifying
+
+-- The text is a signature by this key for this namespace, of a message whose hash by this algorithm is
+-- `digest`. "The namespace value MUST NOT be the empty string." The limit of 256 bytes is this library's.
+-- `verify` is RFC 8032's, with the factor 8.
+pub record Accepted (key namespace algorithm digest text : List ℕ) : Type 0 where
+  pub signature : List ℕ
+  pub size : SomeBytes 64 signature
+  pub named : 1 ≤ length namespace
+  pub short : length namespace ≤ 256
+  pub armored : Armored text (blob key namespace algorithm signature)
+  pub right : verify key (signed_data namespace algorithm digest) signature ≡ true
+
+-- The same for a message. "The supported hash algorithms are "sha256" and "sha512"."
+abbrev pub Verifies : (key namespace message text : List ℕ) → Type 0
+Verifies key namespace message text =
+  Accepted key namespace (bytes "sha512") (sha512 message) text
+  ⊎ Accepted key namespace (bytes "sha256") (sha256 message) text
+
+-- ---- Signing
+
+-- A newline after every 70 characters that are followed by another one. `room` is how many still fit
+-- in the line.
+abbrev pub lines : (room : ℕ) → List ℕ → List ℕ
+lines _ [] = []
+lines zero (c ∷ rest) = 10 ∷ c ∷ lines 69 rest
+lines (suc room) (c ∷ rest) = c ∷ lines room rest
+
+-- The file that ssh-keygen writes for a blob.
+abbrev pub text_of : (content : List ℕ) → List ℕ
+text_of content = begin ++ (10 ∷ (lines 70 (encode content) ++ (10 ∷ (end ++ (10 ∷ [])))))
+
+-- The text is the file for this seed, this namespace and a message with this SHA-512 hash, and whoever
+-- checks it with the public key of the seed accepts it.
+pub record Signs (seed namespace digest text : List ℕ) : Type 0 where
+  pub written : text ≡ text_of (blob (public_key seed) namespace (bytes "sha512")
+    (sign seed (signed_data namespace (bytes "sha512") digest)))
+  pub accepted : Accepted (public_key seed) namespace (bytes "sha512") digest text
+
+-- ---- Public keys
+
+-- The byte is nowhere in the list.
+abbrev pub Lacks : (byte : ℕ) → List ℕ → Type 0
+Lacks byte [] = Unit {0}
+Lacks byte (first ∷ rest) = (first ≢ byte) × Lacks byte rest
+
+-- The line may end in a newline (10) or without one. Nothing may follow it.
+abbrev pub Ended : (rest line : List ℕ) → Type 0
+Ended rest line = (rest ≡ line) ⊎ (rest ≡ line ++ [ 10 ])
+
+-- A line `ssh-ed25519 BASE64` or `ssh-ed25519 BASE64 comment`, as in a .pub file. The comment is any
+-- text without a newline. It can be empty.
+abbrev pub IsPublicKey : (text key : List ℕ) → Type 0
+IsPublicKey text key =
+  (rest after : List ℕ)
+  × (text ≡ bytes "ssh-ed25519 " ++ (encode (key_blob key) ++ rest))
+  × Ended rest after × Lacks 10 after
+  × ((after ≡ []) ⊎ ((comment : List ℕ) × (after ≡ 32 ∷ comment)))
+  × SomeBytes 32 key
+
+-- ---- For the code
+
+-- The blob without the 64 bytes of the signature at its end. These bytes are known before the file is
+-- read. Lemmas.Blobs shows that it is the start of the blob.
+abbrev pub head : (key namespace algorithm : List ℕ) → List ℕ
+head key namespace algorithm =
+  bytes "SSHSIG" ++ (number 1 ++ (number 51 ++ (string (bytes "ssh-ed25519") ++ (string key ++
+    (string namespace ++ (string [] ++ (string algorithm ++
+      (number 83 ++ (string (bytes "ssh-ed25519") ++ number 64)))))))))

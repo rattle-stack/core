@@ -1,0 +1,229 @@
+//! Known answers of RFC 9180, appendix A.2, and refusals. Each failing case returns a distinct process
+//! exit code. The keys are public: never use them.
+#![total]
+
+mod cases;
+
+use stack_hpke::{
+    derive_key_pair, open_base, open_psk, seal_base, seal_psk, setup_base_r, setup_base_s, setup_psk_r, setup_psk_s,
+    RecipientContext, SenderContext,
+};
+
+ghost { use Rattle.stack_hpke.specs.Lemmas.Vectors as rfc };
+
+/// The keys of one part of the appendix, and its enc.
+pub(crate) struct Setup {
+    ephemeral: [u8; 32],
+    secret: [u8; 32],
+    recipient: [u8; 32],
+    enc: [u8; 32],
+}
+
+/// Appendix A.2.1: what sealing its first message gives. The contract is proved from the lemma
+/// `seal-base-is`, so the build itself shows that this call gives the published bytes.
+fn first_message(
+    ephemeral: &[u8; 32], recipient: &[u8; 32], info: &[u8], aad: &[u8], data: &mut [u8],
+) -> Option<([u8; 32], [u8; 16])>
+    ensures value {
+        (enc tag : List ℕ)
+            → ephemeral.now ≡ rfc.rfc_skEm → recipient.now ≡ rfc.rfc_pkRm → info.now ≡ rfc.rfc_info
+            → aad.now ≡ rfc.rfc_aad_0 → data.old ≡ rfc.rfc_pt → result ≡ Some (enc, tag)
+            → (enc ≡ rfc.rfc_enc) × (data.new ++ tag ≡ rfc.rfc_ct_0)
+    }
+{
+    seal_base(ephemeral, recipient, info, aad, data)
+}
+
+fn same(left: &[u8], right: &[u8]) -> bool {
+    left == right
+}
+
+/// An empty `psk` asks for base mode.
+fn sender(keys: &Setup, info: &[u8], psk: &[u8], psk_id: &[u8]) -> Option<([u8; 32], SenderContext)> {
+    if psk.len() == 0 {
+        setup_base_s(&keys.ephemeral, &keys.recipient, info)
+    } else {
+        setup_psk_s(&keys.ephemeral, &keys.recipient, info, psk, psk_id)
+    }
+}
+
+fn recipient(keys: &Setup, info: &[u8], psk: &[u8], psk_id: &[u8]) -> Option<RecipientContext> {
+    if psk.len() == 0 {
+        setup_base_r(&keys.enc, &keys.secret, info)
+    } else {
+        setup_psk_r(&keys.enc, &keys.secret, info, psk, psk_id)
+    }
+}
+
+/// DeriveKeyPair.
+fn check_pair(ikm: &[u8], secret: &[u8], public: &[u8]) -> bool {
+    let (one, other) = derive_key_pair(ikm);
+    same(&one, secret) && same(&other, public)
+}
+
+/// The sender's setup gives the published enc.
+fn check_setup(keys: &Setup, info: &[u8], psk: &[u8], psk_id: &[u8]) -> bool {
+    match sender(keys, info, psk, psk_id) {
+        Some((enc, _)) => same(&enc, &keys.enc),
+        None => false,
+    }
+}
+
+/// One message before the one that is compared: both sides count it.
+fn pass(one: &mut SenderContext, other: &mut RecipientContext) -> bool {
+    let mut data = [0x61u8; 3];
+    match one.seal(&[], &mut data) {
+        Some(tag) => other.open(&[], &mut data, &tag) && same(&data, b"aaa"),
+        None => false,
+    }
+}
+
+/// The message with this sequence number has the published ciphertext and tag. A changed message is
+/// refused, stays as it was, and does not count. Then the right one opens.
+fn check_message(
+    keys: &Setup, info: &[u8], psk: &[u8], psk_id: &[u8], number: usize, aad: &[u8], sealed: &[u8; 45],
+) -> bool {
+    let Some((_, mut one)) = sender(keys, info, psk, psk_id) else {
+        return false;
+    };
+    let Some(mut other) = recipient(keys, info, psk, psk_id) else {
+        return false;
+    };
+    let mut fine = true;
+    for _ in 0..number {
+        fine = pass(&mut one, &mut other) && fine;
+    }
+    let mut data = cases::TEXT;
+    let Some(tag) = one.seal(aad, &mut data) else {
+        return false;
+    };
+    let (sent, end) = sealed.split_at(29);
+    if !fine || !same(&data, sent) || !same(&tag, end) {
+        return false;
+    }
+    let mut changed_tag = tag;
+    changed_tag[15] = changed_tag[15] ^ 1;
+    if other.open(aad, &mut data, &changed_tag) || other.open(&[], &mut data, &tag) || !same(&data, sent) {
+        return false;
+    }
+    data[0] = data[0] ^ 0x80;
+    if other.open(aad, &mut data, &tag) {
+        return false;
+    }
+    data[0] = data[0] ^ 0x80;
+    other.open(aad, &mut data, &tag) && same(&data, &cases::TEXT)
+}
+
+/// Both sides export the published value, and the byte after it is not touched.
+fn check_export(
+    keys: &Setup, info: &[u8], psk: &[u8], psk_id: &[u8], exporter_context: &[u8], value: &[u8],
+) -> bool {
+    let size = value.len();
+    if size > 100 {
+        return false;
+    }
+    let Some((_, one)) = sender(keys, info, psk, psk_id) else {
+        return false;
+    };
+    let Some(other) = recipient(keys, info, psk, psk_id) else {
+        return false;
+    };
+    let mut left = [0x5au8; 101];
+    let mut right = [0x5au8; 101];
+    one.export(exporter_context, &mut left[..size]) && other.export(exporter_context, &mut right[..size])
+        && same(&left[..size], value) && same(&right[..size], value) && left[size] == 0x5a && right[size] == 0x5a
+}
+
+/// The single-shot functions: the model's message, and back.
+fn check_shot(
+    keys: &Setup, info: &[u8], psk: &[u8], psk_id: &[u8], aad: &[u8], text: &[u8], sealed: &[u8],
+) -> bool {
+    let size = text.len();
+    if size > 200 || sealed.len() != size + 16 {
+        return false;
+    }
+    let mut buffer = [0u8; 200];
+    let data = &mut buffer[..size];
+    data.copy_from_slice(text);
+    let base = psk.len() == 0;
+    let made = if base {
+        seal_base(&keys.ephemeral, &keys.recipient, info, aad, data)
+    } else {
+        seal_psk(&keys.ephemeral, &keys.recipient, info, aad, data, psk, psk_id)
+    };
+    let Some((enc, tag)) = made else {
+        return false;
+    };
+    let (sent, end) = sealed.split_at(size);
+    if !same(&enc, &keys.enc) || !same(data, sent) || !same(&tag, end) {
+        return false;
+    }
+    let opened = if base {
+        open_base(&enc, &keys.secret, info, aad, data, &tag)
+    } else {
+        open_psk(&enc, &keys.secret, info, aad, data, &tag, psk, psk_id)
+    };
+    opened && same(data, text)
+}
+
+/// A public key of zeros gives a shared secret of zeros. Both sides refuse it.
+fn check_zero() -> bool {
+    let keys = &cases::BASE;
+    let zero = [0u8; 32];
+    let mut data = cases::TEXT;
+    let setups = setup_base_s(&keys.ephemeral, &zero, &[]).is_none()
+        && setup_base_r(&zero, &keys.secret, &[]).is_none()
+        && setup_psk_s(&keys.ephemeral, &zero, &[], b"key", b"name").is_none()
+        && setup_psk_r(&zero, &keys.secret, &[], b"key", b"name").is_none();
+    setups && seal_base(&keys.ephemeral, &zero, &[], &[], &mut data).is_none()
+        && !open_base(&zero, &keys.secret, &[], &[], &mut data, &[0u8; 16]) && same(&data, &cases::TEXT)
+}
+
+/// PSK mode needs a key and a name for it.
+fn check_psk() -> bool {
+    let keys = &cases::PSK;
+    setup_psk_s(&keys.ephemeral, &keys.recipient, &[], &[], b"name").is_none()
+        && setup_psk_s(&keys.ephemeral, &keys.recipient, &[], b"key", &[]).is_none()
+        && setup_psk_r(&keys.enc, &keys.secret, &[], &[], b"name").is_none()
+        && setup_psk_r(&keys.enc, &keys.secret, &[], b"key", &[]).is_none()
+}
+
+/// 8160 bytes can be exported, and one more is refused, with nothing written.
+fn check_longest() -> bool {
+    let Some(context) = recipient(&cases::BASE, &[], &[], &[]) else {
+        return false;
+    };
+    let mut out = [0x5au8; 8161];
+    if context.export(&[], &mut out) || out[0] != 0x5a || out[8160] != 0x5a {
+        return false;
+    }
+    context.export(&[], &mut out[..8160]) && out[8160] == 0x5a
+}
+
+/// A message for another `info`, and one from the other mode.
+fn check_mixed() -> bool {
+    let keys = &cases::BASE;
+    let mut data = cases::TEXT;
+    let Some((enc, tag)) = seal_base(&keys.ephemeral, &keys.recipient, b"one", &[], &mut data) else {
+        return false;
+    };
+    !open_base(&enc, &keys.secret, b"two", &[], &mut data, &tag)
+        && !open_psk(&enc, &keys.secret, b"one", &[], &mut data, &tag, b"key", b"name")
+        && open_base(&enc, &keys.secret, b"one", &[], &mut data, &tag) && same(&data, &cases::TEXT)
+}
+
+fn main() -> u8 {
+    let mut data = cases::TEXT;
+    let keys = &cases::BASE;
+    let Some((enc, _)) = first_message(
+        &keys.ephemeral, &keys.recipient, b"Ode on a Grecian Urn", b"Count-0", &mut data,
+    ) else {
+        return 1;
+    };
+    if !same(&enc, &keys.enc) { return 1; }
+    if !check_zero() { return 2; }
+    if !check_psk() { return 3; }
+    if !check_longest() { return 4; }
+    if !check_mixed() { return 5; }
+    cases::run()
+}

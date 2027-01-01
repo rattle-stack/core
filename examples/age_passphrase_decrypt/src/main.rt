@@ -1,0 +1,236 @@
+//! age_passphrase_decrypt 3< passphrase.txt < file.age > file
+//!
+//! Decrypts an age file that is protected with a passphrase, and writes nothing unless the whole file
+//! is right. Exits with 0 if all of the text was written. Any other exit code comes with a message on
+//! standard error. The contract of `main` says what each one means.
+
+#![never_panics]
+
+use stack_age::{open_chunk, payload_key};
+use stack_agepass::{Opened, memory_words, open_header};
+use std::io;
+
+ghost { from Rattle.std.specs.System.Io use WritesOn };
+
+const INPUT: u32 = 0;
+const OUTPUT: u32 = 1;
+const ERRORS: u32 = 2;
+const PASSPHRASE: u32 = 3;
+const CHUNK: usize = 65536;
+
+/// The logarithm of the largest work factor that is accepted. It takes 1 GiB. `age -p` uses 18, which
+/// takes 256 MiB.
+const MOST: u32 = 20;
+
+fn add(list: &mut Vec<u8>, more: &[u8])
+    ensures { list.new ≡ list.old ++ more.now }
+{
+    list.extend_from_slice(more);
+}
+
+/// Decrypt all the chunks after the payload's nonce. None if any of them is refused, or if the last
+/// one is missing.
+fn open_payload(key: &[u8; 32], payload: &[u8]) -> Option<Vec<u8>>
+    ensures opened { (text : List ℕ) → result ≡ Some text → specs.Payload key.now 0 payload.now text }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let mut at = 0;
+    let mut count: u64 = 0;
+    loop {
+        let rest = payload.split_at(at).1;
+        if rest.len() < 16 {
+            return None;
+        }
+        let last = rest.len() <= CHUNK + 16;
+        let size = if last { rest.len() - 16 } else { CHUNK };
+        if size == 0 && count != 0 {
+            return None;
+        }
+        let (sent, after) = rest.split_at(size);
+        let Some(tag) = after.first_chunk::<16>() else { return None; };
+        let mut chunk: Vec<u8> = Vec::new();
+        add(&mut chunk, sent);
+        if !open_chunk(key, count, last, chunk.as_mut_slice(), tag) {
+            return None;
+        }
+        add(&mut out, chunk.as_slice());
+        if last {
+            return Some(out);
+        }
+        at += CHUNK + 16;
+        count += 1;
+    }
+}
+
+/// Read all the bytes of an open file. None if a read fails. Either way it only reads that file.
+fn read_all(file: u32) -> Option<Vec<u8>>
+    always io { specs.Own (λ calls. (bytes : List ℕ) × specs.ReadsOn file io.old calls bytes) io.log }
+    ensures io {
+        elim result [
+          | Some bytes ↦ specs.ReadsAll file io.old io.new bytes
+          | None ↦ (bytes : List ℕ) × specs.ReadsOn file io.old io.new bytes
+        ]
+    }
+{
+    let mut bytes: Vec<u8> = Vec::new();
+    let mut buffer = [0u8; 65536];
+    loop {
+        let count = match io::read(file, &mut buffer) {
+            Ok(count) => count,
+            Err(_) => return None,
+        };
+        if count == 0 {
+            return Some(bytes);
+        }
+        add(&mut bytes, buffer.split_at(count).0);
+    }
+}
+
+/// The passphrase in a passphrase file: its one line, without the newline.
+fn read_passphrase(text: &[u8]) -> Option<&[u8]>
+    ensures read { (passphrase : List ℕ) → result ≡ Some (record { now = passphrase }) → specs.PassphraseText passphrase text.now }
+{
+    let mut size = text.len();
+    if size > 0 && text[size - 1] == 10 {
+        size -= 1;
+    }
+    let passphrase = text.split_at(size).0;
+    if passphrase.len() == 0 {
+        return None;
+    }
+    for &c in passphrase {
+        if c == 10 || c == 13 {
+            return None;
+        }
+    }
+    Some(passphrase)
+}
+
+/// Memory for scrypt. None if the system does not give it.
+fn room(words: usize) -> Option<Vec<u32>>
+    ensures size { (memory : List ℕ) → result ≡ Some memory → length memory ≡ words }
+{
+    let mut memory: Vec<u32> = Vec::new();
+    if let Err(_) = memory.try_reserve_exact(words) {
+        return None;
+    }
+    memory.extend_with_copies(0, words);
+    Some(memory)
+}
+
+/// Open the header: the file key, and where the payload starts. The error is the exit code.
+fn unlock(passphrase: &[u8], file: &[u8]) -> Result<([u8; 16], usize), u8>
+    ensures unlocks { (key : List ℕ) (size : ℕ) → result ≡ Ok (key, size) → specs.Unlocks passphrase.now file.now key size }
+    ensures refused { (status : ℕ) → result ≡ Err status → specs.Refuses passphrase.now file.now status }
+{
+    // Without memory, this only reads the header and says what it asks for.
+    let log_n = match open_header(passphrase, MOST, &mut [], file) {
+        Opened::TooCostly(log_n) => log_n,
+        Opened::NotPassphrase => return Err(5),
+        Opened::Refused => return Err(1),
+        Opened::Key(_) => return Err(4),
+    };
+    if log_n > MOST {
+        return Err(6);
+    }
+    let Some(words) = memory_words(log_n) else { return Err(4); };
+    let Some(mut memory) = room(words) else { return Err(4); };
+    match open_header(passphrase, MOST, memory.as_mut_slice(), file) {
+        Opened::Key(header) => Ok((header.key, header.size)),
+        Opened::Refused => Err(1),
+        Opened::NotPassphrase => Err(5),
+        Opened::TooCostly(_) => Err(4),
+    }
+}
+
+/// Decrypt a whole file. The error is the exit code.
+fn decrypt(passphrase: &[u8], file: &[u8]) -> Result<Vec<u8>, u8>
+    ensures decrypted { (text : List ℕ) → result ≡ Ok text → specs.Decrypts passphrase.now file.now text }
+    ensures refused { (status : ℕ) → result ≡ Err status → specs.Refuses passphrase.now file.now status }
+{
+    let (key, size) = match unlock(passphrase, file) {
+        Ok(found) => found,
+        Err(status) => return Err(status),
+    };
+    if size > file.len() {
+        return Err(7);
+    }
+    let rest = file.split_at(size).1;
+    if rest.len() < 16 {
+        return Err(7);
+    }
+    let Some(nonce) = rest.first_chunk::<16>() else { return Err(7); };
+    match open_payload(&payload_key(&key, nonce), rest.split_at(16).1) {
+        Some(text) => Ok(text),
+        None => Err(7),
+    }
+}
+
+/// Write all the bytes to an open file. A write may take only some of them.
+/// False if one fails or takes none.
+fn print(file: u32, text: &[u8]) -> bool
+    always io { specs.Own (λ calls. (left : List ℕ) × WritesOn file text.now io.old calls left) io.log }
+    ensures io {
+        elim result [
+          | true ↦ WritesOn file text.now io.old io.new []
+          | false ↦ ((left : List ℕ) × WritesOn file text.now io.old io.new left) × specs.HasFailed file io.new
+        ]
+    }
+{
+    let mut bytes = text;
+    while bytes.len() > 0 {
+        match io::write(file, bytes) {
+            Ok(written) => {
+                if written == 0 {
+                    return false;
+                }
+                bytes = bytes.split_at(written).1;
+            }
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
+/// What to say for an exit code.
+fn message(status: u8) -> &'static [u8]
+    ensures value { result.now ≡ specs.message status }
+{
+    match status {
+        1 => b"The passphrase is wrong, or the file's header is damaged.\n",
+        2 => b"Descriptor 3 has to give the passphrase, on one line.\n",
+        3 => b"A read or a write failed.\n",
+        4 => b"There is not enough memory for the file's work factor.\n",
+        5 => b"This is not an age file for a passphrase, or it is armored.\n",
+        6 => b"The file's work factor is above 2^20, the limit of this program.\n",
+        _ => b"The passphrase is right, but the file is damaged or cut short.\n",
+    }
+}
+
+/// Write the message of an exit code to standard error, as far as that works, and return the code.
+fn fail(status: u8) -> u8
+    always io { specs.Own (λ calls. (left : List ℕ) × WritesOn 2 (specs.message status) io.old calls left) io.log }
+    ensures code { result ≡ status }
+    ensures io { (left : List ℕ) × WritesOn 2 (specs.message status) io.old io.new left }
+{
+    print(ERRORS, message(status));
+    status
+}
+
+#[never_panics]
+fn main() -> u8
+    always io { specs.Own specs.Allowed io.log }
+    ensures io { specs.Exits result (specs.all_calls io.log) }
+{
+    let Some(typed) = read_all(PASSPHRASE) else { return fail(3); };
+    let Some(passphrase) = read_passphrase(typed.as_slice()) else { return fail(2); };
+    let Some(file) = read_all(INPUT) else { return fail(3); };
+    let text = match decrypt(passphrase, file.as_slice()) {
+        Ok(text) => text,
+        Err(status) => return fail(status),
+    };
+    if !print(OUTPUT, text.as_slice()) {
+        return fail(3);
+    }
+    0
+}
