@@ -23,20 +23,23 @@ reads and writes them.
 ```rattle
 use stack_httpsig::{Component, Parameters, read, sign, verify};
 
+// The values of this request, as your program will use them, and not the ones that you expect.
 let components = [
-    Component { identifier: b"\"@authority\"", value: b"example.com", required: true },
-    Component { identifier: b"\"@method\"", value: b"GET", required: true },
-    Component { identifier: b"\"signature-agent\";key=\"sig1\"", value: b"\"https://bot.example\"", required: false },
+    Component { identifier: b"\"@method\"", value: request_method, required: true },
+    Component { identifier: b"\"@authority\"", value: request_authority, required: true },
+    Component { identifier: b"\"@path\"", value: request_path, required: true },
+    Component { identifier: b"\"@query\"", value: request_query, required: true },
+    Component { identifier: b"\"signature-agent\";key=\"sig1\"", value: request_agent, required: false },
 ];
 
 // A server. First find the key: nothing is checked yet.
 let Ok(claimed) = read(b"sig1", signature_input) else { return false; };
 // ... look up `claimed.keyid` among the keys that you trust ...
 let mut work = [0u8; 1024];
-let mut covered = [false; 3];
+let mut covered = [false; 5];
 let Ok(said) = verify(&key, b"sig1", signature_input, signature, &components, now, 300, 5, &mut work, &mut covered)
     else { return false; };
-// Now compare `said.tag`, and use component 2 only if `covered[2]` is true.
+// Now compare `said.tag`, and use component 4 only if `covered[4]` is true.
 
 // An agent.
 let parameters = Parameters { created: now, expires: Some(now + 60), nonce: Some(nonce), keyid: Some(keyid),
@@ -44,6 +47,9 @@ let parameters = Parameters { created: now, expires: Some(now + 60), nonce: Some
 let Ok((n, m)) = sign(&seed, b"sig1", &components, &parameters, &mut work, &mut input_out, &mut signature_out)
     else { return false; };
 ```
+
+Without `@path` and `@query`, one signature is good for every address of the host. Web Bot Auth asks only for
+`@authority`, so there a copied signature is good for every address too, until it is too old.
 
 | Function | Contract |
 |---|---|
@@ -82,8 +88,10 @@ required.
 - The signature has to cover every required component, and may cover others that you gave a value for.
 - If it covers one that you gave no value for, the result is `Unknown`. Nothing can be checked then.
 - A component that is covered twice is `Repeated`. One that is twice in your list is `Components`.
-- An identifier has at most one parameter: `;sf`, `;bs`, `;tr`, `;req`, `;key="..."` or `;name="..."`. So two identifiers are the
-  same component exactly if they are the same text. With two parameters, as in `"x";req;key="a"`, you get `Components`.
+- An identifier has at most one parameter. So two identifiers are the same component exactly if they are the same text.
+  With two parameters, as in `"x";req;key="a"`, you get `Components`.
+- A field can have `;sf`, `;bs`, `;tr`, `;req` or `;key="..."`. A derived component can have `;req`, except for `"@query-param"`,
+  which has to have `;name="..."`. Anything else is `Components`.
 - A signature that covers nothing is refused. The RFC allows it.
 
 **Parameters.**
@@ -113,7 +121,7 @@ the one with the factor 8, as in `stack_ed25519`.
 ## Buffers
 
 - `work` holds the signature base. For each covered component it needs the lengths of the identifier and of the value, and
-  3 bytes. Then 22 bytes, and the length of the member without its label and equals sign.
+  3 bytes. Then 21 bytes, and the length of the member without its label and equals sign.
 - `covered` has one place for each component.
 - For `sign`, `signature` needs 91 bytes more than the label has.
 
@@ -137,8 +145,18 @@ any of this. Nothing is erased from memory.
 - The values of the components, by section 2 of the RFC: names in small letters, no white space at the ends of a field,
   fields that occur twice joined. This library does not see a space too many, but then the signature does not fit.
 - The body. A signature covers it only through a field such as `content-digest`, and you have to compare that digest.
-- Which keys you trust, and which label to check. The RFC says that a label means nothing. Use `label_at` to go through them.
-- Remembering nonces, for at least `max_age` and twice the tolerance.
+- What the message does not have must not be in your list. Do not give it an empty value: a field that was signed as empty
+  and then removed would count as covered.
+- A query parameter that occurs twice must not be in the list (section 2.2.8). If a key of a dictionary occurs twice,
+  the last one counts (RFC 8941, section 4.2.2).
+- Joined fields do not say where they were cut: `a, b` and `c` give the same text as `a` and `b, c`. Use the joined
+  value in your program too, or ask for `;bs`.
+- Take `@path` and `@query` as they stand in the request, before anything is decoded. `@path` has no query.
+- Which keys you trust, and which label to check. The RFC says that a label means nothing. Use `label_at` to go through
+  them, and **stop after a few, such as 4**. Each call reads the header from its start. In our test, going through all
+  labels of a header of 64 KB took more than 5 seconds, and nobody needs a key to send one. Limit the length of the headers too.
+- Remembering the nonces that `verify` returned, for one second more than `max_age` and twice the tolerance, since both
+  edges are in. If you need a nonce, refuse `None`.
 - For Web Bot Auth: the drafts also ask for `expires`, a `keyid` that is the thumbprint of the key, and the tag
   `web-bot-auth`. They name the components that have to be covered, and say how to find a key. None of that is here.
 
@@ -147,6 +165,7 @@ any of this. Nothing is erased from memory.
 - `Lemmas.Forgery` has `message-once`, described above.
 - `Lemmas.Signing` has `right-faultless`: no reason for a refusal fits a right signature. And `signed-says`: a member says only
   one set of parameters.
+- `Lemmas.Borders` has the names, edges and bytes that a wrong definition would get wrong.
 - `Lemmas.Examples` evaluates the definitions on the RFC's example. They give the published signature base and the published
   header.
 - `admits` in the [tests](tests/src/main.rt) is a small program that proves, from the contracts, that a request that it lets

@@ -121,8 +121,10 @@ def one_member(label, header):
 
 
 STRING = rb'"[ !#-\[\]-~]*"'
-NAME = rb'"(?:@(?!signature-params")[a-z-]+|[a-z0-9!#$%&\'*+.^_`|~-]+)"'
-IDENTIFIER = re.compile(NAME + rb"(?:;(?:sf|bs|tr|req|(?:key|name)=" + STRING + rb"))?")
+DERIVED = rb'"@(?!signature-params"|query-param")[a-z-]+"(?:;req)?'
+QUERY = rb'"@query-param";name=' + STRING
+FIELD = rb'"[a-z0-9!#$%&\'*+.^_`|~-]+"(?:;(?:sf|bs|tr|req|key=' + STRING + rb"))?"
+IDENTIFIER = re.compile(DERIVED + rb"|" + QUERY + rb"|" + FIELD)
 VALUES = {b"created": rb"0|[1-9][0-9]{0,14}", b"nonce": STRING}
 VALUES = {name: re.compile(VALUES[b"created" if name in (b"created", b"expires") else b"nonce"])
           for name in (b"created", b"expires", b"nonce", b"alg", b"keyid", b"tag")}
@@ -361,6 +363,10 @@ def verify_cases():
             ("tr", b'"x";tr', None), ("req", b'"@method";req', None), ("key", b'"signature-agent";key="sig1"', None),
             ("a key with separators", b'"x";key="a b,c;d)=("', None), ("an empty key", b'"x";key=""', None),
             ("name", b'"@query-param";name="Pet"', None), ("every kind of byte in a name", b"\"x!#$%&'*+-.^_`|~09z\"", None),
+            ("a query parameter without a name", b'"@query-param"', "Components"),
+            ("req for a query parameter", b'"@query-param";req', "Components"),
+            ("a name for a field", b'"x";name="a"', "Components"), ("a key for a derived component", b'"@method";key="a"', "Components"),
+            ("sf for a derived component", b'"@method";sf', "Components"),
             ("two parameters", b'"x";req;sf', "Components"), ("another parameter", b'"x";other', "Components"),
             ("a value for a flag", b'"x";sf=?1', "Components"), ("a key without quotes", b'"x";key=a', "Components"),
             ("nothing after the semicolon", b'"x";', "Components"), ("a capital letter", b'"Date"', "Components"),

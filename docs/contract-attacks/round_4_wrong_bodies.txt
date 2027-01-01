@@ -1,0 +1,220 @@
+# @ library | function | name | what it does wrong | the clause that it breaks | an input that breaks it | the same input for make.py
+@ httpsig | verify | first_marked | says that component 0 is covered, without looking | accepted | the list covers only "@authority", and "@method" is not required | value='("@authority");created=1000', need=(0, 1, 0)
+let found = verify(key, label, signature_input, signature, components, now, max_age, tolerance, work, covered)?;
+if covered.len() > 0 { covered[0] = true; }
+Ok(found)
+@ httpsig | verify | uncovered_passes | a required component may be missing from the signature | accepted | the list covers only "@authority", and "@method" is required | value='("@authority");created=1000'
+unmark(covered);
+if covered.len() != components.len() { return Err(Refusal::Room); }
+let member = check(key, label, signature_input, signature, components, now, max_age, tolerance, work)?;
+let _enough = mark(components, member.inside, covered);
+Ok(member.parameters)
+@ httpsig | verify | optional_needed | a component that is not required has to be covered too | complete, refused | "signature-agent" is not required and not covered | 
+let found = verify(key, label, signature_input, signature, components, now, max_age, tolerance, work, covered)?;
+if covered.len() > 2 && !covered[2] { unmark(covered); return Err(Refusal::Uncovered); }
+Ok(found)
+@ httpsig | verify | expired_passes | `expires` is not looked at | accepted | expires=1060, now 1066, tolerance 5 | now=1066
+match verify(key, label, signature_input, signature, components, now, max_age, tolerance, work, covered) {
+    Err(Refusal::Expired) => read(label, signature_input),
+    other => other,
+}
+@ httpsig | verify | too_old_passes | `max_age` is not looked at | accepted | created=1000, no expires, now 1306, max_age 300, tolerance 5 | value='("@method" "@authority");created=1000', now=1306
+match verify(key, label, signature_input, signature, components, now, max_age, tolerance, work, covered) {
+    Err(Refusal::TooOld) => read(label, signature_input),
+    other => other,
+}
+@ httpsig | verify | twice_tolerance | the tolerance counts twice | accepted | created=1000, now 990, tolerance 5 | now=990
+verify(key, label, signature_input, signature, components, now, max_age, tolerance.saturating_add(tolerance), work, covered)
+@ httpsig | verify | open_edge | a signature from exactly now + tolerance is too new | complete, refused | created=1000, now 995, tolerance 5 | now=995
+let found = verify(key, label, signature_input, signature, components, now, max_age, tolerance, work, covered)?;
+if found.created as u128 == now as u128 + tolerance as u128 { unmark(covered); return Err(Refusal::TooNew); }
+Ok(found)
+@ httpsig | verify | wraps | the sum of the times overflows, so a large `max_age` refuses everything | complete, refused | max_age 2^64 - 1 | value='("@method" "@authority");created=1000', max_age=2**64-1
+if let Ok(said) = read(label, signature_input) {
+    if now > said.created.wrapping_add(max_age).wrapping_add(tolerance) { unmark(covered); return Err(Refusal::TooOld); }
+}
+verify(key, label, signature_input, signature, components, now, max_age, tolerance, work, covered)
+@ httpsig | verify | small_key | a key of small order is accepted | accepted | the key 01 and 31 zero bytes, and a signature that anyone can make | key=bytes([1]+[0]*31), sig=bytes([1]+[0]*63)
+match verify(key, label, signature_input, signature, components, now, max_age, tolerance, work, covered) {
+    Err(Refusal::Key) => read(label, signature_input),
+    other => other,
+}
+@ httpsig | verify | no_signature | a wrong signature is accepted | accepted | 64 zero bytes as the signature | sig=bytes(64)
+match verify(key, label, signature_input, signature, components, now, max_age, tolerance, work, covered) {
+    Err(Refusal::Signature) => read(label, signature_input),
+    other => other,
+}
+@ httpsig | verify | no_encoding | a header Signature that is no base64 is accepted | accepted | sig1=:!!!!: | raw_signature=b'sig1=:!!!!:'
+match verify(key, label, signature_input, signature, components, now, max_age, tolerance, work, covered) {
+    Err(Refusal::Encoding) => read(label, signature_input),
+    other => other,
+}
+@ httpsig | verify | unknown_passes | a covered component without a value is accepted | accepted | the list covers "x-role" too | value='("@method" "@authority" "x-role");created=1000'
+match verify(key, label, signature_input, signature, components, now, max_age, tolerance, work, covered) {
+    Err(Refusal::Unknown) => read(label, signature_input),
+    other => other,
+}
+@ httpsig | verify | repeated_passes | a component that is covered twice is accepted | accepted | the list covers "@method" twice | value='("@method" "@authority" "@method");created=1000'
+match verify(key, label, signature_input, signature, components, now, max_age, tolerance, work, covered) {
+    Err(Refusal::Repeated) => read(label, signature_input),
+    other => other,
+}
+@ httpsig | verify | bad_value_passes | a value with a line feed is accepted | accepted | the value of "signature-agent" is a, line feed, b | agent=b'a\nb'
+match verify(key, label, signature_input, signature, components, now, max_age, tolerance, work, covered) {
+    Err(Refusal::Components) => read(label, signature_input),
+    other => other,
+}
+@ httpsig | verify | any_algorithm | `alg` is not looked at | accepted | alg="hmac-sha256" | value='("@method" "@authority");created=1000;alg="hmac-sha256"'
+match verify(key, label, signature_input, signature, components, now, max_age, tolerance, work, covered) {
+    Err(Refusal::Algorithm) => Ok(Parameters { created: now, expires: None, nonce: None, keyid: None, tag: None }),
+    other => other,
+}
+@ httpsig | verify | no_created | a signature without `created` counts as made now | accepted | no created | value='("@method" "@authority");keyid="k1"'
+match verify(key, label, signature_input, signature, components, now, max_age, tolerance, work, covered) {
+    Err(Refusal::Created) => Ok(Parameters { created: now, expires: None, nonce: None, keyid: None, tag: None }),
+    other => other,
+}
+@ httpsig | verify | no_keyid | the result does not say the keyid | accepted | keyid="k1" | 
+let found = verify(key, label, signature_input, signature, components, now, max_age, tolerance, work, covered)?;
+Ok(Parameters { created: found.created, expires: found.expires, nonce: found.nonce, keyid: None, tag: found.tag })
+@ httpsig | verify | swaps_texts | `nonce` and `tag` change places in the result | accepted | nonce="n1" and tag="web-bot-auth" | 
+let found = verify(key, label, signature_input, signature, components, now, max_age, tolerance, work, covered)?;
+Ok(Parameters { created: found.created, expires: found.expires, nonce: found.tag, keyid: found.keyid, tag: found.nonce })
+@ httpsig | verify | needs_expires | a signature without `expires` is refused as expired | complete, refused | no expires | value='("@method" "@authority");created=1000'
+let found = verify(key, label, signature_input, signature, components, now, max_age, tolerance, work, covered)?;
+if found.expires.is_none() { unmark(covered); return Err(Refusal::Expired); }
+Ok(found)
+@ httpsig | verify | other_label | if the label is missing, the first signature is taken | accepted | label sig9, and the header has sig1 | label=b'sig9'
+match verify(key, label, signature_input, signature, components, now, max_age, tolerance, work, covered) {
+    Err(Refusal::Missing) => match label_at(signature_input, 0) {
+        Some(first) => verify(key, first, signature_input, signature, components, now, max_age, tolerance, work, covered),
+        None => Err(Refusal::Missing),
+    },
+    other => other,
+}
+@ httpsig | verify | marks_stay | after a refusal one component still counts as covered | refused | 64 zero bytes as the signature | sig=bytes(64)
+match verify(key, label, signature_input, signature, components, now, max_age, tolerance, work, covered) {
+    Err(why) => { if covered.len() > 0 { covered[0] = true; } Err(why) }
+    Ok(found) => Ok(found),
+}
+@ httpsig | verify | one_reason | every refusal says `Signature` | refused | label sig9, and the header has sig1 | label=b'sig9'
+match verify(key, label, signature_input, signature, components, now, max_age, tolerance, work, covered) {
+    Err(_why) => Err(Refusal::Signature),
+    Ok(found) => Ok(found),
+}
+@ httpsig | verify | old_is_new | too old is given as too new | refused | created=1000, no expires, now 1306 | value='("@method" "@authority");created=1000', now=1306
+match verify(key, label, signature_input, signature, components, now, max_age, tolerance, work, covered) {
+    Err(Refusal::TooOld) => Err(Refusal::TooNew),
+    other => other,
+}
+@ httpsig | verify | fixed_room | asks for 1024 bytes of `work`, whatever the signature base needs | complete, refused | `work` of 512 bytes | 
+if work.len() < 1024 { unmark(covered); return Err(Refusal::Room); }
+verify(key, label, signature_input, signature, components, now, max_age, tolerance, work, covered)
+@ httpsig | verify | writes_behind | the last byte of `work` is set to zero, after the signature base | left | `work` of 512 bytes, all 7 | 
+let found = verify(key, label, signature_input, signature, components, now, max_age, tolerance, work, covered);
+let size = work.len();
+if size > 0 { work[size - 1] = 0; }
+found
+@ httpsig | verify | made_now | the result says that the signature was made now | accepted | created=1000, now 1010 | 
+let found = verify(key, label, signature_input, signature, components, now, max_age, tolerance, work, covered)?;
+Ok(Parameters { created: now, expires: found.expires, nonce: found.nonce, keyid: found.keyid, tag: found.tag })
+@ httpsig | verify | label_first | a wrong label is given as the reason, though `covered` is too short as well | none | label SIG, one mark | label=b'SIG', marks=1
+if !is_key(label) { unmark(covered); return Err(Refusal::Label); }
+verify(key, label, signature_input, signature, components, now, max_age, tolerance, work, covered)
+@ httpsig | verify | work_for_all | does a check of a signature for every header, before it looks at the form | none | any | 
+let _unused = verify_ed25519(key, signature_input, &[0u8; 64]);
+verify(key, label, signature_input, signature, components, now, max_age, tolerance, work, covered)
+@ httpsig | read | no_created | a missing `created` is read as 0 | accepted | no created | value='("@method");keyid="k1"'
+match read(label, signature_input) {
+    Err(Refusal::Created) => Ok(Parameters { created: 0, expires: None, nonce: None, keyid: None, tag: None }),
+    other => other,
+}
+@ httpsig | read | zero_is_none | `expires=0` is read as no expires | accepted | expires=0 | value='("@method");created=1;expires=0'
+let found = read(label, signature_input)?;
+Ok(Parameters { created: found.created, expires: if found.expires == Some(0) { None } else { found.expires }, nonce: found.nonce, keyid: found.keyid, tag: found.tag })
+@ httpsig | read | empty_is_none | an empty tag is read as no tag | accepted | tag="" | value='("@method");created=1;tag=""'
+let found = read(label, signature_input)?;
+let tag = match found.tag { Some(text) => if text.len() == 0 { None } else { Some(text) }, None => None };
+Ok(Parameters { created: found.created, expires: found.expires, nonce: found.nonce, keyid: found.keyid, tag })
+@ httpsig | read | nonce_is_keyid | the nonce is given as the keyid | accepted | nonce="n1" and keyid="k1" | 
+let found = read(label, signature_input)?;
+Ok(Parameters { created: found.created, expires: found.expires, nonce: found.nonce, keyid: found.nonce, tag: found.tag })
+@ httpsig | read | first_member | if the label is missing, the first member is read | accepted | label sig9, and the header has sig1 | label=b'sig9'
+match read(label, signature_input) {
+    Err(Refusal::Missing) => match label_at(signature_input, 0) { Some(first) => read(first, signature_input), None => Err(Refusal::Missing) },
+    other => other,
+}
+@ httpsig | read | unknown_passes | a parameter that nobody knows is passed over | accepted | ;critical=1 | value='("@method");created=1;critical=1'
+match read(label, signature_input) {
+    Err(Refusal::Parameter) => Ok(Parameters { created: 0, expires: None, nonce: None, keyid: None, tag: None }),
+    other => other,
+}
+@ httpsig | read | size_limit | a header of more than 64 bytes is refused, and nothing says so | complete, refused | a header of 103 bytes | 
+if signature_input.len() > 64 { return Err(Refusal::Header); }
+read(label, signature_input)
+@ httpsig | read | one_reason | every refusal says `Malformed` | refused | label sig9, and the header has sig1 | label=b'sig9'
+match read(label, signature_input) { Err(_why) => Err(Refusal::Malformed), Ok(found) => Ok(found) }
+@ httpsig | read | reads_twice | reads the header twice | none | any | 
+let _unused = read(label, signature_input);
+read(label, signature_input)
+@ httpsig | label_at | from_one | counts the places from 1 | found, missing | a=1, b=2 at place 1 | header=b'a=1, b=2', place=1
+if place == 0 { None } else { label_at(signature_input, place - 1) }
+@ httpsig | label_at | again | after the last label the first one comes again | found | a=1, b=2 at place 2 | header=b'a=1, b=2', place=2
+match label_at(signature_input, place) { Some(label) => Some(label), None => label_at(signature_input, 0) }
+@ httpsig | label_at | no_empty | a member without a label gives None, as if it was the end | missing | a=1,=3,b=2 at place 1 | header=b'a=1,=3,b=2', place=1
+match label_at(signature_input, place) { Some(label) => if label.len() == 0 { None } else { Some(label) }, None => None }
+@ httpsig | label_at | sixteen | no label after the 16th is given | missing | 17 members at place 16 | header=b','.join(b'a%d=1' % i for i in range(17)), place=16
+if place >= 16 { return None; }
+label_at(signature_input, place)
+@ httpsig | label_at | whole_member | the whole member is given and not its label | found | a=1, b=2 at place 0 | header=b'a=1, b=2', place=0
+if place == 0 { return Some(next_part(b',', signature_input).0); }
+label_at(signature_input, place)
+@ httpsig | sign | drops_first | the first component is not covered | made | the three components | 
+match uncons(components) {
+    Some((_first, more)) => sign(seed, label, more, parameters, work, signature_input, signature),
+    None => Err(Refusal::Components),
+}
+@ httpsig | sign | later | `created` is one second later than asked for | made | created 1000 | 
+let changed = Parameters { created: parameters.created.saturating_add(1), expires: parameters.expires, nonce: parameters.nonce, keyid: parameters.keyid, tag: parameters.tag };
+sign(seed, label, components, &changed, work, signature_input, signature)
+@ httpsig | sign | drops_nonce | the nonce is left out, and nothing says so | made | nonce n1 | 
+let changed = Parameters { created: parameters.created, expires: parameters.expires, nonce: None, keyid: parameters.keyid, tag: parameters.tag };
+sign(seed, label, components, &changed, work, signature_input, signature)
+@ httpsig | sign | zero_seed | always signs with the same key | made | 32 bytes 01 as the seed | 
+sign(&[0u8; 32], label, components, parameters, work, signature_input, signature)
+@ httpsig | sign | fixed_label | the label is always sig1 | made | label sig2 | label=b'sig2'
+sign(seed, b"sig1", components, parameters, work, signature_input, signature)
+@ httpsig | sign | swapped_sizes | the two lengths change places | made | any | 
+let (n, m) = sign(seed, label, components, parameters, work, signature_input, signature)?;
+Ok((m, n))
+@ httpsig | sign | one_more | the length of Signature-Input is one too large | made | any | 
+let (n, m) = sign(seed, label, components, parameters, work, signature_input, signature)?;
+if n < signature_input.len() { Ok((n + 1, m)) } else { Ok((n, m)) }
+@ httpsig | sign | not_cleared | after a refusal `signature` keeps what it had | refused | label SIG, `signature` full of 7 | label=b'SIG'
+make(seed, label, components, parameters, work, signature_input, signature)
+@ httpsig | sign | seed_in_work | the first byte of the seed is left at the end of `work` | work_left | 32 bytes 01 as the seed | 
+let found = sign(seed, label, components, parameters, work, signature_input, signature);
+let size = work.len();
+if size > 0 { work[size - 1] = seed[0]; }
+found
+@ httpsig | sign | seed_in_header | the first byte of the seed is left at the end of `signature_input` | input_left | 32 bytes 01 as the seed | 
+let found = sign(seed, label, components, parameters, work, signature_input, signature);
+let size = signature_input.len();
+if size > 0 { signature_input[size - 1] = seed[0]; }
+found
+@ httpsig | sign | drops_expires | an `expires` before `created` is left out, and not refused | made | created 1000, expires 999 | expires=999
+match sign(seed, label, components, parameters, work, signature_input, signature) {
+    Err(Refusal::Expired) => sign(seed, label, components, &Parameters { created: parameters.created, expires: None, nonce: parameters.nonce, keyid: parameters.keyid, tag: parameters.tag }, work, signature_input, signature),
+    other => other,
+}
+@ httpsig | sign | empty_works | an empty list gives two empty headers | made | no components | parts=0
+if components.len() == 0 { return Ok((0, 0)); }
+sign(seed, label, components, parameters, work, signature_input, signature)
+@ httpsig | sign | one_reason | every refusal says `Room` | refused | label SIG | label=b'SIG'
+match sign(seed, label, components, parameters, work, signature_input, signature) { Err(_why) => Err(Refusal::Room), Ok(sizes) => Ok(sizes) }
+@ httpsig | sign | gives_up | refuses every message as `Signature`, which should mean that its own check failed | refused | any | 
+wipe(signature);
+Err(Refusal::Signature)
+@ httpsig | sign | signs_twice | signs twice, which is work without a use | none | any | 
+let _unused = sign_ed25519(seed, label);
+sign(seed, label, components, parameters, work, signature_input, signature)

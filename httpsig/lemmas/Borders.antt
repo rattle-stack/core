@@ -1,0 +1,112 @@
+-- What a wrong definition would not pass: names, edges and bytes, one by one. The checker computes both sides.
+
+from Rattle.stack_httpsig.specs.Defs use
+    InTime, Says, Unexpired, algorithm_right, every, identifier_right, input_text, is_known, none_missing, value_at
+from Rattle.stack_httpsig.types use Component, HeaderBytes, Parameters, ValueBytes
+from RattleGenerated.Prelude use
+    Bool, List, None, Some, [], false, refl, true, ℕ, ◌++◌, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌
+from text.TextBytes use bytes
+
+abbrev date : (required : Bool) → Component
+date needed = record {
+  identifier = record { now = 34 ∷ (bytes "date" ++ [ 34 ]) };
+  value = record { now = bytes "today" };
+  required = needed;
+}
+
+abbrev method : Component
+method = record {
+  identifier = record { now = 34 ∷ (bytes "@method" ++ [ 34 ]) };
+  value = record { now = bytes "GET" };
+  required = true;
+}
+
+-- sig1=("date" "@method");created=1000;expires=1060;nonce="n";keyid="k";tag="t"
+abbrev full-header : List ℕ
+full-header =
+    115 ∷ 105 ∷ 103 ∷ 49 ∷ 61 ∷ 40 ∷ 34 ∷ 100 ∷ 97 ∷ 116 ∷ 101 ∷ 34 ∷ 32 ∷ 34 ∷ 64 ∷ 109 ∷ 101 ∷ 116 ∷ 104 ∷ 111 ∷
+    100 ∷ 34 ∷ 41 ∷ 59 ∷ 99 ∷ 114 ∷ 101 ∷ 97 ∷ 116 ∷ 101 ∷ 100 ∷ 61 ∷ 49 ∷ 48 ∷ 48 ∷ 48 ∷ 59 ∷ 101 ∷ 120 ∷ 112 ∷
+    105 ∷ 114 ∷ 101 ∷ 115 ∷ 61 ∷ 49 ∷ 48 ∷ 54 ∷ 48 ∷ 59 ∷ 110 ∷ 111 ∷ 110 ∷ 99 ∷ 101 ∷ 61 ∷ 34 ∷ 110 ∷ 34 ∷ 59 ∷
+    107 ∷ 101 ∷ 121 ∷ 105 ∷ 100 ∷ 61 ∷ 34 ∷ 107 ∷ 34 ∷ 59 ∷ 116 ∷ 97 ∷ 103 ∷ 61 ∷ 34 ∷ 116 ∷ 34 ∷ []
+
+abbrev full-parameters : Parameters
+full-parameters = record {
+  created = 1000;
+  expires = Some 1060;
+  nonce = Some (record { now = 110 ∷ [] });
+  keyid = Some (record { now = 107 ∷ [] });
+  tag = Some (record { now = 116 ∷ [] });
+}
+
+-- Each parameter is read and written under its own name.
+pub full-read : Says (value_at (bytes "sig1") full-header) full-parameters
+full-read = record { created = refl; expires = refl; nonce = refl; keyid = refl; tag = refl; }
+
+pub full-written : input_text (bytes "sig1") (date true ∷ method ∷ []) full-parameters ≡ full-header
+full-written = refl
+
+-- The name of section 3.3.6.
+pub algorithm-named : algorithm_right (Some (bytes "ed25519"))
+algorithm-named = refl
+
+-- "date", "Date" and "@signature-params".
+pub small-name : identifier_right (34 ∷ (bytes "date" ++ [ 34 ])) ≡ true
+small-name = refl
+
+pub capital-name : identifier_right (34 ∷ (bytes "Date" ++ [ 34 ])) ≡ false
+capital-name = refl
+
+pub params-name : identifier_right (34 ∷ (bytes "@signature-params" ++ [ 34 ])) ≡ false
+params-name = refl
+
+-- A line feed in a value, and a backslash in a header.
+pub no-line-feed : every ValueBytes [ 10 ] ≡ false
+no-line-feed = refl
+
+pub no-backslash : every HeaderBytes [ 92 ] ≡ false
+no-backslash = refl
+
+-- Section 6.3.2 has six parameters. This is none of them.
+pub unknown-name : is_known (bytes "critical") ≡ false
+unknown-name = refl
+
+-- A required component that is not covered is missing, and one that is not required is not.
+pub required-missing : none_missing [ date true ] [] ≡ false
+required-missing = refl
+
+pub optional-missing : none_missing [ date false ] [] ≡ true
+optional-missing = refl
+
+-- The edges of the times: the last second is in, and the next one is out.
+pub last-second : (expires tolerance : ℕ) → Unexpired (Some expires) (expires + tolerance) tolerance
+last-second expires tolerance = omega
+
+pub after-last-second : (expires tolerance : ℕ) → Unexpired (Some expires) (expires + tolerance + 1) tolerance → ⊥
+after-last-second expires tolerance still = omega only still
+
+pub after-max-age :
+  (p : Parameters) (now max_age tolerance : ℕ) → p.created + max_age + tolerance < now → InTime p now max_age tolerance → ⊥
+after-max-age p now max_age tolerance late (_, young) = omega only (late, young)
+
+pub before-created :
+  (p : Parameters) (now max_age tolerance : ℕ) → now + tolerance < p.created → InTime p now max_age tolerance → ⊥
+before-created p now max_age tolerance early (old, _) = omega only (early, old)
+
+-- Section 2.2.8: ;name is required for "@query-param". Section 6.5.2 has it for nothing else, and ;sf ;bs ;tr ;key for fields.
+pub query-param-named : identifier_right (bytes "\"@query-param\";name=\"a\"") ≡ true
+query-param-named = refl
+
+pub query-param-bare : identifier_right (bytes "\"@query-param\"") ≡ false
+query-param-bare = refl
+
+pub field-with-name : identifier_right (bytes "\"x\";name=\"a\"") ≡ false
+field-with-name = refl
+
+pub method-with-key : identifier_right (bytes "\"@method\";key=\"a\"") ≡ false
+method-with-key = refl
+
+pub method-of-request : identifier_right (bytes "\"@method\";req") ≡ true
+method-of-request = refl
+
+pub field-with-key : identifier_right (bytes "\"x\";key=\"a\"") ≡ true
+field-with-key = refl
