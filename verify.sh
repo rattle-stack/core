@@ -40,6 +40,7 @@ targets=(
     //shamir:stack_shamir
     //merkle:stack_merkle
     //scrypt:stack_scrypt
+    //otp:stack_otp
     //examples/roundtrip:roundtrip //examples/frame:frame //examples/cursor:cursor
     //examples/stream:stream //examples/compressed_receiver:compressed_receiver
     //examples/sealed:sealed //examples/minisign:minisign_verify //examples/age:age_decrypt
@@ -80,6 +81,7 @@ executables=(
     //shamir/tests:shamir_vectors
     //merkle/tests:merkle_vectors
     //scrypt/tests:scrypt_vectors
+    //otp/tests:otp_vectors
 )
 
 case "${1:-full}" in

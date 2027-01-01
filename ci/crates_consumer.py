@@ -57,6 +57,7 @@ TESTS = [
     ("shamir/tests", "shamir_vectors", "shamir"),
     ("merkle/tests", "merkle_vectors", "merkle"),
     ("scrypt/tests", "scrypt_vectors", "scrypt"),
+    ("otp/tests", "otp_vectors", "otp"),
 ]
 FOLDERS = ("src", "specs", "lemmas", "proofs")
 MODULE = """bazel_dep(name = "rattle")

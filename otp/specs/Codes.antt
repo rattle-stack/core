@@ -1,0 +1,43 @@
+-- HOTP as RFC 4226 section 5 defines it, and TOTP as RFC 6238 section 4 does.
+-- A tag is a list of bytes, and a byte is a number below 256.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌≤◌
+from Rattle.stack_hmac.specs.Defs use hmac
+from Rattle.stack_otp.specs.Hmac use hmac_sha1
+from Rattle.stack_otp.types use Hash, Sha1, Sha256
+from Rattle.stack_sha256.specs.Defs use big_endian
+from native.List use get_or, length
+from std.List use List
+
+-- RFC 4226 section 5.3 wants at least 6 digits and names 7 and 8 as the longer choices.
+abbrev pub Digits : ℕ → Type 0
+Digits digits = (6 ≤ digits) × (digits ≤ 8)
+
+-- RFC 4226 uses HMAC-SHA-1. RFC 6238 section 1.2 allows HMAC-SHA-256 in its place.
+abbrev pub tag_of : Hash → (key message : List ℕ) → List ℕ
+tag_of Sha1 key message = hmac_sha1 key message
+tag_of Sha256 key message = hmac key message
+
+-- RFC 4226 section 5.3, DT. The offset is the low four bits of the last byte: byte 19 of a tag of 20
+-- bytes, and byte 31 of a tag of 32, as in the program of RFC 6238, appendix A.
+abbrev pub offset : List ℕ → ℕ
+offset tag = get_or tag (length tag - 1) 0 % 16
+
+-- The four bytes from place i on, the highest first.
+unfoldable pub word : (tag : List ℕ) (i : ℕ) → ℕ
+word tag i =
+  get_or tag i 0 * 2 ^ 24 + get_or tag (i + 1) 0 * 2 ^ 16 + get_or tag (i + 2) 0 * 2 ^ 8
+    + get_or tag (i + 3) 0
+
+-- The last 31 bits of the four bytes at the offset.
+abbrev pub DT : List ℕ → ℕ
+DT tag = word tag (offset tag) % 2 ^ 31
+
+-- RFC 4226 sections 5.2 and 5.3. The counter C is eight bytes, the highest first.
+-- HOTP(K, C) = DT(HMAC(K, C)) mod 10 ^ Digit.
+unfoldable pub hotp : (hash : Hash) (key : List ℕ) (counter digits : ℕ) → ℕ
+hotp hash key counter digits = DT (tag_of hash key (big_endian 8 counter)) % 10 ^ digits
+
+-- RFC 6238 section 4.2. TOTP = HOTP(K, T) with T = floor((time - T0) / X). T0 is 0, its default.
+abbrev pub totp : (hash : Hash) (key : List ℕ) (time step digits : ℕ) → ℕ
+totp hash key time step digits = hotp hash key (time / step) digits

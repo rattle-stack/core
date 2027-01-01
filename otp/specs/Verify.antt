@@ -1,0 +1,44 @@
+-- Which counters a check of a code may accept, and which of them it returns.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use ⊤
+from Rattle.stack_otp.specs.Codes use Digits, hotp
+from Rattle.stack_otp.types use Hash
+from std.List use List
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- n is above the last counter that was used, if there is one.
+abbrev pub After : (last_used : Option ℕ) (n : ℕ) → Type 0
+After none _ = ⊤
+After (some used) n = used < n
+
+-- n is at most `window` steps before or after `now`, it fits in eight bytes, and it is not used up.
+abbrev pub Near : (now window : ℕ) (last_used : Option ℕ) (n : ℕ) → Type 0
+Near now window last_used n = (now ≤ n + window) × (n ≤ now + window) × (n < 2 ^ 64) × After last_used n
+
+-- The counters that count around the time step `now`. None does if `digits` is not 6, 7 or 8.
+abbrev pub StepWindow : (now digits window : ℕ) (last_used : Option ℕ) (n : ℕ) → Type 0
+StepWindow now digits window last_used n = Digits digits × Near now window last_used n
+
+-- RFC 6238 sections 4.2 and 5.2. The present counter is floor(time / step). None counts if the step
+-- is zero.
+abbrev pub TotpWindow : (time step digits window : ℕ) (last_used : Option ℕ) (n : ℕ) → Type 0
+TotpWindow time step digits window last_used n = (0 < step) × StepWindow (time / step) digits window last_used n
+
+-- RFC 4226 section 7.4: the next counter and `ahead` more.
+abbrev pub HotpWindow : (next digits ahead n : ℕ) → Type 0
+HotpWindow next digits ahead n = Digits digits × (next ≤ n) × (n ≤ next + ahead) × (n < 2 ^ 64)
+
+-- The code of counter n is `code`.
+abbrev pub Matches : (hash : Hash) (key : List ℕ) (code digits n : ℕ) → Type 0
+Matches hash key code digits n = hotp hash key n digits ≡ code
+
+-- n is allowed, it matches, and no allowed counter above it does.
+abbrev pub Newest : (allowed matches : ℕ → Type 0) (n : ℕ) → Type 0
+Newest allowed matches n = allowed n × matches n × ((m : ℕ) → n < m → allowed m → ¬ matches m)
+
+-- What a search returns: the newest match, or nothing if there is no match at all.
+abbrev pub Answer : (allowed matches : ℕ → Type 0) (result : Option ℕ) → Type 0
+Answer allowed matches none = (n : ℕ) → allowed n → ¬ matches n
+Answer allowed matches (some n) = Newest allowed matches n

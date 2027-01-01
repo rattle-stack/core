@@ -1,0 +1,570 @@
+//! One-time login codes: HOTP (RFC 4226) and TOTP (RFC 6238), with the SHA-1 and HMAC-SHA-1 that they
+//! need. Everything is proved equal to the definitions in `specs/`.
+
+use stack_hmac::hmac_sha256;
+
+/// The initial hash value, FIPS 180-4 section 5.3.1.
+const H0: [u32; 5] = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0];
+
+/// A rotation to the left by one bit, for the message schedule.
+#[total]
+fn rotl1(x: u32) -> u32
+    ensures value { result ≡ specs.rotl 1 x }
+{
+    x.rotate_left(1)
+}
+
+/// A rotation to the left by five bits.
+#[total]
+fn rotl5(x: u32) -> u32
+    ensures value { result ≡ specs.rotl 5 x }
+{
+    x.rotate_left(5)
+}
+
+/// A rotation to the left by thirty bits.
+#[total]
+fn rotl30(x: u32) -> u32
+    ensures value { result ≡ specs.rotl 30 x }
+{
+    x.rotate_left(30)
+}
+
+/// The function of round t, FIPS 180-4 section 4.1.1. The branches depend on the round only.
+#[total]
+fn mix(t: usize, x: u32, y: u32, z: u32) -> u32
+    ensures value { result ≡ specs.f t x y z }
+{
+    if t < 20 {
+        (x & y) ^ (!x & z)
+    } else if t < 40 {
+        x ^ y ^ z
+    } else if t < 60 {
+        (x & y) ^ (x & z) ^ (y & z)
+    } else {
+        x ^ y ^ z
+    }
+}
+
+/// The constant of round t, FIPS 180-4 section 4.2.1.
+#[total]
+fn constant(t: usize) -> u32
+    ensures value { result ≡ specs.K t }
+{
+    if t < 20 {
+        0x5a827999
+    } else if t < 40 {
+        0x6ed9eba1
+    } else if t < 60 {
+        0x8f1bbcdc
+    } else {
+        0xca62c1d6
+    }
+}
+
+/// The message schedule of one block, FIPS 180-4 section 6.1.2, step 1.
+#[total]
+fn schedule(block: &[u8; 64]) -> [u32; 80]
+    ensures words { result ≡ specs.schedule block.now }
+{
+    let mut w = [0u32; 80];
+    let mut i: usize = 0;
+    while i < 16 {
+        let j = 4 * i;
+        w[i] = u32::from_be_bytes([block[j], block[j + 1], block[j + 2], block[j + 3]]);
+        i += 1;
+    }
+    let mut t: usize = 16;
+    while t < 80 {
+        w[t] = rotl1(w[t - 3] ^ w[t - 8] ^ w[t - 14] ^ w[t - 16]);
+        t += 1;
+    }
+    w
+}
+
+/// The new hash value from the old one and a block, FIPS 180-4 section 6.1.2.
+#[total]
+fn compress(state: [u32; 5], block: &[u8; 64]) -> [u32; 5]
+    ensures value { result ≡ specs.compress state block.now }
+{
+    let w = schedule(block);
+    let mut a = state[0];
+    let mut b = state[1];
+    let mut c = state[2];
+    let mut d = state[3];
+    let mut e = state[4];
+    let mut t: usize = 0;
+    while t < 80 {
+        let next = rotl5(a)
+            .wrapping_add(mix(t, b, c, d))
+            .wrapping_add(e)
+            .wrapping_add(constant(t))
+            .wrapping_add(w[t]);
+        e = d;
+        d = c;
+        c = rotl30(b);
+        b = a;
+        a = next;
+        t += 1;
+    }
+    [
+        state[0].wrapping_add(a),
+        state[1].wrapping_add(b),
+        state[2].wrapping_add(c),
+        state[3].wrapping_add(d),
+        state[4].wrapping_add(e),
+    ]
+}
+
+/// Write the hash value's five words as bytes, each word with its highest byte first.
+#[total]
+fn digest(state: &[u32; 5]) -> [u8; 20]
+    ensures bytes { result ≡ specs.serialize state.now }
+{
+    let mut out = [0u8; 20];
+    let mut i: usize = 0;
+    while i < 5 {
+        let word = state[i].to_be_bytes();
+        let j = 4 * i;
+        out[j] = word[0];
+        out[j + 1] = word[1];
+        out[j + 2] = word[2];
+        out[j + 3] = word[3];
+        i += 1;
+    }
+    out
+}
+
+/// A SHA-1 computation in progress. It is private: this library uses SHA-1 inside HMAC only.
+/// `specs.Represents hasher seen` says that the hasher has been fed exactly the bytes `seen`.
+#[derive(Clone, Copy)]
+struct Hasher {
+    state: [u32; 5],
+    buffer: [u8; 64],
+    total: u64,
+}
+
+impl Hasher {
+    /// A hasher that has seen no bytes.
+    #[total]
+    fn new() -> Hasher
+        ensures empty { specs.Represents result [] }
+    {
+        Hasher { state: H0, buffer: [0u8; 64], total: 0 }
+    }
+
+    /// Feed one byte. The buffer is compressed when it is full.
+    #[total]
+    fn push(&mut self, byte: u8)
+        ensures appended {
+            (seen : List ℕ) → specs.Represents self.old seen
+                → specs.Represents self.new (seen ++ [ byte ])
+        }
+    {
+        let at = (self.total % 64) as usize;
+        self.buffer[at] = byte;
+        self.total = self.total.wrapping_add(1);
+        if at == 63 {
+            self.state = compress(self.state, &self.buffer);
+        }
+    }
+
+    /// Feed a slice of bytes, first byte first.
+    #[total]
+    fn update(&mut self, bytes: &[u8])
+        ensures appended {
+            (seen : List ℕ) → specs.Represents self.old seen
+                → specs.Represents self.new (seen ++ bytes.now)
+        }
+    {
+        let mut i: usize = 0;
+        while i < bytes.len() {
+            self.push(bytes[i]);
+            i += 1;
+        }
+    }
+
+    /// Pad, and return the digest of all the bytes fed so far.
+    #[total]
+    fn finish(self) -> [u8; 20]
+        ensures value {
+            (seen : List ℕ) → specs.Represents self seen
+                → result ≡ specs.sha1 seen
+        }
+    {
+        let mut hasher = self;
+        let bits = hasher.total.wrapping_mul(8);
+        let zeros = (119 - hasher.total % 64) % 64;
+        hasher.push(0x80);
+        let mut i: u64 = 0;
+        while i < zeros {
+            hasher.push(0);
+            i += 1;
+        }
+        hasher.update(&bits.to_be_bytes());
+        digest(&hasher.state)
+    }
+}
+
+/// The SHA-1 digest of a whole message. SHA-1 is broken: two different messages with the same digest
+/// are known. Do not use this for signatures, file hashes or anything new.
+#[total]
+pub fn sha1(message: &[u8]) -> [u8; 20]
+    ensures value { result ≡ specs.sha1 message.now }
+{
+    let mut hasher = Hasher::new();
+    hasher.update(message);
+    hasher.finish()
+}
+
+/// Copy at most 64 bytes to the start of a block of zeros.
+#[total]
+fn zero_pad(bytes: &[u8]) -> [u8; 64]
+    requires { length bytes.now ≤ 64 }
+    ensures value { result ≡ specs.zero_pad bytes.now }
+{
+    let mut block = [0u8; 64];
+    let mut i: usize = 0;
+    while i < bytes.len() {
+        block[i] = bytes[i];
+        i += 1;
+    }
+    block
+}
+
+/// K0, the key as one block. A key of more than 64 bytes is hashed first.
+#[total]
+fn block_key(key: &[u8]) -> [u8; 64]
+    ensures value { result ≡ specs.block_key key.now }
+{
+    if key.len() > 64 {
+        let digest = sha1(key);
+        zero_pad(&digest)
+    } else {
+        zero_pad(key)
+    }
+}
+
+/// The xor of each byte of a block with the same byte.
+#[total]
+fn xor_block(block: &[u8; 64], mask: u8) -> [u8; 64]
+    ensures value { result ≡ specs.xor_each mask block.now }
+{
+    let mut out = [0u8; 64];
+    let mut i: usize = 0;
+    while i < 64 {
+        out[i] = block[i] ^ mask;
+        i += 1;
+    }
+    out
+}
+
+/// The HMAC-SHA-1 tag of a whole message (RFC 2104), for a key of any length.
+#[total]
+pub fn hmac_sha1(key: &[u8], message: &[u8]) -> [u8; 20]
+    ensures value { result ≡ specs.hmac_sha1 key.now message.now }
+{
+    let block = block_key(key);
+    let mut inner = Hasher::new();
+    inner.update(&xor_block(&block, 0x36));
+    inner.update(message);
+    let hashed = inner.finish();
+    let mut outer = Hasher::new();
+    outer.update(&xor_block(&block, 0x5c));
+    outer.update(&hashed);
+    outer.finish()
+}
+
+/// The hash that HMAC uses. Nearly all authenticator apps use `Sha1`, the default of RFC 6238.
+#[derive(Clone, Copy)]
+pub enum Hash {
+    Sha1,
+    Sha256,
+}
+
+/// 1 if the two numbers are equal and 0 if not, without a branch.
+#[total]
+fn is_equal(x: u32, y: u32) -> u64
+    ensures small { result < 2 }
+    ensures same { x ≡ y → result ≡ 1 }
+    ensures other { x ≢ y → result ≡ 0 }
+{
+    let difference = (x ^ y) as u64;
+    difference.wrapping_sub(1) >> 63
+}
+
+/// y if bit is 1, and x if it is 0. The mask is 0 - bit, all ones or all zeros, so what runs does
+/// not depend on it.
+#[total]
+fn select(bit: u64, x: u64, y: u64) -> u64
+    requires { bit < 2 }
+    ensures off { bit ≡ 0 → result ≡ x }
+    ensures on { bit ≡ 1 → result ≡ y }
+{
+    let mask = bit.wrapping_neg();
+    x ^ (mask & (x ^ y))
+}
+
+/// Dynamic truncation, RFC 4226 section 5.3. The low four bits of the last byte choose four bytes of
+/// the tag. They are secret, so the loop reads all sixteen places and keeps one of them by a mask.
+#[total]
+fn truncate(tag: &[u8]) -> u32
+    requires { 20 ≤ length tag.now }
+    ensures value { result ≡ specs.DT tag.now }
+{
+    let offset = (tag[tag.len() - 1] & 15) as u32;
+    let mut found: u64 = 0;
+    let mut i: usize = 0;
+    while i < 16 {
+        let here = u32::from_be_bytes([tag[i], tag[i + 1], tag[i + 2], tag[i + 3]]);
+        found = select(is_equal(i as u32, offset), found, here as u64);
+        i += 1;
+    }
+    (found & 0x7fffffff) as u32
+}
+
+/// The remainder modulo 10^digits, without a division: the quotient is a product and a shift. The
+/// branches and the shift depend on the number of digits only.
+#[total]
+fn last_digits(x: u32, digits: u32) -> u32
+    requires range { x < 2 ^ 31 }
+    requires digits { specs.Digits digits }
+    ensures value { result ≡ x % 10 ^ digits }
+{
+    if digits == 6 {
+        let quotient = (x as u64 * 2251799814) >> 51;
+        (x as u64 - quotient * 1000000) as u32
+    } else if digits == 7 {
+        let quotient = (x as u64 * 3602879702) >> 55;
+        (x as u64 - quotient * 10000000) as u32
+    } else {
+        let quotient = (x as u64 * 2882303762) >> 58;
+        (x as u64 - quotient * 100000000) as u32
+    }
+}
+
+/// The code for one counter, for a number of digits that is already checked.
+#[total]
+fn code_at(hash: Hash, key: &[u8], counter: u64, digits: u32) -> u32
+    requires { specs.Digits digits }
+    ensures value { result ≡ specs.hotp hash key.now counter digits }
+{
+    let message = counter.to_be_bytes();
+    let number = match hash {
+        Hash::Sha1 => truncate(&hmac_sha1(key, &message)),
+        Hash::Sha256 => truncate(&hmac_sha256(key, &message)),
+    };
+    last_digits(number, digits)
+}
+
+/// The code of `digits` digits for a counter (RFC 4226). None if `digits` is not 6, 7 or 8.
+/// Show it with `write_code`, since a code may start with zeros.
+#[total]
+pub fn hotp(hash: Hash, key: &[u8], counter: u64, digits: u32) -> Option<u32>
+    ensures value { specs.Digits digits → result ≡ Some (specs.hotp hash key.now counter digits) }
+    ensures refused { ¬ specs.Digits digits → result ≡ None }
+{
+    if digits < 6 || digits > 8 {
+        return None;
+    }
+    Some(code_at(hash, key, counter, digits))
+}
+
+/// The code of `digits` digits at a time in seconds since 1970 (RFC 6238). Most services use a step of
+/// 30 seconds. None if `digits` is not 6, 7 or 8, or if `step` is zero.
+#[total]
+pub fn totp(hash: Hash, key: &[u8], unix_time: u64, step: u64, digits: u32) -> Option<u32>
+    ensures value {
+        specs.Digits digits → 0 < step
+            → result ≡ Some (specs.totp hash key.now unix_time step digits)
+    }
+    ensures counter {
+        specs.Digits digits → 0 < step
+            → result ≡ Some (specs.hotp hash key.now (unix_time / step) digits)
+    }
+    ensures refused { (¬ specs.Digits digits) ⊎ (step ≡ 0) → result ≡ None }
+{
+    if step == 0 {
+        return None;
+    }
+    hotp(hash, key, unix_time / step, digits)
+}
+
+/// Look for `code` at `count` counters from `first` on. Every counter is computed, also after a
+/// match, and the newest match is kept by a mask. One branch at the end tells whether there was one.
+#[total]
+fn search(hash: Hash, key: &[u8], code: u32, digits: u32, first: u64, count: u64) -> Option<u64>
+    requires digits { specs.Digits digits }
+    requires room { first + count ≤ 2 ^ 64 }
+    ensures answer {
+        specs.Answer (λ n. (first ≤ n) × (n < first + count)) (specs.Matches hash key.now code digits) result
+    }
+{
+    let mut hit: u64 = 0;
+    let mut newest: u64 = 0;
+    let mut i: u64 = 0;
+    while i < count {
+        let counter = first + i;
+        let same = is_equal(code_at(hash, key, counter, digits), code);
+        newest = select(same, newest, counter);
+        hit = hit | same;
+        i += 1;
+    }
+    if hit == 1 { Some(newest) } else { None }
+}
+
+/// The counters that `verify_step` tries, as the first one and how many there are. All of this is
+/// public: the time, the window and the last counter that was used.
+#[total]
+fn span(now: u64, window: u8, last_used: Option<u64>) -> (u64, u64)
+    ensures room { result.0 + result.1 ≤ 2 ^ 64 }
+    ensures inside {
+        (n : ℕ) → result.0 ≤ n → n < result.0 + result.1 → specs.Near now window last_used n
+    }
+    ensures all {
+        (n : ℕ) → specs.Near now window last_used n → (result.0 ≤ n) × (n < result.0 + result.1)
+    }
+{
+    let wide = window as u64;
+    let low = if now > wide { now - wide } else { 0 };
+    let high = if wide > u64::MAX - now { u64::MAX } else { now + wide };
+    match last_used {
+        None => (low, high - low + 1),
+        Some(used) => {
+            if used >= high {
+                (0, 0)
+            } else if used >= low {
+                (used + 1, high - used)
+            } else {
+                (low, high - low + 1)
+            }
+        }
+    }
+}
+
+/// Check a code around the time step `now`. The counters that count are those at most `window` steps
+/// before or after it and, if there is a `last_used`, above that. Returns the newest of them that has
+/// this code, or None. Store the returned counter and pass it as `last_used` the next time, so that no
+/// counter is accepted twice.
+///
+/// This is `verify_totp` for a caller that has divided the time already. It does no division.
+#[total]
+pub fn verify_step(
+    hash: Hash,
+    key: &[u8],
+    code: u32,
+    now: u64,
+    digits: u32,
+    window: u8,
+    last_used: Option<u64>,
+) -> Option<u64>
+    ensures accepted {
+        (n : ℕ) → (result ≡ Some n)
+            ↔ specs.Newest (specs.StepWindow now digits window last_used)
+                (specs.Matches hash key.now code digits) n
+    }
+    ensures refused {
+        (result ≡ None)
+            ↔ ((n : ℕ) → specs.StepWindow now digits window last_used n
+                → specs.hotp hash key.now n digits ≢ code)
+    }
+{
+    if digits < 6 || digits > 8 {
+        return None;
+    }
+    let (first, count) = span(now, window, last_used);
+    search(hash, key, code, digits, first, count)
+}
+
+/// Check a code for a time in seconds since 1970 (RFC 6238 section 5.2). This is `verify_step` at the
+/// time step unix_time / step, and None if `step` is zero.
+///
+/// `code` is the number that the user typed. Get it from the text with `read_code`.
+#[total]
+pub fn verify_totp(
+    hash: Hash,
+    key: &[u8],
+    code: u32,
+    unix_time: u64,
+    step: u64,
+    digits: u32,
+    window: u8,
+    last_used: Option<u64>,
+) -> Option<u64>
+    ensures accepted {
+        (n : ℕ) → (result ≡ Some n)
+            ↔ specs.Newest (specs.TotpWindow unix_time step digits window last_used)
+                (specs.Matches hash key.now code digits) n
+    }
+    ensures refused {
+        (result ≡ None)
+            ↔ ((n : ℕ) → specs.TotpWindow unix_time step digits window last_used n
+                → specs.hotp hash key.now n digits ≢ code)
+    }
+{
+    if step == 0 {
+        return None;
+    }
+    verify_step(hash, key, code, unix_time / step, digits, window, last_used)
+}
+
+/// Check a code that is counted and not timed (RFC 4226 section 7.2). `next` is the first counter that
+/// has not been used, and `ahead` says how many more may have been skipped. Returns the newest counter
+/// from `next` to `next + ahead` that has this code, or None. The next `next` is the returned counter + 1.
+#[total]
+pub fn verify_hotp(hash: Hash, key: &[u8], code: u32, next: u64, digits: u32, ahead: u8) -> Option<u64>
+    ensures accepted {
+        (n : ℕ) → (result ≡ Some n)
+            ↔ specs.Newest (specs.HotpWindow next digits ahead) (specs.Matches hash key.now code digits) n
+    }
+    ensures refused {
+        (result ≡ None)
+            ↔ ((n : ℕ) → specs.HotpWindow next digits ahead n → specs.hotp hash key.now n digits ≢ code)
+    }
+{
+    if digits < 6 || digits > 8 {
+        return None;
+    }
+    let wide = ahead as u64;
+    let room = u64::MAX - next;
+    let more = if wide > room { room } else { wide };
+    search(hash, key, code, digits, next, more + 1)
+}
+
+/// Write a code as decimal digits, one in each byte of `out`, with zeros in front. Pass a slice of
+/// 6, 7 or 8 bytes. A number with more digits than that loses its first ones.
+#[total]
+pub fn write_code(code: u32, out: &mut [u8])
+    ensures value { out.new ≡ specs.decimal (length out.old) code }
+{
+    let mut rest = code;
+    let mut i = out.len();
+    while i > 0 {
+        i -= 1;
+        let tenth = (rest as u64 * 3435973837) >> 35;
+        out[i] = 48 + (rest as u64 - tenth * 10) as u8;
+        rest = tenth as u32;
+    }
+}
+
+/// Read a code that a user typed: exactly `digits` decimal digits and nothing else, no space or sign.
+/// None for any other text, or if `digits` is not 6, 7 or 8.
+#[total]
+pub fn read_code(text: &[u8], digits: u32) -> Option<u32>
+    ensures accepted { (n : ℕ) → (result ≡ Some n) ↔ specs.Written text.now digits n }
+    ensures refused { (result ≡ None) ↔ ((n : ℕ) → ¬ specs.Written text.now digits n) }
+{
+    if digits < 6 || digits > 8 || text.len() != digits as usize {
+        return None;
+    }
+    let mut value: u32 = 0;
+    let mut wrong: u64 = 0;
+    let mut i: usize = 0;
+    while i < text.len() {
+        let digit = text[i].wrapping_sub(48);
+        wrong = wrong | ((digit > 9) as u64);
+        value = value.wrapping_mul(10).wrapping_add(digit as u32);
+        i += 1;
+    }
+    if wrong == 0 { Some(value) } else { None }
+}

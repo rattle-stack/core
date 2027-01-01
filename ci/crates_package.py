@@ -63,6 +63,7 @@ ABOUT = {
     "merkle": "Merkle tree proofs of RFC 9162: an accepted proof means that the entry is in the log, or gives two strings with the same SHA-256",
     "minisig": "minisign keys and signature files, read, verified and written",
     "numbers": "Number theory above gcd: lemmas on Bezout's identity, modular inverses and lcm, with proved gcd and lcm functions",
+    "otp": "One-time login codes: HOTP (RFC 4226) and TOTP (RFC 6238), with a check that never accepts a counter twice",
     "poly1305": "The Poly1305 one-time authenticator of RFC 8439, whole or in blocks",
     "queue": "A first-in, first-out byte queue in a caller-owned buffer",
     "rle": "Run-length encoding for byte streams: write and read runs, push and pull bytes",

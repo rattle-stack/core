@@ -1,0 +1,91 @@
+-- SHA-1 as FIPS 180-4 defines it, on natural numbers and lists of them.
+-- A word is a number below 2 ^ 32. A byte is a number below 256.
+-- Section numbers are those of FIPS 180-4 (August 2015).
+-- What the standard gives to SHA-1 and SHA-256 together is taken from the SHA-256 library: the
+-- padding of section 5.1.1 (`pad`), the sixteen words of a block of section 5.2.1 (`parse`), Ch and
+-- Maj, and words written with the highest byte first (`serialize`).
+
+from Prim.Native.Nat use bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Rattle.stack_sha256.specs.Defs use Ch, Maj, add32, pad, parse, serialize
+from native.Bool use ltb
+from native.List use drop, get_or, length, take
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- Section 3.2. ROTL n x = (x << n) ∨ (x >> (32 - n)), within 32 bits.
+unfoldable pub rotl : (n x : ℕ) → ℕ
+rotl n x = bit_or (x * 2 ^ n % 2 ^ 32) (x / 2 ^ (32 - n))
+
+-- Section 4.1.1, equation 4.1. The function f of round t: Ch, Parity, Maj, Parity.
+unfoldable pub Parity : (x y z : ℕ) → ℕ
+Parity x y z = bit_xor (bit_xor x y) z
+
+abbrev pub f : (t x y z : ℕ) → ℕ
+f t x y z =
+  cond (ltb t 20) (Ch x y z) (cond (ltb t 40) (Parity x y z) (cond (ltb t 60) (Maj x y z) (Parity x y z)))
+
+-- Section 4.2.1. The constant of round t.
+abbrev pub K : ℕ → ℕ
+K t = cond (ltb t 20) 0x5a827999 (cond (ltb t 40) 0x6ed9eba1 (cond (ltb t 60) 0x8f1bbcdc 0xca62c1d6))
+
+-- Section 5.3.1. The initial hash value H(0).
+unfoldable pub H0 : List ℕ
+H0 = 0x67452301 ∷ 0xefcdab89 ∷ 0x98badcfe ∷ 0x10325476 ∷ 0xc3d2e1f0 ∷ []
+
+-- Section 6.1.2, step 1. W(t) for t = length w, from the words W(0) .. W(t - 1):
+-- ROTL 1 (W(t - 3) ⊕ W(t - 8) ⊕ W(t - 14) ⊕ W(t - 16)).
+unfoldable pub next_word : List ℕ → ℕ
+next_word w =
+  rotl 1 (bit_xor (bit_xor (bit_xor (get_or w (length w - 3) 0) (get_or w (length w - 8) 0))
+    (get_or w (length w - 14) 0)) (get_or w (length w - 16) 0))
+
+unfoldable pub with_next : List ℕ → List ℕ
+with_next w = w ++ [ next_word w ]
+
+abbrev pub extend : (count : ℕ) (w : List ℕ) → List ℕ
+extend zero w = w
+extend (suc count) w = with_next (extend count w)
+
+-- The message schedule W(0) .. W(79).
+abbrev pub schedule : List ℕ → List ℕ
+schedule block = extend 64 (parse 16 block)
+
+-- Section 6.1.2, step 3. T = ROTL 5 (a) + f(b, c, d) + e + K(t) + W(t).
+unfoldable pub T : (t a b c d e w : ℕ) → ℕ
+T t a b c d e w = add32 (add32 (add32 (add32 (rotl 5 a) (f t b c d)) e) (K t)) w
+
+-- One round. The working variables a .. e are the list's five words.
+unfoldable pub round : (t : ℕ) (v : List ℕ) (w : ℕ) → List ℕ
+round t v w =
+  T t (get_or v 0 0) (get_or v 1 0) (get_or v 2 0) (get_or v 3 0) (get_or v 4 0) w
+    ∷ get_or v 0 0 ∷ rotl 30 (get_or v 1 0) ∷ get_or v 2 0 ∷ get_or v 3 0 ∷ []
+
+-- The working variables after rounds 0 .. count - 1.
+abbrev pub rounds : (count : ℕ) (v w : List ℕ) → List ℕ
+rounds zero v _ = v
+rounds (suc count) v w = round count (rounds count v w) (get_or w count 0)
+
+-- Section 6.1.2, step 4. Word i of the new hash value is H(i) plus working variable i.
+unfoldable pub add_words : (h v : List ℕ) → List ℕ
+add_words h v =
+  add32 (get_or h 0 0) (get_or v 0 0) ∷ add32 (get_or h 1 0) (get_or v 1 0) ∷
+    add32 (get_or h 2 0) (get_or v 2 0) ∷ add32 (get_or h 3 0) (get_or v 3 0) ∷
+    add32 (get_or h 4 0) (get_or v 4 0) ∷ []
+
+-- Section 6.1.2. The hash value H(i) from H(i - 1) and block i.
+unfoldable pub compress : (h block : List ℕ) → List ℕ
+compress h block = add_words h (rounds 80 h (schedule block))
+
+-- H(count): the hash value after the first `count` blocks of sixty-four bytes.
+abbrev pub hash_blocks : (count : ℕ) (bytes : List ℕ) → List ℕ
+hash_blocks zero _ = H0
+hash_blocks (suc count) bytes = compress (hash_blocks count bytes) (take 64 (drop (64 * count) bytes))
+
+-- Section 6.1.2, the end. The digest is H(N)'s words, each with its highest byte first.
+unfoldable pub hash_padded : List ℕ → List ℕ
+hash_padded bytes = serialize (hash_blocks (length bytes / 64) bytes)
+
+-- SHA-1 of a message. The standard defines it for fewer than 2 ^ 61 bytes. From there on this
+-- definition takes the length in bits modulo 2 ^ 64.
+unfoldable pub sha1 : List ℕ → List ℕ
+sha1 message = hash_padded (pad message)

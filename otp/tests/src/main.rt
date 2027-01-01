@@ -1,0 +1,163 @@
+//! One-time code known answers. Each failing case returns a distinct process exit code.
+#![total]
+
+mod cases;
+
+use stack_otp::{Hash, hmac_sha1, hotp, read_code, sha1, totp, verify_hotp, verify_step, verify_totp, write_code};
+
+/// RFC 4226, appendix D, count 0. The contract is proved from the lemma `hotp-rfc4226_0`, so the build
+/// itself shows that this call returns the published code.
+fn first_code() -> Option<u32>
+    ensures value { result ≡ Some 755224 }
+{
+    hotp(
+        Hash::Sha1,
+        &[
+            0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36,
+            0x37, 0x38, 0x39, 0x30,
+        ],
+        0,
+        6,
+    )
+}
+
+/// A code is accepted at the time it was made for. Proved for every key, time and window.
+fn own_code(key: &[u8], unix_time: u64, window: u8) -> bool
+    ensures same { result ≡ true }
+{
+    match totp(Hash::Sha1, key, unix_time, 30, 6) {
+        Some(code) => match verify_totp(Hash::Sha1, key, code, unix_time, 30, 6, window, None) {
+            Some(_) => true,
+            None => false,
+        },
+        None => false,
+    }
+}
+
+/// An accepted code is refused the second time, if the counter is stored. Proved for every input.
+fn refused_twice(key: &[u8], code: u32, unix_time: u64, window: u8, last_used: Option<u64>) -> bool
+    ensures same { result ≡ true }
+{
+    match verify_totp(Hash::Sha1, key, code, unix_time, 30, 6, window, last_used) {
+        Some(used) => match verify_totp(Hash::Sha1, key, code, unix_time, 30, 6, window, Some(used)) {
+            Some(_) => false,
+            None => true,
+        },
+        None => true,
+    }
+}
+
+/// What `write_code` writes, `read_code` reads back. Proved for every code of six digits.
+fn round_trip(code: u32) -> Option<u32>
+    requires { code < 10 ^ 6 }
+    ensures same { result ≡ Some code }
+{
+    let mut text = [0u8; 6];
+    write_code(code, &mut text);
+    read_code(&text, 6)
+}
+
+fn same(left: &[u8], right: &[u8]) -> bool {
+    left == right
+}
+
+fn is_code(found: Option<u32>, expected: u32) -> bool {
+    match found {
+        Some(code) => code == expected,
+        None => false,
+    }
+}
+
+fn is_counter(found: Option<u64>, expected: u64) -> bool {
+    match found {
+        Some(counter) => counter == expected,
+        None => false,
+    }
+}
+
+fn no_counter(found: Option<u64>) -> bool {
+    match found {
+        Some(_) => false,
+        None => true,
+    }
+}
+
+fn check_sha1(message: &[u8], expected: &[u8; 20]) -> bool {
+    same(&sha1(message), expected)
+}
+
+fn check_hmac(key: &[u8], message: &[u8], expected: &[u8; 20]) -> bool {
+    same(&hmac_sha1(key, message), expected)
+}
+
+/// The code of a counter, and its text both ways.
+fn check_hotp(hash: Hash, key: &[u8], counter: u64, expected: u32, text: &[u8]) -> bool {
+    if text.len() > 8 {
+        return false;
+    }
+    let digits = text.len() as u32;
+    let mut buffer = [0x2au8; 8];
+    write_code(expected, &mut buffer[..text.len()]);
+    is_code(hotp(hash, key, counter, digits), expected)
+        & same(&buffer[..text.len()], text)
+        & is_code(read_code(text, digits), expected)
+        & is_counter(verify_hotp(hash, key, expected, counter, digits, 0), counter)
+}
+
+fn check_totp(hash: Hash, key: &[u8], time: u64, expected: u32) -> bool {
+    is_code(totp(hash, key, time, 30, 8), expected)
+        & is_counter(verify_totp(hash, key, expected, time, 30, 8, 0, None), time / 30)
+        & is_counter(verify_step(hash, key, expected, time / 30, 8, 0, None), time / 30)
+}
+
+fn no_code(text: &[u8], digits: u32) -> bool {
+    match read_code(text, digits) {
+        Some(_) => false,
+        None => true,
+    }
+}
+
+fn none(found: Option<u32>) -> bool {
+    match found {
+        Some(_) => false,
+        None => true,
+    }
+}
+
+/// Numbers of digits that are not allowed, a step of zero, and text that is not a code.
+fn check_refused() -> bool {
+    none(hotp(Hash::Sha1, &[1], 0, 5))
+        & none(hotp(Hash::Sha1, &[1], 0, 9))
+        & none(totp(Hash::Sha1, &[1], 59, 0, 6))
+        & no_counter(verify_totp(Hash::Sha1, &[1], 0, 59, 0, 6, 1, None))
+        & no_counter(verify_totp(Hash::Sha1, &[1], 0, 59, 30, 9, 1, None))
+        & no_counter(verify_step(Hash::Sha1, &[1], 0, 1, 5, 1, None))
+        & no_counter(verify_hotp(Hash::Sha1, &[1], 0, 0, 5, 1))
+        & no_code(b"12345", 6)
+        & no_code(b"1234567", 6)
+        & no_code(b"+12345", 6)
+        & no_code(b"12345 ", 6)
+        & no_code(b"12:456", 6)
+        & no_code(b"12/456", 6)
+        & no_code(b"", 0)
+}
+
+/// The example of the README: the code starts with a zero.
+fn check_example() -> bool {
+    if let Some(code) = totp(Hash::Sha1, b"12345678901234567890", 1111111109, 30, 8) {
+        let mut text = [0u8; 8];
+        write_code(code, &mut text);
+        same(&text, b"07081804")
+    } else {
+        false
+    }
+}
+
+fn main() -> u8 {
+    if !is_code(first_code(), 755224) { return 1; }
+    if !own_code(&[1, 2, 3], 1111111109, 1) { return 2; }
+    if !refused_twice(&[1, 2, 3], 123456, 1111111109, 255, None) { return 3; }
+    if !is_code(round_trip(42), 42) { return 4; }
+    if !(check_refused() & check_example()) { return 5; }
+    cases::run()
+}

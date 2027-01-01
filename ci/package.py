@@ -39,6 +39,7 @@ TARGETS = {
     "merkle": ["sha256", "tagcmp"],
     "minisig": ["base64", "ed25519"],
     "numbers": [],
+    "otp": ["hmac", "sha256"],
     "poly1305": [],
     "queue": [],
     "rle": [],

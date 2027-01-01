@@ -1,0 +1,82 @@
+-- Facts about codes and about the answer of a search that other crates may use.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_otp.specs.Codes use DT, Digits, hotp, tag_of
+from Rattle.stack_otp.specs.Verify use After, Answer, Matches, Near, Newest, StepWindow, TotpWindow
+from Rattle.stack_otp.types use Hash
+from Rattle.stack_sha256.specs.Defs use big_endian
+from native.Nat use mod-lt
+from std.List use List
+from std.Logic use inl, inr, ◌↔◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A power of ten is not zero.
+pub ten-pos : (k : ℕ) → 0 < 10 ^ k
+ten-pos zero = omega
+ten-pos (suc k) = omega (ten-pos k)
+
+-- A code has at most `digits` digits.
+pub hotp-lt : (hash : Hash) (key : List ℕ) (counter digits : ℕ) → hotp hash key counter digits < 10 ^ digits
+unfolding hotp
+hotp-lt hash key counter digits =
+  mod-lt (DT (tag_of hash key (big_endian 8 counter))) {m = 10 ^ digits} (ten-pos digits)
+
+-- Two newest matches are the same counter.
+pub newest-one :
+  (allowed matches : ℕ → Type 0) (m n : ℕ) → Newest allowed matches m → Newest allowed matches n → m ≡ n
+newest-one allowed matches m n (am, mm, above_m) (an, mn, above_n) =
+  let cases : (m ≡ n) ⊎ ((m < n) ⊎ (n < m)) = omega in
+  elim cases [
+      inl same ↦ same
+    | inr apart ↦ elim apart [ inl lt ↦ absurd (above_m n lt an mn) | inr gt ↦ absurd (above_n m gt am mm) ]
+  ]
+
+-- The same answer for two ways to say which counters are allowed.
+pub answer-same :
+  (allowed other matches : ℕ → Type 0) (result : Option ℕ)
+  → ((n : ℕ) → allowed n → other n) → ((n : ℕ) → other n → allowed n)
+  → Answer allowed matches result → Answer other matches result
+answer-same allowed other matches none to from answer = λ n a. answer n (from n a)
+answer-same allowed other matches (some n) to from (here, match, above) =
+  (to n here, match, λ m more a. above m more (from m a))
+
+-- The answer says exactly which counter is returned, and exactly when there is none.
+pub answer-accepted :
+  (allowed matches : ℕ → Type 0) (result : Option ℕ) → Answer allowed matches result
+  → (n : ℕ) → (result ≡ some n) ↔ Newest allowed matches n
+answer-accepted allowed matches none answer n =
+  (λ e. absurd cc, λ new. absurd (answer n new.0 new.1))
+answer-accepted allowed matches (some k) answer n =
+  ( λ e. let same : k ≡ n = cc in subst (Newest allowed matches) same answer
+  , λ new. ap some (newest-one allowed matches k n answer new))
+
+pub answer-refused :
+  (allowed matches : ℕ → Type 0) (result : Option ℕ) → Answer allowed matches result
+  → (result ≡ none) ↔ ((n : ℕ) → allowed n → ¬ matches n)
+answer-refused allowed matches none answer = (λ _. answer, λ _. refl)
+answer-refused allowed matches (some k) answer =
+  (λ e. absurd cc, λ no. absurd (no k answer.0 answer.1))
+
+-- A counter that was accepted, and every counter below it, is not allowed once it is stored.
+pub used-up :
+  (now digits window used n : ℕ) → StepWindow now digits window (some used) n → used < n
+used-up now digits window used n (shown, (low, high, fits, unused)) = unused
+
+-- If a check returned the counter n and n is stored, the same check finds nothing: in that window
+-- no counter above n has the same code.
+pub no-replay-step :
+  (matches : ℕ → Type 0) (now digits window : ℕ) (last_used : Option ℕ) (n : ℕ)
+  → Newest (StepWindow now digits window last_used) matches n
+  → (m : ℕ) → StepWindow now digits window (some n) m → ¬ matches m
+no-replay-step matches now digits window none n (here, match, above) m (shown, (low, high, fits, unused)) =
+  above m unused (shown, (low, high, fits, tt))
+no-replay-step matches now digits window (some used) n (here, match, above) m (shown, (low, high, fits, unused)) =
+  above m unused (shown, (low, high, fits, omega (here.1.3, unused)))
+
+pub no-replay :
+  (matches : ℕ → Type 0) (time step digits window : ℕ) (last_used : Option ℕ) (n : ℕ)
+  → Newest (TotpWindow time step digits window last_used) matches n
+  → (m : ℕ) → TotpWindow time step digits window (some n) m → ¬ matches m
+no-replay matches time step digits window last_used n (here, match, above) m inside =
+  no-replay-step matches (time / step) digits window last_used n
+    (here.1, match, λ k more allowed. above k more (here.0, allowed)) m inside.1

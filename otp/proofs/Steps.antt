@@ -1,0 +1,94 @@
+-- One pass of SHA-1's loops, stated on plain lists and numbers.
+from Prim.Native.Nat use bit_or, bit_xor, suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, take_written
+from Rattle.core.specs.Numbers.Bits use rotate_left
+from Rattle.stack_otp.specs.Sha1 use T, extend, next_word, rotl, round, rounds, with_next
+from Rattle.stack_sha256.specs.Defs use parse, word_at
+from native.Bits use mul-two-pow-bit_or
+from native.List use
+    get_elem?, get_elem?-eq-get_or, get_or, get_or-take, length, length-take_of_le, set, take
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A rotation as the standard writes it, by two shifts, is the rotation of Rattle's library.
+pub rotate-1 : (x : ℕ) → x < 2 ^ 32 → rotate_left 32 x 1 ≡ rotl 1 x
+unfolding rotl
+rotate-1 x h =
+  let high : x * 2 ^ 1 % 2 ^ 32 ≡ x % 2 ^ 31 * 2 ^ 1 = omega in
+  let low : x / 2 ^ 31 < 2 ^ 1 = omega in
+  let sum : (x * 2 ^ 1 + x / 2 ^ 31) % 2 ^ 32 ≡ x % 2 ^ 31 * 2 ^ 1 + x / 2 ^ 31 = omega in
+  sum ∙ sym (mul-two-pow-bit_or 1 (x % 2 ^ 31) (x / 2 ^ 31) low)
+    ∙ ap (λ z. bit_or z (x / 2 ^ 31)) (sym high)
+
+pub rotate-5 : (x : ℕ) → x < 2 ^ 32 → rotate_left 32 x 5 ≡ rotl 5 x
+unfolding rotl
+rotate-5 x h =
+  let high : x * 2 ^ 5 % 2 ^ 32 ≡ x % 2 ^ 27 * 2 ^ 5 = omega in
+  let low : x / 2 ^ 27 < 2 ^ 5 = omega in
+  let sum : (x * 2 ^ 5 + x / 2 ^ 27) % 2 ^ 32 ≡ x % 2 ^ 27 * 2 ^ 5 + x / 2 ^ 27 = omega in
+  sum ∙ sym (mul-two-pow-bit_or 5 (x % 2 ^ 27) (x / 2 ^ 27) low)
+    ∙ ap (λ z. bit_or z (x / 2 ^ 27)) (sym high)
+
+pub rotate-30 : (x : ℕ) → x < 2 ^ 32 → rotate_left 32 x 30 ≡ rotl 30 x
+unfolding rotl
+rotate-30 x h =
+  let high : x * 2 ^ 30 % 2 ^ 32 ≡ x % 2 ^ 2 * 2 ^ 30 = omega in
+  let low : x / 2 ^ 2 < 2 ^ 30 = omega in
+  let sum : (x * 2 ^ 30 + x / 2 ^ 2) % 2 ^ 32 ≡ x % 2 ^ 2 * 2 ^ 30 + x / 2 ^ 2 = omega in
+  sum ∙ sym (mul-two-pow-bit_or 30 (x % 2 ^ 2) (x / 2 ^ 2) low)
+    ∙ ap (λ z. bit_or z (x / 2 ^ 2)) (sym high)
+
+-- An index's fact, as `get_or` reads it.
+pub got : (list : List ℕ) (i : ℕ) {v : ℕ} → get_elem? list i ≡ some v → v ≡ get_or list i 0
+got list i is = grind_qf only (is, get_elem?-eq-get_or list 0 (at_bound list i is))
+
+-- One more word of the block.
+pub parse_step :
+  (block w : List ℕ) (i j x : ℕ) → j ≡ i + 1 → i < length w → x ≡ word_at block i
+  → take i w ≡ parse i block → take j (set w i x) ≡ parse j block
+parse_step block w i j x next room is before =
+  let next' : j ≡ suc i = omega in
+  subst (λ j. take j (set w i x) ≡ parse j block) (sym next')
+    (take_written w i x room ∙ ap (λ l. l ++ [ x ]) before ∙ ap (λ v. parse i block ++ [ v ]) is)
+
+-- The next word reads only the words before it.
+pub next_word_take :
+  (w : List ℕ) (t : ℕ) → 16 ≤ t → t ≤ length w
+  → next_word (take t w) ≡
+      rotl 1 (bit_xor (bit_xor (bit_xor (get_or w (t - 3) 0) (get_or w (t - 8) 0)) (get_or w (t - 14) 0))
+        (get_or w (t - 16) 0))
+unfolding next_word
+next_word_take w t low high =
+  rw ( length-take_of_le t w high
+     , get_or-take t w (t - 3) 0 omega
+     , get_or-take t w (t - 8) 0 omega
+     , get_or-take t w (t - 14) 0 omega
+     , get_or-take t w (t - 16) 0 omega)
+
+pub extend_step :
+  (m w : List ℕ) (t u x : ℕ) → u ≡ t + 1 → 16 ≤ t → t < length w → x ≡ next_word (take t w)
+  → take t w ≡ extend (t - 16) m → take u (set w t x) ≡ extend (u - 16) m
+unfolding with_next
+extend_step m w t u x next low room is before =
+  let next' : u ≡ suc t = omega in
+  let count : u - 16 ≡ suc (t - 16) = omega in
+  ap (λ n. take n (set w t x)) next' ∙ take_written w t x room
+    ∙ ap (λ v. take t w ++ [ v ]) is
+    ∙ ap (λ l. l ++ [ next_word l ]) before
+    ∙ ap (λ n. extend n m) (sym count)
+
+-- One round on five variables.
+pub round_step :
+  (a b c d e x t u next turned : ℕ) (v w : List ℕ)
+  → u ≡ t + 1 → x ≡ get_or w t 0 → next ≡ T t a b c d e x → turned ≡ rotl 30 b
+  → a ∷ b ∷ c ∷ d ∷ e ∷ [] ≡ rounds t v w
+  → next ∷ a ∷ turned ∷ c ∷ d ∷ [] ≡ rounds u v w
+unfolding round
+round_step a b c d e x t u next turned v w after x_is next_is turned_is before =
+  let after' : u ≡ suc t = omega in
+  let one : next ∷ a ∷ turned ∷ c ∷ d ∷ [] ≡ round t (a ∷ b ∷ c ∷ d ∷ e ∷ []) x =
+    ap (λ z. z ∷ a ∷ turned ∷ c ∷ d ∷ []) next_is
+      ∙ ap (λ z. T t a b c d e x ∷ a ∷ z ∷ c ∷ d ∷ []) turned_is in
+  one ∙ ap (λ s. round t s x) before ∙ ap (λ x. round t (rounds t v w) x) x_is
+    ∙ ap (λ n. rounds n v w) (sym after')

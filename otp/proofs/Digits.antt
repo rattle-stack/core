@@ -1,0 +1,85 @@
+-- One pass of the loops that write and read a code, stated on plain lists and numbers.
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_same, drop_at, take_next
+from Rattle.stack_otp.specs.Lemmas.Text use decimal-digit, decimal-snoc
+from Rattle.stack_otp.specs.Text use decimal
+from native.Bits use bit_and-bit_or_self, bit_and-zero, bit_or-zero, bit_or_comm
+from native.List use drop, drop-set_of_lt, get_elem?, length, set, take
+from native.Nat use div-div-eq-div-mul
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+-- One more digit in front of those that are written. The product and the shift divide by ten.
+pub write_next :
+  (out : List ℕ) (i k code rest tenth v : ℕ)
+  → 0 < i → k ≡ i - 1 → i ≤ length out → rest < 2 ^ 32
+  → tenth ≡ rest * 3435973837 / 2 ^ 35 → v ≡ 48 + (rest - tenth * 10)
+  → drop i out ≡ decimal (length out - i) code → rest ≡ code / 10 ^ (length out - i)
+  → (drop k (set out k v) ≡ decimal (length out - k) code) × (tenth ≡ code / 10 ^ (length out - k))
+write_next out i k code rest tenth v more next fits small tenth_is v_is written rest_is =
+  let j = length out - i in
+  let count : length out - k ≡ suc j = omega in
+  let after : suc k ≡ i = omega in
+  let cut : tenth ≡ rest / 10 = omega (tenth_is, small) in
+  let digit : v ≡ 48 + code / 10 ^ j % 10 = omega (v_is, cut, rest_is) in
+  let tens : 10 ^ j * 10 ≡ 10 ^ suc j = omega in
+  ( drop_at (set out k v) k (at_set_same out k v (omega (next, more, fits)))
+      ∙ ap (λ l. v ∷ l) (drop-set_of_lt (suc k) out k v omega ∙ ap (λ n. drop n out) after ∙ written)
+      ∙ ap (λ x. x ∷ decimal j code) digit
+      ∙ ap (λ n. decimal n code) (sym count)
+  , cut ∙ ap (λ r. r / 10) rest_is ∙ div-div-eq-div-mul code (10 ^ j) 10
+      ∙ ap (λ p. code / p) tens ∙ ap (λ n. code / 10 ^ n) (sym count))
+
+-- An or is zero only if both sides are.
+pub or-zero_left : (a b : ℕ) → bit_or a b ≡ 0 → a ≡ 0
+or-zero_left a b e = sym (bit_and-bit_or_self a b) ∙ ap (λ z. bit_and a z) e ∙ bit_and-zero a
+
+pub or-zero_right : (a b : ℕ) → bit_or a b ≡ 0 → b ≡ 0
+or-zero_right a b e = or-zero_left b a (bit_or_comm b a ∙ e)
+
+-- Seven digits and one more fit in 32 bits.
+pub ten-small : (i : ℕ) → i ≤ 7 → 10 ^ i ≤ 10 ^ 7
+ten-small zero _ = omega
+ten-small (suc zero) _ = omega
+ten-small (suc (suc zero)) _ = omega
+ten-small (suc (suc (suc zero))) _ = omega
+ten-small (suc (suc (suc (suc zero)))) _ = omega
+ten-small (suc (suc (suc (suc (suc zero))))) _ = omega
+ten-small (suc (suc (suc (suc (suc (suc zero)))))) _ = omega
+ten-small (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = omega
+ten-small (suc (suc (suc (suc (suc (suc (suc (suc n)))))))) big = absurd omega
+
+-- One more byte of the text. `digit` is the byte less 48, and `flag` is zero if it is at most 9.
+pub read_next :
+  (text : List ℕ) (i k byte digit flag wrong value tens new : ℕ)
+  → k ≡ i + 1 → i ≤ 7 → get_elem? text i ≡ some byte → byte < 2 ^ 8
+  → digit ≡ (byte + 2 ^ 8 - 48) % 2 ^ 8 → (flag ≡ 0 → digit ≤ 9)
+  → tens ≡ value * 10 % 2 ^ 32 → new ≡ (tens + digit) % 2 ^ 32
+  → (wrong ≡ 0 → (value < 10 ^ i) × (take i text ≡ decimal i value))
+  → bit_or wrong flag ≡ 0 → (new < 10 ^ k) × (take k text ≡ decimal k new)
+read_next text i k byte digit flag wrong value tens new next low is byte_small digit_is flag_is tens_is new_is before good =
+  let d_small : digit ≤ 9 = flag_is (or-zero_right wrong flag good) in
+  let here = before (or-zero_left wrong flag good) in
+  let bound : 10 ^ i ≤ 10 ^ 7 = ten-small i low in
+  let exact : new ≡ value * 10 + digit = omega (tens_is, new_is, d_small, here.0, bound) in
+  let next' : k ≡ suc i = omega in
+  let power : 10 ^ suc i ≡ 10 ^ i * 10 = omega in
+  let byte_is : byte ≡ 48 + digit = omega (digit_is, d_small, byte_small) in
+  ( let small : new < 10 ^ suc i = omega (exact, d_small, here.0, power) in
+    omega (small, ap (λ n. 10 ^ n) next')
+  , ap (λ n. take n text) next ∙ take_next text i is ∙ ap (λ l. l ++ [ byte ]) here.1
+      ∙ ap (λ b. decimal i value ++ [ b ]) byte_is
+      ∙ sym (decimal-snoc i value digit (omega d_small))
+      ∙ ap (λ v. decimal (suc i) v) (sym exact) ∙ ap (λ n. decimal n new) (sym next'))
+
+-- A text that writes a number has no wrong byte.
+pub read_right :
+  (text : List ℕ) (i byte digit flag wrong : ℕ)
+  → get_elem? text i ≡ some byte → digit ≡ (byte + 2 ^ 8 - 48) % 2 ^ 8 → (digit ≤ 9 → flag ≡ 0)
+  → ((n : ℕ) → text ≡ decimal (length text) n → wrong ≡ 0)
+  → (n : ℕ) → text ≡ decimal (length text) n → bit_or wrong flag ≡ 0
+read_right text i byte digit flag wrong is digit_is flag_is before n written =
+  let range = decimal-digit (length text) n i (ap (λ l. get_elem? l i) (sym written) ∙ is) in
+  let none : flag ≡ 0 = flag_is (omega (digit_is, range.0, range.1)) in
+  ap (λ f. bit_or wrong f) none ∙ bit_or-zero wrong ∙ before n written

@@ -1,0 +1,73 @@
+-- The steps of a code's computation, stated on plain lists and numbers.
+from Prim.Native.Nat use bit_and, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_otp.crate.proofs.Steps use got
+from Rattle.stack_otp.specs.Codes use DT, offset, word
+from native.Bits use
+    bit_and-two-pow-sub-one, bit_and_comm, bit_xor-eq-zero_iff, bit_xor-lt-two-pow, bit_xor-zero, bit_xor_cancel_left,
+    bit_xor_self, zero-bit_and
+from native.List use get_elem?, get_or, length
+from native.Nat use mod-eq_of_lt
+from std.List use List
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The top bit of x - 1 modulo 2 ^ 64 is 1 exactly if x is zero, for a small x.
+pub top_bit-same :
+  (x y less : ℕ) → less ≡ (bit_xor x y + 2 ^ 64 - 1) % 2 ^ 64 → x ≡ y → less / 2 ^ 63 ≡ 1
+top_bit-same x y less is same =
+  let none : bit_xor x y ≡ 0 = ap (λ k. bit_xor k y) same ∙ bit_xor_self y in
+  omega (is, none)
+
+pub top_bit-other :
+  (x y less : ℕ) → x < 2 ^ 32 → y < 2 ^ 32 → less ≡ (bit_xor x y + 2 ^ 64 - 1) % 2 ^ 64 → x ≢ y
+  → less / 2 ^ 63 ≡ 0
+top_bit-other x y less hx hy is other =
+  let small : bit_xor x y < 2 ^ 32 = bit_xor-lt-two-pow 32 x y hx hy in
+  let cases : (bit_xor x y ≡ 0) ⊎ (1 ≤ bit_xor x y) = omega in
+  elim cases [
+      inl none ↦ absurd (other ((bit_xor-eq-zero_iff x y).0 none))
+    | inr more ↦ omega (is, small, more)
+  ]
+
+-- A mask of zeros keeps x, and a mask of ones gives y.
+pub select-off :
+  (bit x y mask : ℕ) → mask ≡ (2 ^ 64 - bit) % 2 ^ 64 → bit ≡ 0 → bit_xor x (bit_and mask (bit_xor x y)) ≡ x
+select-off bit x y mask is off =
+  let none : mask ≡ 0 = omega (is, off) in
+  ap (λ m. bit_xor x (bit_and m (bit_xor x y))) none
+    ∙ ap (bit_xor x) (zero-bit_and (bit_xor x y)) ∙ bit_xor-zero x
+
+pub select-on :
+  (bit x y mask : ℕ) → x < 2 ^ 64 → y < 2 ^ 64 → mask ≡ (2 ^ 64 - bit) % 2 ^ 64 → bit ≡ 1
+  → bit_xor x (bit_and mask (bit_xor x y)) ≡ y
+select-on bit x y mask hx hy is on =
+  let all : mask ≡ 2 ^ 64 - 1 = omega (is, on) in
+  ap (λ m. bit_xor x (bit_and m (bit_xor x y))) all
+    ∙ ap (bit_xor x)
+        (bit_and_comm (2 ^ 64 - 1) (bit_xor x y) ∙ bit_and-two-pow-sub-one 64 (bit_xor x y)
+          ∙ mod-eq_of_lt (bit_xor-lt-two-pow 64 x y hx hy))
+    ∙ bit_xor_cancel_left x y
+
+-- One more place of the tag. `bit` says whether place i is the offset.
+pub truncate_step :
+  (tag : List ℕ) (i k at bit found here new : ℕ)
+  → k ≡ i + 1 → here ≡ word tag i → here < 2 ^ 32 → bit < 2
+  → (i ≡ at → bit ≡ 1) → (i ≢ at → bit ≡ 0) → (bit ≡ 0 → new ≡ found) → (bit ≡ 1 → new ≡ here)
+  → (found < 2 ^ 32) × (at < i → found ≡ word tag at) → (new < 2 ^ 32) × (at < k → new ≡ word tag at)
+truncate_step tag i k at bit found here new next is small bound same other off on (low, before) =
+  let cases : (i ≡ at) ⊎ ((at < i) ⊎ (i < at)) = omega in
+  elim cases [
+      inl here_is ↦
+        let new_is : new ≡ here = on (same here_is) in
+        (omega (new_is, small), λ _. new_is ∙ is ∙ ap (word tag) here_is)
+    | inr apart ↦
+        elim apart [
+            inl past ↦
+              let new_is : new ≡ found = off (other (λ e. absurd (omega (e, past)))) in
+              (omega (new_is, low), λ _. new_is ∙ before past)
+          | inr ahead ↦
+              let new_is : new ≡ found = off (other (λ e. absurd (omega (e, ahead)))) in
+              (omega (new_is, low), λ h. absurd (omega (h, next, ahead)))
+        ]
+  ]

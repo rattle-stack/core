@@ -1,0 +1,125 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use List, [], length, ℕ, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌∷◌, ◌<◌, ◌^◌, ◌≡◌, ◌≢◌, ◌≤◌
+from Rattle.stack_hmac.specs.Defs use xor_each
+from Rattle.stack_otp.crate.given use
+    compress-given, digest-given, impl-Hasher-finish-given, impl-Hasher-update-given, read_code-given,
+    schedule-given, search-given, truncate-given, write_code-given, xor_block-given, zero_pad-given
+from Rattle.stack_otp.specs.Codes use hotp, word
+from Rattle.stack_otp.specs.Sha1 use extend, rounds, schedule as schedule_list
+from Rattle.stack_otp.specs.Stream use Represents
+from Rattle.stack_otp.specs.Text use decimal
+from Rattle.stack_otp.specs.Verify use Matches, Newest
+from Rattle.stack_sha256.specs.Defs use parse, serialize
+from native.List use drop, replicate, take
+
+abbrev pub schedule {𝓁} : schedule-given {𝓁, _}
+schedule = record {
+  loop-i = λ now.
+    (now.i ≤ 16) × (length now.w ≡ 80) × (take now.i now.w ≡ parse now.i now.block.now);
+  loop-i-measure = λ now. 16 - now.i;
+  loop-t = λ now.
+    (16 ≤ now.t) × (now.t ≤ 80) × (length now.w ≡ 80)
+    × (take now.t now.w ≡ extend (now.t - 16) (parse 16 now.block.now));
+  loop-t-measure = λ now. 80 - now.t;
+}
+
+-- After t rounds the five variables are the standard's.
+abbrev pub compress {𝓁} : compress-given {𝓁, _}
+compress = record {
+  loop-t = λ now.
+    (now.t ≤ 80)
+    × (now.a ∷ now.b ∷ now.c ∷ now.d ∷ now.e ∷ []
+        ≡ rounds now.t now.state (schedule_list now.block.now));
+  loop-t-measure = λ now. 80 - now.t;
+}
+
+-- After i words, the first 4 * i bytes are written.
+abbrev pub digest {𝓁} : digest-given {𝓁, _}
+digest = record {
+  loop-i = λ now.
+    (now.i ≤ 5) × (length now.out ≡ 20)
+    × (take (4 * now.i) now.out ≡ serialize (take now.i now.state.now));
+  loop-i-measure = λ now. 5 - now.i;
+}
+
+-- After i bytes, the hasher has seen what it had seen before and those i bytes.
+abbrev pub impl-Hasher-update {𝓁} : impl-Hasher-update-given {𝓁, _}
+impl-Hasher-update = record {
+  loop-i = λ now.
+    (now.i ≤ length now.bytes.now)
+    × ((seen : List ℕ) → Represents now.args.self.old seen
+        → Represents now.self.old (seen ++ take now.i now.bytes.now));
+  loop-i-measure = λ now. length now.bytes - now.i;
+}
+
+-- After i zero bytes, the hasher has seen the message, the byte 0x80 and those zeros.
+abbrev pub impl-Hasher-finish {𝓁} : impl-Hasher-finish-given {𝓁, _}
+impl-Hasher-finish = record {
+  loop-i = λ now.
+    (now.i ≤ now.zeros)
+    × ((seen : List ℕ) → Represents now.args.self seen
+        → Represents now.hasher (seen ++ 128 ∷ replicate now.i 0));
+  loop-i-measure = λ now. now.zeros - now.i;
+}
+
+-- After i bytes, the block starts with them and the rest is still zero.
+abbrev pub zero_pad {𝓁} : zero_pad-given {𝓁, _}
+zero_pad = record {
+  loop-i = λ now.
+    (now.i ≤ length now.bytes.now) × (length now.block ≡ 64)
+    × (take now.i now.block ≡ take now.i now.bytes.now)
+    × (drop now.i now.block ≡ replicate (64 - now.i) 0);
+  loop-i-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub xor_block {𝓁} : xor_block-given {𝓁, _}
+xor_block = record {
+  loop-i = λ now.
+    (now.i ≤ 64) × (length now.out ≡ 64)
+    × (take now.i now.out ≡ xor_each now.mask (take now.i now.block.now));
+  loop-i-measure = λ now. 64 - now.i;
+}
+
+-- After i places, the word at the offset is found if the offset is one of them.
+abbrev pub truncate {𝓁} : truncate-given {𝓁, _}
+truncate = record {
+  loop-i = λ now.
+    (now.i ≤ 16) × (now.found < 2 ^ 32) × (now.offset < now.i → now.found ≡ word now.tag.now now.offset);
+  loop-i-measure = λ now. 16 - now.i;
+}
+
+-- After i counters: no match if `hit` is 0, and if it is 1 the newest match so far.
+abbrev pub search {𝓁} : search-given {𝓁, _}
+search = record {
+  loop-i = λ now.
+    (now.i ≤ now.count) × (now.hit < 2)
+    × (now.hit ≡ 0 → (m : ℕ) → now.first ≤ m → m < now.first + now.i
+        → hotp now.hash now.key.now m now.digits ≢ now.code)
+    × (now.hit ≡ 1
+        → Newest (λ m. (now.first ≤ m) × (m < now.first + now.i))
+            (Matches now.hash now.key.now now.code now.digits) now.newest);
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+-- The digits from place i on are written, and `rest` is the number without them.
+abbrev pub write_code {𝓁} : write_code-given {𝓁, _}
+write_code = record {
+  loop-i = λ now.
+    (now.i ≤ length now.args.out.old) × (length now.out.old ≡ length now.args.out.old)
+    × (drop now.i now.out.old ≡ decimal (length now.args.out.old - now.i) now.code)
+    × (now.rest ≡ now.code / 10 ^ (length now.args.out.old - now.i));
+  loop-i-measure = λ now. now.i;
+}
+
+-- If all bytes so far are digits, `value` is the number that they write. If the whole text writes a
+-- number, all of them are.
+abbrev pub read_code {𝓁} : read_code-given {𝓁, _}
+read_code = record {
+  loop-i = λ now.
+    (now.i ≤ length now.text.now)
+    × (now.wrong ≡ 0 → (now.value < 10 ^ now.i) × (take now.i now.text.now ≡ decimal now.i now.value))
+    × ((n : ℕ) → now.text.now ≡ decimal (length now.text.now) n → now.wrong ≡ 0);
+  loop-i-measure = λ now. length now.text - now.i;
+}

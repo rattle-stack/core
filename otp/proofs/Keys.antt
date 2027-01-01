@@ -1,0 +1,52 @@
+-- One pass of each loop, stated on plain lists and numbers.
+from Prim.Native.Nat use bit_xor, suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next, written_next
+from Rattle.stack_hmac.specs.Defs use xor_each, zero_pad
+from Rattle.stack_hmac.specs.Lemmas.Keys use xor_each-append
+from native.List use
+    drop, drop-drop, drop-replicate, drop-set_of_lt, get_elem?, length, replicate, set, take,
+    take-append-drop, take_of_length-le
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+-- One more byte of the key.
+pub copied :
+  (bytes block : List ℕ) (i k x : ℕ) → k ≡ i + 1 → i < length block → get_elem? bytes i ≡ some x
+  → take i block ≡ take i bytes → take k (set block i x) ≡ take k bytes
+copied bytes block i k x next room is before =
+  ap (λ n. take n (set block i x)) next ∙ written_next block i x room
+    ∙ ap (λ l. l ++ [ x ]) before ∙ sym (take_next bytes i is) ∙ ap (λ n. take n bytes) (sym next)
+
+-- The bytes after it are still zero.
+pub still_zero :
+  (block : List ℕ) (i k x : ℕ) → k ≡ i + 1
+  → drop i block ≡ replicate (64 - i) 0 → drop k (set block i x) ≡ replicate (64 - k) 0
+still_zero block i k x next before =
+  let count : 64 - i - 1 ≡ 64 - k = omega in
+  drop-set_of_lt k block i x omega
+    ∙ ap (λ n. drop n block) next
+    ∙ sym (drop-drop 1 i block)
+    ∙ ap (λ l. drop 1 l) before
+    ∙ drop-replicate 1 (64 - i) 0
+    ∙ ap (λ n. replicate n 0) count
+
+pub padded :
+  (bytes block : List ℕ) (i : ℕ) → i ≡ length bytes
+  → take i block ≡ take i bytes → drop i block ≡ replicate (64 - i) 0 → block ≡ zero_pad bytes
+padded bytes block i end front back =
+  sym (take-append-drop i block)
+    ∙ ap (λ l. l ++ drop i block) (front ∙ take_of_length-le bytes {i = i} (omega end))
+    ∙ ap (λ l. bytes ++ l) (back ∙ ap (λ n. replicate (64 - n) 0) end)
+
+-- One more byte of the xor.
+pub xored :
+  (block out : List ℕ) (mask i k x : ℕ) → k ≡ i + 1 → i < length out → get_elem? block i ≡ some x
+  → take i out ≡ xor_each mask (take i block)
+  → take k (set out i (bit_xor x mask)) ≡ xor_each mask (take k block)
+xored block out mask i k x next room is before =
+  ap (λ n. take n (set out i (bit_xor x mask))) next ∙ written_next out i (bit_xor x mask) room
+    ∙ ap (λ l. l ++ [ bit_xor x mask ]) before
+    ∙ sym (xor_each-append mask (take i block) [ x ])
+    ∙ ap (λ l. xor_each mask l) (sym (take_next block i is))
+    ∙ ap (λ n. xor_each mask (take n block)) (sym next)

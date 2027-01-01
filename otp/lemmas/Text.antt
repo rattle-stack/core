@@ -1,0 +1,69 @@
+-- Facts about codes as text that other crates may use.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_otp.specs.Lemmas.Verify use ten-pos
+from Rattle.stack_otp.specs.Text use decimal
+from native.List use get_elem?, length
+from native.Nat use add-mul-mod_self_left, div-add-mod, div-div-eq-div-mul, mod-eq_of_lt, mod-lt, mul-le-mul_left
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The text has exactly `count` bytes.
+pub length-decimal : (count n : ℕ) → length (decimal count n) ≡ count
+length-decimal zero _ = refl
+length-decimal (suc count) n = ap suc (length-decimal count n)
+
+-- Each of them is a digit.
+pub decimal-digit :
+  (count n i : ℕ) {b : ℕ} → get_elem? (decimal count n) i ≡ some b → (48 ≤ b) × (b ≤ 57)
+decimal-digit zero _ i is = absurd cc
+decimal-digit (suc count) n zero {b} is =
+  let here : 48 + n / 10 ^ count % 10 ≡ b = cc in (omega here, omega here)
+decimal-digit (suc count) n (suc i) is = decimal-digit count n i is
+
+-- One more digit at the end.
+pub decimal-snoc :
+  (i v d : ℕ) → d < 10 → decimal (suc i) (v * 10 + d) ≡ decimal i v ++ [ 48 + d ]
+decimal-snoc zero v d small = ap (λ x. (48 + x) ∷ []) omega
+decimal-snoc (suc k) v d small =
+  let tens : 10 ^ suc k ≡ 10 * 10 ^ k = omega in
+  let cut : (v * 10 + d) / 10 ≡ v = omega in
+  let head : (v * 10 + d) / 10 ^ suc k ≡ v / 10 ^ k =
+    ap (λ p. (v * 10 + d) / p) tens ∙ sym (div-div-eq-div-mul (v * 10 + d) 10 (10 ^ k))
+      ∙ ap (λ q. q / 10 ^ k) cut in
+  ap (λ q. (48 + q % 10) ∷ decimal (suc k) (v * 10 + d)) head
+    ∙ ap (λ l. (48 + v / 10 ^ k % 10) ∷ l) (decimal-snoc k v d small)
+
+-- The last k + 1 digits are digit k and the last k digits.
+pub mod-next : (k n : ℕ) → n % 10 ^ suc k ≡ 10 ^ k * (n / 10 ^ k % 10) + n % 10 ^ k
+mod-next k n =
+  let p = 10 ^ k in
+  let q = n / p in
+  let r = n % p in
+  let b = q % 10 in
+  let whole : p * q + r ≡ n = div-add-mod n p in
+  let small : r < p = mod-lt n {m = p} (ten-pos k) in
+  let digit : q ≡ 10 * (q / 10) + b = omega in
+  let digit_small : b ≤ 9 = omega in
+  let below : p * b ≤ p * 9 = mul-le-mul_left p digit_small in
+  let tens : 10 ^ suc k ≡ p * 10 = omega in
+  let split : n ≡ (p * b + r) + p * 10 * (q / 10) =
+    sym whole ∙ ap (λ q. p * q + r) digit ∙ omega in
+  ap (λ m. n % m) tens ∙ ap (λ n. n % (p * 10)) split
+    ∙ add-mul-mod_self_left (p * b + r) (p * 10) (q / 10)
+    ∙ mod-eq_of_lt (omega (below, small))
+
+-- The text says which number it is.
+pub decimal-same : (count m n : ℕ) → decimal count m ≡ decimal count n → m % 10 ^ count ≡ n % 10 ^ count
+decimal-same zero m n _ = omega
+decimal-same (suc k) m n same =
+  let head : 48 + m / 10 ^ k % 10 ≡ 48 + n / 10 ^ k % 10 = cc in
+  let digit : m / 10 ^ k % 10 ≡ n / 10 ^ k % 10 = omega head in
+  let rest : decimal k m ≡ decimal k n = cc in
+  mod-next k m ∙ ap (λ d. 10 ^ k * d + m % 10 ^ k) digit
+    ∙ ap (λ r. 10 ^ k * (n / 10 ^ k % 10) + r) (decimal-same k m n rest) ∙ sym (mod-next k n)
+
+pub decimal-one :
+  (count m n : ℕ) → m < 10 ^ count → n < 10 ^ count → decimal count m ≡ decimal count n → m ≡ n
+decimal-one count m n hm hn same =
+  sym (mod-eq_of_lt hm) ∙ decimal-same count m n same ∙ mod-eq_of_lt hn
