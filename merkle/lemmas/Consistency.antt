@@ -1,0 +1,457 @@
+-- The two theorems about consistency proofs: every proof of the RFC is accepted, and an accepted
+-- proof shows that the old tree's entries are the first entries of the new one, or gives two
+-- strings with the same SHA-256.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.stack_merkle.specs.Claims use AllEntries, Collision
+from Rattle.stack_merkle.specs.Defs use
+    MTH, PROOF, Roots, begin, begin_within, both_left, follow, follow_within, leaf_hash, new_right,
+    node_hash, roots_from_path, settle, split, start, start_read, subproof_within
+from Rattle.stack_merkle.specs.Lemmas.Beginnings use
+    PowerOfTwo, begin-full, begin-left, begin-poor, begin-right, split-power, split-same, start-known,
+    start-read, start_read-long, start_read-short
+from Rattle.stack_merkle.specs.Lemmas.Collisions use
+    all_bytes-drop, all_bytes-take, node-bytes, same_children, same_entry
+from Rattle.stack_merkle.specs.Lemmas.Following use follow-end
+from Rattle.stack_merkle.specs.Lemmas.Halves use split-bounds
+from Rattle.stack_merkle.specs.Lemmas.Pairs use settle-more, settle-nil, then_both, then_new
+from Rattle.stack_merkle.specs.Lemmas.Trees use
+    MTH-one, MTH-split, all_bytes-MTH, length-MTH, subproof_within-left, subproof_within-right,
+    subproof_within-whole
+from Rattle.stack_sha256.specs.Lemmas.Blocks use AllBytes
+from native.Bool use eqb, ltb
+from native.List use
+    drop, drop-take, length, length-drop, length-take_of_le, take, take-append-drop, take-length, take-take,
+    take_of_length-le
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+nothing : {r : Roots} → ◌≡◌ {A = Option Roots} none (some r) → ⊥
+nothing is = cc
+
+old_same : {a b c d : List ℕ} → ◌≡◌ {A = Option Roots} (some (a, b)) (some (c, d)) → a ≡ c
+old_same {a} {b} {c} {d} is = ap (λ o. elim o [ none ↦ a | some r ↦ r.0 ]) is
+
+new_same : {a b c d : List ℕ} → ◌≡◌ {A = Option Roots} (some (a, b)) (some (c, d)) → b ≡ d
+new_same {a} {b} {c} {d} is = ap (λ o. elim o [ none ↦ b | some r ↦ r.1 ]) is
+
+-- ---- Two trees of the same size with the same root have the same entries.
+
+all_entries-take : (n : ℕ) (D : List (List ℕ)) → AllEntries D → AllEntries (take n D)
+all_entries-take zero _ _ = tt
+all_entries-take (suc n) [] _ = tt
+all_entries-take (suc n) (_ ∷ D) all = (all.0, all_entries-take n D all.1)
+
+all_entries-drop : (n : ℕ) (D : List (List ℕ)) → AllEntries D → AllEntries (drop n D)
+all_entries-drop zero _ all = all
+all_entries-drop (suc n) [] _ = tt
+all_entries-drop (suc n) (_ ∷ D) all = all_entries-drop n D all.1
+
+joined : (k : ℕ) (A B : List (List ℕ)) → take k A ≡ take k B → drop k A ≡ drop k B → A ≡ B
+joined k A B front back =
+  sym (take-append-drop k A) ∙ ap (λ l. l ++ drop k A) front ∙ ap (λ l. take k B ++ l) back
+    ∙ take-append-drop k B
+
+same_root :
+  (bound : ℕ) (A B : List (List ℕ)) → length A ≤ bound → length A ≡ length B → AllEntries A → AllEntries B
+  → MTH A ≡ MTH B → (A ≡ B) ⊎ Collision
+same_root _ [] [] _ _ _ _ _ = inl refl
+same_root _ [] (_ ∷ _) _ size _ _ _ = absurd omega
+same_root _ (_ ∷ _) [] _ size _ _ _ = absurd omega
+same_root _ (_ ∷ []) (_ ∷ _ ∷ _) _ size _ _ _ = absurd omega
+same_root _ (_ ∷ _ ∷ _) (_ ∷ []) _ size _ _ _ = absurd omega
+same_root _ (a ∷ []) (b ∷ []) _ _ all_a all_b is =
+  elim (same_entry a b all_a.0 all_b.0 (sym (MTH-one a) ∙ is ∙ MTH-one b))
+    [ inl same ↦ inl (ap (λ d. d ∷ []) same)
+    | inr collision ↦ inr collision
+    ]
+same_root zero (_ ∷ _ ∷ _) (_ ∷ _ ∷ _) fits _ _ _ _ = absurd omega
+same_root (suc bound) (a ∷ a2 ∷ more_a) (b ∷ b2 ∷ more_b) fits size all_a all_b is =
+  let A : List (List ℕ) = a ∷ a2 ∷ more_a in
+  let B : List (List ℕ) = b ∷ b2 ∷ more_b in
+  let k = split (length A) in
+  let bounds = split-bounds (length A) omega in
+  let place : split (length B) ≡ k = ap (λ n. split n) (sym size) in
+  let other : MTH B ≡ node_hash (MTH (take k B)) (MTH (drop k B)) =
+    MTH-split B omega ∙ ap (λ n. node_hash (MTH (take n B)) (MTH (drop n B))) place in
+  let left_a : length (take k A) ≡ k = length-take_of_le k A (omega bounds.1) in
+  let left_b : length (take k B) ≡ k = length-take_of_le k B (omega (bounds.1, size)) in
+  let right_a : length (drop k A) ≡ length A - k = length-drop k A in
+  let right_b : length (drop k B) ≡ length B - k = length-drop k B in
+  elim
+    (same_children (MTH (take k A)) (MTH (drop k A)) (MTH (take k B)) (MTH (drop k B))
+      (all_bytes-MTH (take k A)) (all_bytes-MTH (drop k A)) (all_bytes-MTH (take k B)) (all_bytes-MTH (drop k B))
+      (inl (length-MTH (take k A) ∙ sym (length-MTH (take k B))))
+      (sym (MTH-split A omega) ∙ is ∙ other))
+    [ inr collision ↦ inr collision
+    | inl same ↦
+      elim
+        (same_root bound (take k A) (take k B) (omega (left_a, bounds.1, fits)) (left_a ∙ sym left_b)
+          (all_entries-take k A all_a) (all_entries-take k B all_b) same.0)
+        [ inr collision ↦ inr collision
+        | inl front ↦
+          elim
+            (same_root bound (drop k A) (drop k B) (omega (right_a, bounds.0, fits))
+              (omega (right_a, right_b, size)) (all_entries-drop k A all_a) (all_entries-drop k B all_b) same.1)
+            [ inr collision ↦ inr collision
+            | inl back ↦ inl (joined k A B front back)
+            ]
+        ]
+    ]
+
+-- Entries that are not the same have different roots, or are a collision.
+pub MTH-injective :
+  (A B : List (List ℕ)) → length A ≡ length B → AllEntries A → AllEntries B → MTH A ≡ MTH B
+  → (A ≡ B) ⊎ Collision
+MTH-injective A B size all_a all_b is = same_root (length A) A B omega size all_a all_b is
+
+-- ---- Completeness.
+
+-- What the verifier knows at the start of a SUBPROOF.
+abbrev known_root : (known : Bool) → List ℕ → Option (List ℕ)
+known_root known root = cond known (some root) none
+
+-- The whole old tree is this node.
+full-complete :
+  (root : List ℕ) (known : Bool) → length root ≡ 32
+  → start 0 0 (known_root known root) (cond known [] root) ≡ some (root, root)
+full-complete root true size =
+  start-known 0 0 root [] refl ∙ follow-end 0 0 (root, root) [] refl ∙ settle-nil (root, root) [] refl
+full-complete root false size =
+  let all : take 32 root ≡ root = take_of_length-le root {i = 32} (omega size) in
+  start-read 0 0 none root (inl refl)
+    ∙ start_read-long 0 0 root (omega size)
+    ∙ follow-end 0 0 (take 32 root, take 32 root) (drop 32 root) refl
+    ∙ settle-nil (take 32 root, take 32 root) (drop 32 root) (omega (length-drop 32 root, size))
+    ∙ ap (λ r. some (r, r)) all
+
+begin-complete :
+  (fuel m : ℕ) (D : List (List ℕ)) (known : Bool) → length D ≤ fuel → 0 < m
+  → (m < length D) ⊎ ((m ≡ length D) × PowerOfTwo (length D))
+  → begin (m - 1) (length D - 1) (known_root known (MTH (take m D))) (subproof_within fuel m D known)
+    ≡ some (MTH (take m D), MTH D)
+begin-complete zero m D known fits some_old (inl less) = absurd omega
+begin-complete zero m D known fits some_old (inr whole) = absurd (omega whole.0)
+begin-complete (suc fuel) m D known fits some_old (inr whole) =
+  let all : take m D ≡ D = ap (λ n. take n D) whole.0 ∙ take-length D in
+  let root = MTH D in
+  ap (λ l. begin (m - 1) (length D - 1) (known_root known (MTH l)) (subproof_within (suc fuel) m D known)) all
+    ∙ ap (λ s. begin (m - 1) (length D - 1) (known_root known root) s)
+      (subproof_within-whole (suc fuel) m D known omega whole.0)
+    ∙ ap (λ n. begin (n - 1) (length D - 1) (known_root known root) (cond known [] root)) whole.0
+    ∙ begin-full (length D) (known_root known root) (cond known [] root) whole.1
+    ∙ full-complete root known (length-MTH D)
+    ∙ ap (λ l. some (MTH l, root)) (sym all)
+begin-complete (suc fuel) m D known fits some_old (inl less) =
+  let n = length D in
+  let two : 1 < n = omega in
+  let k = split n in
+  let b = split-bounds n two in
+  let L = take k D in
+  let R = drop k D in
+  let left_size : length L ≡ k = length-take_of_le k D (omega b.1) in
+  let right_size : length R ≡ n - k = length-drop k D in
+  let old = known_root known (MTH (take m D)) in
+  let cases : (m ≤ k) ⊎ (k < m) = omega in
+  elim cases
+    [ inl low ↦
+      let p = subproof_within fuel m L known in
+      let inner : take m L ≡ take m D =
+        take-take m k D ∙ ap (λ i. take i D) (grind only (low)) in
+      let place : (m < length L) ⊎ ((m ≡ length L) × PowerOfTwo (length L)) =
+        let either : (m < k) ⊎ (m ≡ k) = omega in
+        elim either
+          [ inl below ↦ inl (omega (below, left_size))
+          | inr is ↦ inr (is ∙ sym left_size, subst PowerOfTwo (sym left_size) (split-power n))
+          ] in
+      ap (λ s. begin (m - 1) (n - 1) old s) (subproof_within-left fuel m D known less low)
+        ∙ begin-left n m old p (MTH R) some_old two low (length-MTH R)
+        ∙ ap (λ s. then_new (MTH R) (begin (m - 1) (s - 1) old p)) (sym left_size)
+        ∙ ap (λ t. then_new (MTH R) (begin (m - 1) (length L - 1) (known_root known (MTH t)) p)) (sym inner)
+        ∙ ap (λ o. then_new (MTH R) o)
+          (begin-complete fuel m L known (omega (left_size, b.1, fits)) some_old place)
+        ∙ ap (λ t. some (MTH t, node_hash (MTH L) (MTH R))) inner
+        ∙ ap (λ r. some (MTH (take m D), r)) (sym (MTH-split D two))
+    | inr high ↦
+      let p = subproof_within fuel (m - k) R false in
+      let T = take m D in
+      let old_size : length T ≡ m = length-take_of_le m D (omega less) in
+      let same_place : split (length T) ≡ k =
+        ap (λ i. split i) old_size ∙ split-same m n two high (omega less) in
+      let front : take k T ≡ L = take-take k m D ∙ ap (λ i. take i D) (grind only (high)) in
+      let back : drop k T ≡ take (m - k) R = drop-take k m D in
+      let old_root : MTH T ≡ node_hash (MTH L) (MTH (take (m - k) R)) =
+        MTH-split T (omega (old_size, high, b.0))
+          ∙ ap (λ i. node_hash (MTH (take i T)) (MTH (drop i T))) same_place
+          ∙ ap (λ l. node_hash (MTH l) (MTH (drop k T))) front
+          ∙ ap (λ l. node_hash (MTH L) (MTH l)) back in
+      ap (λ s. begin (m - 1) (n - 1) old s) (subproof_within-right fuel m D known less high)
+        ∙ begin-right n m old p (MTH L) two high less (length-MTH L)
+        ∙ ap (λ s. then_both (MTH L) (begin (m - k - 1) (s - 1) none p)) (sym right_size)
+        ∙ ap (λ o. then_both (MTH L) o)
+          (begin-complete fuel (m - k) R false (omega (right_size, b.0, fits)) (omega high)
+            (inl (omega (right_size, less, high))))
+        ∙ ap (λ r. some (r, node_hash (MTH L) (MTH R))) (sym old_root)
+        ∙ ap (λ r. some (MTH T, r)) (sym (MTH-split D two))
+    ]
+
+-- PROOF(m, D) leads from the root of the first m entries to both roots.
+pub consistency-complete :
+  (D : List (List ℕ)) (m : ℕ) → 0 < m → m < length D
+  → roots_from_path (MTH (take m D)) m (length D) (PROOF m D) ≡ some (MTH (take m D), MTH D)
+unfolding roots_from_path PROOF
+consistency-complete D m some_old less =
+  let one : ltb 0 m ≡ true = grind in
+  let two : ltb m (length D) ≡ true = grind in
+  rw (one, two) (begin-complete (length D) m D true omega some_old (inl less))
+
+-- ---- Soundness.
+
+abbrev BytesIn : Option Roots → Type 0
+BytesIn none = Unit {0}
+BytesIn (some r) = AllBytes r.0 × AllBytes r.1
+
+either : (b : Bool) (x y : Option Roots) → BytesIn x → BytesIn y → BytesIn (cond b x y)
+either true _ _ one _ = one
+either false _ _ _ two = two
+
+settle-bytes : (r : Roots) (path : List ℕ) → AllBytes r.0 × AllBytes r.1 → BytesIn (settle r path)
+unfolding settle
+settle-bytes r [] all = all
+settle-bytes r (_ ∷ _) _ = tt
+
+follow_within-bytes :
+  (fuel fn sn : ℕ) (r : Roots) (path : List ℕ) → AllBytes r.0 × AllBytes r.1
+  → BytesIn (follow_within fuel fn sn r path)
+unfolding follow_within
+follow_within-bytes zero fn sn r path all =
+  either (eqb sn 0) (settle r path) none (settle-bytes r path all) tt
+follow_within-bytes (suc fuel) fn sn r path all =
+  let c = take 32 path in
+  let rest = drop 32 path in
+  let up = follow_within fuel (fn / 2) (sn / 2) in
+  let one : BytesIn (up (both_left c r) rest) =
+    follow_within-bytes fuel (fn / 2) (sn / 2) (both_left c r) rest (node-bytes c r.0, node-bytes c r.1) in
+  let two : BytesIn (up (new_right r c) rest) =
+    follow_within-bytes fuel (fn / 2) (sn / 2) (new_right r c) rest (all.0, node-bytes r.1 c) in
+  let same : BytesIn (up r path) = follow_within-bytes fuel (fn / 2) (sn / 2) r path all in
+  let short = ltb (length path) 32 in
+  either (eqb sn 0) (settle r path) _ (settle-bytes r path all)
+    (either (eqb (fn % 2) 1) (cond short none (up (both_left c r) rest)) _
+      (either short none (up (both_left c r) rest) tt one)
+      (either (eqb fn sn) (up r path) (cond short none (up (new_right r c) rest)) same
+        (either short none (up (new_right r c) rest) tt two)))
+
+abbrev KnownBytes : Option (List ℕ) → Type 0
+KnownBytes none = Unit {0}
+KnownBytes (some root) = AllBytes root
+
+start_read-bytes : (fn sn : ℕ) (path : List ℕ) → AllBytes path → BytesIn (start_read fn sn path)
+unfolding start_read follow
+start_read-bytes fn sn path all =
+  let c = take 32 path in
+  let bytes : AllBytes c = all_bytes-take 32 path all in
+  either (ltb (length path) 32) none (follow_within sn fn sn (c, c) (drop 32 path)) tt
+    (follow_within-bytes sn fn sn (c, c) (drop 32 path) (bytes, bytes))
+
+start-bytes :
+  (fn sn : ℕ) (known : Option (List ℕ)) (path : List ℕ) → KnownBytes known → AllBytes path
+  → BytesIn (start fn sn known path)
+unfolding start follow
+start-bytes fn sn none path _ all = start_read-bytes fn sn path all
+start-bytes fn sn (some root) path bytes all =
+  either (eqb fn 0) (follow_within sn fn sn (root, root) path) (start_read fn sn path)
+    (follow_within-bytes sn fn sn (root, root) path (bytes, bytes)) (start_read-bytes fn sn path all)
+
+begin_within-bytes :
+  (fuel fn sn : ℕ) (known : Option (List ℕ)) (path : List ℕ) → KnownBytes known → AllBytes path
+  → BytesIn (begin_within fuel fn sn known path)
+unfolding begin_within
+begin_within-bytes zero fn sn known path bytes all = start-bytes fn sn known path bytes all
+begin_within-bytes (suc fuel) fn sn known path bytes all =
+  either (eqb (fn % 2) 1) (begin_within fuel (fn / 2) (sn / 2) known path) (start fn sn known path)
+    (begin_within-bytes fuel (fn / 2) (sn / 2) known path bytes all) (start-bytes fn sn known path bytes all)
+
+begin-bytes :
+  (fn sn : ℕ) (known : Option (List ℕ)) (path : List ℕ) {r : Roots} → KnownBytes known → AllBytes path
+  → begin fn sn known path ≡ some r → AllBytes r.0 × AllBytes r.1
+unfolding begin
+begin-bytes fn sn known path bytes all is = subst BytesIn is (begin_within-bytes fn fn sn known path bytes all)
+
+known-bytes : (known : Bool) (root : List ℕ) → AllBytes root → KnownBytes (known_root known root)
+known-bytes true _ all = all
+known-bytes false _ _ = tt
+
+-- What one more hash started from.
+from_new : (q : List ℕ) (o : Option Roots) {a b : List ℕ} → then_new q o ≡ some (a, b)
+  → (r : Roots) × (o ≡ some r) × (r.0 ≡ a) × (node_hash r.1 q ≡ b)
+from_new q none is = absurd (nothing is)
+from_new q (some r) is = (r, refl, old_same is, new_same is)
+
+from_both : (q : List ℕ) (o : Option Roots) {a b : List ℕ} → then_both q o ≡ some (a, b)
+  → (r : Roots) × (o ≡ some r) × (node_hash q r.0 ≡ a) × (node_hash q r.1 ≡ b)
+from_both q none is = absurd (nothing is)
+from_both q (some r) is = (r, refl, old_same is, new_same is)
+
+-- If the whole old tree is this node, then the old and the new hash are the same.
+settle-same : (c path : List ℕ) {a b : List ℕ} → settle (c, c) path ≡ some (a, b) → a ≡ b
+settle-same c [] is =
+  let done = sym (settle-nil (c, c) [] refl) ∙ is in sym (old_same done) ∙ new_same done
+settle-same c (x ∷ path) is = absurd (nothing (sym (settle-more (c, c) (x ∷ path) omega) ∙ is))
+
+full-same :
+  (known : Option (List ℕ)) (path : List ℕ) {a b : List ℕ} → start 0 0 known path ≡ some (a, b) → a ≡ b
+full-same (some root) path is =
+  settle-same root path
+    (sym (follow-end 0 0 (root, root) path refl) ∙ sym (start-known 0 0 root path refl) ∙ is)
+full-same none path is =
+  let read = sym (start-read 0 0 none path (inl refl)) ∙ is in
+  let enough : (length path < 32) ⊎ (32 ≤ length path) = omega in
+  elim enough
+    [ inl short ↦ absurd (nothing (sym (start_read-short 0 0 path short) ∙ read))
+    | inr room ↦
+      let c = take 32 path in
+      settle-same c (drop 32 path)
+        (sym (follow-end 0 0 (c, c) (drop 32 path) refl) ∙ sym (start_read-long 0 0 path room) ∙ read)
+    ]
+
+begin-sound :
+  (bound : ℕ) (known : Bool) (A D : List (List ℕ)) (path : List ℕ) → length D ≤ bound → 0 < length A
+  → (length A < length D) ⊎ ((length A ≡ length D) × PowerOfTwo (length D))
+  → AllEntries A → AllEntries D → AllBytes path
+  → begin (length A - 1) (length D - 1) (known_root known (MTH A)) path ≡ some (MTH A, MTH D)
+  → (A ≡ take (length A) D) ⊎ Collision
+begin-sound _ known A D path _ _ (inr whole) all_a all_d _ is =
+  let n = length D in
+  let old = known_root known (MTH A) in
+  let top : start 0 0 old path ≡ some (MTH A, MTH D) =
+    sym (begin-full n old path whole.1) ∙ ap (λ m. begin (m - 1) (n - 1) old path) (sym whole.0) ∙ is in
+  elim (MTH-injective A D whole.0 all_a all_d (full-same old path top))
+    [ inl same ↦ inl (same ∙ sym (take-length D) ∙ ap (λ i. take i D) (sym whole.0))
+    | inr collision ↦ inr collision
+    ]
+begin-sound zero known A D path fits _ (inl less) _ _ _ _ = absurd omega
+begin-sound (suc bound) known A D path fits some_old (inl less) all_a all_d bytes_path is =
+  let m = length A in
+  let n = length D in
+  let two : 1 < n = omega in
+  let k = split n in
+  let b = split-bounds n two in
+  let L = take k D in
+  let R = drop k D in
+  let left_size : length L ≡ k = length-take_of_le k D (omega b.1) in
+  let right_size : length R ≡ n - k = length-drop k D in
+  let old = known_root known (MTH A) in
+  let cut = length path - 32 in
+  let p = take cut path in
+  let q = drop cut path in
+  let parts : p ++ q ≡ path = take-append-drop cut path in
+  let bytes_p : AllBytes p = all_bytes-take cut path bytes_path in
+  let bytes_q : AllBytes q = all_bytes-drop cut path bytes_path in
+  let top : begin (m - 1) (n - 1) old (p ++ q) ≡ some (MTH A, MTH D) =
+    ap (λ l. begin (m - 1) (n - 1) old l) parts ∙ is in
+  let enough : (length path < 32) ⊎ (32 ≤ length path) = omega in
+  elim enough
+    [ inl short ↦
+      absurd (nothing (sym (begin-poor m (m - 1) (n - 1) old path omega (omega (less, some_old)) short) ∙ is))
+    | inr room ↦
+      let size : length q ≡ 32 = omega (length-drop cut path, room) in
+      let cases : (m ≤ k) ⊎ (k < m) = omega in
+      elim cases
+        [ inl low ↦
+          let below =
+            from_new q (begin (m - 1) (k - 1) old p) (sym (begin-left n m old p q some_old two low size) ∙ top) in
+          let bytes =
+            begin-bytes (m - 1) (k - 1) old p (known-bytes known (MTH A) (all_bytes-MTH A)) bytes_p below.1 in
+          let place : (m < length L) ⊎ ((m ≡ length L) × PowerOfTwo (length L)) =
+            let either_one : (m < k) ⊎ (m ≡ k) = omega in
+            elim either_one
+              [ inl under ↦ inl (omega (under, left_size))
+              | inr equal ↦ inr (equal ∙ sym left_size, subst PowerOfTwo (sym left_size) (split-power n))
+              ] in
+          elim
+            (same_children below.0.1 q (MTH L) (MTH R) bytes.1 bytes_q (all_bytes-MTH L) (all_bytes-MTH R)
+              (inr (size ∙ sym (length-MTH R))) (below.3 ∙ MTH-split D two))
+            [ inr collision ↦ inr collision
+            | inl same ↦
+              elim
+                (begin-sound bound known A L p (omega (left_size, b.1, fits)) some_old place all_a
+                  (all_entries-take k D all_d) bytes_p
+                  (ap (λ s. begin (m - 1) (s - 1) old p) left_size ∙ below.1
+                    ∙ ap (λ r. some (r, below.0.1)) below.2 ∙ ap (λ r. some (MTH A, r)) same.0))
+                [ inr collision ↦ inr collision
+                | inl prefix ↦
+                  inl (prefix ∙ take-take m k D ∙ ap (λ i. take i D) (grind only (low)))
+                ]
+            ]
+        | inr high ↦
+          let below =
+            from_both q (begin (m - k - 1) (n - k - 1) none p)
+              (sym (begin-right n m old p q two high less size) ∙ top) in
+          let bytes = begin-bytes (m - k - 1) (n - k - 1) none p tt bytes_p below.1 in
+          let place : split m ≡ k = split-same m n two high (omega less) in
+          let LA = take k A in
+          let RA = drop k A in
+          let left_old : length LA ≡ k = length-take_of_le k A (omega high) in
+          let right_old : length RA ≡ m - k = length-drop k A in
+          let old_root : MTH A ≡ node_hash (MTH LA) (MTH RA) =
+            MTH-split A (omega (high, b.0))
+              ∙ ap (λ i. node_hash (MTH (take i A)) (MTH (drop i A))) place in
+          elim
+            (same_children q below.0.0 (MTH LA) (MTH RA) bytes_q bytes.0 (all_bytes-MTH LA) (all_bytes-MTH RA)
+              (inl (size ∙ sym (length-MTH LA))) (below.2 ∙ old_root))
+            [ inr collision ↦ inr collision
+            | inl one ↦
+              elim
+                (same_children q below.0.1 (MTH L) (MTH R) bytes_q bytes.1 (all_bytes-MTH L) (all_bytes-MTH R)
+                  (inl (size ∙ sym (length-MTH L))) (below.3 ∙ MTH-split D two))
+                [ inr collision ↦ inr collision
+                | inl other ↦
+                  elim
+                    (MTH-injective LA L (left_old ∙ sym left_size) (all_entries-take k A all_a)
+                      (all_entries-take k D all_d) (sym one.0 ∙ other.0))
+                    [ inr collision ↦ inr collision
+                    | inl front ↦
+                      elim
+                        (begin-sound bound false RA R p (omega (right_size, b.0, fits)) (omega (right_old, high))
+                          (inl (omega (right_old, right_size, high, less))) (all_entries-drop k A all_a)
+                          (all_entries-drop k D all_d) bytes_p
+                          (ap (λ s. begin (s - 1) (length R - 1) none p) right_old
+                            ∙ ap (λ s. begin (m - k - 1) (s - 1) none p) right_size ∙ below.1
+                            ∙ ap (λ r. some (r, below.0.1)) one.1 ∙ ap (λ r. some (MTH RA, r)) other.1))
+                        [ inr collision ↦ inr collision
+                        | inl back ↦
+                          inl
+                            (joined k A (take m D)
+                              (front ∙ sym (take-take k m D ∙ ap (λ i. take i D) (grind only (high))))
+                              (back ∙ ap (λ i. take i R) right_old ∙ sym (drop-take k m D)))
+                        ]
+                    ]
+                ]
+            ]
+        ]
+    ]
+
+-- If a path leads to both roots, then the old entries are the first entries of the new tree, or
+-- here are two different strings with the same SHA-256.
+pub consistency-sound :
+  (A D : List (List ℕ)) (path : List ℕ) → AllEntries A → AllEntries D → AllBytes path
+  → roots_from_path (MTH A) (length A) (length D) path ≡ some (MTH A, MTH D)
+  → (A ≡ take (length A) D) ⊎ Collision
+unfolding roots_from_path
+consistency-sound A D path all_a all_d bytes_path is =
+  let cases : ((0 < length A) × (length A < length D)) ⊎ (length A ≡ 0) ⊎ (length D ≤ length A) = grind in
+  elim cases
+    [ inl between ↦
+      let one : ltb 0 (length A) ≡ true = grind only (between.0) in
+      let two : ltb (length A) (length D) ≡ true = grind only (between.1) in
+      begin-sound (length D) true A D path omega between.0 (inl between.1) all_a all_d bytes_path
+        (rw (one, two) at is)
+    | inr (inl empty) ↦
+      let one : ltb 0 (length A) ≡ false = grind only (empty) in absurd (nothing (rw one at is))
+    | inr (inr large) ↦
+      let two : (ltb 0 (length A) && ltb (length A) (length D)) ≡ false = grind only (large) in
+      absurd (nothing (rw two at is))
+    ]

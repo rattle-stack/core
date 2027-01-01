@@ -1,0 +1,258 @@
+-- The two theorems about inclusion proofs: every path of the RFC is accepted, and an accepted
+-- path shows that the entry is in the tree, or gives two strings with the same SHA-256.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.stack_merkle.specs.Claims use AllEntries, Collision, Included
+from Rattle.stack_merkle.specs.Defs use
+    MTH, PATH, climb, climb_within, finish, leaf_hash, node_hash, root_from_path, split
+from Rattle.stack_merkle.specs.Lemmas.Climbing use climb-end
+from Rattle.stack_merkle.specs.Lemmas.Collisions use
+    all_bytes-drop, all_bytes-take, node-bytes, none_is_not, same_children, same_entry,
+    same_some
+from Rattle.stack_merkle.specs.Lemmas.Halves use
+    climb-poor, finish-more, finish-nil, split-bounds, then_left, then_right, whole-left, whole-right
+from Rattle.stack_merkle.specs.Lemmas.Trees use
+    MTH-one, MTH-split, PATH-left, PATH-one, PATH-right, all_bytes-MTH, length-MTH
+from Rattle.stack_sha256.specs.Lemmas.Blocks use AllBytes, all_bytes-sha256
+from native.Bool use eqb, ltb
+from native.List use
+    drop, drop_left, get_elem?, length, length-append, length-drop, length-take_of_le, take, take-append-drop, take-nil, take_left
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Element i of a list, in its front or in the rest.
+at-take : (k i : ℕ) (D : List (List ℕ)) → i < k → get_elem? (take k D) i ≡ get_elem? D i
+at-take k i [] low = ap (λ l. get_elem? l i) (take-nil k)
+at-take zero i (_ ∷ _) low = absurd omega
+at-take (suc k) zero (_ ∷ _) low = refl
+at-take (suc k) (suc i) (_ ∷ D) low = at-take k i D omega
+
+at-drop : (k i : ℕ) (D : List (List ℕ)) → k ≤ i → get_elem? (drop k D) (i - k) ≡ get_elem? D i
+at-drop zero i D _ = ap (λ n. get_elem? D n) omega
+at-drop (suc k) zero _ low = absurd omega
+at-drop (suc k) (suc i) [] _ = refl
+at-drop (suc k) (suc i) (_ ∷ D) low =
+  ap (λ n. get_elem? (drop k D) n) omega ∙ at-drop k i D omega
+
+at-bound : (D : List (List ℕ)) (i : ℕ) {d : List ℕ} → get_elem? D i ≡ some d → i < length D
+at-bound [] i is = absurd (none_is_not is)
+at-bound (_ ∷ D) zero _ = omega
+at-bound (_ ∷ D) (suc i) is = omega (at-bound D i is)
+
+-- Completeness, on `climb`.
+climb-complete :
+  (bound i : ℕ) (D : List (List ℕ)) (d : List ℕ) → length D ≤ bound → get_elem? D i ≡ some d
+  → climb i (length D - 1) (leaf_hash d) (PATH i D) ≡ some (MTH D)
+climb-complete _ i [] d _ is = absurd (none_is_not is)
+climb-complete _ zero (x ∷ []) d _ is =
+  climb-end zero (length (x ∷ []) - 1) (leaf_hash d) (PATH zero (x ∷ [])) omega
+    ∙ ap (λ p. finish (leaf_hash d) p) (PATH-one zero x)
+    ∙ finish-nil (leaf_hash d) [] refl
+    ∙ ap (λ e. some (leaf_hash e)) (sym (same_some is))
+    ∙ ap (λ r. some r) (sym (MTH-one x))
+climb-complete _ (suc i) (x ∷ []) d _ is = absurd (none_is_not is)
+climb-complete zero i (_ ∷ _ ∷ _) d fits _ = absurd omega
+climb-complete (suc bound) i (x ∷ y ∷ rest) d fits is =
+  let D : List (List ℕ) = x ∷ y ∷ rest in
+  let n = length D in
+  let two : 1 < n = omega in
+  let k = split n in
+  let b = split-bounds n two in
+  let L = take k D in
+  let R = drop k D in
+  let left_size : length L ≡ k = length-take_of_le k D (omega b.1) in
+  let right_size : length R ≡ n - k = length-drop k D in
+  let cases : (i < k) ⊎ (k ≤ i) = omega in
+  elim cases
+    [ inl low ↦
+      ap (λ p. climb i (n - 1) (leaf_hash d) p) (PATH-left i D two low)
+        ∙ whole-left n i (leaf_hash d) (PATH i L) (MTH R) two low (length-MTH R)
+        ∙ ap (λ s. then_right (MTH R) (climb i (s - 1) (leaf_hash d) (PATH i L))) (sym left_size)
+        ∙ ap (λ o. then_right (MTH R) o)
+          (climb-complete bound i L d (omega (left_size, b.1, fits)) (at-take k i D low ∙ is))
+        ∙ ap (λ r. some r) (sym (MTH-split D two))
+    | inr high ↦
+      ap (λ p. climb i (n - 1) (leaf_hash d) p) (PATH-right i D two high)
+        ∙ whole-right n i (leaf_hash d) (PATH (i - k) R) (MTH L) two high (at-bound D i is) (length-MTH L)
+        ∙ ap (λ s. then_left (MTH L) (climb (i - k) (s - 1) (leaf_hash d) (PATH (i - k) R))) (sym right_size)
+        ∙ ap (λ o. then_left (MTH L) o)
+          (climb-complete bound (i - k) R d (omega (right_size, b.0, fits)) (at-drop k i D high ∙ is))
+        ∙ ap (λ r. some r) (sym (MTH-split D two))
+    ]
+
+-- Everything that a climb gives is made of bytes, if it starts from bytes.
+abbrev BytesIn : Option (List ℕ) → Type 0
+BytesIn none = Unit {0}
+BytesIn (some r) = AllBytes r
+
+either : (b : Bool) (x y : Option (List ℕ)) → BytesIn x → BytesIn y → BytesIn (cond b x y)
+either true _ _ one _ = one
+either false _ _ _ two = two
+
+finish-bytes : (r path : List ℕ) → AllBytes r → BytesIn (finish r path)
+unfolding finish
+finish-bytes r [] all = all
+finish-bytes r (_ ∷ _) _ = tt
+
+climb_within-bytes :
+  (fuel fn sn : ℕ) (r path : List ℕ) → AllBytes r → BytesIn (climb_within fuel fn sn r path)
+unfolding climb_within
+climb_within-bytes zero fn sn r path all =
+  either (eqb sn 0) (finish r path) none (finish-bytes r path all) tt
+climb_within-bytes (suc fuel) fn sn r path all =
+  let left = node_hash (take 32 path) r in
+  let right = node_hash r (take 32 path) in
+  let rest = drop 32 path in
+  let up = climb_within fuel (fn / 2) (sn / 2) in
+  let one : BytesIn (up left rest) =
+    climb_within-bytes fuel (fn / 2) (sn / 2) left rest (node-bytes (take 32 path) r) in
+  let two : BytesIn (up right rest) =
+    climb_within-bytes fuel (fn / 2) (sn / 2) right rest (node-bytes r (take 32 path)) in
+  let same : BytesIn (up r path) = climb_within-bytes fuel (fn / 2) (sn / 2) r path all in
+  let short = ltb (length path) 32 in
+  either (eqb sn 0) (finish r path) _ (finish-bytes r path all)
+    (either (eqb (fn % 2) 1) (cond short none (up left rest)) _ (either short none (up left rest) tt one)
+      (either (eqb fn sn) (up r path) (cond short none (up right rest)) same
+        (either short none (up right rest) tt two)))
+
+climb-bytes : (fn sn : ℕ) (r path : List ℕ) {top : List ℕ} → AllBytes r → climb fn sn r path ≡ some top
+  → AllBytes top
+unfolding climb
+climb-bytes fn sn r path all is = subst BytesIn is (climb_within-bytes sn fn sn r path all)
+
+-- What one more hash started from.
+from_right : (q : List ℕ) (o : Option (List ℕ)) {top : List ℕ} → then_right q o ≡ some top
+  → (r : List ℕ) × (o ≡ some r) × (node_hash r q ≡ top)
+from_right q none is = absurd (none_is_not is)
+from_right q (some r) is = (r, refl, same_some is)
+
+from_left : (q : List ℕ) (o : Option (List ℕ)) {top : List ℕ} → then_left q o ≡ some top
+  → (r : List ℕ) × (o ≡ some r) × (node_hash q r ≡ top)
+from_left q none is = absurd (none_is_not is)
+from_left q (some r) is = (r, refl, same_some is)
+
+-- Soundness, on `climb`.
+climb-sound :
+  (bound i : ℕ) (D : List (List ℕ)) (h path : List ℕ) → length D ≤ bound → i < length D
+  → AllBytes h → AllBytes path → climb i (length D - 1) h path ≡ some (MTH D)
+  → Included D i h ⊎ Collision
+climb-sound _ i [] h path _ low _ _ _ = absurd omega
+climb-sound _ (suc i) (x ∷ []) h path _ low _ _ _ = absurd omega
+climb-sound _ zero (x ∷ []) h path _ _ _ _ is =
+  let done : finish h path ≡ some (leaf_hash x) =
+    sym (climb-end zero (length (x ∷ []) - 1) h path omega) ∙ is ∙ ap (λ r. some r) (MTH-one x) in
+  inl (x, refl, only path done)
+  where
+    only : (path : List ℕ) → finish h path ≡ some (leaf_hash x) → h ≡ leaf_hash x
+    only [] done = same_some (sym (finish-nil h [] refl) ∙ done)
+    only (p ∷ ps) done = absurd (none_is_not (sym (finish-more h (p ∷ ps) omega) ∙ done))
+climb-sound zero i (_ ∷ _ ∷ _) h path fits _ _ _ _ = absurd omega
+climb-sound (suc bound) i (x ∷ y ∷ rest) h path fits low bytes_h bytes_path is =
+  let D : List (List ℕ) = x ∷ y ∷ rest in
+  let n = length D in
+  let two : 1 < n = omega in
+  let k = split n in
+  let b = split-bounds n two in
+  let L = take k D in
+  let R = drop k D in
+  let left_size : length L ≡ k = length-take_of_le k D (omega b.1) in
+  let right_size : length R ≡ n - k = length-drop k D in
+  let p = take (length path - 32) path in
+  let q = drop (length path - 32) path in
+  let parts : p ++ q ≡ path = take-append-drop (length path - 32) path in
+  let bytes_q : AllBytes q = all_bytes-drop (length path - 32) path bytes_path in
+  let bytes_p : AllBytes p = all_bytes-take (length path - 32) path bytes_path in
+  let top : climb i (n - 1) h (p ++ q) ≡ some (node_hash (MTH L) (MTH R)) =
+    ap (λ l. climb i (n - 1) h l) parts ∙ is ∙ ap (λ r. some r) (MTH-split D two) in
+  let enough : (length path < 32) ⊎ (32 ≤ length path) = omega in
+  elim enough
+    [ inl short ↦ absurd (none_is_not (sym (climb-poor n i (n - 1) h path omega omega (omega low) short) ∙ is))
+    | inr room ↦
+      let size : length q ≡ 32 = omega (length-drop (length path - 32) path, room) in
+      let cases : (i < k) ⊎ (k ≤ i) = omega in
+      elim cases
+        [ inl left ↦
+          let below = from_right q (climb i (k - 1) h p) (sym (whole-left n i h p q two left size) ∙ top) in
+          elim
+            (same_children below.0 q (MTH L) (MTH R) (climb-bytes i (k - 1) h p bytes_h below.1) bytes_q
+              (all_bytes-MTH L) (all_bytes-MTH R) (inr (size ∙ sym (length-MTH R))) below.2)
+            [ inl same ↦
+              elim
+                (climb-sound bound i L h p (omega (left_size, b.1, fits)) (omega (left, left_size)) bytes_h bytes_p
+                  (ap (λ s. climb i (s - 1) h p) left_size ∙ below.1 ∙ ap (λ r. some r) same.0))
+                [ inl found ↦ inl (found.0, sym (at-take k i D left) ∙ found.1, found.2)
+                | inr collision ↦ inr collision
+                ]
+            | inr collision ↦ inr collision
+            ]
+        | inr right ↦
+          let below =
+            from_left q (climb (i - k) (n - k - 1) h p)
+              (sym (whole-right n i h p q two right low size) ∙ top) in
+          elim
+            (same_children q below.0 (MTH L) (MTH R) bytes_q (climb-bytes (i - k) (n - k - 1) h p bytes_h below.1)
+              (all_bytes-MTH L) (all_bytes-MTH R) (inl (size ∙ sym (length-MTH L))) below.2)
+            [ inl same ↦
+              elim
+                (climb-sound bound (i - k) R h p (omega (right_size, b.0, fits)) (omega (right, low, right_size))
+                  bytes_h bytes_p
+                  (ap (λ s. climb (i - k) (s - 1) h p) right_size ∙ below.1 ∙ ap (λ r. some r) same.1))
+                [ inl found ↦ inl (found.0, sym (at-drop k i D right) ∙ found.1, found.2)
+                | inr collision ↦ inr collision
+                ]
+            | inr collision ↦ inr collision
+            ]
+        ]
+    ]
+
+-- Completeness: PATH(i, D) leads from the leaf hash of D[i] to MTH(D).
+pub inclusion-complete :
+  (D : List (List ℕ)) (i : ℕ) (d : List ℕ) → get_elem? D i ≡ some d
+  → root_from_path (leaf_hash d) i (length D) (PATH i D) ≡ some (MTH D)
+unfolding root_from_path
+inclusion-complete D i d is =
+  let low : i < length D = at-bound D i is in
+  let test : ltb i (length D) ≡ true = grind in
+  rw test (climb-complete (length D) i D d omega is)
+
+-- Soundness: if a path leads from h, as entry i, to MTH(D), then h is the leaf hash of D[i],
+-- or here are two different strings with the same SHA-256.
+pub inclusion-sound :
+  (D : List (List ℕ)) (i : ℕ) (h path : List ℕ) → AllBytes h → AllBytes path
+  → root_from_path h i (length D) path ≡ some (MTH D)
+  → Included D i h ⊎ Collision
+unfolding root_from_path
+inclusion-sound D i h path bytes_h bytes_path is =
+  let cases : (i < length D) ⊎ (length D ≤ i) = omega in
+  elim cases
+    [ inl low ↦
+      let test : ltb i (length D) ≡ true = grind in
+      climb-sound (length D) i D h path omega low bytes_h bytes_path (rw test at is)
+    | inr high ↦
+      let test : ltb i (length D) ≡ false = grind in
+      absurd (none_is_not (rw test at is))
+    ]
+
+all_bytes-at : (D : List (List ℕ)) (i : ℕ) {d : List ℕ} → AllEntries D → get_elem? D i ≡ some d → AllBytes d
+all_bytes-at [] i _ is = absurd (none_is_not is)
+all_bytes-at (x ∷ D) zero all is = subst AllBytes (same_some is) all.0
+all_bytes-at (x ∷ D) (suc i) all is = all_bytes-at D i all.1 is
+
+-- The same for an entry: if the leaf hash of `entry` is accepted, then D[i] is `entry`, or here
+-- are two different strings with the same SHA-256.
+pub inclusion-sound_entry :
+  (D : List (List ℕ)) (i : ℕ) (entry path : List ℕ) → AllEntries D → AllBytes entry → AllBytes path
+  → root_from_path (leaf_hash entry) i (length D) path ≡ some (MTH D)
+  → (get_elem? D i ≡ some entry) ⊎ Collision
+unfolding leaf_hash
+inclusion-sound_entry D i entry path all bytes_entry bytes_path is =
+  elim (inclusion-sound D i (leaf_hash entry) path (all_bytes-sha256 (0 ∷ entry)) bytes_path is)
+    [ inl found ↦
+      elim (same_entry entry found.0 bytes_entry (all_bytes-at D i all found.1) found.2)
+        [ inl same ↦ inl (found.1 ∙ ap (λ d. some d) (sym same))
+        | inr collision ↦ inr collision
+        ]
+    | inr collision ↦ inr collision
+    ]

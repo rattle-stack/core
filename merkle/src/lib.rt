@@ -1,0 +1,173 @@
+//! Inclusion proofs for the Merkle tree of RFC 9162 (Certificate Transparency), section 2.1.
+//! The tree, its paths and the climb from a leaf to the root are defined in `specs/Defs.antt`.
+
+use stack_sha256::Sha256;
+use stack_tagcmp::equal;
+
+ghost { from native.List use get_elem? as item_at };
+
+/// The hash of an entry: SHA-256 of the byte 0 and the entry.
+#[total]
+pub fn leaf_hash(data: &[u8]) -> [u8; 32]
+    ensures value { result ≡ specs.leaf_hash data.now }
+{
+    let mut hasher = Sha256::new();
+    hasher.update(&[0x00]);
+    hasher.update(data);
+    hasher.finish()
+}
+
+/// SHA-256 of the byte 1 and two strings.
+#[total]
+fn join(left: &[u8], right: &[u8]) -> [u8; 32]
+    ensures value { result ≡ specs.node_hash left.now right.now }
+{
+    let mut hasher = Sha256::new();
+    hasher.update(&[0x01]);
+    hasher.update(left);
+    hasher.update(right);
+    hasher.finish()
+}
+
+/// The hash of an inner node: SHA-256 of the byte 1 and the hashes of its two children.
+#[total]
+pub fn node_hash(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32]
+    ensures value { result ≡ specs.node_hash left.now right.now }
+{
+    join(left, right)
+}
+
+/// True exactly when `path` leads from the leaf hash `leaf`, as entry number `index` (from 0) of
+/// a tree with `size` entries, to `root`. `path` is the hashes of the proof, one after the other,
+/// the one nearest to the leaf first. Every other input gives false: an index that is not below
+/// the size, or a path that is too short, too long or not a whole number of hashes.
+#[total]
+pub fn verify_inclusion(leaf: &[u8; 32], index: u64, size: u64, path: &[u8], root: &[u8; 32]) -> bool
+    ensures accepted {
+        result ≡ true → specs.root_from_path leaf.now index size path.now ≡ Some root.now
+    }
+    ensures complete {
+        specs.root_from_path leaf.now index size path.now ≡ Some root.now → result ≡ true
+    }
+    ensures sound {
+        (D : List (List ℕ)) → length D ≡ size → root.now ≡ specs.MTH D → result ≡ true
+            → specs.Included D index leaf.now ⊎ specs.Collision
+    }
+    ensures paths {
+        (D : List (List ℕ)) (entry : List ℕ) → length D ≡ size → root.now ≡ specs.MTH D
+            → item_at D index ≡ Some entry → leaf.now ≡ specs.leaf_hash entry → path.now ≡ specs.PATH index D
+            → result ≡ true
+    }
+{
+    if index >= size {
+        return false;
+    }
+    let mut node = index;
+    let mut last = size - 1;
+    let mut hash = *leaf;
+    let mut rest = path;
+    while last > 0 {
+        if node % 2 == 1 {
+            if rest.len() < 32 {
+                return false;
+            }
+            hash = join(&rest[..32], &hash);
+            rest = &rest[32..];
+        } else if node < last {
+            if rest.len() < 32 {
+                return false;
+            }
+            hash = join(&hash, &rest[..32]);
+            rest = &rest[32..];
+        }
+        node = node / 2;
+        last = last / 2;
+    }
+    rest.len() == 0 && equal(&hash, root)
+}
+
+/// The first 32 bytes of a slice.
+#[total]
+fn first_hash(bytes: &[u8]) -> [u8; 32]
+    requires { 32 ≤ length bytes.now }
+    ensures value { result ≡ take 32 bytes.now }
+{
+    let mut out = [0u8; 32];
+    let mut i: usize = 0;
+    while i < 32 {
+        out[i] = bytes[i];
+        i += 1;
+    }
+    out
+}
+
+/// True exactly when `path` shows that the tree with `first` entries and root `first_root` is the
+/// start of the tree with `second` entries and root `second_root`. `path` is the hashes of the
+/// proof, one after the other, in the order of the RFC. Every other input gives false, also
+/// `first == 0` and `first >= second`: the RFC defines no proof for those. For two trees of the
+/// same size, compare the roots.
+#[total]
+pub fn verify_consistency(
+    first: u64, second: u64, path: &[u8], first_root: &[u8; 32], second_root: &[u8; 32],
+) -> bool
+    ensures accepted {
+        result ≡ true
+            → specs.roots_from_path first_root.now first second path.now ≡ Some (first_root.now, second_root.now)
+    }
+    ensures complete {
+        specs.roots_from_path first_root.now first second path.now ≡ Some (first_root.now, second_root.now)
+            → result ≡ true
+    }
+    ensures sound {
+        (A D : List (List ℕ)) → specs.AllEntries A → specs.AllEntries D → length A ≡ first → length D ≡ second
+            → first_root.now ≡ specs.MTH A → second_root.now ≡ specs.MTH D → result ≡ true
+            → (A ≡ take first D) ⊎ specs.Collision
+    }
+    ensures proofs {
+        (D : List (List ℕ)) → 0 < first → first < second → length D ≡ second
+            → first_root.now ≡ specs.MTH (take first D) → second_root.now ≡ specs.MTH D
+            → path.now ≡ specs.PROOF first D → result ≡ true
+    }
+{
+    if first == 0 {
+        return false;
+    }
+    if first >= second {
+        return false;
+    }
+    let mut node = first - 1;
+    let mut last = second - 1;
+    'start: while node % 2 == 1 {
+        node = node / 2;
+        last = last / 2;
+    }
+    let mut old = *first_root;
+    let mut rest = path;
+    if node > 0 {
+        if rest.len() < 32 {
+            return false;
+        }
+        old = first_hash(rest);
+        rest = &rest[32..];
+    }
+    let mut new = old;
+    'climb: while last > 0 {
+        if node % 2 == 1 {
+            if rest.len() < 32 {
+                return false;
+            }
+            old = join(&rest[..32], &old);
+            new = join(&rest[..32], &new);
+            rest = &rest[32..];
+        } else if node < last {
+            if rest.len() < 32 {
+                return false;
+            }
+            new = join(&new, &rest[..32]);
+            rest = &rest[32..];
+        }
+        node = node / 2;
+        last = last / 2;
+    }
+    rest.len() == 0 && equal(&old, first_root) && equal(&new, second_root)
+}

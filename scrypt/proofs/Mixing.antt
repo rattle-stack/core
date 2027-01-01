@@ -1,0 +1,85 @@
+-- The loops of scryptBlockMix and scryptROMix, stated on plain lists and numbers.
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_at
+from Rattle.stack_scrypt.specs.Defs use
+    Integerify, X, block_mix, join, of_words, part, salsa20_8
+from Rattle.stack_scrypt.specs.Lemmas.Parts use Filled, filled-join
+from Rattle.stack_scrypt.specs.Pbkdf2 use xor
+from native.Bits use bit_and-two-pow-sub-one, two-pow-le-two-pow
+from native.List use
+    drop, drop-drop, get_elem?, length, length-drop, take, take-append-drop, take_of_length-le
+from native.Nat use add-mul-mod_self_left, mul_assoc, pow-add
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Before the first turn, X is the last block.
+pub x_first : (r at : ℕ) (B x : List ℕ) → 0 < r → at ≡ 32 * r - 16 → x ≡ part at 16 B → x ≡ X r B 0
+unfolding X
+x_first r at B x some_blocks place is =
+  let same : at ≡ 16 * (2 * r - 1) = omega (some_blocks, place) in
+  is ∙ ap (λ n. part n 16 B) same
+
+-- One turn.
+pub x_next : (r i k at : ℕ) (B x s y : List ℕ) → k ≡ i + 1 → at ≡ 16 * i → length x ≡ 16
+  → s ≡ xor x (part at (length x) B) → y ≡ salsa20_8 s → x ≡ X r B i → y ≡ X r B k
+unfolding X
+x_next r i k at B x s y next place size summed turned is =
+  let next' : suc i ≡ k = omega next in
+  turned ∙ ap (λ l. salsa20_8 l)
+      ( summed ∙ ap (λ n. xor x (part at n B)) size ∙ ap (λ n. xor x (part n 16 B)) place
+      ∙ ap (λ l. xor l (part (16 * i) 16 B)) is)
+    ∙ ap (λ n. X r B n) next'
+
+-- After the loop, the two halves of the output are the RFC's B'.
+pub mix_done : (r i : ℕ) (B out : List ℕ) → i ≡ r → length out ≡ 32 * r
+  → Filled (λ j. X r B (2 * j + 1)) 16 0 i out → Filled (λ j. X r B (2 * j + 2)) 16 (16 * r) i out
+  → out ≡ block_mix r B
+unfolding block_mix
+mix_done r i B out all size evens odds =
+  let left : length (drop (16 * r) out) ≤ 16 * r = omega (length-drop (16 * r) out, size) in
+  sym (take-append-drop (16 * r) out)
+    ∙ ap (λ l. take (16 * r) out ++ l) (sym (take_of_length-le (drop (16 * r) out) {i = 16 * r} left))
+    ∙ ap (λ n. take (16 * n) out ++ take (16 * n) (drop (16 * r) out)) (sym all)
+    ∙ ap (λ l. l ++ take (16 * i) (drop (16 * r) out))
+        (filled-join (λ j. X r B (2 * j + 1)) 16 0 i out evens)
+    ∙ ap (λ l. join (λ j. X r B (2 * j + 1)) i ++ l)
+        (filled-join (λ j. X r B (2 * j + 2)) 16 (16 * r) i out odds)
+    ∙ ap (λ n. join (λ j. X r B (2 * j + 1)) n ++ join (λ j. X r B (2 * j + 2)) n) all
+
+-- For a power of two below 2 ^ 64, the lowest sixty-four bits decide the remainder.
+low_bits : (k low high : ℕ) → k ≤ 64 → (low + 2 ^ 64 * high) % 2 ^ k ≡ low % 2 ^ k
+low_bits k low high small =
+  let split : k + (64 - k) ≡ 64 = omega small in
+  let product : 2 ^ 64 * high ≡ 2 ^ k * (2 ^ (64 - k) * high) =
+    ap (λ n. n * high) (ap (λ n. 2 ^ n) (sym split) ∙ pow-add 2 k (64 - k))
+      ∙ mul_assoc (2 ^ k) (2 ^ (64 - k)) high in
+  ap (λ n. (low + n) % 2 ^ k) product ∙ add-mul-mod_self_left low (2 ^ k) (2 ^ (64 - k) * high)
+
+exponent_small : (k : ℕ) → 2 ^ k < 2 ^ 64 → k ≤ 64
+exponent_small k small =
+  let cases : (k ≤ 64) ⊎ (64 ≤ k) = omega in
+  elim cases
+    [ inl fine ↦ fine
+    | inr large ↦ absurd (omega only (small, two-pow-le-two-pow 64 k large))
+    ]
+
+pub integerify_is : (x : List ℕ) (r n at k a b low : ℕ) → 0 < r → at ≡ 32 * r - 16 → n ≡ 2 ^ k
+  → n < 2 ^ 64 → get_elem? x at ≡ some a → get_elem? x (at + 1) ≡ some b
+  → low ≡ a + b * 4294967296 → bit_and low (n - 1) ≡ Integerify r x % n
+unfolding Integerify
+integerify_is x r n at k a b low some_blocks place power small is_a is_b sum =
+  let same : 16 * (2 * r - 1) ≡ at = omega (some_blocks, place) in
+  let next : at + 1 ≡ suc at = omega in
+  let second : drop (suc at) x ≡ b ∷ drop (suc (suc at)) x =
+    drop_at x (suc at) (ap (λ n. get_elem? x n) (sym next) ∙ is_b) in
+  let words : part (16 * (2 * r - 1)) 16 x ≡ a ∷ b ∷ take 14 (drop (suc (suc at)) x) =
+    ap (λ n. part n 16 x) same
+      ∙ ap (λ l. take 16 l) (drop_at x at is_a ∙ ap (λ l. a ∷ l) second) in
+  let high : ℕ = of_words (take 14 (drop (suc (suc at)) x)) in
+  let value : of_words (a ∷ b ∷ take 14 (drop (suc (suc at)) x)) ≡ low + 2 ^ 64 * high = omega sum in
+  let fits : k ≤ 64 = exponent_small k (omega (power, small)) in
+  ap (λ m. bit_and low (m - 1)) power ∙ bit_and-two-pow-sub-one k low
+    ∙ sym (low_bits k low high fits) ∙ ap (λ m. (low + 2 ^ 64 * high) % m) (sym power)
+    ∙ ap (λ m. m % n) (sym (ap of_words words ∙ value))

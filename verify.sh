@@ -38,6 +38,8 @@ targets=(
     //minisig:stack_minisig
     //age:stack_age
     //shamir:stack_shamir
+    //merkle:stack_merkle
+    //scrypt:stack_scrypt
     //examples/roundtrip:roundtrip //examples/frame:frame //examples/cursor:cursor
     //examples/stream:stream //examples/compressed_receiver:compressed_receiver
     //examples/sealed:sealed //examples/minisign:minisign_verify //examples/age:age_decrypt
@@ -76,6 +78,8 @@ executables=(
     //minisig/tests:minisig_vectors
     //age/tests:age_vectors
     //shamir/tests:shamir_vectors
+    //merkle/tests:merkle_vectors
+    //scrypt/tests:scrypt_vectors
 )
 
 case "${1:-full}" in

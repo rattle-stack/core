@@ -1,0 +1,51 @@
+-- Words and octets: one pass of the loops around scryptROMix, stated on plain lists and numbers.
+from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌<◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_at, take_next, written_next
+from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
+from Rattle.stack_scrypt.specs.Defs use octets, part, words
+from Rattle.stack_scrypt.specs.Lemmas.Octets use octets-next
+from native.List use drop, get_elem?, length, set, take
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+-- Four elements in a row.
+four : (list : List ℕ) (at a b c d : ℕ) → get_elem? list at ≡ some a → get_elem? list (at + 1) ≡ some b
+  → get_elem? list (at + 2) ≡ some c → get_elem? list (at + 3) ≡ some d
+  → part at 4 list ≡ a ∷ b ∷ c ∷ d ∷ []
+four list at a b c d is_a is_b is_c is_d =
+  let one : at + 1 ≡ suc at = omega in
+  let two : at + 2 ≡ suc (suc at) = omega in
+  let three : at + 3 ≡ suc (suc (suc at)) = omega in
+  ap (λ l. take 4 l)
+    ( drop_at list at is_a
+    ∙ ap (λ l. a ∷ l) (drop_at list (suc at) (ap (λ n. get_elem? list n) (sym one) ∙ is_b))
+    ∙ ap (λ l. a ∷ b ∷ l) (drop_at list (suc (suc at)) (ap (λ n. get_elem? list n) (sym two) ∙ is_c))
+    ∙ ap (λ l. a ∷ b ∷ c ∷ l)
+        (drop_at list (suc (suc (suc at))) (ap (λ n. get_elem? list n) (sym three) ∙ is_d)))
+
+-- One more word of a block.
+pub unpack_step :
+  (block out : List ℕ) (i k at a b c d w : ℕ) → k ≡ i + 1 → at ≡ 4 * i → i < length out
+  → get_elem? block at ≡ some a → get_elem? block (at + 1) ≡ some b
+  → get_elem? block (at + 2) ≡ some c → get_elem? block (at + 3) ≡ some d
+  → w ≡ of_little_endian (a ∷ b ∷ c ∷ d ∷ []) → take i out ≡ words i block
+  → take k (set out i w) ≡ words k block
+unpack_step block out i k at a b c d w next place room is_a is_b is_c is_d value before =
+  let next' : suc i ≡ k = omega next in
+  ap (λ n. take n (set out i w)) next ∙ written_next out i w room
+    ∙ ap (λ l. l ++ [ w ]) before
+    ∙ ap (λ n. words i block ++ [ n ])
+        ( value ∙ ap of_little_endian (sym (four block at a b c d is_a is_b is_c is_d))
+        ∙ ap (λ n. of_little_endian (part n 4 block)) place)
+    ∙ ap (λ n. words n block) next'
+
+-- One more word is fed.
+pub absorb_step :
+  (seen x bytes : List ℕ) (i k w : ℕ) → k ≡ i + 1 → get_elem? x i ≡ some w → bytes ≡ little_endian 4 w
+  → (seen ++ octets (take i x)) ++ bytes ≡ seen ++ octets (take k x)
+absorb_step seen x bytes i k w next is value =
+  append_assoc seen (octets (take i x)) bytes
+    ∙ ap (λ l. seen ++ l)
+        ( ap (λ l. octets (take i x) ++ l) value ∙ sym (octets-next (take i x) w)
+        ∙ ap octets (sym (take_next x i is)) ∙ ap (λ n. octets (take n x)) (sym next))

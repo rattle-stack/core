@@ -1,0 +1,95 @@
+-- Facts about one level of `climb`, and how the climb in a whole tree is a climb in one of its
+-- two subtrees followed by one more hash.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_merkle.specs.Defs use climb, climb_within, finish, node_hash
+from native.Bool use eqb, ltb
+from native.List use drop, length, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Any fuel of at least sn gives the same result.
+pub climb_within-fuel :
+  (a b fn sn : ℕ) (r path : List ℕ) → sn ≤ a → sn ≤ b
+  → climb_within a fn sn r path ≡ climb_within b fn sn r path
+unfolding climb_within
+climb_within-fuel zero zero fn sn r path _ _ = refl
+climb_within-fuel zero (suc b) fn sn r path low _ =
+  let none_left : eqb sn 0 ≡ true = grind in rw none_left refl
+climb_within-fuel (suc a) zero fn sn r path _ low =
+  let none_left : eqb sn 0 ≡ true = grind in rw none_left refl
+climb_within-fuel (suc a) (suc b) fn sn r path one two =
+  let cases : (sn ≡ 0) ⊎ (0 < sn) = omega in
+  elim cases
+    [ inl none_left ↦ let test : eqb sn 0 ≡ true = grind in rw test refl
+    | inr more ↦
+      rw
+        ( climb_within-fuel a b (fn / 2) (sn / 2) (node_hash (take 32 path) r) (drop 32 path) omega omega
+        , climb_within-fuel a b (fn / 2) (sn / 2) r path omega omega
+        , climb_within-fuel a b (fn / 2) (sn / 2) (node_hash r (take 32 path)) (drop 32 path) omega omega)
+        refl
+    ]
+
+-- The four kinds of level.
+pub climb-end : (fn sn : ℕ) (r path : List ℕ) → sn ≡ 0 → climb fn sn r path ≡ finish r path
+unfolding climb climb_within
+climb-end fn zero r path _ = refl
+climb-end fn (suc sn) r path is = absurd omega
+
+pub climb-left :
+  (fn sn : ℕ) (r path : List ℕ) → 0 < sn → fn % 2 ≡ 1 → 32 ≤ length path
+  → climb fn sn r path ≡ climb (fn / 2) (sn / 2) (node_hash (take 32 path) r) (drop 32 path)
+unfolding climb climb_within
+climb-left fn zero r path more _ _ = absurd omega
+climb-left fn (suc sn) r path _ odd room =
+  let more : eqb (suc sn) 0 ≡ false = grind in
+  let test : eqb (fn % 2) 1 ≡ true = grind in
+  let fits : ltb (length path) 32 ≡ false = grind in
+  rw (more, test, fits)
+    (climb_within-fuel sn (suc sn / 2) (fn / 2) (suc sn / 2) (node_hash (take 32 path) r) (drop 32 path)
+      omega omega)
+
+pub climb-right :
+  (fn sn : ℕ) (r path : List ℕ) → fn < sn → fn % 2 ≡ 0 → 32 ≤ length path
+  → climb fn sn r path ≡ climb (fn / 2) (sn / 2) (node_hash r (take 32 path)) (drop 32 path)
+unfolding climb climb_within
+climb-right fn zero r path more _ _ = absurd omega
+climb-right fn (suc sn) r path less even room =
+  let more : eqb (suc sn) 0 ≡ false = grind in
+  let test : eqb (fn % 2) 1 ≡ false = grind in
+  let other : eqb fn (suc sn) ≡ false = grind in
+  let fits : ltb (length path) 32 ≡ false = grind in
+  rw (more, test, other, fits)
+    (climb_within-fuel sn (suc sn / 2) (fn / 2) (suc sn / 2) (node_hash r (take 32 path)) (drop 32 path)
+      omega omega)
+
+pub climb-alone :
+  (fn sn : ℕ) (r path : List ℕ) → fn ≡ sn → fn % 2 ≡ 0
+  → climb fn sn r path ≡ climb (fn / 2) (sn / 2) r path
+unfolding climb climb_within
+climb-alone fn zero r path is _ = refl
+climb-alone fn (suc sn) r path is even =
+  let more : eqb (suc sn) 0 ≡ false = grind in
+  let test : eqb (fn % 2) 1 ≡ false = grind in
+  let same : eqb fn (suc sn) ≡ true = grind in
+  rw (more, test, same) (climb_within-fuel sn (suc sn / 2) (fn / 2) (suc sn / 2) r path omega omega)
+
+-- A level that needs a hash fails if fewer than 32 bytes are left.
+pub climb-short :
+  (fn sn : ℕ) (r path : List ℕ) → 0 < sn → (fn % 2 ≡ 1) ⊎ (fn < sn) → length path < 32
+  → climb fn sn r path ≡ none
+unfolding climb climb_within
+climb-short fn zero r path more _ _ = absurd omega
+climb-short fn (suc sn) r path _ needs short =
+  let more : eqb (suc sn) 0 ≡ false = grind in
+  let fits : ltb (length path) 32 ≡ true = grind in
+  elim needs
+    [ inl odd ↦ let test : eqb (fn % 2) 1 ≡ true = grind in rw (more, test, fits) refl
+    | inr less ↦ let other : eqb fn (suc sn) ≡ false = grind in rw (more, other, fits) (both (eqb (fn % 2) 1))
+    ]
+  where
+    both : (b : Bool) → ◌≡◌ {A = Option (List ℕ)} (cond b none none) none
+    both true = refl
+    both false = refl

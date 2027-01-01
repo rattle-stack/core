@@ -1,0 +1,86 @@
+-- How two equal hashes give equal inputs or a collision of SHA-256.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌
+from Rattle.stack_merkle.specs.Claims use AllEntries, Collision
+from Rattle.stack_merkle.specs.Defs use leaf_hash, node_hash
+from Rattle.stack_sha256.specs.Defs use sha256
+from Rattle.stack_sha256.specs.Lemmas.Blocks use AllBytes, all_bytes-append, all_bytes-sha256
+from native.Decide use ℕ_discrete
+from native.List use drop, drop_left, get_elem?, length, length-append, take, take_left
+from std.List use List, List-discrete, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- A function's goals know of each `&[u8]` that its items are below 256. This makes AllBytes of it.
+pub bytes_from_items :
+  (list : List ℕ) → ((index item : ℕ) → get_elem? list index ≡ some item → item < 256) → AllBytes list
+bytes_from_items [] _ = tt
+bytes_from_items (x ∷ rest) each =
+  (each zero x refl, bytes_from_items rest (λ index item found. each (suc index) item found))
+
+pub none_is_not : {r : List ℕ} → ◌≡◌ {A = Option (List ℕ)} none (some r) → ⊥
+none_is_not is = cc
+
+pub same_some : {r s : List ℕ} → ◌≡◌ {A = Option (List ℕ)} (some r) (some s) → r ≡ s
+same_some is = cc
+
+pub all_bytes-drop : (n : ℕ) (xs : List ℕ) → AllBytes xs → AllBytes (drop n xs)
+all_bytes-drop zero _ all = all
+all_bytes-drop (suc n) [] _ = tt
+all_bytes-drop (suc n) (x ∷ xs) all = all_bytes-drop n xs all.1
+
+pub all_bytes-take : (n : ℕ) (xs : List ℕ) → AllBytes xs → AllBytes (take n xs)
+all_bytes-take zero _ _ = tt
+all_bytes-take (suc n) [] _ = tt
+all_bytes-take (suc n) (x ∷ xs) all = (all.0, all_bytes-take n xs all.1)
+
+-- A node's hash is made of bytes.
+pub node-bytes : (left right : List ℕ) → AllBytes (node_hash left right)
+unfolding node_hash
+node-bytes left right = all_bytes-sha256 (1 ∷ left ++ right)
+
+-- Two nodes with the same hash have the same children, or are a collision.
+pub same_children :
+  (a b c d : List ℕ) → AllBytes a → AllBytes b → AllBytes c → AllBytes d
+  → (length a ≡ length c) ⊎ (length b ≡ length d)
+  → node_hash a b ≡ node_hash c d → ((a ≡ c) × (b ≡ d)) ⊎ Collision
+unfolding node_hash
+same_children a b c d bytes_a bytes_b bytes_c bytes_d size is =
+  go (List-discrete ℕ_discrete (a ++ b) (c ++ d))
+  where
+    go : Dec (a ++ b ≡ c ++ d) → ((a ≡ c) × (b ≡ d)) ⊎ Collision
+    go (yes same) =
+      let lengths : length a ≡ length c =
+        grind (length-append a b, length-append c d, ap length same, size) in
+      let front : a ≡ c =
+        sym (take_left a b) ∙ ap (λ l. take (length a) l) same ∙ ap (λ n. take n (c ++ d)) lengths
+          ∙ take_left c d in
+      let back : b ≡ d =
+        sym (drop_left a b) ∙ ap (λ l. drop (length a) l) same ∙ ap (λ n. drop n (c ++ d)) lengths
+          ∙ drop_left c d in
+      inl (front, back)
+    go (no apart) =
+      inr
+        ( 1 ∷ a ++ b
+        , 1 ∷ c ++ d
+        , (omega, all_bytes-append a b bytes_a bytes_b)
+        , (omega, all_bytes-append c d bytes_c bytes_d)
+        , (λ same. apart (ap (λ l. drop 1 l) same))
+        , is)
+
+-- Two entries with the same leaf hash are the same, or are a collision.
+pub same_entry :
+  (a b : List ℕ) → AllBytes a → AllBytes b → leaf_hash a ≡ leaf_hash b → (a ≡ b) ⊎ Collision
+unfolding leaf_hash
+same_entry a b bytes_a bytes_b is =
+  elim (List-discrete ℕ_discrete a b)
+    [ yes same ↦ inl same
+    | no apart ↦
+      inr
+        ( 0 ∷ a
+        , 0 ∷ b
+        , (omega, bytes_a)
+        , (omega, bytes_b)
+        , (λ same. apart (ap (λ l. drop 1 l) same))
+        , is)
+    ]

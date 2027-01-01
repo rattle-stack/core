@@ -1,0 +1,137 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use List, [], length, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌++◌
+from Rattle.stack_hmac.specs.Stream use Represents
+from Rattle.stack_scrypt.crate.given use
+    absorb-given, chain-given, derive-given, expand-given, mix_all-given, mix_blocks-given,
+    mix_memory-given, put-given, salsa20_8-given, unpack-given, xor_bytes-given, xor_from-given
+from Rattle.stack_scrypt.specs.Defs use B_mixed, V, X, add32, join, mixed, octets, part, words
+from Rattle.stack_scrypt.specs.Lemmas.Parts use Filled
+from Rattle.stack_scrypt.specs.Pbkdf2 use F, U, blocks, xor, zip
+from native.List use drop, take
+
+-- After i bytes, the first i are xored and the others are the old ones.
+abbrev pub xor_bytes {𝓁} : xor_bytes-given {𝓁, _}
+xor_bytes = record {
+  loop-i = λ now.
+    (now.i ≤ 32)
+    × (now.sum.old
+        ≡ xor (take now.i now.args.sum.old) (take now.i now.block.now) ++ drop now.i now.args.sum.old);
+  loop-i-measure = λ now. 32 - now.i;
+}
+
+-- After `done` rounds, u is the last U and `sum` is the xor of all of them.
+abbrev pub chain {𝓁} : chain-given {𝓁, _}
+chain = record {
+  loop-done = λ now.
+    (1 ≤ now.done) × (now.done ≤ now.rounds)
+    × ((P S : List ℕ) → Represents now.keyed.now P [] → Represents now.salted.now P S
+        → (now.u ≡ U P S now.index now.done) × (now.sum ≡ F P S now.done now.index));
+  loop-done-measure = λ now. now.rounds - now.done;
+}
+
+-- After i bytes, the first at + i are the old ones and i bytes of the block.
+abbrev pub put {𝓁} : put-given {𝓁, _}
+put = record {
+  loop-i = λ now.
+    (now.i ≤ 32) × (length now.out.old ≡ length now.args.out.old)
+    × (now.at + now.i ≤ length now.args.out.old)
+    × (take (now.at + now.i) now.out.old ≡ take now.at now.args.out.old ++ take now.i now.block.now);
+  loop-i-measure = λ now. 32 - now.i;
+}
+
+-- After `count` blocks, the output starts with as much of T_1 || .. || T_count as fits.
+abbrev pub derive {𝓁} : derive-given {𝓁, _}
+derive = record {
+  loop-count = λ now.
+    (length now.out.old ≡ length now.args.out.old) × (now.count ≤ now.blocks)
+    × ((P S : List ℕ) → Represents now.keyed.now P [] → Represents now.salted.now P S
+        → take (32 * now.count) now.out.old
+            ≡ take (length now.args.out.old) (blocks P S now.rounds now.count));
+  loop-count-measure = λ now. now.blocks - now.count;
+}
+
+-- After i words, the first i are added. The list added to is four double rounds of the input.
+abbrev pub salsa20_8 {𝓁} : salsa20_8-given {𝓁, _}
+salsa20_8 = record {
+  loop-i = λ now.
+    (now.i ≤ 16)
+    × (now.x ≡ zip add32 (take now.i now.x-initial) (take now.i now.input.now) ++ drop now.i now.x-initial);
+  loop-i-measure = λ now. 16 - now.i;
+}
+
+abbrev pub xor_from {𝓁} : xor_from-given {𝓁, _}
+xor_from = record {
+  loop-i = λ now.
+    (now.i ≤ length now.args.sum.old) × (length now.sum.old ≡ length now.args.sum.old)
+    × (now.sum.old
+        ≡ xor (take now.i now.args.sum.old)
+            (take now.i (part now.at (length now.args.sum.old) now.list.now))
+          ++ drop now.i now.args.sum.old);
+  loop-i-measure = λ now. length now.sum - now.i;
+}
+
+-- After i turns, X is the RFC's after 2 * i turns, and i pieces of each half are written.
+abbrev pub mix_blocks {𝓁} : mix_blocks-given {𝓁, _}
+mix_blocks = record {
+  loop-i = λ now.
+    (now.i ≤ now.r) × (length now.out.old ≡ 32 * now.r)
+    × (now.x ≡ X now.r now.block.now (2 * now.i))
+    × Filled (λ j. X now.r now.block.now (2 * j + 1)) 16 0 now.i now.out.old
+    × Filled (λ j. X now.r now.block.now (2 * j + 2)) 16 (16 * now.r) now.i now.out.old;
+  loop-i-measure = λ now. now.r - now.i;
+}
+
+-- V[m] is the m-th iterate of scryptBlockMix. The first loop writes one more in each turn.
+-- The second loop only reads them.
+abbrev pub mix_memory {𝓁} : mix_memory-given {𝓁, _}
+mix_memory = record {
+  fill = λ now.
+    (now.i ≤ now.n) × (length now.x.old ≡ 32 * now.r) × (length now.y.old ≡ 32 * now.r)
+    × (length now.v.old ≡ length now.args.v.old)
+    × (now.x.old ≡ V now.r now.args.x.old now.i)
+    × Filled (λ m. V now.r now.args.x.old m) (32 * now.r) 0 now.i now.v.old;
+  fill-measure = λ now. now.n - now.i;
+  mix = λ now.
+    (now.turn ≤ now.n) × (length now.x.old ≡ 32 * now.r) × (length now.y.old ≡ 32 * now.r)
+    × (now.x.old ≡ mixed now.r now.args.x.old now.n now.turn);
+  mix-measure = λ now. now.n - now.turn;
+}
+
+abbrev pub unpack {𝓁} : unpack-given {𝓁, _}
+unpack = record {
+  loop-i = λ now.
+    (now.i ≤ 8) × (length now.out ≡ 8) × (take now.i now.out ≡ words now.i now.block.now);
+  loop-i-measure = λ now. 8 - now.i;
+}
+
+-- After j blocks, each of them is written as eight words.
+abbrev pub expand {𝓁} : expand-given {𝓁, _}
+expand = record {
+  loop-j = λ now.
+    (now.j ≤ 4 * now.r) × (length now.x.old ≡ 32 * now.r)
+    × ((P S : List ℕ) → Represents now.keyed.now P [] → Represents now.salted.now P S
+        → Filled (λ j. words 8 (F P S 1 (now.first + j + 1))) 8 0 now.j now.x.old);
+  loop-j-measure = λ now. 4 * now.r - now.j;
+}
+
+abbrev pub absorb {𝓁} : absorb-given {𝓁, _}
+absorb = record {
+  loop-i = λ now.
+    (now.i ≤ length now.x.now)
+    × ((P seen : List ℕ) → Represents now.args.mac.old P seen
+        → Represents now.mac.old P (seen ++ octets (take now.i now.x.now)));
+  loop-i-measure = λ now. length now.x - now.i;
+}
+
+-- After i blocks, the state has taken in the first i mixed blocks.
+abbrev pub mix_all {𝓁} : mix_all-given {𝓁, _}
+mix_all = record {
+  loop-i = λ now.
+    (now.i ≤ now.p) × (length now.x.old ≡ 32 * now.r) × (length now.y.old ≡ 32 * now.r)
+    × (length now.v.old ≡ length now.args.v.old)
+    × ((P S : List ℕ) → Represents now.keyed.now P [] → Represents now.salted.now P S
+        → Represents now.total P (join (B_mixed P S now.n now.r now.p) now.i));
+  loop-i-measure = λ now. now.p - now.i;
+}

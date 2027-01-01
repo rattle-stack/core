@@ -1,0 +1,137 @@
+-- The mixing functions of scrypt, RFC 7914 sections 3 to 6, on natural numbers and lists of them.
+-- The RFC writes a 64-byte block as octets and reads it as sixteen little-endian words. Sections 3
+-- to 5 are stated here on those words. A word is a number below 2 ^ 32.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
+from Rattle.core.specs.Numbers.Unsigned use IsPowerOfTwo
+from Rattle.stack_scrypt.specs.Pbkdf2 use pbkdf2, xor, zip
+from native.List use drop, get_or, length, set, take
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- Addition of two uint32 values.
+abbrev pub add32 : ℕ → ℕ → ℕ
+add32 a b = (a + b) % 2 ^ 32
+
+-- Section 3. #define R(a,b) (((a) << (b)) | ((a) >> (32 - (b)))), a rotation to the left.
+unfoldable pub R : ℕ → ℕ → ℕ
+R a b = a * 2 ^ b % 2 ^ 32 + a / 2 ^ (32 - b)
+
+-- Section 3. The RFC writes four lines for each four words a, b, c, d:
+--   b ^= R(a+d, 7);  c ^= R(b+a, 9);  d ^= R(c+b,13);  a ^= R(d+c,18);
+-- The result is the new a, b, c and d.
+unfoldable pub quarter : ℕ → ℕ → ℕ → ℕ → ℕ × ℕ × ℕ × ℕ
+quarter a b c d =
+  let b' : ℕ = bit_xor b (R (add32 a d) 7) in
+  let c' : ℕ = bit_xor c (R (add32 b' a) 9) in
+  let d' : ℕ = bit_xor d (R (add32 c' b') 13) in
+  let a' : ℕ = bit_xor a (R (add32 d' c') 18) in
+  (a', b', c', d')
+
+-- Those four lines on the places a, b, c and d of x.
+unfoldable pub quarter_at : List ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ
+quarter_at x a b c d =
+  let q : ℕ × ℕ × ℕ × ℕ = quarter (get_or x a 0) (get_or x b 0) (get_or x c 0) (get_or x d 0) in
+  set (set (set (set x a q.0) b q.1) c q.2) d q.3
+
+-- Section 3. The first sixteen lines of the loop's body, then the other sixteen.
+unfoldable pub columns : List ℕ → List ℕ
+columns x =
+  quarter_at (quarter_at (quarter_at (quarter_at x 0 4 8 12) 5 9 13 1) 10 14 2 6) 15 3 7 11
+
+unfoldable pub rows : List ℕ → List ℕ
+rows x =
+  quarter_at (quarter_at (quarter_at (quarter_at x 0 1 2 3) 5 6 7 4) 10 11 8 9) 15 12 13 14
+
+unfoldable pub double_round : List ℕ → List ℕ
+double_round x = rows (columns x)
+
+-- Section 3. for (i = 8;i > 0;i -= 2) runs the body four times. Then out[i] = x[i] + in[i].
+unfoldable pub salsa20_8 : List ℕ → List ℕ
+salsa20_8 words =
+  zip add32 (double_round (double_round (double_round (double_round words)))) words
+
+-- The `count` elements of a list from place `at` on.
+abbrev pub part : (at count : ℕ) → List ℕ → List ℕ
+part at count list = take count (drop at list)
+
+-- f 0 || f 1 || ... || f (n - 1).
+abbrev pub join : (f : ℕ → List ℕ) (n : ℕ) → List ℕ
+join f zero = []
+join f (suc n) = join f n ++ f n
+
+-- Section 4, steps 1 and 2. B is 2 * r blocks B[0] .. B[2 * r - 1] of sixteen words.
+-- `X r B i` is the RFC's X after the turns 0 .. i - 1 of its loop:
+-- first X = B[2 * r - 1], then T = X xor B[i] and X = Salsa (T) in each turn.
+unfoldable pub X : (r : ℕ) (B : List ℕ) (i : ℕ) → List ℕ
+X r B zero = part (16 * (2 * r - 1)) 16 B
+X r B (suc i) = salsa20_8 (xor (X r B i) (part (16 * i) 16 B))
+
+-- Section 4, step 2. Y[i] = X at the end of turn i.
+-- Step 3. B' = (Y[0], Y[2], ..., Y[2 * r - 2], Y[1], Y[3], ..., Y[2 * r - 1]).
+unfoldable pub block_mix : (r : ℕ) (B : List ℕ) → List ℕ
+block_mix r B = join (λ i. X r B (2 * i + 1)) r ++ join (λ i. X r B (2 * i + 2)) r
+
+-- A list with `new` written over it from place `at` on.
+abbrev pub splice : (at : ℕ) (new old : List ℕ) → List ℕ
+splice at new old = take at old ++ (new ++ drop (at + length new) old)
+
+-- Little-endian words as one number.
+abbrev pub of_words : List ℕ → ℕ
+of_words [] = 0
+of_words (w ∷ ws) = w + 2 ^ 32 * of_words ws
+
+-- Section 5. "Integerify (B[0] ... B[2 * r - 1]) is defined as the result of interpreting
+-- B[2 * r - 1] as a little-endian integer."
+unfoldable pub Integerify : (r : ℕ) (B : List ℕ) → ℕ
+Integerify r B = of_words (part (16 * (2 * r - 1)) 16 B)
+
+-- Section 5, steps 1 and 2. X = B, and in turn i: V[i] = X, then X = scryptBlockMix (X).
+-- So V[i] is the i-th iterate of scryptBlockMix on B, and X is V r B N after the loop.
+abbrev pub V : (r : ℕ) (B : List ℕ) (i : ℕ) → List ℕ
+V r B zero = B
+V r B (suc i) = block_mix r (V r B i)
+
+-- Section 5, step 3. X after some turns of: j = Integerify (X) mod N, T = X xor V[j],
+-- X = scryptBlockMix (T).
+abbrev pub mixed : (r : ℕ) (B : List ℕ) (N turns : ℕ) → List ℕ
+mixed r B N zero = V r B N
+mixed r B N (suc i) =
+  block_mix r (xor (mixed r B N i) (V r B (Integerify r (mixed r B N i) % N)))
+
+-- Section 5. B' = X after N turns. The RFC has N a power of 2, and B has 32 * r words.
+abbrev pub ro_mix : (r : ℕ) (B : List ℕ) (N : ℕ) → List ℕ
+ro_mix r B N = mixed r B N N
+
+-- The first n little-endian words of a list of octets.
+abbrev pub words : (n : ℕ) (octets : List ℕ) → List ℕ
+words n octets = join (λ i. [ of_little_endian (part (4 * i) 4 octets) ]) n
+
+-- Each word as four octets, the lowest first.
+abbrev pub octets : List ℕ → List ℕ
+octets [] = []
+octets (w ∷ ws) = little_endian 4 w ++ octets ws
+
+-- Section 5 on octets: scryptROMix (r, B, N), where B has 128 * r octets.
+abbrev pub ro_mix_octets : (r : ℕ) (B : List ℕ) (N : ℕ) → List ℕ
+ro_mix_octets r B N = octets (ro_mix r (words (32 * r) B) N)
+
+-- Section 6, step 1. B[0] || B[1] || ... || B[p - 1] = PBKDF2-HMAC-SHA256 (P, S, 1, p * 128 * r).
+abbrev pub B_all : (P S : List ℕ) (r p : ℕ) → List ℕ
+B_all P S r p = pbkdf2 P S 1 (p * (128 * r))
+
+-- Section 6, step 2. B[i] = scryptROMix (r, B[i], N).
+abbrev pub B_mixed : (P S : List ℕ) (N r p i : ℕ) → List ℕ
+B_mixed P S N r p i = ro_mix_octets r (part (128 * r * i) (128 * r) (B_all P S r p)) N
+
+-- Section 6, step 3. DK = PBKDF2-HMAC-SHA256 (P, B[0] || B[1] || ... || B[p - 1], 1, dkLen).
+abbrev pub scrypt : (P S : List ℕ) (N r p dkLen : ℕ) → List ℕ
+scrypt P S N r p dkLen = pbkdf2 P (join (B_mixed P S N r p) p) 1 dkLen
+
+-- Section 6, the conditions on the input. "N [...] must be larger than 1, a power of 2, and less
+-- than 2 ^ (128 * r / 8)", and p is "a positive integer less than or equal to
+-- ((2 ^ 32 - 1) * hLen) / MFLen", where hLen is 32 and MFLen is 128 * r.
+abbrev pub Allowed : (N r p : ℕ) → Type 0
+Allowed N r p =
+  (0 < r) × (0 < p) × (p * (128 * r) ≤ (2 ^ 32 - 1) * 32)
+  × (1 < N) × IsPowerOfTwo N × (N < 2 ^ (128 * r / 8))

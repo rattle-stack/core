@@ -1,0 +1,112 @@
+-- The words and octets of scrypt's blocks, and where the blocks of PBKDF2 stand among them.
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
+from Rattle.stack_scrypt.specs.Defs use B_all, join, octets, part, words
+from Rattle.stack_scrypt.specs.Lemmas.Bytes use length-F, length-blocks
+from Rattle.stack_scrypt.specs.Pbkdf2 use F, blocks
+from native.List use
+    drop, drop-append_of_le, drop-drop, drop-take, drop_left, length, length-drop, take,
+    take-append_of_le, take-take, take_of_length-le
+from native.Nat use mul-le-mul_left
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- A part of a part.
+pub part-part : (a m b c : ℕ) (list : List ℕ) → a + m ≤ c → part a m (part b c list) ≡ part (b + a) m list
+part-part a m b c list fits =
+  let count : min m (c - a) ≡ m = omega fits in
+  ap (λ l. take m l) (drop-take a c (drop b list)) ∙ take-take m (c - a) (drop a (drop b list))
+    ∙ ap (λ n. take n (drop a (drop b list))) count ∙ ap (λ l. take m l) (drop-drop a b list)
+
+pub join-same : (f g : ℕ → List ℕ) (n : ℕ) → ((i : ℕ) → i < n → f i ≡ g i) → join f n ≡ join g n
+join-same f g zero _ = refl
+join-same f g (suc n) same =
+  let last : n < suc n = omega in
+  ap (λ l. l ++ f n) (join-same f g n (λ i low. same i (omega low))) ∙ ap (λ l. join g n ++ l) (same n last)
+
+pub join-add : (f : ℕ → List ℕ) (n m : ℕ) → join f (n + m) ≡ join f n ++ join (λ i. f (n + i)) m
+join-add f n zero =
+  let none : n + 0 ≡ n = omega in ap (λ k. join f k) none ∙ sym (append-nil (join f n))
+join-add f n (suc m) =
+  let more : n + suc m ≡ suc (n + m) = omega in
+  ap (λ k. join f k) more ∙ ap (λ l. l ++ f (n + m)) (join-add f n m)
+    ∙ append_assoc (join f n) (join (λ i. f (n + i)) m) (f (n + m))
+
+-- Thirty-two octets at a time give eight words at a time.
+pub words-blocks : (m : ℕ) (list : List ℕ)
+  → words (8 * m) list ≡ join (λ j. words 8 (part (32 * j) 32 list)) m
+words-blocks zero list = refl
+words-blocks (suc m) list =
+  let word : ℕ → List ℕ = λ i. [ of_little_endian (part (4 * i) 4 list) ] in
+  let more : 8 * suc m ≡ 8 * m + 8 = omega in
+  let same : (i : ℕ) → i < 8
+      → word (8 * m + i) ≡ [ of_little_endian (part (4 * i) 4 (part (32 * m) 32 list)) ] =
+    λ i low.
+      let place : 4 * (8 * m + i) ≡ 32 * m + 4 * i = omega in
+      ap (λ n. [ of_little_endian (part n 4 list) ]) place
+        ∙ ap (λ l. [ of_little_endian l ]) (sym (part-part (4 * i) 4 (32 * m) 32 list (omega low))) in
+  ap (λ k. join word k) more ∙ join-add word (8 * m) 8
+    ∙ ap (λ l. l ++ join (λ i. word (8 * m + i)) 8) (words-blocks m list)
+    ∙ ap (λ l. join (λ j. words 8 (part (32 * j) 32 list)) m ++ l)
+        (join-same (λ i. word (8 * m + i))
+          (λ i. [ of_little_endian (part (4 * i) 4 (part (32 * m) 32 list)) ]) 8 same)
+
+pub octets-next : (ws : List ℕ) (w : ℕ) → octets (ws ++ [ w ]) ≡ octets ws ++ little_endian 4 w
+octets-next [] w = append-nil (little_endian 4 w)
+octets-next (x ∷ ws) w =
+  ap (λ l. little_endian 4 x ++ l) (octets-next ws w)
+    ∙ sym (append_assoc (little_endian 4 x) (octets ws) (little_endian 4 w))
+
+-- Block number k + 1 of PBKDF2 stands at place 32 * k.
+pub part-blocks : (P S : List ℕ) (c l k : ℕ) → k < l
+  → part (32 * k) 32 (blocks P S (suc c) l) ≡ F P S (suc c) (suc k)
+part-blocks P S c zero k low = absurd (omega low)
+part-blocks P S c (suc l) k low =
+  let front = blocks P S (suc c) l in
+  let last = F P S (suc c) (suc l) in
+  let size : length front ≡ 32 * l = length-blocks P S c l in
+  let cases : (k < l) ⊎ (k ≡ l) = omega low in
+  elim cases
+    [ inl early ↦
+        ap (λ t. take 32 t) (drop-append_of_le (32 * k) front last (omega (size, early)))
+          ∙ take-append_of_le 32 (drop (32 * k) front) last
+              (omega (size, early, length-drop (32 * k) front))
+          ∙ part-blocks P S c l k early
+    | inr here ↦
+        let place : 32 * k ≡ length front = omega (size, here) in
+        ap (λ n. take 32 (drop n (front ++ last))) place ∙ ap (λ t. take 32 t) (drop_left front last)
+          ∙ take_of_length-le last {i = 32} (omega (length-F P S c (suc l)))
+          ∙ ap (λ n. F P S (suc c) (suc n)) (sym here)
+    ]
+
+-- The words of B[i] in section 6, step 1, from the blocks of PBKDF2 that make it up.
+pub words-B : (P S : List ℕ) (r p i : ℕ) → i < p
+  → join (λ j. words 8 (F P S 1 (4 * r * i + j + 1))) (4 * r)
+    ≡ words (32 * r) (part (128 * r * i) (128 * r) (B_all P S r p))
+words-B P S r p i low =
+  let all : ℕ = p * (128 * r) in
+  let count : ℕ = (all + 31) / 32 in
+  let bytes = blocks P S 1 count in
+  let exact : count ≡ 4 * r * p = omega in
+  let whole : B_all P S r p ≡ bytes =
+    take_of_length-le bytes {i = all} (omega (length-blocks P S 0 count, exact)) in
+  let turns : 4 * r * suc i ≤ 4 * r * p = mul-le-mul_left (4 * r) low in
+  let more : 4 * r * suc i ≡ 4 * r * i + 4 * r = omega in
+  let wide : 32 * r ≡ 8 * (4 * r) = omega in
+  let B : List ℕ = part (128 * r * i) (128 * r) (B_all P S r p) in
+  let same : (j : ℕ) → j < 4 * r
+      → words 8 (F P S 1 (4 * r * i + j + 1)) ≡ words 8 (part (32 * j) 32 B) =
+    λ j small.
+      let place : 128 * r * i + 32 * j ≡ 32 * (4 * r * i + j) = omega in
+      let number : suc (4 * r * i + j) ≡ 4 * r * i + j + 1 = omega in
+      let inside : 4 * r * i + j < count = omega (small, turns, more, exact) in
+      ap (λ l. words 8 l)
+        (sym
+          ( part-part (32 * j) 32 (128 * r * i) (128 * r) (B_all P S r p) (omega small)
+          ∙ ap (λ l. part (128 * r * i + 32 * j) 32 l) whole
+          ∙ ap (λ n. part n 32 bytes) place
+          ∙ part-blocks P S 0 count (4 * r * i + j) inside
+          ∙ ap (λ n. F P S 1 n) number)) in
+  join-same (λ j. words 8 (F P S 1 (4 * r * i + j + 1))) (λ j. words 8 (part (32 * j) 32 B)) (4 * r) same
+    ∙ sym (words-blocks (4 * r) B) ∙ ap (λ n. words n B) (sym wide)

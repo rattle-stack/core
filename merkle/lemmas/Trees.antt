@@ -1,0 +1,169 @@
+-- The RFC's equations for MTH and PATH, without the fuel of the definitions.
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.stack_merkle.specs.Defs use
+    MTH, PATH, leaf_hash, mth_within, node_hash, path_within, split, subproof_within
+from Rattle.stack_merkle.specs.Lemmas.Halves use split-bounds
+from Rattle.stack_sha256.specs.Defs use sha256
+from Rattle.stack_sha256.specs.Lemmas.Blocks use AllBytes, all_bytes-sha256, length-sha256
+from native.Bool use eqb, leb, ltb
+from native.List use drop, length, length-drop, length-take_of_le, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Both parts of a split list are shorter than the list.
+take-shorter : (n : ℕ) (D : List (List ℕ)) → 1 < length D → length D ≤ suc n
+  → length (take (split (length D)) D) ≤ n
+take-shorter n D two fits =
+  let b = split-bounds (length D) two in
+  omega (length-take_of_le (split (length D)) D (omega b.1), b.1, fits)
+
+drop-shorter : (n : ℕ) (D : List (List ℕ)) → 1 < length D → length D ≤ suc n
+  → length (drop (split (length D)) D) ≤ n
+drop-shorter n D two fits =
+  let b = split-bounds (length D) two in omega (length-drop (split (length D)) D, b.0, fits)
+
+-- Any fuel of at least the number of entries gives the same hash and the same path.
+pub mth_within-fuel :
+  (a b : ℕ) (D : List (List ℕ)) → length D ≤ a → length D ≤ b → mth_within a D ≡ mth_within b D
+unfolding mth_within
+mth_within-fuel _ _ [] _ _ = refl
+mth_within-fuel _ _ (d ∷ []) _ _ = refl
+mth_within-fuel zero _ (_ ∷ _ ∷ _) one _ = absurd omega
+mth_within-fuel (suc _) zero (_ ∷ _ ∷ _) _ two = absurd omega
+mth_within-fuel (suc a) (suc b) (d ∷ e ∷ rest) one two =
+  let D : List (List ℕ) = d ∷ e ∷ rest in
+  let k = split (length D) in
+  ap (λ l. node_hash l (mth_within a (drop k D)))
+      (mth_within-fuel a b (take k D) (take-shorter a D omega one) (take-shorter b D omega two))
+    ∙ ap (λ r. node_hash (mth_within b (take k D)) r)
+      (mth_within-fuel a b (drop k D) (drop-shorter a D omega one) (drop-shorter b D omega two))
+
+pub path_within-fuel :
+  (a b m : ℕ) (D : List (List ℕ)) → length D ≤ a → length D ≤ b → path_within a m D ≡ path_within b m D
+unfolding path_within
+path_within-fuel _ _ _ [] _ _ = refl
+path_within-fuel _ _ _ (d ∷ []) _ _ = refl
+path_within-fuel zero _ _ (_ ∷ _ ∷ _) one _ = absurd omega
+path_within-fuel (suc _) zero _ (_ ∷ _ ∷ _) _ two = absurd omega
+path_within-fuel (suc a) (suc b) m (d ∷ e ∷ rest) one two =
+  let D : List (List ℕ) = d ∷ e ∷ rest in
+  let k = split (length D) in
+  rw
+    ( path_within-fuel a b m (take k D) (take-shorter a D omega one) (take-shorter b D omega two)
+    , path_within-fuel a b (m - k) (drop k D) (drop-shorter a D omega one) (drop-shorter b D omega two))
+    refl
+
+-- MTH({}) = HASH().
+pub MTH-nil : MTH [] ≡ sha256 []
+unfolding MTH mth_within
+MTH-nil = refl
+
+-- MTH({d0}) = HASH(0x00 || d0).
+pub MTH-one : (d : List ℕ) → MTH (d ∷ []) ≡ leaf_hash d
+unfolding MTH mth_within
+MTH-one d = refl
+
+-- MTH(D_n) = HASH(0x01 || MTH(D[0:k]) || MTH(D[k:n])).
+pub MTH-split :
+  (D : List (List ℕ)) → 1 < length D
+  → MTH D ≡ node_hash (MTH (take (split (length D)) D)) (MTH (drop (split (length D)) D))
+unfolding MTH mth_within
+MTH-split [] two = absurd omega
+MTH-split (_ ∷ []) two = absurd omega
+MTH-split (d ∷ e ∷ rest) two =
+  let D : List (List ℕ) = d ∷ e ∷ rest in
+  let k = split (length D) in
+  let n = length (e ∷ rest) in
+  ap (λ l. node_hash l (mth_within n (drop k D)))
+      (mth_within-fuel n (length (take k D)) (take k D) (take-shorter n D two omega) omega)
+    ∙ ap (λ r. node_hash (mth_within (length (take k D)) (take k D)) r)
+      (mth_within-fuel n (length (drop k D)) (drop k D) (drop-shorter n D two omega) omega)
+
+-- PATH(0, {d0}) = {}.
+pub PATH-one : (m : ℕ) (d : List ℕ) → PATH m (d ∷ []) ≡ []
+unfolding PATH path_within
+PATH-one m d = refl
+
+-- PATH(m, D_n) = PATH(m, D[0:k]) : MTH(D[k:n]) for m < k.
+pub PATH-left :
+  (m : ℕ) (D : List (List ℕ)) → 1 < length D → m < split (length D)
+  → PATH m D ≡ PATH m (take (split (length D)) D) ++ MTH (drop (split (length D)) D)
+unfolding PATH path_within
+PATH-left m [] two _ = absurd omega
+PATH-left m (_ ∷ []) two _ = absurd omega
+PATH-left m (d ∷ e ∷ rest) two low =
+  let D : List (List ℕ) = d ∷ e ∷ rest in
+  let k = split (length D) in
+  let n = length (e ∷ rest) in
+  let test : ltb m k ≡ true = grind in
+  ap (λ b. cond b (path_within n m (take k D) ++ MTH (drop k D))
+        (path_within n (m - k) (drop k D) ++ MTH (take k D))) test
+    ∙ ap (λ l. l ++ MTH (drop k D))
+      (path_within-fuel n (length (take k D)) m (take k D) (take-shorter n D two omega) omega)
+
+-- PATH(m, D_n) = PATH(m - k, D[k:n]) : MTH(D[0:k]) for m >= k.
+pub PATH-right :
+  (m : ℕ) (D : List (List ℕ)) → 1 < length D → split (length D) ≤ m
+  → PATH m D ≡ PATH (m - split (length D)) (drop (split (length D)) D) ++ MTH (take (split (length D)) D)
+unfolding PATH path_within
+PATH-right m [] two _ = absurd omega
+PATH-right m (_ ∷ []) two _ = absurd omega
+PATH-right m (d ∷ e ∷ rest) two high =
+  let D : List (List ℕ) = d ∷ e ∷ rest in
+  let k = split (length D) in
+  let n = length (e ∷ rest) in
+  let test : ltb m k ≡ false = grind in
+  ap (λ b. cond b (path_within n m (take k D) ++ MTH (drop k D))
+        (path_within n (m - k) (drop k D) ++ MTH (take k D))) test
+    ∙ ap (λ l. l ++ MTH (take k D))
+      (path_within-fuel n (length (drop k D)) (m - k) (drop k D) (drop-shorter n D two omega) omega)
+
+-- Every root is a digest: 32 elements, each below 256.
+pub length-MTH : (D : List (List ℕ)) → length (MTH D) ≡ 32
+unfolding leaf_hash node_hash
+length-MTH [] = ap length MTH-nil ∙ length-sha256 []
+length-MTH (d ∷ []) = ap length (MTH-one d) ∙ length-sha256 (0 ∷ d)
+length-MTH (d ∷ e ∷ rest) =
+  let D : List (List ℕ) = d ∷ e ∷ rest in
+  let k = split (length D) in
+  ap length (MTH-split D omega) ∙ length-sha256 (1 ∷ MTH (take k D) ++ MTH (drop k D))
+
+pub all_bytes-MTH : (D : List (List ℕ)) → AllBytes (MTH D)
+unfolding leaf_hash node_hash
+all_bytes-MTH [] = rw MTH-nil (all_bytes-sha256 [])
+all_bytes-MTH (d ∷ []) = rw (MTH-one d) (all_bytes-sha256 (0 ∷ d))
+all_bytes-MTH (d ∷ e ∷ rest) =
+  let D : List (List ℕ) = d ∷ e ∷ rest in
+  let k = split (length D) in
+  rw (MTH-split D omega) (all_bytes-sha256 (1 ∷ MTH (take k D) ++ MTH (drop k D)))
+
+-- The equations of SUBPROOF, for any fuel that is large enough.
+pub subproof_within-whole :
+  (fuel m : ℕ) (D : List (List ℕ)) (known : Bool) → 0 < fuel → m ≡ length D
+  → subproof_within fuel m D known ≡ cond known [] (MTH D)
+unfolding subproof_within
+subproof_within-whole zero m D known more _ = absurd omega
+subproof_within-whole (suc fuel) m D known _ is =
+  let test : eqb m (length D) ≡ true = grind in rw test refl
+
+pub subproof_within-left :
+  (fuel m : ℕ) (D : List (List ℕ)) (known : Bool) → m < length D → m ≤ split (length D)
+  → subproof_within (suc fuel) m D known
+    ≡ subproof_within fuel m (take (split (length D)) D) known ++ MTH (drop (split (length D)) D)
+unfolding subproof_within
+subproof_within-left fuel m D known less low =
+  let test : eqb m (length D) ≡ false = grind in
+  let side : leb m (split (length D)) ≡ true = grind in
+  rw (test, side) refl
+
+pub subproof_within-right :
+  (fuel m : ℕ) (D : List (List ℕ)) (known : Bool) → m < length D → split (length D) < m
+  → subproof_within (suc fuel) m D known
+    ≡ subproof_within fuel (m - split (length D)) (drop (split (length D)) D) false
+      ++ MTH (take (split (length D)) D)
+unfolding subproof_within
+subproof_within-right fuel m D known less high =
+  let test : eqb m (length D) ≡ false = grind in
+  let side : leb m (split (length D)) ≡ false = grind in
+  rw (test, side) refl

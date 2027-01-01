@@ -1,0 +1,253 @@
+-- The climb in a tree whose size is above 2 ^ j and at most 2 ^ (j + 1) is a climb in its left
+-- part (2 ^ j leaves) or in its right part (the others), and then one more hash.
+from Prim.Native.Nat use log2, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_merkle.specs.Defs use climb, finish, node_hash, split
+from Rattle.stack_merkle.specs.Lemmas.Climbing use
+    climb-alone, climb-end, climb-left, climb-right, climb-short
+from native.Bits use log2_self-le, lt-log2_self, two-pow-pos
+from native.List use
+    drop, drop-append_of_le, drop_of_length-le, length, length-append, length-drop, take, take-append_of_le,
+    take_of_length-le
+from native.Nat use pow-suc
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- One more hash above a result, with `q` on the right or on the left.
+abbrev pub then_right : (q : List ℕ) → Option (List ℕ) → Option (List ℕ)
+then_right _ none = none
+then_right q (some r) = some (node_hash r q)
+
+abbrev pub then_left : (q : List ℕ) → Option (List ℕ) → Option (List ℕ)
+then_left _ none = none
+then_left q (some r) = some (node_hash q r)
+
+pub finish-more : (r path : List ℕ) → 0 < length path → finish r path ≡ none
+unfolding finish
+finish-more r [] more = absurd omega
+finish-more r (_ ∷ _) _ = refl
+
+pub finish-nil : (r path : List ℕ) → length path ≡ 0 → finish r path ≡ some r
+unfolding finish
+finish-nil r [] _ = refl
+finish-nil r (_ ∷ _) is = absurd omega
+
+-- Below the root, fewer than 32 bytes are never enough.
+pub climb-poor :
+  (bound fn sn : ℕ) (r path : List ℕ) → sn ≤ bound → 0 < sn → fn ≤ sn → length path < 32
+  → climb fn sn r path ≡ none
+climb-poor zero fn sn r path under more _ _ = absurd omega
+climb-poor (suc bound) fn sn r path under more low short =
+  let cases : ((fn % 2 ≡ 1) ⊎ (fn < sn)) ⊎ ((fn ≡ sn) × (fn % 2 ≡ 0)) = grind in
+  elim cases
+    [ inl needs ↦ climb-short fn sn r path more needs short
+    | inr alone ↦
+      climb-alone fn sn r path alone.0 alone.1
+        ∙ climb-poor bound (fn / 2) (sn / 2) r path omega (omega alone) omega short
+    ]
+
+-- The path `p ++ q`, where `q` is the last hash.
+front-take : (p q : List ℕ) → 32 ≤ length p → take 32 (p ++ q) ≡ take 32 p
+front-take p q room = take-append_of_le 32 p q room
+
+front-drop : (p q : List ℕ) → 32 ≤ length p → drop 32 (p ++ q) ≡ drop 32 p ++ q
+front-drop p q room = drop-append_of_le 32 p q room
+
+long : (p q : List ℕ) → length q ≡ 32 → 32 ≤ length (p ++ q)
+long p q size = omega (length-append p q)
+
+left_over : (p q : List ℕ) → length q ≡ 32 → length (drop 32 (p ++ q)) ≡ length p
+left_over p q size = omega (length-append p q, length-drop 32 (p ++ q))
+
+-- The level where the left part's root has number 0 and the right part's has number 1.
+join-right :
+  (a s m : ℕ) (h p q : List ℕ) → a ≡ 0 → s ≡ 1 → m ≡ 0 → length q ≡ 32
+  → climb a s h (p ++ q) ≡ then_right q (climb a m h p)
+join-right a s m h p q left one root size =
+  climb-right a s h (p ++ q) omega omega (long p q size)
+    ∙ climb-end (a / 2) (s / 2) (node_hash h (take 32 (p ++ q))) (drop 32 (p ++ q)) omega
+    ∙ go p
+    ∙ ap (λ o. then_right q o) (sym (climb-end a m h p root))
+  where
+    go : (p : List ℕ)
+      → finish (node_hash h (take 32 (p ++ q))) (drop 32 (p ++ q)) ≡ then_right q (finish h p)
+    go [] =
+      finish-nil (node_hash h (take 32 q)) (drop 32 q) (omega (length-drop 32 q))
+        ∙ ap (λ l. some (node_hash h l)) (take_of_length-le q {i = 32} (omega size))
+        ∙ ap (λ o. then_right q o) (sym (finish-nil h [] refl))
+    go (x ∷ p) =
+      finish-more (node_hash h (take 32 (x ∷ p ++ q))) (drop 32 (x ∷ p ++ q)) (omega (left_over (x ∷ p) q size))
+        ∙ ap (λ o. then_right q o) (sym (finish-more h (x ∷ p) omega))
+
+join-left :
+  (b s a m : ℕ) (h p q : List ℕ) → b ≡ 1 → s ≡ 1 → m ≡ 0 → length q ≡ 32
+  → climb b s h (p ++ q) ≡ then_left q (climb a m h p)
+join-left b s a m h p q right one root size =
+  climb-left b s h (p ++ q) omega omega (long p q size)
+    ∙ climb-end (b / 2) (s / 2) (node_hash (take 32 (p ++ q)) h) (drop 32 (p ++ q)) omega
+    ∙ go p
+    ∙ ap (λ o. then_left q o) (sym (climb-end a m h p root))
+  where
+    go : (p : List ℕ)
+      → finish (node_hash (take 32 (p ++ q)) h) (drop 32 (p ++ q)) ≡ then_left q (finish h p)
+    go [] =
+      finish-nil (node_hash (take 32 q) h) (drop 32 q) (omega (length-drop 32 q))
+        ∙ ap (λ l. some (node_hash l h)) (take_of_length-le q {i = 32} (omega size))
+        ∙ ap (λ o. then_left q o) (sym (finish-nil h [] refl))
+    go (x ∷ p) =
+      finish-more (node_hash (take 32 (x ∷ p ++ q)) h) (drop 32 (x ∷ p ++ q)) (omega (left_over (x ∷ p) q size))
+        ∙ ap (λ o. then_left q o) (sym (finish-more h (x ∷ p) omega))
+
+-- A leaf of the left part. The part has 2 ^ j leaves, the whole tree 2 ^ j + m + 1.
+pub in_left :
+  (j a m : ℕ) (h p q : List ℕ) → a < 2 ^ j → m < 2 ^ j → length q ≡ 32
+  → climb a (2 ^ j + m) h (p ++ q) ≡ then_right q (climb a (2 ^ j - 1) h p)
+in_left zero a m h p q low small size = join-right a (2 ^ 0 + m) (2 ^ 0 - 1) h p q omega omega omega size
+in_left (suc j) a m h p q low small size =
+  let twice : 2 ^ suc j ≡ 2 ^ j * 2 = pow-suc 2 j in
+  let some_left : 0 < 2 ^ j = two-pow-pos j in
+  let whole : (2 ^ suc j + m) / 2 ≡ 2 ^ j + m / 2 = omega twice in
+  let part : (2 ^ suc j - 1) / 2 ≡ 2 ^ j - 1 = omega (twice, some_left) in
+  let room : 32 ≤ length (p ++ q) = long p q size in
+  let parity : (a % 2 ≡ 1) ⊎ (a % 2 ≡ 0) = omega in
+  let enough : (length p < 32) ⊎ (32 ≤ length p) = omega in
+  elim enough
+    [ inl short ↦
+      let fails : climb a (2 ^ suc j - 1) h p ≡ none =
+        climb-poor (2 ^ suc j) a (2 ^ suc j - 1) h p omega (omega (twice, some_left)) (omega low) short in
+      let rest : length (drop 32 (p ++ q)) < 32 = omega (left_over p q size, short) in
+      elim parity
+        [ inl odd ↦
+          climb-left a (2 ^ suc j + m) h (p ++ q) (omega low) odd room
+            ∙ climb-poor (2 ^ suc j + m) (a / 2) ((2 ^ suc j + m) / 2) (node_hash (take 32 (p ++ q)) h)
+                (drop 32 (p ++ q)) omega (omega (whole, some_left)) (omega low) rest
+            ∙ ap (λ o. then_right q o) (sym fails)
+        | inr even ↦
+          climb-right a (2 ^ suc j + m) h (p ++ q) (omega low) even room
+            ∙ climb-poor (2 ^ suc j + m) (a / 2) ((2 ^ suc j + m) / 2) (node_hash h (take 32 (p ++ q)))
+                (drop 32 (p ++ q)) omega (omega (whole, some_left)) (omega low) rest
+            ∙ ap (λ o. then_right q o) (sym fails)
+        ]
+    | inr fits ↦
+      elim parity
+        [ inl odd ↦
+          rw
+            ( climb-left a (2 ^ suc j + m) h (p ++ q) (omega low) odd room
+            , climb-left a (2 ^ suc j - 1) h p (omega (low, odd)) odd fits
+            , front-take p q fits
+            , front-drop p q fits
+            , whole
+            , part)
+            (in_left j (a / 2) (m / 2) (node_hash (take 32 p) h) (drop 32 p) q
+              (omega (low, twice)) (omega (small, twice)) size)
+        | inr even ↦
+          rw
+            ( climb-right a (2 ^ suc j + m) h (p ++ q) (omega low) even room
+            , climb-right a (2 ^ suc j - 1) h p (omega (low, even, twice)) even fits
+            , front-take p q fits
+            , front-drop p q fits
+            , whole
+            , part)
+            (in_left j (a / 2) (m / 2) (node_hash h (take 32 p)) (drop 32 p) q
+              (omega (low, twice)) (omega (small, twice)) size)
+        ]
+    ]
+
+-- A leaf of the right part, number a of its m + 1 leaves. The left part has 2 ^ j leaves.
+pub in_right :
+  (j a m : ℕ) (h p q : List ℕ) → a ≤ m → m < 2 ^ j → length q ≡ 32
+  → climb (2 ^ j + a) (2 ^ j + m) h (p ++ q) ≡ then_left q (climb a m h p)
+in_right zero a m h p q low small size = join-left (2 ^ 0 + a) (2 ^ 0 + m) a m h p q omega omega omega size
+in_right (suc j) a m h p q low small size =
+  let twice : 2 ^ suc j ≡ 2 ^ j * 2 = pow-suc 2 j in
+  let some_left : 0 < 2 ^ j = two-pow-pos j in
+  let whole : (2 ^ suc j + m) / 2 ≡ 2 ^ j + m / 2 = omega twice in
+  let number : (2 ^ suc j + a) / 2 ≡ 2 ^ j + a / 2 = omega twice in
+  let room : 32 ≤ length (p ++ q) = long p q size in
+  let level : (a % 2 ≡ 1) ⊎ ((a % 2 ≡ 0) × (a < m)) ⊎ ((a % 2 ≡ 0) × (a ≡ m)) = grind in
+  let enough : (length p < 32) ⊎ (32 ≤ length p) = omega in
+  let rest : length p < 32 → length (drop 32 (p ++ q)) < 32 = λ short. omega (left_over p q size, short) in
+  elim level
+    [ inl odd ↦
+      elim enough
+        [ inl short ↦
+          climb-left (2 ^ suc j + a) (2 ^ suc j + m) h (p ++ q) (omega (twice, some_left)) (omega (twice, odd)) room
+            ∙ climb-poor (2 ^ suc j + m) ((2 ^ suc j + a) / 2) ((2 ^ suc j + m) / 2)
+                (node_hash (take 32 (p ++ q)) h) (drop 32 (p ++ q)) omega (omega (whole, some_left)) (omega low)
+                (rest short)
+            ∙ ap (λ o. then_left q o) (sym (climb-poor m a m h p omega (omega (low, odd)) low short))
+        | inr fits ↦
+          rw
+            ( climb-left (2 ^ suc j + a) (2 ^ suc j + m) h (p ++ q) (omega (twice, some_left))
+                (omega (twice, odd)) room
+            , climb-left a m h p (omega (low, odd)) odd fits
+            , front-take p q fits
+            , front-drop p q fits
+            , whole
+            , number)
+            (in_right j (a / 2) (m / 2) (node_hash (take 32 p) h) (drop 32 p) q
+              (omega low) (omega (small, twice)) size)
+        ]
+    | inr (inl paired) ↦
+      elim enough
+        [ inl short ↦
+          climb-right (2 ^ suc j + a) (2 ^ suc j + m) h (p ++ q) (omega paired.1) (omega (twice, paired.0)) room
+            ∙ climb-poor (2 ^ suc j + m) ((2 ^ suc j + a) / 2) ((2 ^ suc j + m) / 2)
+                (node_hash h (take 32 (p ++ q))) (drop 32 (p ++ q)) omega (omega (whole, some_left)) (omega low)
+                (rest short)
+            ∙ ap (λ o. then_left q o) (sym (climb-poor m a m h p omega (omega paired.1) low short))
+        | inr fits ↦
+          rw
+            ( climb-right (2 ^ suc j + a) (2 ^ suc j + m) h (p ++ q) (omega paired.1)
+                (omega (twice, paired.0)) room
+            , climb-right a m h p paired.1 paired.0 fits
+            , front-take p q fits
+            , front-drop p q fits
+            , whole
+            , number)
+            (in_right j (a / 2) (m / 2) (node_hash h (take 32 p)) (drop 32 p) q
+              (omega low) (omega (small, twice)) size)
+        ]
+    | inr (inr alone) ↦
+      rw
+        ( climb-alone (2 ^ suc j + a) (2 ^ suc j + m) h (p ++ q) (omega alone.1) (omega (twice, alone.0))
+        , climb-alone a m h p alone.1 alone.0
+        , whole
+        , number)
+        (in_right j (a / 2) (m / 2) h p q (omega low) (omega (small, twice)) size)
+    ]
+
+-- What `split` is: the largest power of two below n.
+pub split-bounds : (n : ℕ) → 1 < n → (0 < split n) × (split n < n) × (n ≤ split n * 2)
+unfolding split
+split-bounds n two =
+  let low : 2 ^ log2 (n - 1) ≤ n - 1 = log2_self-le (n - 1) omega in
+  let high : n - 1 < 2 ^ suc (log2 (n - 1)) = lt-log2_self (n - 1) in
+  ( two-pow-pos (log2 (n - 1))
+  , omega (low, two)
+  , omega (high, pow-suc 2 (log2 (n - 1))))
+
+-- The two lemmas above for a tree of n leaves.
+pub whole-left :
+  (n i : ℕ) (h p q : List ℕ) → 1 < n → i < split n → length q ≡ 32
+  → climb i (n - 1) h (p ++ q) ≡ then_right q (climb i (split n - 1) h p)
+unfolding split
+whole-left n i h p q two low size =
+  let bounds = split-bounds n two in
+  let j = log2 (n - 1) in
+  let sum : n - 1 ≡ 2 ^ j + (n - 1 - 2 ^ j) = omega (bounds.1) in
+  ap (λ s. climb i s h (p ++ q)) sum ∙ in_left j i (n - 1 - 2 ^ j) h p q low (omega (bounds.1, bounds.2)) size
+
+pub whole-right :
+  (n i : ℕ) (h p q : List ℕ) → 1 < n → split n ≤ i → i < n → length q ≡ 32
+  → climb i (n - 1) h (p ++ q) ≡ then_left q (climb (i - split n) (n - split n - 1) h p)
+unfolding split
+whole-right n i h p q two high low size =
+  let bounds = split-bounds n two in
+  let j = log2 (n - 1) in
+  let sum : n - 1 ≡ 2 ^ j + (n - 2 ^ j - 1) = omega (bounds.1) in
+  let number : i ≡ 2 ^ j + (i - 2 ^ j) = omega high in
+  ap (λ s. climb i s h (p ++ q)) sum
+    ∙ ap (λ f. climb f (2 ^ j + (n - 2 ^ j - 1)) h (p ++ q)) number
+    ∙ in_right j (i - 2 ^ j) (n - 2 ^ j - 1) h p q (omega (high, low)) (omega (bounds.1, bounds.2)) size

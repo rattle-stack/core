@@ -1,0 +1,34 @@
+//! Derive a key from a secret password and a secret salt with PBKDF2, and mix secret blocks.
+//! `scrypt` and `ro_mix` are not here: by design, they read memory at places that depend on the
+//! password. `timing/trace.py` replaces the marker.
+#![total]
+
+use stack_scrypt::{block_mix, pbkdf2_sha256, salsa20_8};
+
+const SECRET: [u8; 32] = *b"RATTLESTACK-TIMING-SECRET-BYTES!";
+
+fn main() -> u8 {
+    let secret = SECRET;
+    let mut key = [0u8; 40];
+    let a = pbkdf2_sha256(&secret, &secret, 3, &mut key);
+    let words = [
+        u32::from_le_bytes([secret[0], secret[1], secret[2], secret[3]]),
+        u32::from_le_bytes([secret[4], secret[5], secret[6], secret[7]]),
+        u32::from_le_bytes([secret[8], secret[9], secret[10], secret[11]]),
+        u32::from_le_bytes([secret[12], secret[13], secret[14], secret[15]]),
+        u32::from_le_bytes([secret[16], secret[17], secret[18], secret[19]]),
+        u32::from_le_bytes([secret[20], secret[21], secret[22], secret[23]]),
+        u32::from_le_bytes([secret[24], secret[25], secret[26], secret[27]]),
+        u32::from_le_bytes([secret[28], secret[29], secret[30], secret[31]]),
+    ];
+    let mut core = [0u32; 16];
+    core[..8].copy_from_slice(&words);
+    core[8..].copy_from_slice(&words);
+    let mut block = [0u32; 64];
+    block[..16].copy_from_slice(&core);
+    block[40..56].copy_from_slice(&core);
+    let mut mixed = [0u32; 64];
+    let b = block_mix(&block, &mut mixed);
+    core = salsa20_8(&core);
+    key[0] ^ key[39] ^ mixed[0].to_le_bytes()[0] ^ mixed[63].to_le_bytes()[0] ^ core[5].to_le_bytes()[0] ^ (a as u8) ^ (b as u8)
+}

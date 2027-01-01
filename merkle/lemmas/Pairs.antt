@@ -1,0 +1,219 @@
+-- How `follow` in a whole tree is `follow` in one of its two parts and then one more hash.
+-- These are the lemmas of Halves for a pair of hashes.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_merkle.specs.Defs use follow, settle, Roots, both_left, new_right
+from Rattle.stack_merkle.specs.Lemmas.Following use
+    follow-alone, follow-end, follow-left, follow-right, follow-short
+from native.Bits use two-pow-pos
+from native.List use
+    drop, drop-append_of_le, drop_of_length-le, length, length-append, length-drop, take, take-append_of_le,
+    take_of_length-le
+from native.Nat use pow-suc
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- One more hash above a result: `q` on the right, in the new tree only, or on the left, in both.
+abbrev pub then_new : (q : List ℕ) → Option Roots → Option Roots
+then_new _ none = none
+then_new q (some r) = some (new_right r q)
+
+abbrev pub then_both : (q : List ℕ) → Option Roots → Option Roots
+then_both _ none = none
+then_both q (some r) = some (both_left q r)
+
+pub settle-more : (r : Roots) (path : List ℕ) → 0 < length path → settle r path ≡ none
+unfolding settle
+settle-more r [] more = absurd omega
+settle-more r (_ ∷ _) _ = refl
+
+pub settle-nil : (r : Roots) (path : List ℕ) → length path ≡ 0 → settle r path ≡ some r
+unfolding settle
+settle-nil r [] _ = refl
+settle-nil r (_ ∷ _) is = absurd omega
+
+-- Below the root, fewer than 32 bytes are never enough.
+pub follow-poor :
+  (bound fn sn : ℕ) (r : Roots) (path : List ℕ) → sn ≤ bound → 0 < sn → fn ≤ sn → length path < 32
+  → follow fn sn r path ≡ none
+follow-poor zero fn sn r path under more _ _ = absurd omega
+follow-poor (suc bound) fn sn r path under more low short =
+  let cases : ((fn % 2 ≡ 1) ⊎ (fn < sn)) ⊎ ((fn ≡ sn) × (fn % 2 ≡ 0)) = grind in
+  elim cases
+    [ inl needs ↦ follow-short fn sn r path more needs short
+    | inr alone ↦
+      follow-alone fn sn r path alone.0 alone.1
+        ∙ follow-poor bound (fn / 2) (sn / 2) r path omega (omega alone) omega short
+    ]
+
+-- The path `p ++ q`, where `q` is the last hash.
+pub front-take : (p q : List ℕ) → 32 ≤ length p → take 32 (p ++ q) ≡ take 32 p
+front-take p q room = take-append_of_le 32 p q room
+
+pub front-drop : (p q : List ℕ) → 32 ≤ length p → drop 32 (p ++ q) ≡ drop 32 p ++ q
+front-drop p q room = drop-append_of_le 32 p q room
+
+pub long : (p q : List ℕ) → length q ≡ 32 → 32 ≤ length (p ++ q)
+long p q size = omega (length-append p q)
+
+pub left_over : (p q : List ℕ) → length q ≡ 32 → length (drop 32 (p ++ q)) ≡ length p
+left_over p q size = omega (length-append p q, length-drop 32 (p ++ q))
+
+-- The level where the left part's root has number 0 and the right part's has number 1.
+join-right :
+  (a s m : ℕ) (h : Roots) (p q : List ℕ) → a ≡ 0 → s ≡ 1 → m ≡ 0 → length q ≡ 32
+  → follow a s h (p ++ q) ≡ then_new q (follow a m h p)
+join-right a s m h p q left one root size =
+  follow-right a s h (p ++ q) omega omega (long p q size)
+    ∙ follow-end (a / 2) (s / 2) (new_right h (take 32 (p ++ q))) (drop 32 (p ++ q)) omega
+    ∙ go p
+    ∙ ap (λ o. then_new q o) (sym (follow-end a m h p root))
+  where
+    go : (p : List ℕ)
+      → settle (new_right h (take 32 (p ++ q))) (drop 32 (p ++ q)) ≡ then_new q (settle h p)
+    go [] =
+      settle-nil (new_right h (take 32 q)) (drop 32 q) (omega (length-drop 32 q))
+        ∙ ap (λ l. some (new_right h l)) (take_of_length-le q {i = 32} (omega size))
+        ∙ ap (λ o. then_new q o) (sym (settle-nil h [] refl))
+    go (x ∷ p) =
+      settle-more (new_right h (take 32 (x ∷ p ++ q))) (drop 32 (x ∷ p ++ q)) (omega (left_over (x ∷ p) q size))
+        ∙ ap (λ o. then_new q o) (sym (settle-more h (x ∷ p) omega))
+
+join-left :
+  (b s a m : ℕ) (h : Roots) (p q : List ℕ) → b ≡ 1 → s ≡ 1 → m ≡ 0 → length q ≡ 32
+  → follow b s h (p ++ q) ≡ then_both q (follow a m h p)
+join-left b s a m h p q right one root size =
+  follow-left b s h (p ++ q) omega omega (long p q size)
+    ∙ follow-end (b / 2) (s / 2) (both_left (take 32 (p ++ q)) h) (drop 32 (p ++ q)) omega
+    ∙ go p
+    ∙ ap (λ o. then_both q o) (sym (follow-end a m h p root))
+  where
+    go : (p : List ℕ)
+      → settle (both_left (take 32 (p ++ q)) h) (drop 32 (p ++ q)) ≡ then_both q (settle h p)
+    go [] =
+      settle-nil (both_left (take 32 q) h) (drop 32 q) (omega (length-drop 32 q))
+        ∙ ap (λ l. some (both_left l h)) (take_of_length-le q {i = 32} (omega size))
+        ∙ ap (λ o. then_both q o) (sym (settle-nil h [] refl))
+    go (x ∷ p) =
+      settle-more (both_left (take 32 (x ∷ p ++ q)) h) (drop 32 (x ∷ p ++ q)) (omega (left_over (x ∷ p) q size))
+        ∙ ap (λ o. then_both q o) (sym (settle-more h (x ∷ p) omega))
+
+-- A leaf of the left part. The part has 2 ^ j leaves, the whole tree 2 ^ j + m + 1.
+pub in_left :
+  (j a m : ℕ) (h : Roots) (p q : List ℕ) → a < 2 ^ j → m < 2 ^ j → length q ≡ 32
+  → follow a (2 ^ j + m) h (p ++ q) ≡ then_new q (follow a (2 ^ j - 1) h p)
+in_left zero a m h p q low small size = join-right a (2 ^ 0 + m) (2 ^ 0 - 1) h p q omega omega omega size
+in_left (suc j) a m h p q low small size =
+  let twice : 2 ^ suc j ≡ 2 ^ j * 2 = pow-suc 2 j in
+  let some_left : 0 < 2 ^ j = two-pow-pos j in
+  let whole : (2 ^ suc j + m) / 2 ≡ 2 ^ j + m / 2 = omega twice in
+  let part : (2 ^ suc j - 1) / 2 ≡ 2 ^ j - 1 = omega (twice, some_left) in
+  let room : 32 ≤ length (p ++ q) = long p q size in
+  let parity : (a % 2 ≡ 1) ⊎ (a % 2 ≡ 0) = omega in
+  let enough : (length p < 32) ⊎ (32 ≤ length p) = omega in
+  elim enough
+    [ inl short ↦
+      let fails : follow a (2 ^ suc j - 1) h p ≡ none =
+        follow-poor (2 ^ suc j) a (2 ^ suc j - 1) h p omega (omega (twice, some_left)) (omega low) short in
+      let rest : length (drop 32 (p ++ q)) < 32 = omega (left_over p q size, short) in
+      elim parity
+        [ inl odd ↦
+          follow-left a (2 ^ suc j + m) h (p ++ q) (omega low) odd room
+            ∙ follow-poor (2 ^ suc j + m) (a / 2) ((2 ^ suc j + m) / 2) (both_left (take 32 (p ++ q)) h)
+                (drop 32 (p ++ q)) omega (omega (whole, some_left)) (omega low) rest
+            ∙ ap (λ o. then_new q o) (sym fails)
+        | inr even ↦
+          follow-right a (2 ^ suc j + m) h (p ++ q) (omega low) even room
+            ∙ follow-poor (2 ^ suc j + m) (a / 2) ((2 ^ suc j + m) / 2) (new_right h (take 32 (p ++ q)))
+                (drop 32 (p ++ q)) omega (omega (whole, some_left)) (omega low) rest
+            ∙ ap (λ o. then_new q o) (sym fails)
+        ]
+    | inr fits ↦
+      elim parity
+        [ inl odd ↦
+          rw
+            ( follow-left a (2 ^ suc j + m) h (p ++ q) (omega low) odd room
+            , follow-left a (2 ^ suc j - 1) h p (omega (low, odd)) odd fits
+            , front-take p q fits
+            , front-drop p q fits
+            , whole
+            , part)
+            (in_left j (a / 2) (m / 2) (both_left (take 32 p) h) (drop 32 p) q
+              (omega (low, twice)) (omega (small, twice)) size)
+        | inr even ↦
+          rw
+            ( follow-right a (2 ^ suc j + m) h (p ++ q) (omega low) even room
+            , follow-right a (2 ^ suc j - 1) h p (omega (low, even, twice)) even fits
+            , front-take p q fits
+            , front-drop p q fits
+            , whole
+            , part)
+            (in_left j (a / 2) (m / 2) (new_right h (take 32 p)) (drop 32 p) q
+              (omega (low, twice)) (omega (small, twice)) size)
+        ]
+    ]
+
+-- A leaf of the right part, number a of its m + 1 leaves. The left part has 2 ^ j leaves.
+pub in_right :
+  (j a m : ℕ) (h : Roots) (p q : List ℕ) → a ≤ m → m < 2 ^ j → length q ≡ 32
+  → follow (2 ^ j + a) (2 ^ j + m) h (p ++ q) ≡ then_both q (follow a m h p)
+in_right zero a m h p q low small size = join-left (2 ^ 0 + a) (2 ^ 0 + m) a m h p q omega omega omega size
+in_right (suc j) a m h p q low small size =
+  let twice : 2 ^ suc j ≡ 2 ^ j * 2 = pow-suc 2 j in
+  let some_left : 0 < 2 ^ j = two-pow-pos j in
+  let whole : (2 ^ suc j + m) / 2 ≡ 2 ^ j + m / 2 = omega twice in
+  let number : (2 ^ suc j + a) / 2 ≡ 2 ^ j + a / 2 = omega twice in
+  let room : 32 ≤ length (p ++ q) = long p q size in
+  let level : (a % 2 ≡ 1) ⊎ ((a % 2 ≡ 0) × (a < m)) ⊎ ((a % 2 ≡ 0) × (a ≡ m)) = grind in
+  let enough : (length p < 32) ⊎ (32 ≤ length p) = omega in
+  let rest : length p < 32 → length (drop 32 (p ++ q)) < 32 = λ short. omega (left_over p q size, short) in
+  elim level
+    [ inl odd ↦
+      elim enough
+        [ inl short ↦
+          follow-left (2 ^ suc j + a) (2 ^ suc j + m) h (p ++ q) (omega (twice, some_left)) (omega (twice, odd)) room
+            ∙ follow-poor (2 ^ suc j + m) ((2 ^ suc j + a) / 2) ((2 ^ suc j + m) / 2)
+                (both_left (take 32 (p ++ q)) h) (drop 32 (p ++ q)) omega (omega (whole, some_left)) (omega low)
+                (rest short)
+            ∙ ap (λ o. then_both q o) (sym (follow-poor m a m h p omega (omega (low, odd)) low short))
+        | inr fits ↦
+          rw
+            ( follow-left (2 ^ suc j + a) (2 ^ suc j + m) h (p ++ q) (omega (twice, some_left))
+                (omega (twice, odd)) room
+            , follow-left a m h p (omega (low, odd)) odd fits
+            , front-take p q fits
+            , front-drop p q fits
+            , whole
+            , number)
+            (in_right j (a / 2) (m / 2) (both_left (take 32 p) h) (drop 32 p) q
+              (omega low) (omega (small, twice)) size)
+        ]
+    | inr (inl paired) ↦
+      elim enough
+        [ inl short ↦
+          follow-right (2 ^ suc j + a) (2 ^ suc j + m) h (p ++ q) (omega paired.1) (omega (twice, paired.0)) room
+            ∙ follow-poor (2 ^ suc j + m) ((2 ^ suc j + a) / 2) ((2 ^ suc j + m) / 2)
+                (new_right h (take 32 (p ++ q))) (drop 32 (p ++ q)) omega (omega (whole, some_left)) (omega low)
+                (rest short)
+            ∙ ap (λ o. then_both q o) (sym (follow-poor m a m h p omega (omega paired.1) low short))
+        | inr fits ↦
+          rw
+            ( follow-right (2 ^ suc j + a) (2 ^ suc j + m) h (p ++ q) (omega paired.1)
+                (omega (twice, paired.0)) room
+            , follow-right a m h p paired.1 paired.0 fits
+            , front-take p q fits
+            , front-drop p q fits
+            , whole
+            , number)
+            (in_right j (a / 2) (m / 2) (new_right h (take 32 p)) (drop 32 p) q
+              (omega low) (omega (small, twice)) size)
+        ]
+    | inr (inr alone) ↦
+      rw
+        ( follow-alone (2 ^ suc j + a) (2 ^ suc j + m) h (p ++ q) (omega alone.1) (omega (twice, alone.0))
+        , follow-alone a m h p alone.1 alone.0
+        , whole
+        , number)
+        (in_right j (a / 2) (m / 2) h p q (omega low) (omega (small, twice)) size)
+    ]

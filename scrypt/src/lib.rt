@@ -1,0 +1,492 @@
+//! PBKDF2-HMAC-SHA-256 (RFC 8018, section 5.2) and scrypt (RFC 7914), proved equal to the
+//! definitions in `specs/Pbkdf2.antt` and `specs/Defs.antt`.
+//!
+//! `ro_mix` and `scrypt` are not constant time: the places of memory that they read depend on the
+//! password, by the design of scrypt. No other index, and no branch, shift amount or division,
+//! depends on a password, a salt or a block. Lengths, rounds, N, r and p are public. That is how the
+//! code is written. The proofs do not cover timing.
+
+use stack_hmac::Hmac;
+
+/// Xor `block` into `sum`.
+#[total]
+fn xor_bytes(sum: &mut [u8; 32], block: &[u8; 32])
+    ensures value { sum.new ≡ specs.xor sum.old block.now }
+{
+    let mut i: usize = 0;
+    while i < 32 {
+        sum[i] = sum[i] ^ block[i];
+        i += 1;
+    }
+}
+
+/// F(P, S, c, i) of RFC 8018, section 5.2, step 3: one block of the derived key.
+///
+/// `keyed` is the state after the password, and `salted` the state after the password and the salt.
+#[total]
+fn chain(keyed: &Hmac, salted: &Hmac, rounds: u32, index: u32) -> [u8; 32]
+    requires { 0 < rounds }
+    ensures value {
+        (password salt : List ℕ) → specs.Fed keyed.now password []
+            → specs.Fed salted.now password salt
+            → result ≡ specs.F password salt rounds index
+    }
+{
+    let mut first = *salted;
+    first.update(&index.to_be_bytes());
+    let mut u = first.finish();
+    let mut sum = u;
+    let mut done: u32 = 1;
+    while done < rounds {
+        let mut mac = *keyed;
+        mac.update(&u);
+        u = mac.finish();
+        xor_bytes(&mut sum, &u);
+        done += 1;
+    }
+    sum
+}
+
+/// Write a block at `at`, as much of it as fits. The bytes before `at` stay.
+#[total]
+fn put(out: &mut [u8], at: usize, block: &[u8; 32])
+    requires { at ≤ length out.old }
+    ensures size { length out.new ≡ length out.old }
+    ensures written {
+        specs.first (at + 32) out.new
+            ≡ specs.first at out.old ++ specs.first (length out.old - at) block.now
+    }
+{
+    let mut i: usize = 0;
+    while i < 32 && at + i < out.len() {
+        out[at + i] = block[i];
+        i += 1;
+    }
+}
+
+/// The blocks T_1, T_2 and so on of section 5.2, step 3, cut to the length of `out` (step 4).
+#[total]
+fn derive(keyed: &Hmac, salted: &Hmac, rounds: u32, out: &mut [u8])
+    requires counted { 0 < rounds }
+    requires short { length out.old ≤ (2 ^ 32 - 1) * 32 }
+    ensures value {
+        (password salt : List ℕ) → specs.Fed keyed.now password []
+            → specs.Fed salted.now password salt
+            → out.new ≡ specs.pbkdf2 password salt rounds (length out.old)
+    }
+    ensures size { length out.new ≡ length out.old }
+{
+    let len = out.len();
+    let blocks = if len % 32 == 0 { len / 32 } else { len / 32 + 1 };
+    let mut count: usize = 0;
+    while count < blocks {
+        let block = chain(keyed, salted, rounds, count as u32 + 1);
+        put(out, 32 * count, &block);
+        count += 1;
+    }
+}
+
+/// PBKDF2 with HMAC-SHA-256, RFC 8018, section 5.2: fill `out` with a key derived from a password.
+///
+/// It refuses `rounds` = 0 and an `out` of more than (2^32 - 1) * 32 bytes: the result is false
+/// and `out` is unchanged.
+#[total]
+pub fn pbkdf2_sha256(password: &[u8], salt: &[u8], rounds: u32, out: &mut [u8]) -> bool
+    ensures accepts { result ≡ true ↔ (0 < rounds × length out.old ≤ (2 ^ 32 - 1) * 32) }
+    ensures filled {
+        result ≡ true
+            → out.new ≡ specs.pbkdf2 password.now salt.now rounds (length out.old)
+    }
+    ensures refused { result ≡ false → out.new ≡ out.old }
+    ensures size { length out.new ≡ length out.old }
+{
+    // On a 32-bit target every length passes.
+    if rounds == 0 || out.len() as u64 > 0xffff_ffff * 32 {
+        return false;
+    }
+    let keyed = Hmac::new(password);
+    let mut salted = keyed;
+    salted.update(salt);
+    derive(&keyed, &salted, rounds, out);
+    true
+}
+
+/// Four lines of the loop in RFC 7914, section 3, on four words.
+#[total]
+fn quarter(a: u32, b: u32, c: u32, d: u32) -> (u32, u32, u32, u32)
+    ensures value { result ≡ specs.quarter a b c d }
+{
+    let b = b ^ a.wrapping_add(d).rotate_left(7);
+    let c = c ^ b.wrapping_add(a).rotate_left(9);
+    let d = d ^ c.wrapping_add(b).rotate_left(13);
+    let a = a ^ d.wrapping_add(c).rotate_left(18);
+    (a, b, c, d)
+}
+
+/// The same four lines on four places of the state.
+#[total]
+fn quarter_at(x: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize)
+    requires { a < 16 × b < 16 × c < 16 × d < 16 }
+    ensures value { x.new ≡ specs.quarter_at x.old a b c d }
+{
+    let (p, q, r, s) = quarter(x[a], x[b], x[c], x[d]);
+    x[a] = p;
+    x[b] = q;
+    x[c] = r;
+    x[d] = s;
+}
+
+/// The body of the loop in section 3: sixteen lines on the columns, and sixteen on the rows.
+#[total]
+fn double_round(x: &mut [u32; 16])
+    ensures value { x.new ≡ specs.double_round x.old }
+{
+    quarter_at(x, 0, 4, 8, 12);
+    quarter_at(x, 5, 9, 13, 1);
+    quarter_at(x, 10, 14, 2, 6);
+    quarter_at(x, 15, 3, 7, 11);
+    quarter_at(x, 0, 1, 2, 3);
+    quarter_at(x, 5, 6, 7, 4);
+    quarter_at(x, 10, 11, 8, 9);
+    quarter_at(x, 15, 12, 13, 14);
+}
+
+/// Salsa20/8 Core, RFC 7914, section 3, on sixteen words.
+///
+/// It is not a cipher and not a collision-resistant hash. It is a step of `block_mix`.
+#[total]
+pub fn salsa20_8(input: &[u32; 16]) -> [u32; 16]
+    ensures value { result ≡ specs.salsa20_8 input.now }
+{
+    let mut x = *input;
+    double_round(&mut x);
+    double_round(&mut x);
+    double_round(&mut x);
+    double_round(&mut x);
+    let mut i: usize = 0;
+    while i < 16 {
+        x[i] = x[i].wrapping_add(input[i]);
+        i += 1;
+    }
+    x
+}
+
+/// Copy `block` into `out` from place `at` on.
+#[total]
+fn store(out: &mut [u32], at: usize, block: &[u32])
+    requires { at + length block.now ≤ length out.old }
+    ensures value { out.new ≡ specs.splice at block.now out.old }
+{
+    out[at..at + block.len()].copy_from_slice(block);
+}
+
+/// Xor `sum` with the words of `list` from place `at` on.
+#[total]
+fn xor_from(sum: &mut [u32], list: &[u32], at: usize)
+    requires { at + length sum.old ≤ length list.now }
+    ensures value { sum.new ≡ specs.xor sum.old (specs.part at (length sum.old) list.now) }
+{
+    let mut i: usize = 0;
+    while i < sum.len() {
+        sum[i] = sum[i] ^ list[at + i];
+        i += 1;
+    }
+}
+
+/// The sixteen words of `list` from place `at` on.
+#[total]
+fn load(list: &[u32], at: usize) -> [u32; 16]
+    requires { at + 16 ≤ length list.now }
+    ensures value { result ≡ specs.part at 16 list.now }
+{
+    let mut block = [0u32; 16];
+    block.copy_from_slice(&list[at..at + 16]);
+    block
+}
+
+/// scryptBlockMix, RFC 7914, section 4, on slices of the right size.
+#[total]
+fn mix_blocks(block: &[u32], out: &mut [u32], r: usize)
+    requires some_blocks { 0 < r }
+    requires size { length block.now ≡ 32 * r × length out.old ≡ 32 * r }
+    ensures value { out.new ≡ specs.block_mix r block.now }
+{
+    let mut x = load(block, 32 * r - 16);
+    let mut i: usize = 0;
+    while i < r {
+        // Turn 2 * i of the RFC's loop. Y[2 * i] goes to the first half.
+        xor_from(&mut x, block, 32 * i);
+        x = salsa20_8(&x);
+        store(out, 16 * i, &x);
+        // Turn 2 * i + 1. Y[2 * i + 1] goes to the second half.
+        xor_from(&mut x, block, 32 * i + 16);
+        x = salsa20_8(&x);
+        store(out, 16 * r + 16 * i, &x);
+        i += 1;
+    }
+}
+
+/// Integerify(X) mod N of RFC 7914, section 5. N is a power of two, so the low bits are enough.
+#[total]
+fn integerify(x: &[u32], n: usize, r: usize) -> usize
+    requires some_blocks { 0 < r }
+    requires size { length x.now ≡ 32 * r }
+    requires power { (k : ℕ) × (n ≡ 2 ^ k) }
+    ensures value { result ≡ specs.Integerify r x.now % n }
+    ensures bound { result < n }
+{
+    let at = 32 * r - 16;
+    let low = x[at] as u64 + x[at + 1] as u64 * 0x1_0000_0000;
+    (low & (n as u64 - 1)) as usize
+}
+
+/// scryptROMix, RFC 7914, section 5, on `x`. `y` is scratch space and `v` holds V[0] .. V[N - 1].
+///
+/// The place in `v` that each turn of the second loop reads depends on the secret `x`. The RFC
+/// makes it so by design, and its security considerations say that it can leak through the cache.
+#[total]
+fn mix_memory(x: &mut [u32], y: &mut [u32], v: &mut [u32], n: usize, r: usize)
+    requires some_blocks { 0 < r }
+    requires size { length x.old ≡ 32 * r × length y.old ≡ 32 * r × 32 * r * n ≤ length v.old }
+    requires power { (k : ℕ) × (n ≡ 2 ^ k) }
+    ensures value { x.new ≡ specs.ro_mix r x.old n }
+{
+    let width = x.len();
+    let mut i: usize = 0;
+    'fill: while i < n {
+        store(v, width * i, x);
+        mix_blocks(x, y, r);
+        x.copy_from_slice(y);
+        i += 1;
+    }
+    let mut turn: usize = 0;
+    'mix: while turn < n {
+        let j = integerify(x, n, r);
+        xor_from(x, v, width * j);
+        mix_blocks(x, y, r);
+        x.copy_from_slice(y);
+        turn += 1;
+    }
+}
+
+/// scryptBlockMix, RFC 7914, section 4, on little-endian words. `block` has 32 * r words.
+///
+/// It refuses a `block` that is empty or not a multiple of 32 words, and an `out` of another
+/// length: the result is false and `out` is unchanged.
+#[total]
+pub fn block_mix(block: &[u32], out: &mut [u32]) -> bool
+    ensures accepts {
+        result ≡ true
+            ↔ (0 < length block.now × length block.now % 32 ≡ 0
+                × length out.old ≡ length block.now)
+    }
+    ensures filled {
+        result ≡ true → out.new ≡ specs.block_mix (length block.now / 32) block.now
+    }
+    ensures refused { result ≡ false → out.new ≡ out.old }
+{
+    let len = block.len();
+    if len == 0 || len % 32 != 0 || out.len() != len {
+        return false;
+    }
+    mix_blocks(block, out, len / 32);
+    true
+}
+
+/// Whether the RFC allows these parameters (section 6). They are public.
+#[total]
+fn allowed(n: usize, r: usize, p: usize) -> bool
+    ensures value { result ≡ true ↔ specs.Allowed n r p }
+{
+    if r == 0 || p == 0 || r >= 0x4000_0000 || p >= 0x4000_0000 {
+        return false;
+    }
+    if r as u64 * p as u64 >= 0x4000_0000 {
+        return false;
+    }
+    if n <= 1 || !n.is_power_of_two() {
+        return false;
+    }
+    // N < 2^(16 * r). From r = 4 on, every 64-bit N passes.
+    if r == 1 {
+        return (n as u64) < 0x1_0000;
+    }
+    if r == 2 {
+        return (n as u64) < 0x1_0000_0000;
+    }
+    if r == 3 {
+        return (n as u64) < 0x1_0000_0000_0000;
+    }
+    true
+}
+
+/// scryptROMix, RFC 7914, section 5, on little-endian words. `block` has 32 * r words.
+///
+/// `memory` needs at least (n + 1) times the length of `block`. What it holds afterwards is
+/// secret. The function refuses parameters that the RFC does not allow and a `memory` that is too
+/// small: the result is false and `block` is unchanged.
+#[total]
+pub fn ro_mix(block: &mut [u32], n: usize, memory: &mut [u32]) -> bool
+    ensures accepts {
+        result ≡ true
+            ↔ (length block.old % 32 ≡ 0 × specs.Allowed n (length block.old / 32) 1
+                × length block.old * (n + 1) ≤ length memory.old)
+    }
+    ensures filled {
+        result ≡ true → block.new ≡ specs.ro_mix (length block.old / 32) block.old n
+    }
+    ensures refused { result ≡ false → block.new ≡ block.old }
+{
+    let len = block.len();
+    if len % 32 != 0 || !allowed(n, len / 32, 1) {
+        return false;
+    }
+    let Some(table) = len.checked_mul(n) else { return false };
+    if memory.len() < table || memory.len() - table < len {
+        return false;
+    }
+    let (y, v) = memory.split_at_mut(len);
+    mix_memory(block, y, v, n, len / 32);
+    true
+}
+
+/// The number of words of memory that `scrypt` needs: 32 * r * (n + 2).
+///
+/// It is `None` if the RFC does not allow the parameters, or if the number does not fit a `usize`.
+#[total]
+pub fn memory_words(n: usize, r: usize, p: usize) -> Option<usize>
+    ensures needed {
+        (count : ℕ) → result ≡ Some count
+            → specs.Allowed n r p × count ≡ 32 * r * (n + 2)
+    }
+    ensures refused {
+        result ≡ None → specs.Allowed n r p → 2 ^ usize_bits ≤ 32 * r * (n + 2)
+    }
+{
+    if !allowed(n, r, p) {
+        return None;
+    }
+    let Some(width) = r.checked_mul(32) else { return None };
+    let Some(blocks) = n.checked_add(2) else { return None };
+    width.checked_mul(blocks)
+}
+
+/// The eight little-endian words of a block of PBKDF2.
+#[total]
+fn unpack(block: &[u8; 32]) -> [u32; 8]
+    ensures value { result ≡ specs.words 8 block.now }
+{
+    let mut out = [0u32; 8];
+    let mut i: usize = 0;
+    while i < 8 {
+        let at = 4 * i;
+        out[i] = u32::from_le_bytes([block[at], block[at + 1], block[at + 2], block[at + 3]]);
+        i += 1;
+    }
+    out
+}
+
+/// Fill `x` with the words of the 4 * r blocks of PBKDF2 (one round) after block number `first`.
+#[total]
+fn expand(keyed: &Hmac, salted: &Hmac, first: usize, x: &mut [u32], r: usize)
+    requires size { length x.old ≡ 32 * r }
+    requires short { first + 4 * r < 2 ^ 32 }
+    ensures value {
+        (password salt : List ℕ) → specs.Fed keyed.now password []
+            → specs.Fed salted.now password salt
+            → x.new ≡ specs.join (λ j. specs.words 8 (specs.F password salt 1 (first + j + 1))) (4 * r)
+    }
+{
+    let mut j: usize = 0;
+    while j < 4 * r {
+        let block = chain(keyed, salted, 1, (first + j) as u32 + 1);
+        store(x, 8 * j, &unpack(&block));
+        j += 1;
+    }
+}
+
+/// Feed the words of `x`, each as four little-endian bytes.
+#[total]
+fn absorb(mac: &mut Hmac, x: &[u32])
+    ensures appended {
+        (password seen : List ℕ) → specs.Fed mac.old password seen
+            → specs.Fed mac.new password (seen ++ specs.octets x.now)
+    }
+{
+    let mut i: usize = 0;
+    while i < x.len() {
+        mac.update(&x[i].to_le_bytes());
+        i += 1;
+    }
+}
+
+/// Steps 1 and 2 of section 6, one block B[i] at a time. The result is the state after the password
+/// and the salt of step 3, which is all the mixed blocks.
+#[total]
+fn mix_all(
+    keyed: &Hmac, salted: &Hmac, n: usize, r: usize, p: usize,
+    x: &mut [u32], y: &mut [u32], v: &mut [u32],
+) -> Hmac
+    requires some_blocks { 0 < r }
+    requires size { length x.old ≡ 32 * r × length y.old ≡ 32 * r × 32 * r * n ≤ length v.old }
+    requires power { (k : ℕ) × (n ≡ 2 ^ k) }
+    requires short { p * (128 * r) ≤ (2 ^ 32 - 1) * 32 }
+    ensures value {
+        (password salt : List ℕ) → specs.Fed keyed.now password []
+            → specs.Fed salted.now password salt
+            → specs.Fed result password (specs.join (specs.B_mixed password salt n r p) p)
+    }
+{
+    let mut total = *keyed;
+    let mut i: usize = 0;
+    while i < p {
+        expand(keyed, salted, 4 * r * i, x, r);
+        mix_memory(x, y, v, n, r);
+        absorb(&mut total, x);
+        i += 1;
+    }
+    total
+}
+
+/// scrypt, RFC 7914, section 6: fill `out` with a key derived from a password.
+///
+/// `n` is the cost (a power of two above 1), `r` the block size and `p` the parallelization
+/// parameter. The blocks are computed one after another, so `memory` does not grow with `p`.
+/// `memory` needs at least `memory_words(n, r, p)` words. What it holds afterwards is secret and
+/// should be wiped.
+///
+/// It refuses parameters that the RFC does not allow, a `memory` that is too small and an `out` of
+/// more than (2^32 - 1) * 32 bytes: the result is false and `out` is unchanged.
+///
+/// Not constant time: which places of `memory` are read depends on the password. That is the
+/// design of scrypt (see `mix_memory`).
+#[total]
+pub fn scrypt(
+    password: &[u8], salt: &[u8], n: usize, r: usize, p: usize,
+    memory: &mut [u32], out: &mut [u8],
+) -> bool
+    ensures accepts {
+        result ≡ true
+            ↔ (specs.Allowed n r p × 32 * r * (n + 2) ≤ length memory.old
+                × length out.old ≤ (2 ^ 32 - 1) * 32)
+    }
+    ensures filled {
+        result ≡ true
+            → out.new ≡ specs.scrypt password.now salt.now n r p (length out.old)
+    }
+    ensures refused { result ≡ false → out.new ≡ out.old }
+    ensures size { length out.new ≡ length out.old }
+{
+    let Some(needed) = memory_words(n, r, p) else { return false };
+    if memory.len() < needed || out.len() as u64 > 0xffff_ffff * 32 {
+        return false;
+    }
+    let keyed = Hmac::new(password);
+    let mut salted = keyed;
+    salted.update(salt);
+    let (x, rest) = memory.split_at_mut(32 * r);
+    let (y, v) = rest.split_at_mut(32 * r);
+    let total = mix_all(&keyed, &salted, n, r, p, x, y, v);
+    derive(&keyed, &total, 1, out);
+    true
+}

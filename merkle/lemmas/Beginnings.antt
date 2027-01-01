@@ -1,0 +1,290 @@
+-- The start of a consistency check, and how `begin` in a whole tree is `begin` in one of its two
+-- parts and then one more hash.
+from Prim.Native.Nat use log2, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_merkle.specs.Defs use
+    Roots, begin, begin_within, follow, settle, split, start, start_read
+from Rattle.stack_merkle.specs.Lemmas.Following use follow-end
+from Rattle.stack_merkle.specs.Lemmas.Halves use split-bounds
+from Rattle.stack_merkle.specs.Lemmas.Pairs use
+    follow-poor, front-drop, front-take, in_left, in_right, left_over, long, then_both, then_new
+from native.Bits use two-pow-le-two-pow, two-pow-pos
+from native.Bool use eqb, ltb
+from native.List use drop, length, take
+from native.Nat use pow-suc
+from std.Bool use cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Any fuel of at least fn gives the same result.
+begin_within-fuel :
+  (a b fn sn : ℕ) (known : Option (List ℕ)) (path : List ℕ) → fn ≤ a → fn ≤ b
+  → begin_within a fn sn known path ≡ begin_within b fn sn known path
+unfolding begin_within
+begin_within-fuel zero zero fn sn known path _ _ = refl
+begin_within-fuel zero (suc b) fn sn known path low _ =
+  let test : eqb (fn % 2) 1 ≡ false = grind in rw test refl
+begin_within-fuel (suc a) zero fn sn known path _ low =
+  let test : eqb (fn % 2) 1 ≡ false = grind in rw test refl
+begin_within-fuel (suc a) (suc b) fn sn known path one two =
+  let parity : (fn % 2 ≡ 1) ⊎ (fn % 2 ≡ 0) = omega in
+  elim parity
+    [ inl odd ↦
+      let test : eqb (fn % 2) 1 ≡ true = grind in
+      rw test (begin_within-fuel a b (fn / 2) (sn / 2) known path omega omega)
+    | inr even ↦ let test : eqb (fn % 2) 1 ≡ false = grind in rw test refl
+    ]
+
+pub begin-odd :
+  (fn sn : ℕ) (known : Option (List ℕ)) (path : List ℕ) → fn % 2 ≡ 1
+  → begin fn sn known path ≡ begin (fn / 2) (sn / 2) known path
+unfolding begin begin_within
+begin-odd zero sn known path odd = absurd omega
+begin-odd (suc fn) sn known path odd =
+  let test : eqb (suc fn % 2) 1 ≡ true = grind in
+  rw test (begin_within-fuel fn (suc fn / 2) (suc fn / 2) (sn / 2) known path omega omega)
+
+pub begin-even :
+  (fn sn : ℕ) (known : Option (List ℕ)) (path : List ℕ) → fn % 2 ≡ 0
+  → begin fn sn known path ≡ start fn sn known path
+unfolding begin begin_within
+begin-even zero sn known path _ = refl
+begin-even (suc fn) sn known path even =
+  let test : eqb (suc fn % 2) 1 ≡ false = grind in rw test refl
+
+-- The two ways to start.
+pub start-known :
+  (fn sn : ℕ) (root path : List ℕ) → fn ≡ 0 → start fn sn (some root) path ≡ follow fn sn (root, root) path
+unfolding start
+start-known fn sn root path is = let test : eqb fn 0 ≡ true = grind in rw test refl
+
+pub start-read :
+  (fn sn : ℕ) (known : Option (List ℕ)) (path : List ℕ) → (known ≡ none) ⊎ (0 < fn)
+  → start fn sn known path ≡ start_read fn sn path
+unfolding start
+start-read fn sn none path _ = refl
+start-read fn sn (some root) path (inl is) = absurd cc
+start-read fn sn (some root) path (inr more) = let test : eqb fn 0 ≡ false = grind in rw test refl
+
+pub start_read-long :
+  (fn sn : ℕ) (path : List ℕ) → 32 ≤ length path
+  → start_read fn sn path ≡ follow fn sn (take 32 path, take 32 path) (drop 32 path)
+unfolding start_read
+start_read-long fn sn path room = let test : ltb (length path) 32 ≡ false = grind in rw test refl
+
+pub start_read-short : (fn sn : ℕ) (path : List ℕ) → length path < 32 → start_read fn sn path ≡ none
+unfolding start_read
+start_read-short fn sn path short = let test : ltb (length path) 32 ≡ true = grind in rw test refl
+
+-- With fewer than 32 bytes, no consistency proof works.
+start-poor :
+  (fn sn : ℕ) (known : Option (List ℕ)) (path : List ℕ) → fn < sn → length path < 32
+  → start fn sn known path ≡ none
+start-poor fn sn none path less short =
+  start-read fn sn none path (inl refl) ∙ start_read-short fn sn path short
+start-poor fn sn (some root) path less short =
+  let cases : (fn ≡ 0) ⊎ (0 < fn) = omega in
+  elim cases
+    [ inl is ↦
+      start-known fn sn root path is ∙ follow-poor sn fn sn (root, root) path omega omega omega short
+    | inr more ↦ start-read fn sn (some root) path (inr more) ∙ start_read-short fn sn path short
+    ]
+
+pub begin-poor :
+  (bound fn sn : ℕ) (known : Option (List ℕ)) (path : List ℕ) → fn ≤ bound → fn < sn → length path < 32
+  → begin fn sn known path ≡ none
+begin-poor zero fn sn known path under less short =
+  begin-even fn sn known path omega ∙ start-poor fn sn known path less short
+begin-poor (suc bound) fn sn known path under less short =
+  let parity : (fn % 2 ≡ 1) ⊎ (fn % 2 ≡ 0) = omega in
+  elim parity
+    [ inl odd ↦
+      begin-odd fn sn known path odd
+        ∙ begin-poor bound (fn / 2) (sn / 2) known path (omega (under, odd)) (omega (less, odd)) short
+    | inr even ↦ begin-even fn sn known path even ∙ start-poor fn sn known path less short
+    ]
+
+-- Starting in the left part, whose 2 ^ j leaves hold the whole old tree.
+start_read-new :
+  (j a m : ℕ) (p q : List ℕ) → a < 2 ^ j → m < 2 ^ j → length q ≡ 32
+  → start_read a (2 ^ j + m) (p ++ q) ≡ then_new q (start_read a (2 ^ j - 1) p)
+start_read-new j a m p q low small size =
+  let enough : (length p < 32) ⊎ (32 ≤ length p) = omega in
+  let whole = 2 ^ j + m in
+  let room : 32 ≤ length (p ++ q) = long p q size in
+  elim enough
+    [ inl short ↦
+      start_read-long a whole (p ++ q) room
+        ∙ follow-poor whole a whole (take 32 (p ++ q), take 32 (p ++ q)) (drop 32 (p ++ q)) omega
+          (omega (two-pow-pos j)) (omega low) (omega (left_over p q size, short))
+        ∙ ap (λ o. then_new q o) (sym (start_read-short a (2 ^ j - 1) p short))
+    | inr fits ↦
+      start_read-long a whole (p ++ q) room
+        ∙ ap (λ t. follow a whole (t, t) (drop 32 (p ++ q))) (front-take p q fits)
+        ∙ ap (λ d. follow a whole (take 32 p, take 32 p) d) (front-drop p q fits)
+        ∙ in_left j a m (take 32 p, take 32 p) (drop 32 p) q low small size
+        ∙ ap (λ o. then_new q o) (sym (start_read-long a (2 ^ j - 1) p fits))
+    ]
+
+start-new :
+  (j a m : ℕ) (known : Option (List ℕ)) (p q : List ℕ) → a < 2 ^ j → m < 2 ^ j → length q ≡ 32
+  → start a (2 ^ j + m) known (p ++ q) ≡ then_new q (start a (2 ^ j - 1) known p)
+start-new j a m none p q low small size =
+  start-read a (2 ^ j + m) none (p ++ q) (inl refl)
+    ∙ start_read-new j a m p q low small size
+    ∙ ap (λ o. then_new q o) (sym (start-read a (2 ^ j - 1) none p (inl refl)))
+start-new j a m (some root) p q low small size =
+  let cases : (a ≡ 0) ⊎ (0 < a) = omega in
+  elim cases
+    [ inl is ↦
+      start-known a (2 ^ j + m) root (p ++ q) is
+        ∙ in_left j a m (root, root) p q low small size
+        ∙ ap (λ o. then_new q o) (sym (start-known a (2 ^ j - 1) root p is))
+    | inr more ↦
+      start-read a (2 ^ j + m) (some root) (p ++ q) (inr more)
+        ∙ start_read-new j a m p q low small size
+        ∙ ap (λ o. then_new q o) (sym (start-read a (2 ^ j - 1) (some root) p (inr more)))
+    ]
+
+begin-new :
+  (j a m : ℕ) (known : Option (List ℕ)) (p q : List ℕ) → a < 2 ^ j → m < 2 ^ j → length q ≡ 32
+  → begin a (2 ^ j + m) known (p ++ q) ≡ then_new q (begin a (2 ^ j - 1) known p)
+begin-new zero a m known p q low small size =
+  begin-even a (2 ^ 0 + m) known (p ++ q) omega
+    ∙ start-new zero a m known p q low small size
+    ∙ ap (λ o. then_new q o) (sym (begin-even a (2 ^ 0 - 1) known p omega))
+begin-new (suc j) a m known p q low small size =
+  let twice : 2 ^ suc j ≡ 2 ^ j * 2 = pow-suc 2 j in
+  let some_left : 0 < 2 ^ j = two-pow-pos j in
+  let whole : (2 ^ suc j + m) / 2 ≡ 2 ^ j + m / 2 = omega twice in
+  let part : (2 ^ suc j - 1) / 2 ≡ 2 ^ j - 1 = omega (twice, some_left) in
+  let parity : (a % 2 ≡ 1) ⊎ (a % 2 ≡ 0) = omega in
+  elim parity
+    [ inl odd ↦
+      begin-odd a (2 ^ suc j + m) known (p ++ q) odd
+        ∙ ap (λ s. begin (a / 2) s known (p ++ q)) whole
+        ∙ begin-new j (a / 2) (m / 2) known p q (omega (low, twice)) (omega (small, twice)) size
+        ∙ ap (λ s. then_new q (begin (a / 2) s known p)) (sym part)
+        ∙ ap (λ o. then_new q o) (sym (begin-odd a (2 ^ suc j - 1) known p odd))
+    | inr even ↦
+      begin-even a (2 ^ suc j + m) known (p ++ q) even
+        ∙ start-new (suc j) a m known p q low small size
+        ∙ ap (λ o. then_new q o) (sym (begin-even a (2 ^ suc j - 1) known p even))
+    ]
+
+-- Starting in the right part. Then the whole old tree is never one node, so its root is not used.
+start_read-both :
+  (j a m : ℕ) (p q : List ℕ) → a ≤ m → m < 2 ^ j → length q ≡ 32
+  → start_read (2 ^ j + a) (2 ^ j + m) (p ++ q) ≡ then_both q (start_read a m p)
+start_read-both j a m p q low small size =
+  let enough : (length p < 32) ⊎ (32 ≤ length p) = omega in
+  let fn = 2 ^ j + a in
+  let sn = 2 ^ j + m in
+  let room : 32 ≤ length (p ++ q) = long p q size in
+  elim enough
+    [ inl short ↦
+      start_read-long fn sn (p ++ q) room
+        ∙ follow-poor sn fn sn (take 32 (p ++ q), take 32 (p ++ q)) (drop 32 (p ++ q)) omega
+          (omega (two-pow-pos j)) (omega low) (omega (left_over p q size, short))
+        ∙ ap (λ o. then_both q o) (sym (start_read-short a m p short))
+    | inr fits ↦
+      start_read-long fn sn (p ++ q) room
+        ∙ ap (λ t. follow fn sn (t, t) (drop 32 (p ++ q))) (front-take p q fits)
+        ∙ ap (λ d. follow fn sn (take 32 p, take 32 p) d) (front-drop p q fits)
+        ∙ in_right j a m (take 32 p, take 32 p) (drop 32 p) q low small size
+        ∙ ap (λ o. then_both q o) (sym (start_read-long a m p fits))
+    ]
+
+begin-both :
+  (j a m : ℕ) (known : Option (List ℕ)) (p q : List ℕ) → a < m → m < 2 ^ j → length q ≡ 32
+  → begin (2 ^ j + a) (2 ^ j + m) known (p ++ q) ≡ then_both q (begin a m none p)
+begin-both zero a m known p q low small size = absurd omega
+begin-both (suc j) a m known p q low small size =
+  let twice : 2 ^ suc j ≡ 2 ^ j * 2 = pow-suc 2 j in
+  let some_left : 0 < 2 ^ j = two-pow-pos j in
+  let whole : (2 ^ suc j + m) / 2 ≡ 2 ^ j + m / 2 = omega twice in
+  let number : (2 ^ suc j + a) / 2 ≡ 2 ^ j + a / 2 = omega twice in
+  let parity : (a % 2 ≡ 1) ⊎ (a % 2 ≡ 0) = omega in
+  elim parity
+    [ inl odd ↦
+      begin-odd (2 ^ suc j + a) (2 ^ suc j + m) known (p ++ q) (omega (odd, twice))
+        ∙ ap (λ s. begin ((2 ^ suc j + a) / 2) s known (p ++ q)) whole
+        ∙ ap (λ f. begin f (2 ^ j + m / 2) known (p ++ q)) number
+        ∙ begin-both j (a / 2) (m / 2) known p q (omega (low, odd)) (omega (small, twice)) size
+        ∙ ap (λ o. then_both q o) (sym (begin-odd a m none p odd))
+    | inr even ↦
+      begin-even (2 ^ suc j + a) (2 ^ suc j + m) known (p ++ q) (omega (even, twice))
+        ∙ start-read (2 ^ suc j + a) (2 ^ suc j + m) known (p ++ q) (inr (omega (twice, some_left)))
+        ∙ start_read-both (suc j) a m p q (omega low) small size
+        ∙ ap (λ o. then_both q o) (sym (start-read a m none p (inl refl)))
+        ∙ ap (λ o. then_both q o) (sym (begin-even a m none p even))
+    ]
+
+-- Sizes that are a power of two: `begin` goes up to the root at once.
+abbrev pub PowerOfTwo : ℕ → Type 0
+PowerOfTwo n = (e : ℕ) × (n ≡ 2 ^ e)
+
+begin-top :
+  (e fn sn : ℕ) (known : Option (List ℕ)) (path : List ℕ) → fn ≡ 2 ^ e - 1 → sn ≡ 2 ^ e - 1
+  → begin fn sn known path ≡ start 0 0 known path
+begin-top zero fn sn known path one two =
+  let a : fn ≡ 0 = omega in
+  let b : sn ≡ 0 = omega in
+  ap (λ f. begin f sn known path) a ∙ ap (λ s. begin 0 s known path) b ∙ begin-even 0 0 known path refl
+begin-top (suc e) fn sn known path one two =
+  let twice : 2 ^ suc e ≡ 2 ^ e * 2 = pow-suc 2 e in
+  let more : 0 < 2 ^ e = two-pow-pos e in
+  begin-odd fn sn known path (omega (one, twice, more))
+    ∙ begin-top e (fn / 2) (sn / 2) known path (omega (one, twice, more)) (omega (two, twice, more))
+
+pub begin-full :
+  (n : ℕ) (known : Option (List ℕ)) (path : List ℕ) → PowerOfTwo n
+  → begin (n - 1) (n - 1) known path ≡ start 0 0 known path
+begin-full n known path power =
+  begin-top power.0 (n - 1) (n - 1) known path (ap (λ k. k - 1) power.1) (ap (λ k. k - 1) power.1)
+
+pub split-power : (n : ℕ) → PowerOfTwo (split n)
+unfolding split
+split-power n = (log2 (n - 1), refl)
+
+-- The same with the sizes of the two trees, 0 < m < n.
+pub begin-left :
+  (n m : ℕ) (known : Option (List ℕ)) (p q : List ℕ) → 0 < m → 1 < n → m ≤ split n → length q ≡ 32
+  → begin (m - 1) (n - 1) known (p ++ q) ≡ then_new q (begin (m - 1) (split n - 1) known p)
+unfolding split
+begin-left n m known p q some_old two low size =
+  let bounds = split-bounds n two in
+  let j = log2 (n - 1) in
+  let sum : n - 1 ≡ 2 ^ j + (n - 1 - 2 ^ j) = omega (bounds.1) in
+  ap (λ s. begin (m - 1) s known (p ++ q)) sum
+    ∙ begin-new j (m - 1) (n - 1 - 2 ^ j) known p q (omega (some_old, low)) (omega (bounds.1, bounds.2)) size
+
+pub begin-right :
+  (n m : ℕ) (known : Option (List ℕ)) (p q : List ℕ) → 1 < n → split n < m → m < n → length q ≡ 32
+  → begin (m - 1) (n - 1) known (p ++ q) ≡ then_both q (begin (m - split n - 1) (n - split n - 1) none p)
+unfolding split
+begin-right n m known p q two high low size =
+  let bounds = split-bounds n two in
+  let j = log2 (n - 1) in
+  let sum : n - 1 ≡ 2 ^ j + (n - 2 ^ j - 1) = omega (bounds.1) in
+  let number : m - 1 ≡ 2 ^ j + (m - 2 ^ j - 1) = omega high in
+  ap (λ s. begin (m - 1) s known (p ++ q)) sum
+    ∙ ap (λ f. begin f (2 ^ j + (n - 2 ^ j - 1)) known (p ++ q)) number
+    ∙ begin-both j (m - 2 ^ j - 1) (n - 2 ^ j - 1) known p q (omega (high, low)) (omega (bounds.1, bounds.2)) size
+
+-- Two sizes between the same powers of two are split at the same place.
+pub split-same : (m n : ℕ) → 1 < n → split n < m → m ≤ n → split m ≡ split n
+unfolding split
+split-same m n two high low =
+  let some_left : 0 < split n = (split-bounds n two).0 in
+  let old = split-bounds m (omega (some_left, high)) in
+  let new = split-bounds n two in
+  let i = log2 (m - 1) in
+  let j = log2 (n - 1) in
+  let cases : (i < j) ⊎ (j < i) ⊎ (i ≡ j) = omega in
+  elim cases
+    [ inl less ↦ absurd (omega (two-pow-le-two-pow (suc i) j less, pow-suc 2 i, old.2, high))
+    | inr (inl more) ↦ absurd (omega (two-pow-le-two-pow (suc j) i more, pow-suc 2 j, new.2, old.1, low))
+    | inr (inr is) ↦ ap (λ e. 2 ^ e) is
+    ]

@@ -1,0 +1,118 @@
+-- One pass of each loop of a consistency check, and its exits, stated on plain lists and numbers.
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next, written_next
+from Rattle.stack_merkle.specs.Defs use
+    Roots, begin, both_left, follow, new_right, roots_from_path, settle, start
+from Rattle.stack_merkle.specs.Lemmas.Beginnings use
+    begin-even, begin-odd, start-known, start-read, start_read-long, start_read-short
+from Rattle.stack_merkle.specs.Lemmas.Following use follow-alone, follow-end, follow-left, follow-right
+from Rattle.stack_merkle.specs.Lemmas.Pairs use settle-more, settle-nil
+from native.Bool use ltb
+from native.List use drop, get_elem?, length, set, take
+from std.Bool use false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- One more byte of the copied hash.
+pub copied :
+  (bytes out : List ℕ) (i k x : ℕ) → k ≡ i + 1 → i < length out → get_elem? bytes i ≡ some x
+  → take i out ≡ take i bytes → take k (set out i x) ≡ take k bytes
+copied bytes out i k x next room is before =
+  ap (λ n. take n (set out i x)) next ∙ written_next out i x room
+    ∙ ap (λ l. l ++ [ x ]) before ∙ sym (take_next bytes i is) ∙ ap (λ n. take n bytes) (sym next)
+
+pub within :
+  (root : List ℕ) (first second : ℕ) (path : List ℕ) → ¬ (first ≡ 0) → first < second
+  → roots_from_path root first second path ≡ begin (first - 1) (second - 1) (some root) path
+unfolding roots_from_path
+within root first second path some_old less =
+  let one : ltb 0 first ≡ true = grind in
+  let two : ltb first second ≡ true = grind in
+  rw (one, two) refl
+
+pub without :
+  (root : List ℕ) (first second : ℕ) (path : List ℕ) → (first ≡ 0) ⊎ (second ≤ first)
+  → roots_from_path root first second path ≡ none
+unfolding roots_from_path
+without root first second path bad =
+  let test : (ltb 0 first && ltb first second) ≡ false = grind in
+  rw test refl
+
+pub nothing : {r : Roots} {o : Option Roots} → o ≡ none → o ≡ some r → ⊥
+nothing is isnt = cc
+
+-- Going up before the start.
+pub before :
+  (fn sn fn2 sn2 : ℕ) (known : Option (List ℕ)) (path : List ℕ) → fn2 ≡ fn / 2 → sn2 ≡ sn / 2 → fn % 2 ≡ 1
+  → begin fn2 sn2 known path ≡ begin fn sn known path
+before fn sn fn2 sn2 known path a b odd = rw (a, b) (sym (begin-odd fn sn known path odd))
+
+-- The three ways out of the start.
+pub started_short :
+  (fn sn : ℕ) (root path : List ℕ) → fn % 2 ≡ 0 → 0 < fn → length path < 32
+  → begin fn sn (some root) path ≡ none
+started_short fn sn root path even more short =
+  begin-even fn sn (some root) path even ∙ start-read fn sn (some root) path (inr more)
+    ∙ start_read-short fn sn path short
+
+pub started_read :
+  (fn sn : ℕ) (root path old rest : List ℕ) → fn % 2 ≡ 0 → 0 < fn → 32 ≤ length path
+  → old ≡ take 32 path → rest ≡ drop 32 path
+  → follow fn sn (old, old) rest ≡ begin fn sn (some root) path
+started_read fn sn root path old rest even more room a b =
+  ap (λ r. follow fn sn (r, r) rest) a ∙ ap (λ l. follow fn sn (take 32 path, take 32 path) l) b
+    ∙ sym (start_read-long fn sn path room) ∙ sym (start-read fn sn (some root) path (inr more))
+    ∙ sym (begin-even fn sn (some root) path even)
+
+pub started_known :
+  (fn sn : ℕ) (root path old rest : List ℕ) → fn ≤ 0 → old ≡ root → rest ≡ path
+  → follow fn sn (old, old) rest ≡ begin fn sn (some root) path
+started_known fn sn root path old rest top a b =
+  ap (λ r. follow fn sn (r, r) rest) a ∙ ap (λ l. follow fn sn (root, root) l) b
+    ∙ sym (start-known fn sn root path omega) ∙ sym (begin-even fn sn (some root) path omega)
+
+-- The values after a level: fn2, sn2, a2, b2 and path2.
+pub went_left :
+  (fn sn fn2 sn2 : ℕ) (r r2 : Roots) (path path2 : List ℕ) → fn2 ≡ fn / 2 → sn2 ≡ sn / 2
+  → r2 ≡ both_left (take 32 path) r → path2 ≡ drop 32 path
+  → 0 < sn → fn % 2 ≡ 1 → 32 ≤ length path → follow fn2 sn2 r2 path2 ≡ follow fn sn r path
+went_left fn sn fn2 sn2 r r2 path path2 a b c d more odd room =
+  ap (λ f. follow f sn2 r2 path2) a ∙ ap (λ s. follow (fn / 2) s r2 path2) b
+    ∙ ap (λ x. follow (fn / 2) (sn / 2) x path2) c
+    ∙ ap (λ l. follow (fn / 2) (sn / 2) (both_left (take 32 path) r) l) d
+    ∙ sym (follow-left fn sn r path more odd room)
+
+pub went_right :
+  (fn sn fn2 sn2 : ℕ) (r r2 : Roots) (path path2 : List ℕ) → fn2 ≡ fn / 2 → sn2 ≡ sn / 2
+  → r2 ≡ new_right r (take 32 path) → path2 ≡ drop 32 path
+  → fn < sn → fn % 2 ≡ 0 → 32 ≤ length path → follow fn2 sn2 r2 path2 ≡ follow fn sn r path
+went_right fn sn fn2 sn2 r r2 path path2 a b c d less even room =
+  ap (λ f. follow f sn2 r2 path2) a ∙ ap (λ s. follow (fn / 2) s r2 path2) b
+    ∙ ap (λ x. follow (fn / 2) (sn / 2) x path2) c
+    ∙ ap (λ l. follow (fn / 2) (sn / 2) (new_right r (take 32 path)) l) d
+    ∙ sym (follow-right fn sn r path less even room)
+
+pub went_alone :
+  (fn sn fn2 sn2 : ℕ) (r r2 : Roots) (path path2 : List ℕ) → fn2 ≡ fn / 2 → sn2 ≡ sn / 2
+  → r2 ≡ r → path2 ≡ path → fn ≡ sn → fn % 2 ≡ 0 → follow fn2 sn2 r2 path2 ≡ follow fn sn r path
+went_alone fn sn fn2 sn2 r r2 path path2 a b c d same even =
+  ap (λ f. follow f sn2 r2 path2) a ∙ ap (λ s. follow (fn / 2) s r2 path2) b
+    ∙ ap (λ x. follow (fn / 2) (sn / 2) x path2) c ∙ ap (λ l. follow (fn / 2) (sn / 2) r l) d
+    ∙ sym (follow-alone fn sn r path same even)
+
+-- At the root.
+pub arrived :
+  (fn sn : ℕ) (r : Roots) (path : List ℕ) → sn ≤ 0 → length path ≡ 0 → follow fn sn r path ≡ some r
+arrived fn sn r path top empty = follow-end fn sn r path omega ∙ settle-nil r path empty
+
+pub overshot :
+  (fn sn : ℕ) (r : Roots) (path : List ℕ) → sn ≤ 0 → ¬ (length path ≡ 0) → follow fn sn r path ≡ none
+overshot fn sn r path top more = follow-end fn sn r path omega ∙ settle-more r path (grind (more))
+
+pub old_same : {a b c d : List ℕ} → ◌≡◌ {A = Option Roots} (some (a, b)) (some (c, d)) → a ≡ c
+old_same {a} {b} {c} {d} is = ap (λ o. elim o [ none ↦ a | some r ↦ r.0 ]) is
+
+pub new_same : {a b c d : List ℕ} → ◌≡◌ {A = Option Roots} (some (a, b)) (some (c, d)) → b ≡ d
+new_same {a} {b} {c} {d} is = ap (λ o. elim o [ none ↦ b | some r ↦ r.1 ]) is

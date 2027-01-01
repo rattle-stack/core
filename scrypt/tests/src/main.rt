@@ -1,0 +1,136 @@
+//! PBKDF2 and scrypt known answers. Each failing case returns a distinct process exit code.
+#![total]
+
+mod cases;
+
+use stack_scrypt::{block_mix, memory_words, pbkdf2_sha256, ro_mix, salsa20_8, scrypt};
+
+/// The words that N = 1024 and r = 8 need, the largest case here.
+const MEMORY: usize = 262656;
+
+/// RFC 7914, section 12, the first case. The contract is proved from the lemma `scrypt-rfc`, so the
+/// build itself shows that this call returns the published key.
+fn first_case() -> [u8; 64]
+    ensures value {
+        result ≡ 0x77 ∷ 0xd6 ∷ 0x57 ∷ 0x62 ∷ 0x38 ∷ 0x65 ∷ 0x7b ∷ 0x20 ∷ 0x3b ∷ 0x19 ∷ 0xca ∷ 0x42 ∷ 0xc1 ∷ 0x8a ∷ 0x04 ∷ 0x97 ∷
+          0xf1 ∷ 0x6b ∷ 0x48 ∷ 0x44 ∷ 0xe3 ∷ 0x07 ∷ 0x4a ∷ 0xe8 ∷ 0xdf ∷ 0xdf ∷ 0xfa ∷ 0x3f ∷ 0xed ∷ 0xe2 ∷ 0x14 ∷ 0x42 ∷
+          0xfc ∷ 0xd0 ∷ 0x06 ∷ 0x9d ∷ 0xed ∷ 0x09 ∷ 0x48 ∷ 0xf8 ∷ 0x32 ∷ 0x6a ∷ 0x75 ∷ 0x3a ∷ 0x0f ∷ 0xc8 ∷ 0x1f ∷ 0x17 ∷
+          0xe8 ∷ 0xd3 ∷ 0xe0 ∷ 0xfb ∷ 0x2e ∷ 0x0d ∷ 0x36 ∷ 0x28 ∷ 0xcf ∷ 0x35 ∷ 0xe2 ∷ 0x0c ∷ 0x38 ∷ 0xd1 ∷ 0x89 ∷ 0x06 ∷ []
+    }
+{
+    let mut memory = [0u32; 576];
+    let mut out = [0u8; 64];
+    scrypt(&[], &[], 16, 1, 1, &mut memory, &mut out);
+    out
+}
+
+fn same(left: &[u8], right: &[u8]) -> bool {
+    left == right
+}
+
+fn same_words(left: &[u32], right: &[u32]) -> bool {
+    left == right
+}
+
+/// One key of PBKDF2, and the bytes after it are not touched.
+fn check_pbkdf2(password: &[u8], salt: &[u8], rounds: u32, key: &[u8]) -> bool {
+    let mut buffer = [0x5au8; 101];
+    let size = key.len();
+    if size > 100 {
+        return false;
+    }
+    let done = pbkdf2_sha256(password, salt, rounds, &mut buffer[..size]);
+    done & same(&buffer[..size], key) & (buffer[size] == 0x5a)
+}
+
+/// One key of scrypt, with exactly the memory that `memory_words` asks for. One word less is refused.
+fn check_scrypt(password: &[u8], salt: &[u8], n: usize, r: usize, p: usize, key: &[u8]) -> bool {
+    let mut memory = [0u32; MEMORY];
+    let mut buffer = [0x5au8; 101];
+    let size = key.len();
+    let Some(needed) = memory_words(n, r, p) else { return false };
+    if size > 100 || needed > MEMORY || needed == 0 {
+        return false;
+    }
+    let short = scrypt(password, salt, n, r, p, &mut memory[..needed - 1], &mut buffer[..size]);
+    let kept = same(&buffer, &[0x5au8; 101]);
+    let done = scrypt(password, salt, n, r, p, &mut memory[..needed], &mut buffer[..size]);
+    !short & kept & done & same(&buffer[..size], key) & (buffer[size] == 0x5a)
+}
+
+/// RFC 7914, section 9, and a block with r = 3.
+fn check_block_mix() -> bool {
+    let mut out = [0u32; 32];
+    let mut wide = [0u32; 96];
+    block_mix(&cases::BLOCK, &mut out) & same_words(&out, &cases::BLOCK_MIX)
+        & block_mix(&cases::WIDE, &mut wide) & same_words(&wide, &cases::WIDE_MIX)
+}
+
+/// An empty block, a block of 33 words and an output of another length are refused.
+fn check_block_mix_refused() -> bool {
+    let mut out = [7u32; 32];
+    let empty = block_mix(&[], &mut out[..0]);
+    let odd = block_mix(&[1u32; 33], &mut [0u32; 33]);
+    let other = block_mix(&[1u32; 64], &mut out);
+    !empty & !odd & !other & same_words(&out, &[7u32; 32])
+}
+
+/// RFC 7914, section 10. The table has 16 blocks and there is one more block of scratch space.
+fn check_ro_mix() -> bool {
+    let mut block = cases::BLOCK;
+    let mut memory = [0u32; 544];
+    ro_mix(&mut block, 16, &mut memory) & same_words(&block, &cases::RO_MIX)
+}
+
+/// Too little memory, N = 1, N = 24 and, for r = 1, N = 2^16 are refused.
+fn check_ro_mix_refused() -> bool {
+    let mut block = cases::BLOCK;
+    let mut memory = [0u32; 1024];
+    let short = ro_mix(&mut block, 16, &mut memory[..543]);
+    let one = ro_mix(&mut block, 1, &mut memory);
+    let odd = ro_mix(&mut block, 24, &mut memory);
+    let large = ro_mix(&mut block, 65536, &mut memory);
+    !short & !one & !odd & !large & same_words(&block, &cases::BLOCK)
+}
+
+/// PBKDF2 with no rounds is refused.
+fn check_no_rounds() -> bool {
+    let mut out = [0x5au8; 32];
+    !pbkdf2_sha256(b"password", b"salt", 0, &mut out) & same(&out, &[0x5au8; 32])
+}
+
+fn is_refused(n: usize, r: usize, p: usize) -> bool {
+    let mut memory = [0u32; 576];
+    let mut out = [0x5au8; 32];
+    let done = scrypt(b"password", b"salt", n, r, p, &mut memory, &mut out);
+    memory_words(n, r, p).is_none() & !done & same(&out, &[0x5au8; 32])
+}
+
+/// The limits of section 6, at their ends. 2^30 / 8 is 134217728.
+fn check_limits() -> bool {
+    is_refused(0, 1, 1) & is_refused(1, 1, 1) & is_refused(12, 1, 1)
+        & is_refused(65536, 1, 1) & is_refused(16, 0, 1) & is_refused(16, 1, 0)
+        & is_refused(16, 8, 134217728) & is_refused(16, 1073741824, 1)
+}
+
+/// The sizes that `memory_words` states.
+fn check_sizes() -> bool {
+    (memory_words(16, 1, 1) == Some(576))
+        & (memory_words(1024, 8, 16) == Some(MEMORY))
+        & (memory_words(32768, 1, 1) == Some(1048640))
+        & (memory_words(65536, 2, 1) == Some(4194432))
+        & (memory_words(16, 8, 134217727) == Some(4608))
+}
+
+fn main() -> u8 {
+    if !same(&first_case(), &cases::FIRST) { return 1; }
+    if !same_words(&salsa20_8(&cases::SALSA_IN), &cases::SALSA_OUT) { return 2; }
+    if !check_block_mix() { return 3; }
+    if !check_block_mix_refused() { return 4; }
+    if !check_ro_mix() { return 5; }
+    if !check_ro_mix_refused() { return 6; }
+    if !check_no_rounds() { return 7; }
+    if !check_limits() { return 8; }
+    if !check_sizes() { return 9; }
+    cases::run()
+}

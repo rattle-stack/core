@@ -1,0 +1,78 @@
+//! Merkle tree known answers. Each failing case returns a distinct process exit code.
+#![total]
+
+mod cases;
+
+use stack_merkle::{leaf_hash, node_hash, verify_consistency, verify_inclusion};
+
+ghost { from native.List use get_elem? as item_at };
+ghost { from Rattle.stack_merkle.specs.Defs use MTH };
+ghost { from Rattle.stack_merkle.specs.Claims use AllEntries, Collision };
+
+/// Is `entry` the entry number `index` of the log with this size and root? The contract is proved
+/// from the library's contracts and one lemma: if the answer is true, it is, or there are two
+/// strings with the same SHA-256.
+fn holds_entry(entry: &[u8], index: u64, size: u64, path: &[u8], root: &[u8; 32]) -> bool
+    ensures sound {
+        (D : List (List ℕ)) → AllEntries D → length D ≡ size → root.now ≡ MTH D → result ≡ true
+            → (item_at D index ≡ Some entry.now) ⊎ Collision
+    }
+{
+    verify_inclusion(&leaf_hash(entry), index, size, path, root)
+}
+
+/// A good path is accepted, and a shortened path or another root is not.
+fn included(entry: &[u8], index: u64, size: u64, path: &[u8], root: &[u8; 32]) -> bool {
+    let n = path.len();
+    let mut other = *root;
+    other[31] = other[31] ^ 1;
+    if !holds_entry(entry, index, size, path, root) { return false; }
+    if holds_entry(entry, index, size, path, &other) { return false; }
+    if n >= 32 {
+        if holds_entry(entry, index, size, &path[..n - 1], root) { return false; }
+        if holds_entry(entry, index, size, &path[..n - 32], root) { return false; }
+        if holds_entry(entry, index, size, &path[32..], root) { return false; }
+    }
+    true
+}
+
+fn not_included(entry: &[u8], index: u64, size: u64, path: &[u8], root: &[u8; 32]) -> bool {
+    !holds_entry(entry, index, size, path, root)
+}
+
+/// The same for a consistency proof, with a change in either root.
+fn extended(first: u64, second: u64, path: &[u8], old: &[u8; 32], new: &[u8; 32]) -> bool {
+    let n = path.len();
+    let mut other_old = *old;
+    other_old[0] = other_old[0] ^ 0x80;
+    let mut other_new = *new;
+    other_new[31] = other_new[31] ^ 1;
+    if !verify_consistency(first, second, path, old, new) { return false; }
+    if verify_consistency(first, second, path, &other_old, new) { return false; }
+    if verify_consistency(first, second, path, old, &other_new) { return false; }
+    if n >= 32 {
+        if verify_consistency(first, second, &path[..n - 1], old, new) { return false; }
+        if verify_consistency(first, second, &path[..n - 32], old, new) { return false; }
+    }
+    true
+}
+
+fn not_extended(first: u64, second: u64, path: &[u8], old: &[u8; 32], new: &[u8; 32]) -> bool {
+    !verify_consistency(first, second, path, old, new)
+}
+
+fn same(hash: &[u8; 32], expected: &[u8; 32]) -> bool {
+    let left: &[u8] = hash;
+    let right: &[u8] = expected;
+    left == right
+}
+
+fn main() -> u8 {
+    let empty = leaf_hash(&[]);
+    let zero = leaf_hash(&[0x00]);
+    let two = node_hash(&empty, &zero);
+    if !same(&empty, &cases::ROOT_1) { return 1; }
+    if !same(&two, &cases::ROOT_2) { return 2; }
+    if !same(&node_hash(&two, &leaf_hash(&[0x10])), &cases::ROOT_3) { return 3; }
+    cases::run()
+}

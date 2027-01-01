@@ -1,0 +1,168 @@
+-- The Merkle tree of RFC 9162 section 2.1 (the same tree as RFC 6962 section 2.1),
+-- with HASH = SHA-256, on lists of entries. An entry is a list of bytes.
+
+from Prim.Native.Nat use log2, suc, zero, ℕ, ◌%◌, ◌-◌, ◌/◌, ◌^◌
+from Rattle.stack_sha256.specs.Defs use sha256
+from native.Bool use eqb, leb, ltb
+from native.List use drop, length, take
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- Section 2.1.1. HASH(0x00 || d).
+unfoldable pub leaf_hash : List ℕ → List ℕ
+leaf_hash entry = sha256 (0 ∷ entry)
+
+-- Section 2.1.1. HASH(0x01 || left || right).
+unfoldable pub node_hash : (left right : List ℕ) → List ℕ
+node_hash left right = sha256 (1 ∷ left ++ right)
+
+-- Section 2.1.1. For n > 1, the largest power of two smaller than n.
+-- log2 m is the exponent of the largest power of two that is at most m.
+unfoldable pub split : ℕ → ℕ
+split n = 2 ^ log2 (n - 1)
+
+-- Section 2.1.1, MTH. `fuel` bounds the depth, so that the definition ends. Any fuel of at
+-- least the number of entries gives the same hash (`mth_within-fuel` in Lemmas.Trees).
+--   MTH({})   = HASH()
+--   MTH({d0}) = HASH(0x00 || d0)
+--   MTH(D_n)  = HASH(0x01 || MTH(D[0:k]) || MTH(D[k:n])), with k = split n
+unfoldable pub mth_within : (fuel : ℕ) → List (List ℕ) → List ℕ
+mth_within _ [] = sha256 []
+mth_within _ (d ∷ []) = leaf_hash d
+mth_within zero (_ ∷ _ ∷ _) = []
+mth_within (suc fuel) (d ∷ e ∷ rest) =
+  node_hash
+    (mth_within fuel (take (split (length (d ∷ e ∷ rest))) (d ∷ e ∷ rest)))
+    (mth_within fuel (drop (split (length (d ∷ e ∷ rest))) (d ∷ e ∷ rest)))
+
+unfoldable pub MTH : List (List ℕ) → List ℕ
+MTH entries = mth_within (length entries) entries
+
+-- Section 2.1.3.1, PATH. The RFC's ":" puts one hash at the end of a list of hashes. Here the
+-- hashes are concatenated, so it is ++.
+--   PATH(0, {d0}) = {}
+--   PATH(m, D_n)  = PATH(m, D[0:k]) : MTH(D[k:n])      for m < k
+--   PATH(m, D_n)  = PATH(m - k, D[k:n]) : MTH(D[0:k])  for m >= k
+unfoldable pub path_within : (fuel m : ℕ) → List (List ℕ) → List ℕ
+path_within _ _ [] = []
+path_within _ _ (_ ∷ []) = []
+path_within zero _ (_ ∷ _ ∷ _) = []
+path_within (suc fuel) m (d ∷ e ∷ rest) =
+  cond (ltb m (split (length (d ∷ e ∷ rest))))
+    (path_within fuel m (take (split (length (d ∷ e ∷ rest))) (d ∷ e ∷ rest))
+      ++ MTH (drop (split (length (d ∷ e ∷ rest))) (d ∷ e ∷ rest)))
+    (path_within fuel (m - split (length (d ∷ e ∷ rest)))
+        (drop (split (length (d ∷ e ∷ rest))) (d ∷ e ∷ rest))
+      ++ MTH (take (split (length (d ∷ e ∷ rest))) (d ∷ e ∷ rest)))
+
+unfoldable pub PATH : (m : ℕ) → List (List ℕ) → List ℕ
+PATH m entries = path_within (length entries) m entries
+
+-- Section 2.1.3.2, from the leaf to the root. fn is the number of the node that r is the hash
+-- of, on its level, and sn is the number of the last node on that level.
+-- sn = 0: the root is reached, and nothing may be left of the path.
+-- fn odd: the next hash of the path is the left sibling.
+-- fn even and fn = sn: the node has no sibling and goes up as it is. The RFC does such levels
+--   together with the next hash, in the "right-shift until" of step 4.b.ii.
+-- fn even otherwise: the next hash of the path is the right sibling.
+-- `none` means that the path has the wrong length. `fuel` bounds the number of levels.
+unfoldable pub finish : (r path : List ℕ) → Option (List ℕ)
+finish r [] = some r
+finish _ (_ ∷ _) = none
+
+unfoldable pub climb_within : (fuel fn sn : ℕ) (r path : List ℕ) → Option (List ℕ)
+climb_within zero _ sn r path = cond (eqb sn 0) (finish r path) none
+climb_within (suc fuel) fn sn r path =
+  cond (eqb sn 0) (finish r path)
+    (cond (eqb (fn % 2) 1)
+      (cond (ltb (length path) 32) none
+        (climb_within fuel (fn / 2) (sn / 2) (node_hash (take 32 path) r) (drop 32 path)))
+      (cond (eqb fn sn)
+        (climb_within fuel (fn / 2) (sn / 2) r path)
+        (cond (ltb (length path) 32) none
+          (climb_within fuel (fn / 2) (sn / 2) (node_hash r (take 32 path)) (drop 32 path)))))
+
+unfoldable pub climb : (fn sn : ℕ) (r path : List ℕ) → Option (List ℕ)
+climb fn sn r path = climb_within sn fn sn r path
+
+-- Steps 1 to 4 of section 2.1.3.2: the root that a leaf hash and a path lead to.
+unfoldable pub root_from_path : (leaf : List ℕ) (index size : ℕ) (path : List ℕ) → Option (List ℕ)
+root_from_path leaf index size path = cond (ltb index size) (climb index (size - 1) leaf path) none
+
+-- Section 2.1.4.1, SUBPROOF, with the hashes concatenated. `known` is the RFC's b: true as long
+-- as the subtree is one whose hash the verifier has, because it is the whole old tree.
+--   SUBPROOF(m, D_m, true)  = {}
+--   SUBPROOF(m, D_m, false) = {MTH(D_m)}
+--   SUBPROOF(m, D_n, b) = SUBPROOF(m, D[0:k], b) : MTH(D[k:n])          for m <= k
+--   SUBPROOF(m, D_n, b) = SUBPROOF(m - k, D[k:n], false) : MTH(D[0:k])  for m > k
+unfoldable pub subproof_within : (fuel m : ℕ) → List (List ℕ) → (known : Bool) → List ℕ
+subproof_within zero _ _ _ = []
+subproof_within (suc fuel) m D known =
+  cond (eqb m (length D))
+    (cond known [] (MTH D))
+    (cond (leb m (split (length D)))
+      (subproof_within fuel m (take (split (length D)) D) known ++ MTH (drop (split (length D)) D))
+      (subproof_within fuel (m - split (length D)) (drop (split (length D)) D) false
+        ++ MTH (take (split (length D)) D)))
+
+-- Section 2.1.4.1. PROOF(m, D_n) = SUBPROOF(m, D_n, true), for 0 < m < n.
+unfoldable pub PROOF : (m : ℕ) → List (List ℕ) → List ℕ
+PROOF m entries = subproof_within (length entries) m entries true
+
+-- The RFC's fr and sr: a hash in the old tree and a hash in the new one.
+abbrev pub Roots : Type 0
+Roots = List ℕ × List ℕ
+
+-- A left sibling is in both trees. A right sibling is in the new tree only.
+abbrev pub both_left : (sibling : List ℕ) (r : Roots) → Roots
+both_left sibling r = (node_hash sibling r.0, node_hash sibling r.1)
+
+abbrev pub new_right : (r : Roots) (sibling : List ℕ) → Roots
+new_right r sibling = (r.0, node_hash r.1 sibling)
+
+-- Section 2.1.4.2, steps 6 and 7, in the same way as `climb`.
+unfoldable pub settle : (r : Roots) (path : List ℕ) → Option Roots
+settle r [] = some r
+settle _ (_ ∷ _) = none
+
+unfoldable pub follow_within : (fuel fn sn : ℕ) (r : Roots) (path : List ℕ) → Option Roots
+follow_within zero _ sn r path = cond (eqb sn 0) (settle r path) none
+follow_within (suc fuel) fn sn r path =
+  cond (eqb sn 0) (settle r path)
+    (cond (eqb (fn % 2) 1)
+      (cond (ltb (length path) 32) none
+        (follow_within fuel (fn / 2) (sn / 2) (both_left (take 32 path) r) (drop 32 path)))
+      (cond (eqb fn sn)
+        (follow_within fuel (fn / 2) (sn / 2) r path)
+        (cond (ltb (length path) 32) none
+          (follow_within fuel (fn / 2) (sn / 2) (new_right r (take 32 path)) (drop 32 path)))))
+
+unfoldable pub follow : (fn sn : ℕ) (r : Roots) (path : List ℕ) → Option Roots
+follow fn sn r path = follow_within sn fn sn r path
+
+-- Section 2.1.4.2, step 5: fr and sr both start as the first hash of the path.
+unfoldable pub start_read : (fn sn : ℕ) (path : List ℕ) → Option Roots
+start_read fn sn path =
+  cond (ltb (length path) 32) none (follow fn sn (take 32 path, take 32 path) (drop 32 path))
+
+-- Step 2: if the old size is a power of two, which is when fn is 0 here, they start as the old
+-- tree's own root, and nothing is read.
+unfoldable pub start : (fn sn : ℕ) (known : Option (List ℕ)) (path : List ℕ) → Option Roots
+start fn sn none path = start_read fn sn path
+start fn sn (some root) path = cond (eqb fn 0) (follow fn sn (root, root) path) (start_read fn sn path)
+
+-- Step 4: go up while fn is odd. Then start.
+unfoldable pub begin_within : (fuel fn sn : ℕ) (known : Option (List ℕ)) (path : List ℕ) → Option Roots
+begin_within zero fn sn known path = start fn sn known path
+begin_within (suc fuel) fn sn known path =
+  cond (eqb (fn % 2) 1) (begin_within fuel (fn / 2) (sn / 2) known path) (start fn sn known path)
+
+unfoldable pub begin : (fn sn : ℕ) (known : Option (List ℕ)) (path : List ℕ) → Option Roots
+begin fn sn known path = begin_within fn fn sn known path
+
+-- The whole of section 2.1.4.2: the roots that a consistency proof leads to, for 0 < first < second.
+unfoldable pub roots_from_path :
+  (first_root : List ℕ) (first second : ℕ) (path : List ℕ) → Option Roots
+roots_from_path first_root first second path =
+  cond (ltb 0 first && ltb first second) (begin (first - 1) (second - 1) (some first_root) path) none

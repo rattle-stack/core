@@ -1,0 +1,113 @@
+-- Parts of a list: reading one after another was written, and joining them.
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.stack_scrypt.specs.Defs use join, part, splice
+from native.List use
+    drop, drop-append_of_le, drop-drop, drop-take, drop_left, length, length-append, length-drop,
+    length-take_of_le, take, take-add, take-append_of_le, take-take, take_left
+from native.Nat use mul-le-mul_left
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub length-splice : (at : ℕ) (new old : List ℕ) → at + length new ≤ length old
+  → length (splice at new old) ≡ length old
+length-splice at new old room =
+  omega
+    ( length-append (take at old) (new ++ drop (at + length new) old)
+    , length-append new (drop (at + length new) old)
+    , length-take_of_le at old (omega room), length-drop (at + length new) old, room)
+
+-- What was written is there.
+pub part-splice_same : (at w : ℕ) (new old : List ℕ) → at + w ≤ length old → length new ≡ w
+  → part at w (splice at new old) ≡ new
+part-splice_same at w new old room size =
+  let front : length (take at old) ≡ at = length-take_of_le at old (omega room) in
+  let rest : List ℕ = new ++ drop (at + length new) old in
+  ap (λ n. take w (drop n (take at old ++ rest))) (sym front)
+    ∙ ap (λ l. take w l) (drop_left (take at old) rest)
+    ∙ ap (λ n. take n rest) (sym size) ∙ take_left new (drop (at + length new) old)
+
+-- The parts before it are the old ones.
+pub part-splice_before : (a m at : ℕ) (new old : List ℕ) → a + m ≤ at → at ≤ length old
+  → part a m (splice at new old) ≡ part a m old
+part-splice_before a m at new old apart room =
+  let front : length (take at old) ≡ at = length-take_of_le at old room in
+  let rest : List ℕ = new ++ drop (at + length new) old in
+  let left : length (drop a (take at old)) ≡ at - a =
+    omega (front, length-drop a (take at old)) in
+  let count : min m (at - a) ≡ m = omega apart in
+  ap (λ l. take m l) (drop-append_of_le a (take at old) rest (omega (front, apart)))
+    ∙ take-append_of_le m (drop a (take at old)) rest (omega (left, apart))
+    ∙ ap (λ l. take m l) (drop-take a at old)
+    ∙ take-take m (at - a) (drop a old) ∙ ap (λ n. take n (drop a old)) count
+
+-- The parts after it are the old ones.
+pub part-splice_after : (a m at : ℕ) (new old : List ℕ)
+  → at + length new ≤ a → at + length new ≤ length old
+  → part a m (splice at new old) ≡ part a m old
+part-splice_after a m at new old apart room =
+  let front : length (take at old) ≡ at = length-take_of_le at old (omega room) in
+  let back : List ℕ = drop (at + length new) old in
+  let more : ℕ = a - (at + length new) in
+  let whole : at + (length new + more) ≡ a = omega apart in
+  let whole' : at + length new + more ≡ a = omega apart in
+  ap (λ n. take m (drop n (splice at new old))) (sym whole)
+    ∙ ap (λ l. take m l)
+        ( sym (drop-drop (length new + more) at (splice at new old))
+        ∙ ap (λ n. drop (length new + more) (drop n (take at old ++ (new ++ back)))) (sym front)
+        ∙ ap (λ l. drop (length new + more) l) (drop_left (take at old) (new ++ back))
+        ∙ sym (drop-drop more (length new) (new ++ back))
+        ∙ ap (λ l. drop more l) (drop_left new back)
+        ∙ drop-drop more (at + length new) old
+        ∙ ap (λ n. drop n old) whole')
+
+-- From place a on, the list holds f 0, f 1, .. f (n - 1), each of w elements.
+abbrev pub Filled : (f : ℕ → List ℕ) (w a n : ℕ) → List ℕ → Type 0
+Filled f w a n list = (j : ℕ) → j < n → part (a + w * j) w list ≡ f j
+
+pub filled-none : (f : ℕ → List ℕ) (w a : ℕ) (list : List ℕ) → Filled f w a 0 list
+filled-none f w a list j low = absurd (omega low)
+
+-- One more piece.
+pub filled-next : (f : ℕ → List ℕ) (w a n k at : ℕ) (new list : List ℕ)
+  → k ≡ n + 1 → at ≡ a + w * n → at + w ≤ length list → length new ≡ w → new ≡ f n
+  → Filled f w a n list → Filled f w a k (splice at new list)
+filled-next f w a n k at new list next place room size is before j low =
+  let cases : (j < n) ⊎ (j ≡ n) = omega (low, next) in
+  elim cases
+    [ inl old ↦
+        let turns : w * suc j ≤ w * n = mul-le-mul_left w old in
+        let more : w * suc j ≡ w * j + w = omega in
+        part-splice_before (a + w * j) w at new list (omega (turns, more, place)) (omega room)
+          ∙ before j old
+    | inr last ↦
+        let here : a + w * j ≡ at = ap (λ m. a + w * m) last ∙ sym place in
+        ap (λ m. part m w (splice at new list)) here
+          ∙ part-splice_same at w new list room size ∙ is ∙ ap f (sym last)
+    ]
+
+-- Writing elsewhere changes none of the pieces.
+pub filled-apart : (f : ℕ → List ℕ) (w a n at : ℕ) (new list : List ℕ)
+  → at + length new ≤ length list → (a + w * n ≤ at) ⊎ (at + length new ≤ a)
+  → Filled f w a n list → Filled f w a n (splice at new list)
+filled-apart f w a n at new list room (inl after) before j low =
+  let turns : w * suc j ≤ w * n = mul-le-mul_left w low in
+  let more : w * suc j ≡ w * j + w = omega in
+  part-splice_before (a + w * j) w at new list (omega (turns, more, after)) (omega room) ∙ before j low
+filled-apart f w a n at new list room (inr early) before j low =
+  let far : at + length new ≤ a + w * j = omega early in
+  part-splice_after (a + w * j) w at new list far room ∙ before j low
+
+-- All the pieces are the list.
+pub filled-join : (f : ℕ → List ℕ) (w a n : ℕ) (list : List ℕ)
+  → Filled f w a n list → part a (w * n) list ≡ join f n
+filled-join f w a zero list _ =
+  let none : w * 0 ≡ 0 = omega in ap (λ m. take m (drop a list)) none
+filled-join f w a (suc n) list all =
+  let more : w * suc n ≡ w * n + w = omega in
+  let fewer : Filled f w a n list = λ j low. all j (omega low) in
+  let last : n < suc n = omega in
+  ap (λ m. take m (drop a list)) more ∙ take-add (w * n) w (drop a list)
+    ∙ ap (λ l. l ++ take w (drop (w * n) (drop a list))) (filled-join f w a n list fewer)
+    ∙ ap (λ l. join f n ++ take w l) (drop-drop (w * n) a list)
+    ∙ ap (λ l. join f n ++ l) (all n last)

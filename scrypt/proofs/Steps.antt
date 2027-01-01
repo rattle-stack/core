@@ -1,0 +1,116 @@
+-- One pass of each loop of PBKDF2, and what is left after it, stated on plain lists and numbers.
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, take_next, written_next
+from Rattle.stack_scrypt.specs.Defs use part
+from Rattle.stack_scrypt.specs.Lemmas.Bytes use length-blocks
+from Rattle.stack_scrypt.specs.Pbkdf2 use F, blocks, pbkdf2, zip
+from native.List use
+    drop, drop_of_length-le, get_elem?, get_elem?-eq-get_or, get_or, get_or-drop, get_or-take, length, length-drop,
+    length-take_of_le, set, take, take-append,
+    take_of_length-le
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- What a program reads at place i is what `get_or` gives there.
+pub get_or-of : (xs : List ℕ) (i : ℕ) {v : ℕ} → get_elem? xs i ≡ some v → get_or xs i 0 ≡ v
+get_or-of xs i found = grind_qf only (found, get_elem?-eq-get_or xs 0 (at_bound xs i found))
+
+-- Place i of a part of a list.
+pub at_part : (list : List ℕ) (at count i : ℕ) {v : ℕ} → at + count ≤ length list → i < count
+  → get_elem? list (at + i) ≡ some v → get_elem? (part at count list) i ≡ some v
+at_part list at count i {v} room low found =
+  let size : length (part at count list) ≡ count =
+    length-take_of_le count (drop at list) (omega (length-drop at list, room)) in
+  let same : get_or (part at count list) i 0 ≡ v =
+    get_or-take count (drop at list) i 0 low ∙ get_or-drop at list i 0 ∙ get_or-of list (at + i) found in
+  get_elem?-eq-get_or (part at count list) 0 {n = i} (omega (size, low)) ∙ ap some same
+
+-- A list whose first i places are joined with those of b.
+abbrev pub zipped : (f : ℕ → ℕ → ℕ) (i : ℕ) (a b : List ℕ) → List ℕ
+zipped f i a b = zip f (take i a) (take i b) ++ drop i a
+
+zipped_step : (f : ℕ → ℕ → ℕ) (i : ℕ) (a b : List ℕ) → i < length a → i < length b
+  → set (zipped f i a b) i (f (get_or (zipped f i a b) i 0) (get_or b i 0)) ≡ zipped f (suc i) a b
+zipped_step _ _ [] _ p _ = absurd omega
+zipped_step _ _ (_ ∷ _) [] _ q = absurd omega
+zipped_step f zero (x ∷ a) (y ∷ b) _ _ = refl
+zipped_step f (suc i) (x ∷ a) (y ∷ b) p q =
+  ap (λ l. f x y ∷ l) (zipped_step f i a b (omega p) (omega q))
+
+-- One more place is joined.
+pub zipped_next :
+  (f : ℕ → ℕ → ℕ) (a b c : List ℕ) (i k v w : ℕ) → k ≡ i + 1 → i < length a → i < length b
+  → get_elem? c i ≡ some v → get_elem? b i ≡ some w → c ≡ zipped f i a b
+  → set c i (f v w) ≡ zipped f k a b
+zipped_next f a b c i k v w next p q is_v is_w before =
+  let next' : suc i ≡ k = omega in
+  ap (λ n. set c i (f n w)) (sym (get_or-of c i is_v))
+    ∙ ap (λ n. set c i (f (get_or c i 0) n)) (sym (get_or-of b i is_w))
+    ∙ ap (λ l. set l i (f (get_or l i 0) (get_or b i 0))) before
+    ∙ zipped_step f i a b p q ∙ ap (λ n. zipped f n a b) next'
+
+pub zipped_done :
+  (f : ℕ → ℕ → ℕ) (a b : List ℕ) (i : ℕ) → length a ≤ i → length b ≤ i → zipped f i a b ≡ zip f a b
+zipped_done f a b i p q =
+  rw (take_of_length-le a {i = i} p, take_of_length-le b {i = i} q, drop_of_length-le a {i = i} p)
+    (append-nil (zip f a b))
+
+-- One more byte of a block.
+pub put_step :
+  (start out bytes : List ℕ) (at i k x : ℕ) → k ≡ i + 1 → at + i < length out
+  → get_elem? bytes i ≡ some x → take (at + i) out ≡ take at start ++ take i bytes
+  → take (at + k) (set out (at + i) x) ≡ take at start ++ take k bytes
+put_step start out bytes at i k x next room is before =
+  let place : at + k ≡ at + i + 1 = omega in
+  ap (λ n. take n (set out (at + i) x)) place ∙ written_next out (at + i) x room
+    ∙ ap (λ l. l ++ [ x ]) before
+    ∙ append_assoc (take at start) (take i bytes) [ x ]
+    ∙ ap (λ l. take at start ++ l) (sym (take_next bytes i is) ∙ ap (λ n. take n bytes) (sym next))
+
+-- The loop ends after the whole block, or at the end of the output.
+pub put_done :
+  (start out bytes : List ℕ) (at i : ℕ) → length bytes ≡ 32 → length out ≡ length start
+  → i ≤ 32 → at + i ≤ length start → (32 ≤ i) ⊎ (length out ≤ at + i)
+  → take (at + i) out ≡ take at start ++ take i bytes
+  → take (at + 32) out ≡ take at start ++ take (length start - at) bytes
+put_done start out bytes at i size same low room (inl all) before =
+  let whole : i ≡ 32 = omega in
+  ap (λ n. take (at + n) out) (sym whole) ∙ before
+    ∙ ap (λ l. take at start ++ l)
+        (take_of_length-le bytes {i = i} omega
+          ∙ sym (take_of_length-le bytes {i = length start - at} omega))
+put_done start out bytes at i size same low room (inr full) before =
+  let rest : i ≡ length start - at = omega in
+  take_of_length-le out {i = at + 32} omega ∙ sym (take_of_length-le out {i = at + i} full)
+    ∙ before ∙ ap (λ n. take at start ++ take n bytes) rest
+
+-- One more block of the output.
+pub derive_step :
+  (P S out new bytes : List ℕ) (c n k len : ℕ) → 0 < c → k ≡ n + 1 → length out ≡ len
+  → bytes ≡ F P S c (n + 1) → take (32 * n) out ≡ take len (blocks P S c n)
+  → take (32 * n + 32) new ≡ take (32 * n) out ++ take (length out - 32 * n) bytes
+  → take (32 * k) new ≡ take len (blocks P S c k)
+derive_step _ _ _ _ _ zero _ _ _ some_round _ _ _ _ _ = absurd (omega some_round)
+derive_step P S out new bytes (suc c) n k len _ next size is before written =
+  let next' : k ≡ suc n = omega in
+  let one : n + 1 ≡ suc n = omega in
+  let place : 32 * k ≡ 32 * n + 32 = omega in
+  let count : length out - 32 * n ≡ len - length (blocks P S (suc c) n) =
+    omega (size, length-blocks P S c n) in
+  ap (λ m. take m new) place ∙ written
+    ∙ ap (λ l. l ++ take (length out - 32 * n) bytes) before
+    ∙ ap (λ m. take len (blocks P S (suc c) n) ++ take m bytes) count
+    ∙ ap (λ b. take len (blocks P S (suc c) n) ++ take (len - length (blocks P S (suc c) n)) b)
+        (is ∙ ap (λ m. F P S (suc c) m) one)
+    ∙ sym (take-append len (blocks P S (suc c) n) (F P S (suc c) (suc n)))
+    ∙ ap (λ m. take len (blocks P S (suc c) m)) (sym next')
+
+-- When the output is full, the number of blocks is the RFC's l.
+pub derive_done :
+  (P S out : List ℕ) (c n len : ℕ) → length out ≡ len → n ≡ (len + 31) / 32
+  → take (32 * n) out ≡ take len (blocks P S c n) → out ≡ pbkdf2 P S c len
+derive_done P S out c n len size count before =
+  sym (take_of_length-le out {i = 32 * n} omega) ∙ before
+    ∙ ap (λ m. take len (blocks P S c m)) count

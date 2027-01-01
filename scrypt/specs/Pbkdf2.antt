@@ -1,0 +1,44 @@
+-- PBKDF2 as RFC 8018 section 5.2 defines it, with HMAC-SHA-256 as the PRF, on lists of bytes.
+-- A byte is a number below 256. hLen is 32.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌+◌, ◌/◌
+from Rattle.stack_hmac.specs.Defs use hmac
+from Rattle.stack_sha256.specs.Defs use big_endian
+from native.List use take
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- Join two lists of the same length place by place.
+abbrev pub zip : (ℕ → ℕ → ℕ) → List ℕ → List ℕ → List ℕ
+zip f [] _ = []
+zip f (_ ∷ _) [] = []
+zip f (x ∷ xs) (y ∷ ys) = f x y ∷ zip f xs ys
+
+-- The xor of two lists of the same length.
+abbrev pub xor : List ℕ → List ℕ → List ℕ
+xor xs ys = zip bit_xor xs ys
+
+-- Step 3. INT (i) is i as four bytes, the most significant first.
+abbrev pub INT : ℕ → List ℕ
+INT i = big_endian 4 i
+
+-- Step 3. U_1 = PRF (P, S || INT (i)) and U_(c + 1) = PRF (P, U_c).
+-- `U P S i c` is U_c for block i. Here U_0 is the string S || INT (i).
+abbrev pub U : (P S : List ℕ) (i c : ℕ) → List ℕ
+U P S i zero = S ++ INT i
+U P S i (suc c) = hmac P (U P S i c)
+
+-- Step 3. F (P, S, c, i) = U_1 xor U_2 xor ... xor U_c. The RFC has c ≥ 1.
+abbrev pub F : (P S : List ℕ) (c i : ℕ) → List ℕ
+F P S zero i = []
+F P S (suc zero) i = U P S i 1
+F P S (suc (suc c)) i = xor (F P S (suc c) i) (U P S i (suc (suc c)))
+
+-- T_1 || T_2 || ... || T_l, where T_i = F (P, S, c, i).
+abbrev pub blocks : (P S : List ℕ) (c l : ℕ) → List ℕ
+blocks P S c zero = []
+blocks P S c (suc l) = blocks P S c l ++ F P S c (suc l)
+
+-- Step 2. l = CEIL (dkLen / hLen). Step 4. DK is the first dkLen bytes of T_1 || ... || T_l.
+-- The RFC defines it for c ≥ 1 and dkLen ≤ (2 ^ 32 - 1) * hLen.
+abbrev pub pbkdf2 : (P S : List ℕ) (c dkLen : ℕ) → List ℕ
+pbkdf2 P S c dkLen = take dkLen (blocks P S c ((dkLen + 31) / 32))
