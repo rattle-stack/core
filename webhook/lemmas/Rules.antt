@@ -1,0 +1,207 @@
+-- Facts about the definitions that the proofs of the code use, and that other crates may use.
+
+from Prim.Native.Nat use suc
+from Rattle.stack_hex.specs.Defs use encode as hex
+from Rattle.stack_hex.specs.Lemmas.RoundTrip use length-encode
+from Rattle.stack_hmac.specs.Defs use hmac
+from Rattle.stack_hmac.specs.Lemmas.Keys use length-hmac
+from Rattle.stack_webhook.specs.Defs use
+    AllDigits, BecauseGithub, BecauseStandard, BecauseStripe, Entry, GithubRight, IdRight, In, Lacks,
+    StandardRight, StripeRight, Tells, TimeRight, github_text, number, push, split, standard_content,
+    stripe_content, stripe_field, time_of, times
+from Rattle.stack_webhook.types use Id, Malformed, Refusal, Secret, Signature, Timestamp, TooNew, TooOld
+from RattleGenerated.Prelude use
+    Bool, Err, List, Ok, Result, [], cond, drop, eqb, false, inl, inr, length, refl, take, true, ℕ, ◌*◌, ◌&&◌,
+    ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from native.List use get_or, length-append
+from std.Path use ap, subst, sym, ◌∙◌
+from text.TextBytes use bytes
+
+-- ---- Answers
+
+pub so : (answer : Bool) (It : Type 0) → answer ≡ true → Tells answer It → It
+so answer It is tells = subst (λ b. Tells b It) is tells
+
+pub not-so : (answer : Bool) (It : Type 0) → answer ≡ false → Tells answer It → It → ⊥
+not-so answer It is tells = subst (λ b. Tells b It) is tells
+
+pub say-so : (answer : Bool) (It : Type 0) → answer ≡ true → It → Tells answer It
+say-so answer It is it = subst (λ b. Tells b It) (sym is) it
+
+pub say-not : (answer : Bool) (It : Type 0) → answer ≡ false → (It → ⊥) → Tells answer It
+say-not answer It is it = subst (λ b. Tells b It) (sym is) it
+
+pub tells-iff :
+  (answer : Bool) (One' Other : Type 0) → (One' → Other) → (Other → One') → Tells answer One' → Tells answer Other
+tells-iff true One' Other go back it = go it
+tells-iff false One' Other go back no' = λ it. no' (back it)
+
+pub told : (answer : Bool) (It : Type 0) → (answer ≡ true → It) → (It → answer ≡ true) → Tells answer It
+told true It yes' back = yes' refl
+told false It yes' back = λ it. absurd (cc only (back it))
+
+pub either : (one other : Bool) → (one || other) ≡ true → (one ≡ true) ⊎ (other ≡ true)
+either true other _ = inl refl
+either false other is = inr is
+
+pub or-left : (one other : Bool) → one ≡ true → (one || other) ≡ true
+or-left one other is = ap (λ b. b || other) is
+
+pub or-right : (one other : Bool) → other ≡ true → (one || other) ≡ true
+or-right true other _ = refl
+or-right false other is = is
+
+-- ---- Cuts
+
+-- Two cuts at the first such byte are the same.
+pub first_cut :
+  (byte : ℕ) (a a' b b' : List ℕ) → Lacks byte a → Lacks byte a' → a ++ (byte ∷ b) ≡ a' ++ (byte ∷ b')
+  → (a ≡ a') × (b ≡ b')
+first_cut byte [] [] b b' _ _ same = (refl, ap (drop 1) same)
+first_cut byte [] (x ∷ a') b b' _ lacks same = absurd (lacks.0 (cc only same))
+first_cut byte (x ∷ a) [] b b' lacks _ same = absurd (lacks.0 (cc only same))
+first_cut byte (x ∷ a) (y ∷ a') b b' lacks lacks' same =
+  let tails = first_cut byte a a' b b' lacks.1 lacks'.1 (ap (drop 1) same) in
+  let head : x ≡ y = cc only same in
+  ((λ i. head i ∷ tails.0 i), tails.1)
+
+pub no_cut : (byte : ℕ) (text a b : List ℕ) → Lacks byte text → text ≡ a ++ (byte ∷ b) → ⊥
+no_cut byte [] [] b _ same = absurd (cc only same)
+no_cut byte [] (x ∷ a) b _ same = absurd (cc only same)
+no_cut byte (y ∷ text) [] b lacks same = lacks.0 (cc only same)
+no_cut byte (y ∷ text) (x ∷ a) b lacks same = no_cut byte text a b lacks.1 (ap (drop 1) same)
+
+pub not-there : (byte : ℕ) (a b : List ℕ) → Lacks byte (a ++ (byte ∷ b)) → ⊥
+not-there byte a b lacks = no_cut byte (a ++ (byte ∷ b)) a b lacks refl
+
+-- ---- Lists with separators
+
+-- The first part of a text, and the parts of what follows it.
+pub split-cut :
+  (separator : ℕ) (front rest : List ℕ) → Lacks separator front
+  → split separator (front ++ (separator ∷ rest)) ≡ front ∷ split separator rest
+split-cut separator [] rest _ = grind
+split-cut separator (byte ∷ front) rest lacks =
+  let other : eqb byte separator ≡ false = grind only (lacks.0) in
+  ap (λ b. cond b ([] ∷ split separator (front ++ (separator ∷ rest)))
+        (push byte (split separator (front ++ (separator ∷ rest))))) other
+    ∙ ap (push byte) (split-cut separator front rest lacks.1)
+
+-- A text without a separator has one part.
+pub split-lacks : (separator : ℕ) (text : List ℕ) → Lacks separator text → split separator text ≡ text ∷ []
+split-lacks separator [] _ = refl
+split-lacks separator (byte ∷ text) lacks =
+  let other : eqb byte separator ≡ false = grind only (lacks.0) in
+  ap (λ b. cond b ([] ∷ split separator text) (push byte (split separator text))) other
+    ∙ ap (push byte) (split-lacks separator text lacks.1)
+
+-- The timestamps of two lists of fields, one after the other.
+pub times-append : (one other : List (List ℕ)) → times (one ++ other) ≡ times one ++ times other
+times-append [] other = refl
+times-append (field ∷ one) other =
+  go (times-append one other) (eqb (get_or field 0 0) 116 && eqb (get_or field 1 0) 61)
+  where
+    go : times (one ++ other) ≡ times one ++ times other → (is : Bool)
+      → cond is (drop 2 field ∷ times (one ++ other)) (times (one ++ other))
+        ≡ cond is (drop 2 field ∷ times one) (times one) ++ times other
+    go later true = ap (λ l. drop 2 field ∷ l) later
+    go later false = later
+
+-- ---- Entries
+
+pub entry-first :
+  (text version rest : List ℕ) → text ≡ version ++ (44 ∷ rest) → Lacks 44 version → Entry text
+  → (0 < length version) × (0 < length rest)
+entry-first text version rest is lacks (version', rest', is', lacks', some', more') =
+  let same = first_cut 44 version' version rest' rest lacks' lacks (sym is' ∙ is) in
+  (subst (λ l. 0 < length l) same.0 some', subst (λ l. 0 < length l) same.1 more')
+
+-- ---- Timestamps
+
+pub number-grows : (seen : ℕ) (text : List ℕ) → seen ≤ number seen text
+number-grows seen [] = omega
+number-grows seen (byte ∷ rest) = omega (number-grows (seen * 10 + (byte - 48)) rest)
+
+pub digits-lack-dots : (text : List ℕ) → AllDigits text → Lacks 46 text
+digits-lack-dots [] _ = tt
+digits-lack-dots (byte ∷ rest) digits = ((λ is. absurd (omega only (is, digits.0.0))), digits-lack-dots rest digits.1)
+
+-- ---- What is signed
+
+-- A signed text belongs to one id, one timestamp and one body. So no dot can move a part of one into another.
+pub standard-once :
+  (id id' timestamp timestamp' body body' : List ℕ) → IdRight id → IdRight id' → TimeRight timestamp
+  → TimeRight timestamp' → standard_content id timestamp body ≡ standard_content id' timestamp' body'
+  → (id ≡ id') × (timestamp ≡ timestamp') × (body ≡ body')
+standard-once id id' timestamp timestamp' body body' right right' time time' same =
+  let one = first_cut 46 id id' (timestamp ++ (46 ∷ body)) (timestamp' ++ (46 ∷ body')) right.1 right'.1 same in
+  let two = first_cut 46 timestamp timestamp' body body' (digits-lack-dots timestamp time.2)
+      (digits-lack-dots timestamp' time'.2) one.1 in
+  (one.0, two.0, two.1)
+
+pub stripe-once :
+  (timestamp timestamp' body body' : List ℕ) → TimeRight timestamp → TimeRight timestamp'
+  → stripe_content timestamp body ≡ stripe_content timestamp' body' → (timestamp ≡ timestamp') × (body ≡ body')
+stripe-once timestamp timestamp' body body' time time' same =
+  first_cut 46 timestamp timestamp' body body' (digits-lack-dots timestamp time.2)
+    (digits-lack-dots timestamp' time'.2) same
+
+-- ---- Refusals
+
+pub one-same : (one other : List ℕ) → one ∷ [] ≡ other ∷ [] → one ≡ other
+one-same one other same = cc only same
+
+-- No reason for a refusal fits a right webhook.
+pub standard-faultless :
+  (why : Refusal) (secret id timestamp signatures body : List ℕ) (now tolerance : ℕ)
+  → BecauseStandard why secret id timestamp signatures body now tolerance
+  → StandardRight secret id timestamp signatures body now tolerance → ⊥
+standard-faultless Secret _ _ _ _ _ _ _ no' right = no' right.secret_right
+standard-faultless Id _ _ _ _ _ _ _ no' right = no' right.id_right
+standard-faultless Timestamp _ _ _ _ _ _ _ no' right = no' right.time_right
+standard-faultless TooOld _ _ _ _ _ _ _ (_, late) right = absurd (omega only (late, right.not_old))
+standard-faultless TooNew _ _ _ _ _ _ _ (_, early) right = absurd (omega only (early, right.not_new))
+standard-faultless Malformed _ _ _ _ _ _ _ no' right = no' right.listed
+standard-faultless Signature _ _ _ _ _ _ _ (_, no') right = no' right.signed
+
+pub length-github_text : (secret body : List ℕ) → length (github_text secret body) ≡ 71
+length-github_text secret body =
+  let content : List ℕ = hmac secret body in
+  omega only (length-append (bytes "sha256=") (hex content), length-encode content, length-hmac secret body)
+
+pub github-faultless :
+  (why : Refusal) (secret header body : List ℕ) → BecauseGithub why secret header body
+  → GithubRight secret header body → ⊥
+github-faultless Secret secret header body none' (some', _) = absurd (omega only (none', some'))
+github-faultless Id _ _ _ no' _ = no'
+github-faultless Timestamp _ _ _ no' _ = no'
+github-faultless TooOld _ _ _ no' _ = no'
+github-faultless TooNew _ _ _ no' _ = no'
+github-faultless Malformed secret header body no' (_, is) =
+  no' (ap length is ∙ length-github_text secret body, ap (take 7) is)
+github-faultless Signature _ _ _ (_, no') (_, is) = no' is
+
+pub stripe-faultless :
+  (why : Refusal) (secret header body : List ℕ) (now tolerance : ℕ) (timestamp : List ℕ)
+  → BecauseStripe why secret header body now tolerance → StripeRight secret header body now tolerance timestamp → ⊥
+stripe-faultless Secret _ _ _ _ _ _ none' right = absurd (omega only (none', right.secret_right))
+stripe-faultless Id _ _ _ _ _ _ no' _ = no'
+stripe-faultless Malformed _ _ _ _ _ timestamp no' right = no' timestamp right.one_time
+stripe-faultless Timestamp _ _ _ _ _ timestamp (other, one, no') right =
+  no' (subst TimeRight (one-same timestamp other (sym right.one_time ∙ one)) right.time_right)
+stripe-faultless TooOld _ _ _ _ _ timestamp (other, one, late) right =
+  absurd (omega only (late.1, right.not_old, ap time_of (one-same timestamp other (sym right.one_time ∙ one))))
+stripe-faultless TooNew _ _ _ _ _ timestamp (other, one, early) right =
+  absurd (omega only (early.1, right.not_new, ap time_of (one-same timestamp other (sym right.one_time ∙ one))))
+stripe-faultless Signature secret header body _ _ timestamp (other, one, no') right =
+  no' (subst (λ t. In (stripe_field secret t body) (split 44 header))
+    (one-same timestamp other (sym right.one_time ∙ one)) right.signed)
+
+-- If every `Ok` says what it should and every refusal has a reason, and no reason fits what is right, then what is
+-- right gets its `Ok`.
+pub answer-right :
+  {Said : Type 0} (Right : Type 0) (Because : Refusal → Type 0) (said : Said) (result : Result Said Refusal)
+  → ((other : Said) → result ≡ Ok other → other ≡ said) → ((why : Refusal) → result ≡ Err why → Because why)
+  → ((why : Refusal) → Because why → Right → ⊥) → Right → result ≡ Ok said
+answer-right Right Because said (Ok other) good bad faultless right = ap Ok (good other refl)
+answer-right Right Because said (Err why) good bad faultless right = absurd (faultless why (bad why refl) right)

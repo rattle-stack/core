@@ -1,0 +1,435 @@
+//! Checks the signature of a webhook before the server acts on its body. Three published schemes, all HMAC with
+//! SHA-256: Standard Webhooks with the symmetric version `v1`, GitHub's `X-Hub-Signature-256`, and Stripe's
+//! `Stripe-Signature` with the scheme `v1`. The definitions are in `specs/Defs.antt`.
+//!
+//! The right signature is written out as text and compared with the text in the header by `stack_tagcmp`. No
+//! branch or index depends on a byte of that text, except for the one answer whether some signature was equal.
+
+use stack_ascii::decimal_digit;
+use stack_hmac::{Hmac, hmac_sha256};
+use stack_tagcmp::equal;
+
+ghost { from Rattle.stack_base64.specs.Defs use encode };
+ghost { from Rattle.stack_hmac.specs.Defs use hmac };
+ghost { from Rattle.stack_hex.specs.Defs use encode as hex };
+ghost { from RattleOwnership.References use RefValue };
+ghost { from native.List use drop, get_or, take };
+ghost { from text.TextBytes use bytes };
+
+/// Five minutes, in seconds: the tolerance that the libraries of Standard Webhooks and Stripe use.
+pub const TOLERANCE: u64 = 300;
+
+/// Why a webhook is refused. `specs.BecauseStandard`, `specs.BecauseGithub` and `specs.BecauseStripe` say what
+/// each of them means.
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub enum Refusal {
+    /// The server's own secret is unusable: empty, or for Standard Webhooks not `whsec_` and the Base64 text of
+    /// 24 to 64 bytes.
+    Secret,
+    /// The id is empty or has a dot.
+    Id,
+    /// The timestamp is not a whole number below 2^64 in plain digits.
+    Timestamp,
+    /// The timestamp is further in the past than the tolerance.
+    TooOld,
+    /// The timestamp is further in the future than the tolerance.
+    TooNew,
+    /// The signature header does not have the form that the scheme gives it.
+    Malformed,
+    /// No signature in the header is the right one.
+    Signature,
+}
+
+// ---- Lists with separators. Everything here is public.
+
+/// What is before the first `byte` and what is after it. None if the text lacks it.
+#[total]
+fn cut(text: &[u8], byte: u8) -> Option<(&[u8], &[u8])>
+    ensures found {
+        (front rest : _) → result ≡ Some (front, rest)
+            → text.now ≡ front.now ++ (byte ∷ rest.now) × specs.Lacks byte front.now
+    }
+    ensures missing { result ≡ None → specs.Lacks byte text.now }
+{
+    let mut end: usize = 0;
+    while end < text.len() {
+        if text[end] == byte {
+            return Some((text.split_at(end).0, text.split_at(end + 1).1));
+        }
+        end += 1;
+    }
+    None
+}
+
+/// Whether one of the parts of `list` is `wanted`. It compares every part, also after one that was equal.
+#[total]
+fn has_part(list: &[u8], separator: u8, wanted: &[u8]) -> bool
+    ensures value { specs.Tells result (specs.In wanted.now (specs.split separator list.now)) }
+{
+    let mut good = false;
+    let mut rest = list;
+    'parts: while let Some((part, more)) = cut(rest, separator) {
+        good = good | equal(part, wanted);
+        rest = more;
+    }
+    good | equal(rest, wanted)
+}
+
+/// Whether a text is a version, a comma and something after it.
+#[total]
+fn is_entry(text: &[u8]) -> bool
+    ensures value { specs.Tells result (specs.Entry text.now) }
+{
+    let Some((version, rest)) = cut(text, b',') else { return false; };
+    version.len() > 0 && rest.len() > 0
+}
+
+/// Whether all parts of a list with spaces are entries.
+#[total]
+fn all_entries(list: &[u8]) -> bool
+    ensures value { specs.Tells result (specs.Each specs.Entry (specs.split 32 list.now)) }
+{
+    let mut rest = list;
+    'parts: while let Some((part, more)) = cut(rest, b' ') {
+        if !is_entry(part) {
+            return false;
+        }
+        rest = more;
+    }
+    is_entry(rest)
+}
+
+// ---- Timestamps
+
+/// The number of seconds that a timestamp says.
+#[total]
+fn read_time(text: &[u8]) -> Option<u64>
+    ensures found {
+        (time : ℕ) → result ≡ Some time → specs.TimeRight text.now × (time ≡ specs.time_of text.now)
+    }
+    ensures refused { result ≡ None → specs.TimeRight text.now → ⊥ }
+{
+    if text.len() == 0 {
+        return None;
+    }
+    if text.len() > 1 && text[0] == b'0' {
+        return None;
+    }
+    let mut value: u64 = 0;
+    for &byte in text {
+        let (digit, good) = decimal_digit(byte);
+        if !good {
+            return None;
+        }
+        let Some(tens) = value.checked_mul(10) else { return None; };
+        let Some(sum) = tens.checked_add(digit as u64) else { return None; };
+        value = sum;
+    }
+    Some(value)
+}
+
+/// Whether `later` is after `earlier` by more than the tolerance.
+#[total]
+fn beyond(earlier: u64, later: u64, tolerance: u64) -> bool
+    ensures yes { result ≡ true → earlier + tolerance < later }
+    ensures no { result ≡ false → later ≤ earlier + tolerance }
+{
+    later > earlier && later - earlier > tolerance
+}
+
+// ---- The right signatures, as text
+
+/// The tag of `id.timestamp.body`.
+#[total]
+fn standard_tag(key: &[u8], id: &[u8], timestamp: &[u8], body: &[u8]) -> [u8; 32]
+    ensures value { result ≡ hmac key.now (specs.standard_content id.now timestamp.now body.now) }
+{
+    let mut mac = Hmac::new(key);
+    mac.update(id);
+    mac.update(b".");
+    mac.update(timestamp);
+    mac.update(b".");
+    mac.update(body);
+    mac.finish()
+}
+
+/// The tag of `timestamp.body`.
+#[total]
+fn stripe_tag(secret: &[u8], timestamp: &[u8], body: &[u8]) -> [u8; 32]
+    ensures value { result ≡ hmac secret.now (specs.stripe_content timestamp.now body.now) }
+{
+    let mut mac = Hmac::new(secret);
+    mac.update(timestamp);
+    mac.update(b".");
+    mac.update(body);
+    mac.finish()
+}
+
+/// `v1,` and a tag in Base64.
+#[total]
+fn standard_entry(tag: &[u8; 32]) -> [u8; 47]
+    ensures value { result ≡ bytes "v1," ++ encode tag.now }
+{
+    let mut text = *b"v1,............................................";
+    stack_base64::encode(tag, text.split_at_mut(3).1);
+    text
+}
+
+/// `sha256=` and a tag in hexadecimal.
+#[total]
+fn github_text(tag: &[u8; 32]) -> [u8; 71]
+    ensures value { result ≡ bytes "sha256=" ++ hex tag.now }
+{
+    let mut text = *b"sha256=................................................................";
+    stack_hex::encode(tag, text.split_at_mut(7).1);
+    text
+}
+
+/// `v1=` and a tag in hexadecimal.
+#[total]
+fn stripe_field(tag: &[u8; 32]) -> [u8; 67]
+    ensures value { result ≡ bytes "v1=" ++ hex tag.now }
+{
+    let mut text = *b"v1=................................................................";
+    stack_hex::encode(tag, text.split_at_mut(3).1);
+    text
+}
+
+// ---- Standard Webhooks
+
+/// Write the key that a secret stands for at the start of `key`, and return its length.
+#[total]
+fn read_secret(secret: &[u8], key: &mut [u8; 64]) -> Option<usize>
+    ensures found {
+        (size : ℕ) → result ≡ Some size
+            → specs.SecretRight secret.now × (size ≤ 64) × (take size key.new ≡ specs.key_of secret.now)
+    }
+    ensures refused { result ≡ None → specs.SecretRight secret.now → ⊥ }
+{
+    if secret.len() < 6 {
+        return None;
+    }
+    let (prefix, text) = secret.split_at(6);
+    if !equal(prefix, b"whsec_") {
+        return None;
+    }
+    let (size, good) = stack_base64::decode(text, key);
+    if !good || size < 24 {
+        return None;
+    }
+    Some(size)
+}
+
+/// The code of `verify_standard`, which adds the clause `complete`.
+#[total]
+fn judge_standard(
+    secret: &[u8], id: &[u8], timestamp: &[u8], signatures: &[u8], body: &[u8], now: u64, tolerance: u64,
+) -> Result<u64, Refusal>
+    ensures accepted {
+        (time : ℕ) → result ≡ Ok time
+            → specs.StandardRight secret.now id.now timestamp.now signatures.now body.now now tolerance
+                × (time ≡ specs.time_of timestamp.now)
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → specs.BecauseStandard why secret.now id.now timestamp.now signatures.now body.now now tolerance
+    }
+{
+    let mut key = [0u8; 64];
+    let Some(size) = read_secret(secret, &mut key) else { return Err(Refusal::Secret); };
+    if id.len() == 0 || cut(id, b'.').is_some() {
+        return Err(Refusal::Id);
+    }
+    let Some(time) = read_time(timestamp) else { return Err(Refusal::Timestamp); };
+    if beyond(time, now, tolerance) {
+        return Err(Refusal::TooOld);
+    }
+    if beyond(now, time, tolerance) {
+        return Err(Refusal::TooNew);
+    }
+    if !all_entries(signatures) {
+        return Err(Refusal::Malformed);
+    }
+    let wanted = standard_entry(&standard_tag(key.split_at(size).0, id, timestamp, body));
+    if !has_part(signatures, b' ', &wanted) {
+        return Err(Refusal::Signature);
+    }
+    Ok(time)
+}
+
+/// Check a webhook of the Standard Webhooks scheme with a symmetric secret. If it is right, returns the time in
+/// its timestamp.
+///
+/// - `secret` is the text that the sender gave you: `whsec_` and Base64.
+/// - `id`, `timestamp` and `signatures` are the values of the headers `webhook-id`, `webhook-timestamp` and
+///   `webhook-signature`.
+/// - `body` is the body as it came, before anything parses it.
+/// - `now` is the time in seconds since 1970, and `tolerance` the seconds by which the timestamp may be off in
+///   either direction, such as `TOLERANCE`.
+///
+/// It does not remember ids, so a webhook that was right is right again until it is too old.
+#[total]
+pub fn verify_standard(
+    secret: &[u8], id: &[u8], timestamp: &[u8], signatures: &[u8], body: &[u8], now: u64, tolerance: u64,
+) -> Result<u64, Refusal>
+    ensures accepted {
+        (time : ℕ) → result ≡ Ok time
+            → specs.StandardRight secret.now id.now timestamp.now signatures.now body.now now tolerance
+                × (time ≡ specs.time_of timestamp.now)
+    }
+    ensures complete {
+        specs.StandardRight secret.now id.now timestamp.now signatures.now body.now now tolerance
+            → result ≡ Ok (specs.time_of timestamp.now)
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → specs.BecauseStandard why secret.now id.now timestamp.now signatures.now body.now now tolerance
+    }
+{
+    judge_standard(secret, id, timestamp, signatures, body, now, tolerance)
+}
+
+// ---- GitHub
+
+/// The code of `verify_github`, which adds the clause `complete`.
+#[total]
+fn judge_github(secret: &[u8], header: &[u8], body: &[u8]) -> Result<(), Refusal>
+    ensures accepted { result ≡ Ok tt → specs.GithubRight secret.now header.now body.now }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why → specs.BecauseGithub why secret.now header.now body.now
+    }
+{
+    if secret.len() == 0 {
+        return Err(Refusal::Secret);
+    }
+    if header.len() != 71 || !equal(header.split_at(7).0, b"sha256=") {
+        return Err(Refusal::Malformed);
+    }
+    if !equal(header, &github_text(&hmac_sha256(secret, body))) {
+        return Err(Refusal::Signature);
+    }
+    Ok(())
+}
+
+/// Check a webhook from GitHub. `secret` is the one that you typed into GitHub, `header` is the value of
+/// `X-Hub-Signature-256`, and `body` is the body as it came.
+///
+/// GitHub signs no time, so an old webhook is as right as a new one. Remember the values of
+/// `X-GitHub-Delivery` to refuse one that comes twice. That header is not signed either.
+#[total]
+pub fn verify_github(secret: &[u8], header: &[u8], body: &[u8]) -> Result<(), Refusal>
+    ensures accepted { result ≡ Ok tt → specs.GithubRight secret.now header.now body.now }
+    ensures complete { specs.GithubRight secret.now header.now body.now → result ≡ Ok tt }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why → specs.BecauseGithub why secret.now header.now body.now
+    }
+{
+    judge_github(secret, header, body)
+}
+
+// ---- Stripe
+
+/// Whether a field starts with `t=`.
+#[total]
+fn is_time(field: &[u8]) -> bool
+    ensures value { result ≡ (eqb (get_or field.now 0 0) 116 && eqb (get_or field.now 1 0) 61) }
+{
+    field.len() >= 2 && field[0] == b't' && field[1] == b'='
+}
+
+/// Take in one more field. None if it is a second `t`.
+#[total]
+fn take_field<'a>(found: Option<&'a [u8]>, field: &'a [u8]) -> Option<Option<&'a [u8]>>
+    ensures one {
+        (next : Option (RefValue (List ℕ))) → result ≡ Some next
+            → specs.found_one next ≡ specs.found_one found ++ specs.times [ field.now ]
+    }
+    ensures two { result ≡ None → 2 ≤ length (specs.found_one found ++ specs.times [ field.now ]) }
+{
+    if !is_time(field) {
+        return Some(found);
+    }
+    if found.is_some() {
+        return None;
+    }
+    Some(Some(field.split_at(2).1))
+}
+
+/// The timestamp of a header that has exactly one.
+#[total]
+fn one_time(header: &[u8]) -> Option<&[u8]>
+    ensures found {
+        (time : RefValue (List ℕ)) → result ≡ Some time → specs.times (specs.split 44 header.now) ≡ [ time.now ]
+    }
+    ensures refused {
+        result ≡ None → (time : List ℕ) → specs.times (specs.split 44 header.now) ≡ [ time ] → ⊥
+    }
+{
+    let mut found = None;
+    let mut rest = header;
+    'parts: while let Some((field, more)) = cut(rest, b',') {
+        let Some(next) = take_field(found, field) else { return None; };
+        found = next;
+        rest = more;
+    }
+    let Some(last) = take_field(found, rest) else { return None; };
+    last
+}
+
+/// The code of `verify_stripe`, which adds the clause `complete`.
+#[total]
+fn judge_stripe(secret: &[u8], header: &[u8], body: &[u8], now: u64, tolerance: u64) -> Result<u64, Refusal>
+    ensures accepted {
+        (time : ℕ) → result ≡ Ok time
+            → (timestamp : List ℕ) × specs.StripeRight secret.now header.now body.now now tolerance timestamp
+                × (time ≡ specs.time_of timestamp)
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → specs.BecauseStripe why secret.now header.now body.now now tolerance
+    }
+{
+    if secret.len() == 0 {
+        return Err(Refusal::Secret);
+    }
+    let Some(timestamp) = one_time(header) else { return Err(Refusal::Malformed); };
+    let Some(time) = read_time(timestamp) else { return Err(Refusal::Timestamp); };
+    if beyond(time, now, tolerance) {
+        return Err(Refusal::TooOld);
+    }
+    if beyond(now, time, tolerance) {
+        return Err(Refusal::TooNew);
+    }
+    let wanted = stripe_field(&stripe_tag(secret, timestamp, body));
+    if !has_part(header, b',', &wanted) {
+        return Err(Refusal::Signature);
+    }
+    Ok(time)
+}
+
+/// Check a webhook from Stripe. If it is right, returns the time in its header.
+///
+/// - `secret` is the signing secret of the endpoint. All its bytes are the key, also `whsec_`.
+/// - `header` is the value of `Stripe-Signature`, and `body` is the body as it came.
+/// - `now` and `tolerance` are as in `verify_standard`.
+///
+/// It does not remember events, so a webhook that was right is right again until it is too old.
+#[total]
+pub fn verify_stripe(secret: &[u8], header: &[u8], body: &[u8], now: u64, tolerance: u64) -> Result<u64, Refusal>
+    ensures accepted {
+        (time : ℕ) → result ≡ Ok time
+            → (timestamp : List ℕ) × specs.StripeRight secret.now header.now body.now now tolerance timestamp
+                × (time ≡ specs.time_of timestamp)
+    }
+    ensures complete {
+        (timestamp : List ℕ) → specs.StripeRight secret.now header.now body.now now tolerance timestamp
+            → result ≡ Ok (specs.time_of timestamp)
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → specs.BecauseStripe why secret.now header.now body.now now tolerance
+    }
+{
+    judge_stripe(secret, header, body, now, tolerance)
+}

@@ -22,15 +22,17 @@ timing_leaky_jump: secret 'ones': a jump depends on it in timing_leaky_jump::mai
 
 ## Would it notice?
 
-A test that passes can also be a test that can't fail. So we broke 22 libraries in 49 ways that keep
+A test that passes can also be a test that can't fail. So we broke 23 libraries in 52 ways that keep
 every answer right and leak: a table, a branch on a secret bit, a comparison that stops early. Each
-of the 49 is caught by the program of its own library. They were release builds without proofs, made
-with Preview 4 of the Rattle Foundation's compiler. Two were missed at first, and the programs now have
+of the 52 is caught by the program of its own library. They were release builds without proofs, made
+with Preview 4 of the Rattle Foundation's compiler. Three were missed at first, and the programs now have
 inputs for them:
 
 - **X25519's check for an all-zero secret**, if it stops at the first byte that is not zero. The other
   side's key is now one that gives some of the six secrets a first byte of zero.
 - **Poly1305's last reduction**, if it is a branch. One of the six now gives a sum of exactly 2^130 - 5.
+- **The comparison of a webhook signature that is not the last of its list**, if it stops early. One of the lists now
+  has another entry behind the signature.
 
 The field reductions of X25519 and Ed25519 have the same kind of rare case, and no program here
 reaches it. In the source they have no branch.

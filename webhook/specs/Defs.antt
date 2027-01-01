@@ -1,0 +1,201 @@
+-- What a rightly signed webhook is, in three schemes, on lists of natural numbers. Bytes and ASCII codes are
+-- both ℕ here.
+--
+-- Standard Webhooks: spec/standard-webhooks.md of github.com/standard-webhooks/standard-webhooks.
+-- GitHub: "Validating webhook deliveries" in GitHub's documentation.
+-- Stripe: "Resolve signature verification errors" in Stripe's documentation, and the code of its libraries,
+-- since that page no longer says what is signed.
+-- The README says where this is stricter than they are.
+
+from Rattle.stack_base64.specs.Defs use decode, encode, valid
+from Rattle.stack_hex.specs.Defs use encode as hex
+from Rattle.stack_hmac.specs.Defs use hmac
+from Rattle.stack_webhook.types use
+    Id, Malformed, Refusal, Secret, Signature, Timestamp, TooNew, TooOld
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, length, take, true, ℕ, ⊤, ◌&&◌, ◌*◌, ◌++◌, ◌+◌,
+    ◌-◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from RattleOwnership.References use RefValue
+from native.List use get_or
+from text.TextBytes use bytes
+
+-- ---- Lists with separators
+
+-- The byte is nowhere in the list.
+abbrev pub Lacks : (byte : ℕ) → List ℕ → Type 0
+Lacks byte [] = ⊤
+Lacks byte (first ∷ rest) = (first ≢ byte) × Lacks byte rest
+
+-- Put a byte in front of the first part.
+abbrev pub push : (byte : ℕ) → List (List ℕ) → List (List ℕ)
+push byte [] = [ [ byte ] ]
+push byte (part ∷ parts) = (byte ∷ part) ∷ parts
+
+-- The parts between the separators. There is always one more part than there are separators, so an empty text
+-- has one part, which is empty.
+abbrev pub split : (separator : ℕ) → List ℕ → List (List ℕ)
+split separator [] = [ [] ]
+split separator (byte ∷ rest) =
+  cond (eqb byte separator) ([] ∷ split separator rest) (push byte (split separator rest))
+
+-- One of the parts is this text, byte for byte.
+abbrev pub In : (text : List ℕ) → List (List ℕ) → Type 0
+In text [] = ⊥
+In text (part ∷ parts) = (part ≡ text) ⊎ In text parts
+
+abbrev pub Each : (Kind : List ℕ → Type 0) → List (List ℕ) → Type 0
+Each Kind [] = ⊤
+Each Kind (part ∷ parts) = Kind part × Each Kind parts
+
+-- ---- Timestamps
+
+abbrev pub AllDigits : List ℕ → Type 0
+AllDigits [] = ⊤
+AllDigits (byte ∷ rest) = ((48 ≤ byte) × (byte ≤ 57)) × AllDigits rest
+
+-- The number that decimal digits give, after digits that gave `seen`.
+abbrev pub number : (seen : ℕ) → List ℕ → ℕ
+number seen [] = seen
+number seen (byte ∷ rest) = number (seen * 10 + (byte - 48)) rest
+
+abbrev pub time_of : List ℕ → ℕ
+time_of text = number 0 text
+
+-- "integer unix timestamp (seconds since epoch)": digits and nothing else, no zero in front of other digits,
+-- and a number below 2^64.
+abbrev pub TimeRight : List ℕ → Type 0
+TimeRight text =
+  (0 < length text) × (1 < length text → get_or text 0 0 ≢ 48) × AllDigits text × (time_of text < 2 ^ 64)
+
+-- ---- Standard Webhooks
+
+-- "base64 encoded, prefixed with `whsec_`" and "Between 24 bytes (192 bits) and 64 bytes (512 bits)". `valid`
+-- is RFC 4648 with padding.
+abbrev pub key_of : (secret : List ℕ) → List ℕ
+key_of secret = decode (drop 6 secret)
+
+abbrev pub SecretRight : (secret : List ℕ) → Type 0
+SecretRight secret =
+  (take 6 secret ≡ bytes "whsec_") × (valid (drop 6 secret) ≡ true)
+  × (24 ≤ length (key_of secret)) × (length (key_of secret) ≤ 64)
+
+-- "It's important that both the message id and the timestamp [...] at the very least not be allowed to include
+-- any `.`". An empty id is no id.
+abbrev pub IdRight : (id : List ℕ) → Type 0
+IdRight id = (0 < length id) × Lacks 46 id
+
+-- "msg_id.timestamp.payload". The dot is 46.
+abbrev pub standard_content : (id timestamp body : List ℕ) → List ℕ
+standard_content id timestamp body = id ++ (46 ∷ (timestamp ++ (46 ∷ body)))
+
+-- "v1, followed by a comma (`,`), followed by the base64 encoded signature", where
+-- "signature = base64(HMAC-SHA256(key=secret, msg="msg_id.timestamp.payload"))".
+abbrev pub standard_entry : (key id timestamp body : List ℕ) → List ℕ
+standard_entry key id timestamp body = bytes "v1," ++ encode (hmac key (standard_content id timestamp body))
+
+-- An entry of the list: a version, a comma, and something after it. The comma is 44.
+abbrev pub Entry : List ℕ → Type 0
+Entry text =
+  (version : List ℕ) × (rest : List ℕ) × (text ≡ version ++ (44 ∷ rest)) × Lacks 44 version
+  × (0 < length version) × (0 < length rest)
+
+-- "The signature header is a space delimited list of signatures". The space is 32. Every item has to be an
+-- entry, and one of them has to be the right one.
+pub record StandardRight (secret id timestamp signatures body : List ℕ) (now tolerance : ℕ) : Type 0 where
+  pub secret_right : SecretRight secret
+  pub id_right : IdRight id
+  pub time_right : TimeRight timestamp
+  pub not_old : now ≤ time_of timestamp + tolerance
+  pub not_new : time_of timestamp ≤ now + tolerance
+  pub listed : Each Entry (split 32 signatures)
+  pub signed : In (standard_entry (key_of secret) id timestamp body) (split 32 signatures)
+
+-- What each refusal says.
+abbrev pub BecauseStandard : Refusal → (secret id timestamp signatures body : List ℕ) (now tolerance : ℕ) → Type 0
+BecauseStandard Secret secret id timestamp signatures body now tolerance = SecretRight secret → ⊥
+BecauseStandard Id secret id timestamp signatures body now tolerance = IdRight id → ⊥
+BecauseStandard Timestamp secret id timestamp signatures body now tolerance = TimeRight timestamp → ⊥
+BecauseStandard TooOld secret id timestamp signatures body now tolerance =
+  TimeRight timestamp × (time_of timestamp + tolerance < now)
+BecauseStandard TooNew secret id timestamp signatures body now tolerance =
+  TimeRight timestamp × (now + tolerance < time_of timestamp)
+BecauseStandard Malformed secret id timestamp signatures body now tolerance = Each Entry (split 32 signatures) → ⊥
+BecauseStandard Signature secret id timestamp signatures body now tolerance =
+  SecretRight secret × (In (standard_entry (key_of secret) id timestamp body) (split 32 signatures) → ⊥)
+
+-- ---- GitHub
+
+-- "The hash signature always starts with `sha256=`", and then "an HMAC hex digest". `hex` writes small letters.
+abbrev pub github_text : (secret body : List ℕ) → List ℕ
+github_text secret body = bytes "sha256=" ++ hex (hmac secret body)
+
+-- The header is as long as it should be and starts as it should.
+abbrev pub GithubShape : (header : List ℕ) → Type 0
+GithubShape header = (length header ≡ 71) × (take 7 header ≡ bytes "sha256=")
+
+-- The secret is used as it is. An empty one is refused, since everyone knows it.
+abbrev pub GithubRight : (secret header body : List ℕ) → Type 0
+GithubRight secret header body = (0 < length secret) × (header ≡ github_text secret body)
+
+abbrev pub BecauseGithub : Refusal → (secret header body : List ℕ) → Type 0
+BecauseGithub Secret secret header body = length secret ≡ 0
+BecauseGithub Malformed secret header body = GithubShape header → ⊥
+BecauseGithub Signature secret header body = GithubShape header × (header ≡ github_text secret body → ⊥)
+BecauseGithub _ secret header body = ⊥
+
+-- ---- Stripe
+
+-- What follows `t=` in each field that starts so. The `t` is 116 and the `=` is 61.
+abbrev pub times : List (List ℕ) → List (List ℕ)
+times [] = []
+times (field ∷ fields) =
+  cond (eqb (get_or field 0 0) 116 && eqb (get_or field 1 0) 61) (drop 2 field ∷ times fields) (times fields)
+
+-- The timestamp that the code has found so far, as such a list.
+abbrev pub found_one : Option (RefValue (List ℕ)) → List (List ℕ)
+found_one None = []
+found_one (Some time) = [ time.now ]
+
+-- `signed_payload = f"{timestamp}.{payload}"`
+abbrev pub stripe_content : (timestamp body : List ℕ) → List ℕ
+stripe_content timestamp body = timestamp ++ (46 ∷ body)
+
+abbrev pub stripe_field : (secret timestamp body : List ℕ) → List ℕ
+stripe_field secret timestamp body = bytes "v1=" ++ hex (hmac secret (stripe_content timestamp body))
+
+-- `t=xxx,v1=yyy,v0=zzz`. The comma is 44. Exactly one field is `t`, one field has to be the right `v1`, and
+-- "Your integration must accept unknown entries and must not depend on a fixed entry count or order."
+pub record StripeRight (secret header body : List ℕ) (now tolerance : ℕ) (timestamp : List ℕ) : Type 0 where
+  pub secret_right : 0 < length secret
+  pub one_time : times (split 44 header) ≡ [ timestamp ]
+  pub time_right : TimeRight timestamp
+  pub not_old : now ≤ time_of timestamp + tolerance
+  pub not_new : time_of timestamp ≤ now + tolerance
+  pub signed : In (stripe_field secret timestamp body) (split 44 header)
+
+-- What is wrong when there is one timestamp.
+abbrev pub StripeFault : Refusal → (secret header body : List ℕ) (now tolerance : ℕ) (timestamp : List ℕ) → Type 0
+StripeFault Timestamp secret header body now tolerance timestamp = TimeRight timestamp → ⊥
+StripeFault TooOld secret header body now tolerance timestamp =
+  TimeRight timestamp × (time_of timestamp + tolerance < now)
+StripeFault TooNew secret header body now tolerance timestamp =
+  TimeRight timestamp × (now + tolerance < time_of timestamp)
+StripeFault Signature secret header body now tolerance timestamp =
+  In (stripe_field secret timestamp body) (split 44 header) → ⊥
+StripeFault _ secret header body now tolerance timestamp = ⊥
+
+abbrev pub BecauseStripe : Refusal → (secret header body : List ℕ) (now tolerance : ℕ) → Type 0
+BecauseStripe Secret secret header body now tolerance = length secret ≡ 0
+BecauseStripe Id secret header body now tolerance = ⊥
+BecauseStripe Malformed secret header body now tolerance =
+  (timestamp : List ℕ) → times (split 44 header) ≡ [ timestamp ] → ⊥
+BecauseStripe why secret header body now tolerance =
+  (timestamp : List ℕ) × (times (split 44 header) ≡ [ timestamp ])
+  × StripeFault why secret header body now tolerance timestamp
+
+-- ---- Answers
+
+-- A `bool` that says whether something holds.
+abbrev pub Tells : Bool → (It : Type 0) → Type 0
+Tells true It = It
+Tells false It = It → ⊥

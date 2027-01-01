@@ -1,0 +1,60 @@
+//! Use stack_webhook from another crate. The exit code is the number of the first failing case, and zero when
+//! every case passes.
+#![total]
+
+mod cases;
+
+use stack_webhook::{Refusal, TOLERANCE, verify_github, verify_standard, verify_stripe};
+
+ghost { from Rattle.stack_webhook.specs.Defs use In, key_of, split, standard_entry };
+
+/// The time of a right webhook. Proved from the contracts: it is at most five minutes from now, in either
+/// direction, and one entry of the header is the signature of this id, this timestamp and this body.
+fn recent(secret: &[u8], id: &[u8], timestamp: &[u8], signatures: &[u8], body: &[u8], now: u64) -> Option<u64>
+    ensures recent { (time : ℕ) → result ≡ Some time → (now ≤ time + 300) × (time ≤ now + 300) }
+    ensures signed {
+        (time : ℕ) → result ≡ Some time
+            → In (standard_entry (key_of secret.now) id.now timestamp.now body.now) (split 32 signatures.now)
+    }
+{
+    match verify_standard(secret, id, timestamp, signatures, body, now, TOLERANCE) {
+        Ok(time) => Some(time),
+        Err(_) => None,
+    }
+}
+
+fn same(found: Result<u64, Refusal>, expected: Result<u64, Refusal>) -> bool {
+    match (found, expected) {
+        (Ok(one), Ok(other)) => one == other,
+        (Err(one), Err(other)) => one == other,
+        _ => false,
+    }
+}
+
+fn checks_standard(
+    secret: &[u8], id: &[u8], timestamp: &[u8], signatures: &[u8], body: &[u8], now: u64, tolerance: u64,
+    expected: Result<u64, Refusal>,
+) -> bool {
+    same(verify_standard(secret, id, timestamp, signatures, body, now, tolerance), expected)
+}
+
+fn checks_github(secret: &[u8], header: &[u8], body: &[u8], expected: Result<(), Refusal>) -> bool {
+    match (verify_github(secret, header, body), expected) {
+        (Ok(_), Ok(_)) => true,
+        (Err(one), Err(other)) => one == other,
+        _ => false,
+    }
+}
+
+fn checks_stripe(
+    secret: &[u8], header: &[u8], body: &[u8], now: u64, tolerance: u64, expected: Result<u64, Refusal>,
+) -> bool {
+    same(verify_stripe(secret, header, body, now, tolerance), expected)
+}
+
+fn main() -> u8 {
+    if recent(b"", b"", b"", b"", b"", 0).is_some() {
+        return 255;
+    }
+    cases::run()
+}

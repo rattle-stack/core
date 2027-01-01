@@ -70,6 +70,7 @@ TARGETS = {
     "tagcmp": [],
     "text": [],
     "varint": [],
+    "webhook": ["ascii", "base64", "hex", "hmac", "sha256", "tagcmp"],
     "x25519": [],
     "xwing": ["mlkem", "sha3", "x25519"],
 }
