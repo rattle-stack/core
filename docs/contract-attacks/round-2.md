@@ -32,7 +32,9 @@ before the name. The code said it too, for a name in a form that is not canonica
 
 **Public constants (4, fixed).** No contract gave the value of `webhook::TOLERANCE` or of three limits. With a tolerance of
 95 years every proof still passed. We had found the same gap in other libraries in the first round, and then
-made it again.
+made it again. After this round we looked at every library and found nine more
+constants, in `jws`, `json`, `minisig`, `sshsig` and a new library. They have a value in a contract now, and
+[`ci/test_constants.py`](../../ci/test_constants.py) refuses a public constant without one.
 
 **What a contract about results cannot see (1, open).** `minisig::unlock_secret_key` may start the expensive work before it
 compares the cost with the limit. The README says so.
