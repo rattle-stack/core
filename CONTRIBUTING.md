@@ -11,24 +11,16 @@ caller’s next step is unclear.
 
 ## Try a check without installing Rattle
 
-From the repository root with Python 3.11 or newer, run the check closest
-to your change.
+From the repository root with Python 3.11 or newer, on Linux or a Mac:
 
-| Area | Command |
-| --- | --- |
-| [ASCII parsing](ascii/README.md) | `python3 -B ascii/tests/reference.py` |
-| [Binary readers](binary/README.md) | `python3 -B binary/tests/reference.py` |
-| [Packet writers](binary/README.md) | `python3 -B binary/tests/writer/reference.py` |
-| [Strided byte ranges](spans/src/lib.rt) | `python3 -B spans/tests/reference.py` |
-| [Bounded search](text/README.md) | `python3 -B text/tests/reference.py` |
-| [UTF-8](text/README.md) | `python3 -B text/tests/utf8/reference.py` |
-| [Frame boundaries](frames/README.md) | `python3 -B frames/tests/reference.py` |
-| [Byte queues](queue/README.md) | `python3 -B queue/tests/reference.py` |
-| [Run-length encoding](rle/README.md) | `python3 -B rle/tests/reference.py` |
-| [Matrix transforms](matrix/README.md) | `python3 -B matrix/tests/reference.py` |
-| [Vector math](linear/README.md) | `python3 -B linear/tests/reference.py` |
-| [Reciprocal square root](math/README.md) | `python3 -B math/tests/reference.py` |
-| [Source archives and registry metadata](ci/test_registry.py) | `python3 -B -m unittest discover -s ci` |
+```sh
+python3 -B ci/quick.py          # every library, in about half a minute
+python3 -B ci/quick.py hex      # one library, or several names
+```
+
+Each library has a Python model in `tests/reference.py`. It works out the expected
+values on its own and compares them with the ones in the Rattle test program. Every
+pull request runs the same command.
 
 For a small patch, add a boundary case to the
 [binary reference inputs](binary/tests/reference.py). Use
@@ -48,6 +40,12 @@ With the [Linux toolchain](README.md#build-and-check) ready, run
 `bash verify.sh` for the libraries and their consumers. For a binary
 change, also run `bash binary/tests/negative.sh`. Check that the intended
 proof goal fails. A setup error cannot establish that.
+
+## No Linux machine?
+
+Proofs need x86-64 Linux, a processor with AVX2 and about 16 GB of memory. If you don't
+have that, send the pull request anyway and say that you could not run the proofs. We run
+them before we merge, and post the result on your pull request.
 
 ## Share your change
 
