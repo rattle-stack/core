@@ -1,0 +1,216 @@
+-- The sender and the receiver: how long the parts are, and that `opened` gives back what `sealed` made.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.stack_aesgcm.specs.Defs use AES-128, GCTR, GHASH, big_endian, decrypt, encrypt, of_big_endian, tag
+from Rattle.stack_aesgcm.specs.Lemmas.RoundTrip use decrypt-encrypt, encrypt-length
+from Rattle.stack_p256dh.specs.Defs use shared_secret
+from Rattle.stack_p256dh.specs.Lemmas.Agreement use agreement, has-range, key-of
+from Rattle.stack_p256dh.specs.Lemmas.Keys use pair, pair-length
+from Rattle.stack_p256sign.specs.Defs use public_key
+from Rattle.stack_webpush.specs.Defs use
+    CEK, Holds, NONCE, body_of, body_with, header, idlen_in, keyid_in, message_prk, one_record, opened, point, protect,
+    record_of, rs_in, salt_in, same, sealed, sealed_in, tag_in, text_with, unpad, unprotect
+from Rattle.stack_webpush.specs.Lemmas.Texts use
+    front-of, get-past, past, same-eq, same-refl, some-same, unpad-record
+from native.List use
+    drop, drop-drop, get_or, length, length-append, length-replicate, replicate, replicate-append-replicate, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub tag-length : (CIPH : List ℕ → List ℕ) (IV A C : List ℕ) → length (tag CIPH IV A C) ≡ 16
+unfolding tag GCTR GHASH
+tag-length CIPH IV A C = refl
+
+pub record-length : (text : List ℕ) (padding : ℕ) → length (record_of text padding) ≡ length text + 1 + padding
+unfolding record_of
+record-length text padding =
+  omega only (length-append text (2 ∷ replicate padding 0), length-replicate {A = ℕ} padding 0)
+
+pub protect-length : (cek nonce plain : List ℕ) → length (protect cek nonce plain) ≡ length plain + 16
+unfolding protect
+protect-length cek nonce plain =
+  let c = encrypt (AES-128 cek) nonce plain in
+  omega only (length-append c (tag (AES-128 cek) nonce [] c), encrypt-length (AES-128 cek) nonce plain,
+    tag-length (AES-128 cek) nonce [] c)
+
+pub header-length : (salt as_public : List ℕ) → length salt ≡ 16 → length as_public ≡ 65
+  → length (header salt as_public) ≡ 86
+unfolding header
+header-length salt as_public a b = omega only (length-append salt (big_endian 4 4096 ++ (65 ∷ as_public)), a, b)
+
+-- The receiver's half of the round trip.
+pub unprotect-protect : (cek nonce text : List ℕ) (padding : ℕ) →
+  let c = encrypt (AES-128 cek) nonce (record_of text padding) in
+  unprotect cek nonce c (tag (AES-128 cek) nonce [] c) ≡ some text
+unfolding unprotect
+unprotect-protect cek nonce text padding =
+  let c = encrypt (AES-128 cek) nonce (record_of text padding) in
+  ap (λ t. cond t (unpad (decrypt (AES-128 cek) nonce c)) none) (same-refl (tag (AES-128 cek) nonce [] c))
+    ∙ ap unpad (decrypt-encrypt (AES-128 cek) nonce (record_of text padding)) ∙ unpad-record text padding
+
+pub unprotect-accepted : (cek nonce sealed mac : List ℕ) → mac ≡ tag (AES-128 cek) nonce [] sealed
+  → unprotect cek nonce sealed mac ≡ unpad (decrypt (AES-128 cek) nonce sealed)
+unfolding unprotect
+unprotect-accepted cek nonce sealed mac is =
+  let right = tag (AES-128 cek) nonce [] sealed in
+  ap (λ t. cond t (unpad (decrypt (AES-128 cek) nonce sealed)) none) (ap (λ m. same m right) is ∙ same-refl right)
+
+pub unprotect-refused : (cek nonce sealed mac : List ℕ) → (mac ≡ tag (AES-128 cek) nonce [] sealed → ⊥)
+  → unprotect cek nonce sealed mac ≡ none
+unfolding unprotect
+unprotect-refused cek nonce sealed mac wrong = pick (same mac right) refl
+  where
+    right : List ℕ
+    right = tag (AES-128 cek) nonce [] sealed
+    pick : (t : Bool) → same mac right ≡ t
+      → cond (same mac right) (unpad (decrypt (AES-128 cek) nonce sealed)) none ≡ none
+    pick true is = absurd (wrong (same-eq mac right is))
+    pick false is = ap (λ t. cond t (unpad (decrypt (AES-128 cek) nonce sealed)) none) is
+
+-- ---- The body
+
+pub body-length : (ecdh auth salt ua own text : List ℕ) (padding : ℕ) → length salt ≡ 16 → length own ≡ 65
+  → length (body_of ecdh auth salt ua own text padding) ≡ 103 + length text + padding
+unfolding body_of
+body-length ecdh auth salt ua own text padding a b =
+  let prk = message_prk ecdh auth salt ua own in
+  omega only (length-append (header salt own) (protect (CEK prk) (NONCE prk) (record_of text padding)),
+    header-length salt own a b, protect-length (CEK prk) (NONCE prk) (record_of text padding),
+    record-length text padding)
+
+pub body-same : (ecdh auth salt ua own text : List ℕ) (padding : ℕ) (own' cek nonce : List ℕ) → own' ≡ own
+  → cek ≡ CEK (message_prk ecdh auth salt ua own) → nonce ≡ NONCE (message_prk ecdh auth salt ua own)
+  → header salt own' ++ protect cek nonce (record_of text padding) ≡ body_of ecdh auth salt ua own text padding
+unfolding body_of
+body-same ecdh auth salt ua own text padding own' cek nonce a b c =
+  λ i. header salt (a i) ++ protect (b i) (c i) (record_of text padding)
+
+-- ---- The cases of `opened`
+
+pub opened-formless : (secret auth body : List ℕ) → one_record body ≡ false → opened secret auth body ≡ none
+unfolding opened
+opened-formless secret auth body wrong =
+  ap (λ t. cond t (text_with (public_key secret) (shared_secret secret (keyid_in body)) auth body) none) wrong
+
+whole : (right : Bool) (found : Option (List ℕ)) → found ≡ none → cond right found none ≡ none
+whole true found is = is
+whole false found is = refl
+
+keyless : (own : Option (List ℕ)) (auth body : List ℕ) → text_with own none auth body ≡ none
+keyless none auth body = refl
+keyless (some own) auth body = refl
+
+pub opened-secretless : (secret auth body : List ℕ) → public_key secret ≡ none → opened secret auth body ≡ none
+unfolding opened
+opened-secretless secret auth body is =
+  whole (one_record body) (text_with (public_key secret) (shared_secret secret (keyid_in body)) auth body)
+    (ap (λ own. text_with own (shared_secret secret (keyid_in body)) auth body) is)
+
+pub opened-keyless : (secret auth body : List ℕ) → shared_secret secret (keyid_in body) ≡ none
+  → opened secret auth body ≡ none
+unfolding opened
+opened-keyless secret auth body is =
+  whole (one_record body) (text_with (public_key secret) (shared_secret secret (keyid_in body)) auth body)
+    (ap (λ s. text_with (public_key secret) s auth body) is ∙ keyless (public_key secret) auth body)
+
+pub opened-with : (secret auth body own ecdh : List ℕ) → one_record body ≡ true → public_key secret ≡ some own
+  → shared_secret secret (keyid_in body) ≡ some ecdh
+  → opened secret auth body
+    ≡ unprotect (CEK (message_prk ecdh auth (salt_in body) (point own) (keyid_in body)))
+        (NONCE (message_prk ecdh auth (salt_in body) (point own) (keyid_in body))) (sealed_in body) (tag_in body)
+unfolding opened
+opened-with secret auth body own ecdh right own-is ecdh-is =
+  λ i. cond (right i) (text_with (own-is i) (ecdh-is i) auth body) none
+
+-- More zeros behind the same text.
+pub holds-wider : (found found' : Option (List ℕ)) (count size room : ℕ) (small wide : List ℕ) → size ≤ room
+  → found ≡ found' → wide ≡ small ++ replicate (room - size) 0 → Holds found count size small
+  → Holds found' count room wide
+holds-wider found found' count size room small wide fits same-text is (text, text-is, count-is, less, small-is) =
+  let back = size - length text in
+  ( text, sym same-text ∙ text-is, count-is, omega only (less, fits)
+  , is ∙ ap (λ l. l ++ replicate (room - size) 0) small-is
+      ∙ append_assoc text (replicate back 0) (replicate (room - size) 0)
+      ∙ ap (λ l. text ++ l) (replicate-append-replicate back (room - size) 0
+        ∙ ap (λ n. replicate n 0) (omega only (less, fits, count-is))) )
+
+-- ---- The round trip
+
+-- A public key has 64 bytes.
+pub key-length : (secret key : List ℕ) → public_key secret ≡ some key → length key ≡ 64
+key-length secret key is =
+  let found = key-of secret (has-range secret key is) in
+  let same-key : key ≡ pair found.0 found.1 = some-same (sym is ∙ found.4) in
+  ap length same-key ∙ pair-length found.0 found.1
+
+-- The parts of a body that `body_of` makes.
+open-body : (ua_private ecdh auth salt ua own text : List ℕ) (padding : ℕ) → length salt ≡ 16 → length own ≡ 64
+  → 103 + length text + padding ≤ 4096 → public_key ua_private ≡ some ua
+  → shared_secret ua_private (4 ∷ own) ≡ some ecdh
+  → opened ua_private auth (body_of ecdh auth salt (4 ∷ ua) (4 ∷ own) text padding) ≡ some text
+unfolding body_of header protect one_record point
+open-body ua_private ecdh auth salt ua own text padding salt-size own-size fits ua-is ecdh-is =
+  let prk = message_prk ecdh auth salt (4 ∷ ua) (4 ∷ own) in
+  let c = encrypt (AES-128 (CEK prk)) (NONCE prk) (record_of text padding) in
+  let t = tag (AES-128 (CEK prk)) (NONCE prk) [] c in
+  let body = body_of ecdh auth salt (4 ∷ ua) (4 ∷ own) text padding in
+  let back : List ℕ = 0 ∷ 0 ∷ 16 ∷ 0 ∷ 65 ∷ ((4 ∷ own) ++ (c ++ t)) in
+  let body-is : body ≡ salt ++ back = append_assoc salt (0 ∷ 0 ∷ 16 ∷ 0 ∷ 65 ∷ 4 ∷ own) (c ++ t) in
+  let c-size : length c ≡ length text + 1 + padding =
+    encrypt-length (AES-128 (CEK prk)) (NONCE prk) (record_of text padding) ∙ record-length text padding in
+  let own-size' : length (4 ∷ own) ≡ 65 = omega only own-size in
+  let size : length body ≡ 103 + length text + padding =
+    body-length ecdh auth salt (4 ∷ ua) (4 ∷ own) text padding salt-size own-size' in
+  let salt-is : salt_in body ≡ salt = ap (take 16) body-is ∙ front-of salt back 16 (sym salt-size) in
+  let at-16 : drop 16 body ≡ back = ap (drop 16) body-is ∙ past salt back 16 0 (omega only salt-size) in
+  let rs-is : rs_in body ≡ 4096 = ap (λ l. of_big_endian (take 4 l)) at-16 in
+  let id-is : idlen_in body ≡ 65 =
+    ap (λ l. get_or l 20 0) body-is ∙ get-past salt back 20 4 (omega only salt-size) in
+  let at-21 : drop 21 body ≡ (4 ∷ own) ++ (c ++ t) =
+    ap (drop 21) body-is ∙ past salt back 21 5 (omega only salt-size) in
+  let key-is : keyid_in body ≡ 4 ∷ own = ap (take 65) at-21 ∙ front-of (4 ∷ own) (c ++ t) 65 (sym own-size') in
+  let at-86 : drop 86 body ≡ c ++ t =
+    sym (drop-drop 65 21 body) ∙ ap (drop 65) at-21 ∙ past (4 ∷ own) (c ++ t) 65 0 (omega only own-size') in
+  let sealed-is : sealed_in body ≡ c =
+    ap (take (length body - 102)) at-86 ∙ front-of c t (length body - 102) (omega only (size, c-size)) in
+  let tag-is : tag_in body ≡ t =
+    ap (λ n. drop n body) (omega only (size, c-size)) ∙ sym (drop-drop (length c) 86 body) ∙ ap (drop (length c)) at-86
+      ∙ past c t (length c) 0 omega in
+  let right : one_record body ≡ true = grind only (size, rs-is, id-is, fits) in
+  let prk-is : message_prk ecdh auth (salt_in body) (4 ∷ ua) (keyid_in body) ≡ prk =
+    λ i. message_prk ecdh auth (salt-is i) (4 ∷ ua) (key-is i) in
+  opened-with ua_private auth body ua ecdh right ua-is (ap (shared_secret ua_private) key-is ∙ ecdh-is)
+    ∙ (λ i. unprotect (CEK (prk-is i)) (NONCE (prk-is i)) (sealed-is i) (tag-is i))
+    ∙ unprotect-protect (CEK prk) (NONCE prk) text padding
+
+-- The body that was made from the sender's secret and salt opens, with the receiver's secret, to the text. The body has
+-- to be at most 4096 bytes, which `seal` sees to. Nothing else is assumed: that both sides get the same shared secret
+-- is a lemma of stack_p256dh.
+pub open-seal : (as_private salt ua_private auth ua text body : List ℕ) (padding : ℕ) → length salt ≡ 16
+  → 103 + length text + padding ≤ 4096 → public_key ua_private ≡ some ua
+  → sealed as_private salt (point ua) auth text padding ≡ some body → opened ua_private auth body ≡ some text
+unfolding sealed point
+open-seal as_private salt ua_private auth ua text body padding salt-size fits ua-is made =
+  with-own (public_key as_private) refl made
+  where
+    give : Option (List ℕ) → Option (List ℕ) → Option (List ℕ)
+    give own shared = body_with own shared auth salt (4 ∷ ua) text padding
+    with-own : (o : Option (List ℕ)) → public_key as_private ≡ o
+      → give o (shared_secret as_private (4 ∷ ua)) ≡ some body → opened ua_private auth body ≡ some text
+    with-own none own-is made = absurd (cc only made)
+    with-own (some own) own-is made =
+      let all = agreement as_private ua_private (has-range as_private own own-is) (has-range ua_private ua ua-is) in
+      let ecdh = all.2 in
+      let own-same : all.0 ≡ own = some-same (sym all.3 ∙ own-is) in
+      let ua-same : all.1 ≡ ua = some-same (sym all.4 ∙ ua-is) in
+      let sender : shared_secret as_private (4 ∷ ua) ≡ some ecdh =
+        ap (λ k. shared_secret as_private (4 ∷ k)) (sym ua-same) ∙ all.7 in
+      let receiver : shared_secret ua_private (4 ∷ own) ≡ some ecdh =
+        ap (λ k. shared_secret ua_private (4 ∷ k)) (sym own-same) ∙ all.8 in
+      let body-is : body_of ecdh auth salt (4 ∷ ua) (4 ∷ own) text padding ≡ body =
+        some-same (ap (give (some own)) (sym sender) ∙ made) in
+      let own-size : length own ≡ 64 = key-length as_private own own-is in
+      subst (λ b. opened ua_private auth b ≡ some text) body-is
+        (open-body ua_private ecdh auth salt ua own text padding salt-size own-size fits ua-is receiver)

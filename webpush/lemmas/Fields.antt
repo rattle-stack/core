@@ -1,0 +1,191 @@
+-- The parts of the field Authorization, and the pieces of what `vapid` writes.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.stack_jws.specs.Defs use encode, signing_input, text_size, token_of
+from Rattle.stack_jws.specs.Lemmas.RoundTrip use length-encode
+from Rattle.stack_webpush.specs.Defs use
+    Put, blank, claims_of, cut, decimal, expiry_right, given, held, jwt_header, kept, named, number, onto, point,
+    subject_part, trim, until, value_of, value_with
+from Rattle.stack_webpush.specs.Lemmas.Texts use put-back, put-both, put-front
+from RattleOwnership.References use RefValue
+from native.Bool use eqb
+from native.List use drop, length, length-append, take, take-length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+pub number-grows : (seen : ℕ) (text : List ℕ) → seen ≤ number seen text
+number-grows seen [] = omega
+number-grows seen (b ∷ rest) = omega (number-grows (seen * 10 + (b - 48)) rest)
+
+pub expiry-parts : (now expires : ℕ) → expiry_right now expires ≡ true → (now < expires) × (expires ≤ now + 86400)
+expiry-parts now expires is = (grind only (is), grind only (is))
+
+-- ---- Parts between commas
+
+-- The first part ends at the first comma.
+pub cut-more : (text : List ℕ) → (until 44 text ≡ length text → ⊥)
+  → cut text ≡ take (until 44 text) text ∷ cut (drop (until 44 text + 1) text)
+cut-more [] more = absurd (more refl)
+cut-more (b ∷ rest) more = step (λ other. cut-more rest other) (eqb b 44) more
+  where
+    u : ℕ
+    u = until 44 rest
+    step : ((u ≡ length rest → ⊥) → cut rest ≡ take u rest ∷ cut (drop (u + 1) rest)) → (c : Bool)
+      → (cond c 0 (suc u) ≡ suc (length rest) → ⊥)
+      → cond c ([] ∷ cut rest) (onto b (cut rest))
+        ≡ take (cond c 0 (suc u)) (b ∷ rest) ∷ cut (drop (cond c 0 (suc u) + 1) (b ∷ rest))
+    step later true more = refl
+    step later false more =
+      let next : suc u + 1 ≡ suc (u + 1) = omega in
+      ap (onto b) (later (λ is. more (ap suc is)))
+        ∙ ap (λ n. (b ∷ take u rest) ∷ cut (drop n (b ∷ rest))) (sym next)
+
+pub cut-last : (text : List ℕ) → until 44 text ≡ length text → cut text ≡ [ text ]
+cut-last [] is = refl
+cut-last (b ∷ rest) is = step (λ other. cut-last rest other) (eqb b 44) is
+  where
+    step : (until 44 rest ≡ length rest → cut rest ≡ [ rest ]) → (c : Bool)
+      → cond c 0 (suc (until 44 rest)) ≡ suc (length rest)
+      → cond c ([] ∷ cut rest) (onto b (cut rest)) ≡ [ b ∷ rest ]
+    step later true is = absurd (omega only is)
+    step later false is = ap (onto b) (later (omega only is))
+
+pub cut-first : (text : List ℕ) → (more : List (List ℕ)) × (cut text ≡ take (until 44 text) text ∷ more)
+cut-first text =
+  let cases : (until 44 text ≡ length text) ⊎ (until 44 text ≡ length text → ⊥) = grind in
+  elim cases
+    [ inl last ↦ ([], cut-last text last ∙ ap (λ t. [ t ]) (sym (ap (λ n. take n text) last ∙ take-length text)))
+    | inr more ↦ (cut (drop (until 44 text + 1) text), cut-more text more) ]
+
+-- One part more: it has the name, and nothing was found before, or it has another name.
+pub given-step :
+  (name : ℕ) (raw part : List ℕ) (more : List (List ℕ)) (found found' : Option (RefValue (List ℕ))) → part ≡ trim raw
+  → ((named name part ≡ true) × (found ≡ none) × ((v : RefValue (List ℕ)) × (found' ≡ some v) × (v.now ≡ drop 2 part)))
+    ⊎ ((named name part ≡ false) × (found' ≡ found))
+  → held found ++ given name (raw ∷ more) ≡ held found' ++ given name more
+given-step name raw part more found found' part-is (inl (is, none-yet, (v, found-is, v-is))) =
+  (λ i. held (none-yet i) ++ cond ((ap (named name) (sym part-is) ∙ is) i) (drop 2 (trim raw) ∷ given name more) (given name more))
+    ∙ ap (λ l. l ∷ given name more) (ap (drop 2) (sym part-is) ∙ sym v-is)
+    ∙ ap (λ f. held f ++ given name more) (sym found-is)
+given-step name raw part more found found' part-is (inr (is, same-found)) =
+  λ i. held (sym same-found i)
+    ++ cond ((ap (named name) (sym part-is) ∙ is) i) (drop 2 (trim raw) ∷ given name more) (given name more)
+
+-- A second one.
+pub given-twice :
+  (name : ℕ) (raw part : List ℕ) (more : List (List ℕ)) (seen it : List ℕ) → part ≡ trim raw → named name part ≡ true
+  → (seen ∷ []) ++ given name (raw ∷ more) ≡ [ it ] → ⊥
+given-twice name raw part more seen it part-is is all =
+  let two : seen ∷ (drop 2 (trim raw) ∷ given name more) ≡ [ it ] =
+    sym (λ i. seen ∷ cond ((ap (named name) (sym part-is) ∙ is) i) (drop 2 (trim raw) ∷ given name more) (given name more))
+      ∙ all in
+  absurd (cc only two)
+
+-- ---- Blanks at the end
+
+pub kept-more : (front : List ℕ) (b : ℕ) → kept (front ++ (b ∷ [])) ≡ cond (blank b) (kept front) (suc (length front))
+kept-more [] b = refl
+kept-more (x ∷ front) b = ap (λ k. cond (eqb k 0 && blank x) 0 (suc k)) (kept-more front b) ∙ step (blank b)
+  where
+    step : (c : Bool) → (let k = cond c (kept front) (suc (length front)) in cond (eqb k 0 && blank x) 0 (suc k))
+      ≡ cond c (kept (x ∷ front)) (suc (suc (length front)))
+    step true = refl
+    step false =
+      let no : eqb (suc (length front)) 0 ≡ false = grind in
+      ap (λ t. cond (t && blank x) 0 (suc (suc (length front)))) no
+
+-- ---- Writing one piece after the other
+
+abbrev pub Wrote : (text old : List ℕ) (end : ℕ) (new : List ℕ) → Type 0
+Wrote text old end new = Put text 0 old new × (end ≡ length text)
+
+pub wrote-first : (text old new : List ℕ) (end : ℕ) → Put text 0 old new → end ≡ 0 + length text → Wrote text old end new
+wrote-first text old new end put-it is = (put-it, omega only is)
+
+pub wrote-more : (text b old mid new : List ℕ) (end end' : ℕ) → end' ≤ length old → Wrote text old end mid
+  → Put b end mid new → end' ≡ end + length b → Wrote (text ++ b) old end' new
+wrote-more text b old mid new end end' fits (so-far, end-is) next is =
+  ( put-both 0 text b old mid new (omega only (fits, is, end-is)) so-far
+      (subst (λ n. Put b n mid new) (omega only end-is) next)
+  , omega only (is, end-is, length-append text b) )
+
+pub wrote-front : (text old new : List ℕ) (end : ℕ) → Wrote text old end new → take end new ≡ text
+wrote-front text old new end (put-it, is) = ap (λ n. take n new) is ∙ put-front text old new put-it
+
+pub wrote-back : (text old new : List ℕ) (end : ℕ) → Wrote text old end new → drop end new ≡ drop end old
+wrote-back text old new end (put-it, is) =
+  ap (λ n. drop n new) is ∙ put-back text old new put-it ∙ ap (λ n. drop n old) (sym is)
+
+-- ---- The claims
+
+pub subject-none : (subject : List ℕ) → length subject ≡ 0 → subject_part subject ≡ bytes "}"
+subject-none [] is = refl
+subject-none (b ∷ rest) is = absurd (omega only is)
+
+pub subject-some : (subject : List ℕ) → (length subject ≡ 0 → ⊥)
+  → subject_part subject ≡ (bytes ",\"sub\":\"" ++ subject) ++ bytes "\"}"
+subject-some [] is = absurd (is refl)
+subject-some (b ∷ rest) is = refl
+
+pub subject-size : (subject : List ℕ) → (length subject ≡ 0 → ⊥)
+  → length (subject_part subject) ≡ length subject + 10
+subject-size subject is =
+  ap length (subject-some subject is)
+    ∙ omega only (length-append (bytes ",\"sub\":\"" ++ subject) (bytes "\"}"), length-append (bytes ",\"sub\":\"") subject)
+
+pub claims-pieces : (audience : List ℕ) (expires : ℕ) (subject : List ℕ) →
+  (((bytes "{\"aud\":\"" ++ audience) ++ bytes "\",\"exp\":") ++ decimal expires) ++ subject_part subject
+    ≡ claims_of audience expires subject
+unfolding claims_of
+claims-pieces audience expires subject =
+  let a : List ℕ = bytes "{\"aud\":\"" in
+  let b : List ℕ = bytes "\",\"exp\":" in
+  let d = decimal expires in
+  let s = subject_part subject in
+  append_assoc ((a ++ audience) ++ b) d s ∙ append_assoc (a ++ audience) b (d ++ s) ∙ append_assoc a audience (b ++ (d ++ s))
+
+pub claims-size : (audience : List ℕ) (expires : ℕ) (subject : List ℕ) →
+  length (claims_of audience expires subject)
+    ≡ 16 + length audience + length (decimal expires) + length (subject_part subject)
+unfolding claims_of
+claims-size audience expires subject =
+  let d = decimal expires in
+  let s = subject_part subject in
+  omega only (length-append audience (bytes "\",\"exp\":" ++ (d ++ s)), length-append d s)
+
+-- ---- The value
+
+pub value-pieces : (key claims signature : List ℕ) →
+  ((((bytes "vapid t=" ++ signing_input jwt_header claims) ++ bytes ".") ++ encode signature) ++ bytes ", k=")
+      ++ encode (point key)
+    ≡ value_of key claims signature
+unfolding value_of
+value-pieces key claims signature =
+  let v : List ℕ = bytes "vapid t=" in
+  let k : List ℕ = bytes ", k=" in
+  let i = signing_input jwt_header claims in
+  let s = encode signature in
+  let e = encode (point key) in
+  append_assoc (((v ++ i) ++ bytes ".") ++ s) k e
+    ∙ ap (λ l. l ++ (k ++ e)) (append_assoc (v ++ i) (bytes ".") s ∙ append_assoc v i (46 ∷ s))
+    ∙ append_assoc v (token_of jwt_header claims signature) (k ++ e)
+
+pub value-size : (input signature key : List ℕ) → length signature ≡ 64 → length key ≡ 65 →
+  length (((((bytes "vapid t=" ++ input) ++ bytes ".") ++ encode signature) ++ bytes ", k=") ++ encode key)
+    ≡ length input + 186
+value-size input signature key a b =
+  let v : List ℕ = bytes "vapid t=" in
+  let s-is : length (encode signature) ≡ 86 = length-encode signature ∙ ap text_size a in
+  let k-is : length (encode key) ≡ 87 = length-encode key ∙ ap text_size b in
+  omega only (s-is, k-is, length-append v input, length-append (v ++ input) (bytes "."),
+    length-append ((v ++ input) ++ bytes ".") (encode signature),
+    length-append (((v ++ input) ++ bytes ".") ++ encode signature) (bytes ", k="),
+    length-append ((((v ++ input) ++ bytes ".") ++ encode signature) ++ bytes ", k=") (encode key))
+
+pub unsigned : (own : Option (List ℕ)) (claims : List ℕ) → value_with own none claims ≡ none
+unsigned none claims = refl
+unsigned (some own) claims = refl

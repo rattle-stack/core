@@ -1,0 +1,182 @@
+//! Use stack_webpush from another crate. The exit code is the number of the first failing case, and zero when every case
+//! passes.
+#![total]
+
+mod cases;
+
+use stack_p256sign::public_key;
+use stack_sha256::sha256;
+use stack_webpush::{Fresh, Refusal, Subscription, body_len, check, open, origin, seal, vapid};
+
+ghost { from native.List use take };
+
+/// Seal a message for a receiver and open it with the receiver's secret. Proved from the contracts and the lemma
+/// `open-seal`: if this is true, `out` begins with the text.
+fn delivers(secret: &[u8; 32], auth_secret: &[u8; 16], fresh: Fresh, text: &[u8], padding: usize, out: &mut [u8]) -> bool
+    ensures { result ≡ true → take (length text.now) out.new ≡ text.now }
+{
+    let Some(key) = public_key(secret) else { return false; };
+    let public_key = point(&key);
+    let to = Subscription { public_key: &public_key, auth_secret };
+    let mut body = [0u8; 4096];
+    let Ok(size) = seal(&to, fresh, text, padding, &mut body) else { return false; };
+    open(secret, auth_secret, body.split_at(size).0, out).is_ok()
+}
+
+/// The uncompressed form.
+fn point(key: &[u8; 64]) -> [u8; 65]
+    ensures { result ≡ 4 ∷ key.now }
+{
+    let mut out = [4u8; 65];
+    out[1..65].copy_from_slice(key);
+    out
+}
+
+fn same(one: &[u8], other: &[u8]) -> bool {
+    one == other
+}
+
+/// Whether every byte has this value.
+fn filled(text: &[u8], value: u8) -> bool {
+    for &b in text {
+        if b != value {
+            return false;
+        }
+    }
+    true
+}
+
+/// The text, and behind it only bytes with this value. Or the refusal, and only bytes with this value.
+fn is_written(found: Result<usize, Refusal>, expected: Result<&[u8], Refusal>, out: &[u8], value: u8) -> bool {
+    match (found, expected) {
+        (Ok(size), Ok(text)) => {
+            size <= out.len() && same(out.split_at(size).0, text) && filled(out.split_at(size).1, value)
+        }
+        (Err(a), Err(b)) => a == b && filled(out, value),
+        _ => false,
+    }
+}
+
+fn checks_seal(
+    secret: &[u8; 32], salt: &[u8; 16], public_key: &[u8; 65], auth_secret: &[u8; 16], text: &[u8], padding: usize,
+    room: usize, expected: Result<&[u8], Refusal>,
+) -> bool {
+    let mut out = [0xa5u8; 4200];
+    if room > 4200 {
+        return false;
+    }
+    let to = Subscription { public_key, auth_secret };
+    let found = seal(&to, Fresh { secret: *secret, salt: *salt }, text, padding, out.split_at_mut(room).0);
+    is_written(found, expected, &out, 0xa5)
+}
+
+fn checks_open(
+    secret: &[u8; 32], auth_secret: &[u8; 16], body: &[u8], room: usize, expected: Result<&[u8], Refusal>,
+) -> bool {
+    let mut out = [0xa5u8; 200];
+    if room > 200 {
+        return false;
+    }
+    let found = open(secret, auth_secret, body, out.split_at_mut(room).0);
+    is_written(found, expected, out.split_at(room).0, 0) && filled(out.split_at(room).1, 0xa5)
+}
+
+/// A text of so many bytes 0x5a to the receiver of RFC 8291: the digest of the body, and the text that comes back. None
+/// if the text and the padding are too long.
+fn checks_large(size: usize, padding: usize, digest: Option<&[u8; 32]>) -> bool {
+    let text = [0x5au8; 4000];
+    if size > 4000 {
+        return false;
+    }
+    let text = text.split_at(size).0;
+    let mut body = [0xa5u8; 4200];
+    let to = Subscription { public_key: &RECEIVER_KEY, auth_secret: &AUTH };
+    let found = seal(&to, Fresh { secret: SENDER, salt: SALT }, text, padding, &mut body);
+    let Some(digest) = digest else {
+        return is_written(found, Err(Refusal::Long), &body, 0xa5) && body_len(size, padding).is_none();
+    };
+    let Ok(length) = found else { return false; };
+    if length > 4200 || body_len(size, padding) != Some(length) || !filled(body.split_at(length).1, 0xa5) {
+        return false;
+    }
+    let mut out = [0xa5u8; 4000];
+    let opened = open(&RECEIVER, &AUTH, body.split_at(length).0, &mut out);
+    same(&sha256(body.split_at(length).0), digest) && is_written(opened, Ok(text), &out, 0)
+        && delivers(&RECEIVER, &AUTH, Fresh { secret: SENDER, salt: SALT }, text, padding, &mut out)
+}
+
+/// What is made is also accepted by `check`, for the same audience, key and time.
+fn checks_vapid(
+    secret: &[u8; 32], endpoint: &[u8], subject: &[u8], now: u64, expires: u64, room: usize,
+    expected: Result<&[u8], Refusal>,
+) -> bool {
+    let mut out = [0xa5u8; 1700];
+    if room > 1700 {
+        return false;
+    }
+    let found = vapid(secret, endpoint, subject, now, expires, out.split_at_mut(room).0);
+    if !is_written(found, expected, &out, 0xa5) {
+        return false;
+    }
+    let Ok(field) = expected else { return true; };
+    let Some(audience) = origin(endpoint) else { return false; };
+    let Some(key) = public_key(secret) else { return false; };
+    let mut claims = [0xa5u8; 1024];
+    match check(field, audience, Some(&point(&key)), now, &mut claims) {
+        Ok(sender) => sender.expires == expires,
+        Err(_) => false,
+    }
+}
+
+fn checks_check(
+    field: &[u8], audience: &[u8], wanted: Option<&[u8; 65]>, now: u64, room: usize,
+    expected: Result<(&[u8; 65], &[u8], u64), Refusal>,
+) -> bool {
+    let mut out = [0xa5u8; 200];
+    if room > 200 {
+        return false;
+    }
+    let found = check(field, audience, wanted, now, out.split_at_mut(room).0);
+    let (out, behind) = out.split_at(room);
+    let right = match (found, expected) {
+        (Ok(sender), Ok((key, claims, expires))) => {
+            same(&sender.key, key) && sender.expires == expires && is_written(Ok(sender.length), Ok(claims), out, 0)
+        }
+        (Err(a), Err(b)) => a == b && filled(out, 0),
+        _ => false,
+    };
+    right && filled(behind, 0xa5)
+}
+
+fn checks_origin(url: &[u8], expected: Option<&[u8]>) -> bool {
+    match (origin(url), expected) {
+        (Some(one), Some(other)) => same(one, other),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// The two sides of the example of RFC 8291, section 5.
+const RECEIVER: [u8; 32] = [
+    171, 87, 87, 167, 13, 212, 165, 62, 85, 58, 107, 191, 113, 255, 239, 234, 40, 116, 236, 7, 166, 179, 121, 227,
+    196, 143, 137, 90, 2, 220, 51, 222,
+];
+const RECEIVER_KEY: [u8; 65] = [
+    4, 37, 113, 178, 190, 205, 253, 227, 96, 85, 26, 175, 30, 208, 244, 205, 54, 108, 17, 206, 190, 85, 95, 137, 188,
+    183, 177, 134, 165, 51, 57, 23, 49, 104, 236, 226, 235, 224, 24, 89, 123, 211, 4, 121, 184, 110, 60, 143, 142,
+    206, 213, 119, 202, 89, 24, 126, 146, 70, 153, 13, 182, 130, 0, 139, 14,
+];
+const AUTH: [u8; 16] = [
+    5, 48, 89, 50, 161, 199, 234, 190, 19, 182, 206, 201, 253, 164, 136, 130,
+];
+const SENDER: [u8; 32] = [
+    201, 245, 143, 137, 129, 62, 159, 142, 135, 46, 113, 244, 42, 166, 78, 23, 87, 201, 37, 77, 204, 98, 183, 45, 220,
+    1, 11, 180, 4, 62, 161, 28,
+];
+const SALT: [u8; 16] = [
+    12, 107, 250, 173, 173, 103, 149, 136, 3, 9, 45, 69, 70, 118, 243, 151,
+];
+
+fn main() -> u8 {
+    cases::run()
+}

@@ -1,0 +1,255 @@
+-- What a wrong definition would not pass: the order of the keys, the zero bytes, the delimiter and the sizes. The checker
+-- computes both sides, or proves the statement for every message.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.stack_webpush.specs.Defs use
+    body_of, body_size, cek_info, claims_of, cut, decimal, expiry_right, given, header, key_info, nonce_info, one_record, opened, origin_of,
+    origin_right, point, record_of, scheme_right, subject_right, trim, unpad, value_size
+from Rattle.stack_webpush.specs.Lemmas.Messages use body-length, header-length
+from RattleGenerated.Prelude use
+    Bool, List, None, Some, [], cond, drop, false, length, refl, take, true, ℕ, ◌++◌, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use length-append, replicate
+from std.Path use ap, sym, ◌∙◌
+from text.TextBytes use bytes
+
+-- ---- The key info
+
+-- RFC 8291 section 3.4, byte by byte: "WebPush: info" in ASCII, one zero byte, the receiver's key and then the sender's.
+pub key-info-bytes : (ua_public as_public : List ℕ) → key_info ua_public as_public
+  ≡ (87 ∷ 101 ∷ 98 ∷ 80 ∷ 117 ∷ 115 ∷ 104 ∷ 58 ∷ 32 ∷ 105 ∷ 110 ∷ 102 ∷ 111 ∷ 0 ∷ []) ++ (ua_public ++ as_public)
+unfolding key_info
+key-info-bytes ua_public as_public = refl
+
+pub key-info-length : (ua_public as_public : List ℕ) → length ua_public ≡ 65 → length as_public ≡ 65
+  → length (key_info ua_public as_public) ≡ 144
+unfolding key_info
+key-info-length ua_public as_public a b = omega only (length-append ua_public as_public, a, b)
+
+-- The two keys cannot change places.
+pub key-order : key_info (1 ∷ []) (2 ∷ []) ≡ key_info (2 ∷ []) (1 ∷ []) → ⊥
+unfolding key_info
+key-order is = absurd (cc only is)
+
+-- ---- The two info strings of RFC 8188, which end with a zero byte
+
+pub cek-info-bytes : cek_info ≡ 67 ∷ 111 ∷ 110 ∷ 116 ∷ 101 ∷ 110 ∷ 116 ∷ 45 ∷ 69 ∷ 110 ∷ 99 ∷ 111 ∷ 100 ∷ 105 ∷ 110 ∷ 103
+  ∷ 58 ∷ 32 ∷ 97 ∷ 101 ∷ 115 ∷ 49 ∷ 50 ∷ 56 ∷ 103 ∷ 99 ∷ 109 ∷ 0 ∷ []
+unfolding cek_info
+cek-info-bytes = refl
+
+pub nonce-info-bytes : nonce_info ≡ 67 ∷ 111 ∷ 110 ∷ 116 ∷ 101 ∷ 110 ∷ 116 ∷ 45 ∷ 69 ∷ 110 ∷ 99 ∷ 111 ∷ 100 ∷ 105 ∷ 110 ∷ 103
+  ∷ 58 ∷ 32 ∷ 110 ∷ 111 ∷ 110 ∷ 99 ∷ 101 ∷ 0 ∷ []
+unfolding nonce_info
+nonce-info-bytes = refl
+
+-- ---- The delimiter and the padding
+
+pub record-plain : record_of (7 ∷ 0 ∷ []) 0 ≡ 7 ∷ 0 ∷ 2 ∷ []
+unfolding record_of replicate
+record-plain = refl
+
+pub record-padded : record_of (7 ∷ []) 3 ≡ 7 ∷ 2 ∷ 0 ∷ 0 ∷ 0 ∷ []
+unfolding record_of replicate
+record-padded = refl
+
+-- The text may itself end with zeros or with a 2.
+pub unpad-zeros : unpad (7 ∷ 0 ∷ 2 ∷ 0 ∷ []) ≡ Some (7 ∷ 0 ∷ [])
+unpad-zeros = refl
+
+pub unpad-two : unpad (2 ∷ 2 ∷ []) ≡ Some (2 ∷ [])
+unpad-two = refl
+
+pub unpad-empty : unpad (2 ∷ []) ≡ Some []
+unpad-empty = refl
+
+-- 1 is the delimiter of a record that is not the last one. One record has to be the last.
+pub unpad-not-last : unpad (7 ∷ 1 ∷ 0 ∷ []) ≡ None
+unpad-not-last = refl
+
+pub unpad-only-zeros : unpad (0 ∷ 0 ∷ []) ≡ None
+unpad-only-zeros = refl
+
+pub unpad-nothing : unpad [] ≡ None
+unpad-nothing = refl
+
+-- A 2 before another byte is no delimiter.
+pub unpad-behind : unpad (2 ∷ 7 ∷ 0 ∷ []) ≡ None
+unpad-behind = refl
+
+-- ---- The header
+
+-- The record size 4096 has four bytes, the highest first, and the sender's key has 65.
+pub header-bytes : (salt key : List ℕ) → header salt (point key) ≡ salt ++ (0 ∷ 0 ∷ 16 ∷ 0 ∷ 65 ∷ 4 ∷ key)
+unfolding header point
+header-bytes salt key = refl
+
+-- ---- The sizes
+
+-- RFC 8291 section 4: 4096 bytes leave at most 3993 for the text. One byte more does not fit.
+pub largest : body_size 3993 0 ≡ 4096
+largest = refl
+
+pub too-large : 4096 < body_size 3994 0
+too-large = omega
+
+pub padding-counts : body_size 3990 3 ≡ 4096
+padding-counts = refl
+
+-- A body that `body_of` makes is as long as `body_size` says.
+pub size-right : (ecdh auth salt ua own text : List ℕ) (padding : ℕ) → length salt ≡ 16 → length own ≡ 65
+  → length (body_of ecdh auth salt ua own text padding) ≡ body_size (length text) padding
+size-right = body-length
+
+-- ---- What is one record
+
+-- A body with `size` bytes behind the header, with this record size and this length of the keyid.
+abbrev shaped : (rs : List ℕ) (idlen size : ℕ) → List ℕ
+shaped rs idlen size = replicate 16 9 ++ (rs ++ (idlen ∷ replicate (65 + size) 9))
+
+-- The smallest body: a delimiter and a tag. The record size has to be 18 or more, and the record not longer than it.
+pub record-smallest : one_record (shaped (0 ∷ 0 ∷ 0 ∷ 18 ∷ []) 65 17) ≡ true
+unfolding one_record replicate
+record-smallest = refl
+
+pub record-full : one_record (shaped (0 ∷ 0 ∷ 0 ∷ 18 ∷ []) 65 18) ≡ true
+unfolding one_record replicate
+record-full = refl
+
+pub record-too-long : one_record (shaped (0 ∷ 0 ∷ 0 ∷ 18 ∷ []) 65 19) ≡ false
+unfolding one_record replicate
+record-too-long = refl
+
+pub record-rs-17 : one_record (shaped (0 ∷ 0 ∷ 0 ∷ 17 ∷ []) 65 17) ≡ false
+unfolding one_record replicate
+record-rs-17 = refl
+
+pub record-too-short : one_record (shaped (0 ∷ 0 ∷ 16 ∷ 0 ∷ []) 65 16) ≡ false
+unfolding one_record replicate
+record-too-short = refl
+
+pub record-other-key : one_record (shaped (0 ∷ 0 ∷ 16 ∷ 0 ∷ []) 64 30) ≡ false
+unfolding one_record replicate
+record-other-key = refl
+
+-- The largest record size that the field holds is fine.
+pub record-rs-highest : one_record (shaped (255 ∷ 255 ∷ 255 ∷ 255 ∷ []) 65 30) ≡ true
+unfolding one_record replicate
+record-rs-highest = refl
+
+pub nothing-opens-empty : (ua_private auth : List ℕ) → opened ua_private auth [] ≡ None
+unfolding opened one_record
+nothing-opens-empty ua_private auth = refl
+
+-- ---- The audience
+
+-- The path, the query and the fragment are no part of the origin. A port is.
+pub origin-path : origin_of (bytes "https://push.example.net/p/abc?x=1#y") ≡ bytes "https://push.example.net"
+unfolding origin_of
+origin-path = refl
+
+pub origin-alone : origin_of (bytes "https://push.example.net") ≡ bytes "https://push.example.net"
+unfolding origin_of
+origin-alone = refl
+
+pub origin-port : origin_of (bytes "https://push.example.net:8443/p") ≡ bytes "https://push.example.net:8443"
+unfolding origin_of
+origin-port = refl
+
+pub origin-query : origin_of (bytes "https://push.example.net?/p") ≡ bytes "https://push.example.net"
+unfolding origin_of
+origin-query = refl
+
+pub origin-is-right : origin_right (bytes "https://push.example.net:8443/p") ≡ true
+unfolding origin_right
+origin-is-right = refl
+
+-- Another scheme, a capital letter, a user, the port that https has anyway, no host, and a backslash, which some readers
+-- take for a slash.
+pub origin-http : origin_right (bytes "http://push.example.net/") ≡ false
+unfolding origin_right
+origin-http = refl
+
+pub origin-capital : origin_right (bytes "https://Push.example.net/") ≡ false
+unfolding origin_right
+origin-capital = refl
+
+pub origin-user : origin_right (bytes "https://push.example.net@evil.test/") ≡ false
+unfolding origin_right
+origin-user = refl
+
+pub origin-443 : origin_right (bytes "https://push.example.net:443/") ≡ false
+unfolding origin_right
+origin-443 = refl
+
+pub origin-no-host : origin_right (bytes "https:///p") ≡ false
+unfolding origin_right
+origin-no-host = refl
+
+pub origin-backslash : origin_right (bytes "https://evil.test\\.push.example.net/") ≡ false
+unfolding origin_right
+origin-backslash = refl
+
+-- ---- The expiry
+
+-- 24 hours are allowed, and one second more is not. The expiry has to be after the time.
+pub expiry-day : expiry_right 1000 87400 ≡ true
+expiry-day = refl
+
+pub expiry-more : expiry_right 1000 87401 ≡ false
+expiry-more = refl
+
+pub expiry-now : expiry_right 1000 1000 ≡ false
+expiry-now = refl
+
+pub expiry-next : expiry_right 1000 1001 ≡ true
+expiry-next = refl
+
+-- ---- The claims
+
+pub claims-no-subject : claims_of (bytes "https://a.b") 0 [] ≡ bytes "{\"aud\":\"https://a.b\",\"exp\":0}"
+unfolding claims_of
+claims-no-subject = refl
+
+pub decimal-zeros : decimal 100 ≡ bytes "100"
+decimal-zeros = refl
+
+-- A quote would end the string, and a backslash would begin an escape.
+pub subject-quote : subject_right (bytes "mailto:a@b.c\",\"aud\":\"x") ≡ false
+subject-quote = refl
+
+pub subject-backslash : subject_right (bytes "mailto:a\\@b.c") ≡ false
+subject-backslash = refl
+
+pub subject-space : subject_right (bytes "mailto:a b") ≡ false
+subject-space = refl
+
+pub subject-delete : subject_right (bytes "mailto:" ++ [ 127 ]) ≡ false
+subject-delete = refl
+
+pub subject-other : subject_right (bytes "http://example.com") ≡ false
+subject-other = refl
+
+pub subject-https : subject_right (bytes "https://example.com/contact") ≡ true
+subject-https = refl
+
+-- ---- The field
+
+pub field-scheme : scheme_right (bytes "VaPiD t=a") ≡ true
+field-scheme = refl
+
+pub field-other-scheme : scheme_right (bytes "WebPush t") ≡ false
+field-other-scheme = refl
+
+pub field-glued : scheme_right (bytes "vapidt=a") ≡ false
+field-glued = refl
+
+-- Any order, blanks around a part, capital names, unknown parameters, and an empty part.
+pub field-t : given 116 (cut (bytes "k=b , x=1,, T=a\t")) ≡ [ bytes "a" ]
+field-t = refl
+
+-- Two of one name are two, and `tt` is another name.
+pub field-two : given 116 (cut (bytes "t=a,t=b")) ≡ bytes "a" ∷ [ bytes "b" ]
+field-two = refl
+
+pub field-longer-name : given 116 (cut (bytes "tt=a")) ≡ []
+field-longer-name = refl

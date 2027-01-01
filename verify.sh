@@ -71,6 +71,7 @@ targets=(
     //p256ct:stack_p256ct
     //p256sign:stack_p256sign
     //p256dh:stack_p256dh
+    //webpush:stack_webpush
     //examples/roundtrip:roundtrip //examples/frame:frame //examples/cursor:cursor
     //examples/stream:stream //examples/compressed_receiver:compressed_receiver
     //examples/sealed:sealed //examples/minisign:minisign_verify //examples/age:age_decrypt
@@ -146,6 +147,8 @@ executables=(
     //p256ct/tests:p256ct_vectors
     //p256sign/tests:p256sign_vectors
     //p256dh/tests:p256dh_vectors
+    //webpush/tests:webpush_vectors
+    //examples/push_message:push_message
 )
 
 case "${1:-full}" in

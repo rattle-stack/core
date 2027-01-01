@@ -1,0 +1,463 @@
+-- The message of RFC 8291 (Message Encryption for Web Push), on lists of bytes. Its form is the content coding
+-- "aes128gcm" of RFC 8188, with a single record. A byte is a natural number below 256. ECDH, HKDF and AES-128-GCM are
+-- the definitions of stack_p256dh, stack_hkdf and stack_aesgcm.
+
+from Prim.Native.Nat use zero, suc
+from Rattle.stack_aesgcm.specs.Defs use AES-128, big_endian, decrypt, encrypt, of_big_endian, tag
+from Rattle.stack_hkdf.specs.Defs use expand, extract
+from Rattle.stack_jws.specs.Defs use SomeBytes, encode, signing_input, text_size, token_of
+from Rattle.stack_jwt.specs.Defs use AcceptedES256, BecauseES256
+from Rattle.stack_jwt.types use Claims, Policy
+from Rattle.stack_p256dh.specs.Defs use shared_secret
+from Rattle.stack_p256sign.specs.Defs use public_key, sign
+from Rattle.stack_webpush.types use
+    Audience, Expiry, Header, Key, Long, Refusal, Room, Sealed, Secret, Sender, Subject, Token
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, not, take, true, ℕ, ⊤, ◌%◌, ◌&&◌,
+    ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleOwnership.References use RefValue
+from native.Bool use ltb
+from native.List use get_or, replicate
+from text.TextBytes use bytes
+
+-- ---- The keys, RFC 8291 section 3.4
+
+-- "the uncompressed point form": the byte 4, and then x and y.
+unfoldable pub point : (key : List ℕ) → List ℕ
+point key = 4 ∷ key
+
+-- key_info = "WebPush: info" || 0x00 || ua_public || as_public. The receiver's key comes first, for both sides.
+unfoldable pub key_info : (ua_public as_public : List ℕ) → List ℕ
+key_info ua_public as_public = bytes "WebPush: info" ++ (0 ∷ (ua_public ++ as_public))
+
+-- HKDF-Extract(salt=auth_secret, IKM=ecdh_secret), and then HKDF-Expand(PRK_key, key_info, L_key=32).
+unfoldable pub IKM : (ecdh_secret auth_secret ua_public as_public : List ℕ) → List ℕ
+IKM ecdh_secret auth_secret ua_public as_public =
+  expand (extract auth_secret ecdh_secret) (key_info ua_public as_public) 32
+
+-- cek_info = "Content-Encoding: aes128gcm" || 0x00, and nonce_info = "Content-Encoding: nonce" || 0x00.
+unfoldable pub cek_info : List ℕ
+cek_info = bytes "Content-Encoding: aes128gcm" ++ [ 0 ]
+
+unfoldable pub nonce_info : List ℕ
+nonce_info = bytes "Content-Encoding: nonce" ++ [ 0 ]
+
+-- RFC 8188 sections 2.2 and 2.3, for the record with the number 0: then the exclusive or changes nothing.
+unfoldable pub PRK : (salt ikm : List ℕ) → List ℕ
+PRK salt ikm = extract salt ikm
+
+unfoldable pub CEK : (prk : List ℕ) → List ℕ
+CEK prk = expand prk cek_info 16
+
+unfoldable pub NONCE : (prk : List ℕ) → List ℕ
+NONCE prk = expand prk nonce_info 12
+
+-- PRK, from the five inputs of section 3.4.
+unfoldable pub message_prk : (ecdh_secret auth_secret salt ua_public as_public : List ℕ) → List ℕ
+message_prk ecdh_secret auth_secret salt ua_public as_public =
+  PRK salt (IKM ecdh_secret auth_secret ua_public as_public)
+
+-- ---- The record, RFC 8188 section 2
+
+-- "Each record contains a single padding delimiter octet followed by any number of zero octets. The last record uses a
+-- padding delimiter octet set to the value 2".
+unfoldable pub record_of : (text : List ℕ) (padding : ℕ) → List ℕ
+record_of text padding = text ++ (2 ∷ replicate padding 0)
+
+-- "encrypt with AEAD_AES_128_GCM", with "a zero-length octet sequence" as the additional data. The tag comes last.
+unfoldable pub protect : (cek nonce plain : List ℕ) → List ℕ
+protect cek nonce plain =
+  encrypt (AES-128 cek) nonce plain ++ tag (AES-128 cek) nonce [] (encrypt (AES-128 cek) nonce plain)
+
+abbrev pub zeros : List ℕ → Bool
+zeros [] = true
+zeros (b ∷ rest) = eqb b 0 && zeros rest
+
+abbrev pub before : (b : ℕ) → Option (List ℕ) → Option (List ℕ)
+before b None = None
+before b (Some text) = Some (b ∷ text)
+
+-- "On decryption, the padding delimiter is the last non-zero-valued octet of the record. A decrypter MUST fail if the
+-- record contains no non-zero octet. A decrypter MUST fail if the last record contains a padding delimiter with a value
+-- other than 2". The text is what stands before the delimiter.
+abbrev pub unpad : (plain : List ℕ) → Option (List ℕ)
+unpad [] = None
+unpad (b ∷ rest) = cond (zeros rest) (cond (eqb b 2) (Some []) None) (before b (unpad rest))
+
+abbrev pub same : (one other : List ℕ) → Bool
+same [] [] = true
+same [] (_ ∷ _) = false
+same (_ ∷ _) [] = false
+same (a ∷ one) (b ∷ other) = eqb a b && same one other
+
+-- The text is given out only if the tag is right.
+unfoldable pub unprotect : (cek nonce sealed mac : List ℕ) → Option (List ℕ)
+unprotect cek nonce sealed mac =
+  cond (same mac (tag (AES-128 cek) nonce [] sealed)) (unpad (decrypt (AES-128 cek) nonce sealed)) None
+
+-- ---- The header, RFC 8188 section 2.1
+
+-- salt (16) | rs (4) | idlen (1) | keyid (idlen). Here rs is always 4096, as in the example of RFC 8291, and keyid is the
+-- sender's public key, which has 65 bytes.
+unfoldable pub header : (salt as_public : List ℕ) → List ℕ
+header salt as_public = salt ++ (big_endian 4 4096 ++ (65 ∷ as_public))
+
+-- ---- The sender
+
+-- The body from the shared secret and the two public keys.
+unfoldable pub body_of : (ecdh_secret auth_secret salt ua_public as_public text : List ℕ) (padding : ℕ) → List ℕ
+body_of ecdh_secret auth_secret salt ua_public as_public text padding =
+  let prk = message_prk ecdh_secret auth_secret salt ua_public as_public in
+  header salt as_public ++ protect (CEK prk) (NONCE prk) (record_of text padding)
+
+-- The body that the sender makes. None if its secret is no secret, or if ua_public is no public key.
+abbrev pub body_with : (own shared : Option (List ℕ)) (auth_secret salt ua_public text : List ℕ) (padding : ℕ)
+  → Option (List ℕ)
+body_with None shared auth_secret salt ua_public text padding = None
+body_with (Some own) None auth_secret salt ua_public text padding = None
+body_with (Some own) (Some ecdh_secret) auth_secret salt ua_public text padding =
+  Some (body_of ecdh_secret auth_secret salt ua_public (point own) text padding)
+
+unfoldable pub sealed : (as_private salt ua_public auth_secret text : List ℕ) (padding : ℕ) → Option (List ℕ)
+sealed as_private salt ua_public auth_secret text padding =
+  body_with (public_key as_private) (shared_secret as_private ua_public) auth_secret salt ua_public text padding
+
+-- 86 bytes of header, the text, the delimiter, the padding and 16 bytes of tag.
+abbrev pub body_size : (text padding : ℕ) → ℕ
+body_size text padding = 103 + text + padding
+
+-- ---- The receiver
+
+abbrev pub salt_in : (body : List ℕ) → List ℕ
+salt_in body = take 16 body
+
+abbrev pub rs_in : (body : List ℕ) → ℕ
+rs_in body = of_big_endian (take 4 (drop 16 body))
+
+abbrev pub idlen_in : (body : List ℕ) → ℕ
+idlen_in body = get_or body 20 0
+
+abbrev pub keyid_in : (body : List ℕ) → List ℕ
+keyid_in body = take 65 (drop 21 body)
+
+-- What is encrypted, without its tag, and the tag.
+abbrev pub sealed_in : (body : List ℕ) → List ℕ
+sealed_in body = take (length body - 102) (drop 86 body)
+
+abbrev pub tag_in : (body : List ℕ) → List ℕ
+tag_in body = drop (length body - 16) body
+
+-- The keyid has 65 bytes. What follows is one record: it has at least a delimiter and a tag, and it is not longer than rs.
+-- "Values smaller than 18 are invalid", of rs.
+unfoldable pub one_record : (body : List ℕ) → Bool
+one_record body =
+  leb 103 (length body) && eqb (idlen_in body) 65 && leb 18 (rs_in body) && leb (length body) (86 + rs_in body)
+
+abbrev pub text_with : (own shared : Option (List ℕ)) (auth_secret body : List ℕ) → Option (List ℕ)
+text_with None shared auth_secret body = None
+text_with (Some own) None auth_secret body = None
+text_with (Some own) (Some ecdh_secret) auth_secret body =
+  let prk = message_prk ecdh_secret auth_secret (salt_in body) (point own) (keyid_in body) in
+  unprotect (CEK prk) (NONCE prk) (sealed_in body) (tag_in body)
+
+-- The text of a body, for the receiver. None for every body that is not right.
+unfoldable pub opened : (ua_private auth_secret body : List ℕ) → Option (List ℕ)
+opened ua_private auth_secret body =
+  cond (one_record body)
+    (text_with (public_key ua_private) (shared_secret ua_private (keyid_in body)) auth_secret body) None
+
+-- ---- The caller's buffer
+
+-- From place `at` on there is now this text. The rest of the buffer is as it was.
+abbrev pub Put : (text : List ℕ) (at : ℕ) (old new : List ℕ) → Type 0
+Put text at old new = new ≡ take at old ++ (text ++ drop (at + length text) old)
+
+-- A text, and zeros up to this size.
+abbrev pub filled : (text : List ℕ) (size : ℕ) → List ℕ
+filled text size = text ++ replicate (size - length text) 0
+
+-- The result is a length, the text has it, and the buffer holds the text and then zeros.
+abbrev pub Holds : (found : Option (List ℕ)) (count size : ℕ) (buffer : List ℕ) → Type 0
+Holds found count size buffer =
+  (text : List ℕ) × (found ≡ Some text) × (count ≡ length text) × (count ≤ size) × (buffer ≡ filled text size)
+
+-- ---- VAPID, RFC 8292: the address of the push service
+
+-- The scheme and the origin have to be in the normal form, in which a browser writes the endpoint: small letters, and no
+-- port 443. Then equal origins are equal texts.
+
+abbrev pub letter : ℕ → Bool
+letter b = leb 97 b && leb b 122
+
+abbrev pub digit : ℕ → Bool
+digit b = leb 48 b && leb b 57
+
+abbrev pub digits_only : List ℕ → Bool
+digits_only [] = true
+digits_only (b ∷ rest) = digit b && digits_only rest
+
+abbrev pub number : (seen : ℕ) → List ℕ → ℕ
+number seen [] = seen
+number seen (b ∷ rest) = number (seen * 10 + (b - 48)) rest
+
+-- The place of the first `stop`, or the length.
+abbrev pub until : (stop : ℕ) → List ℕ → ℕ
+until stop [] = 0
+until stop (b ∷ rest) = cond (eqb b stop) 0 (suc (until stop rest))
+
+-- RFC 3986 section 3.2: "The authority component is [...] terminated by the next slash ("/"), question mark ("?"), or
+-- number sign ("#") character, or by the end of the URI."
+abbrev pub ends_host : ℕ → Bool
+ends_host b = eqb b 47 || eqb b 63 || eqb b 35
+
+abbrev pub host_size : List ℕ → ℕ
+host_size [] = 0
+host_size (b ∷ rest) = cond (ends_host b) 0 (suc (host_size rest))
+
+-- Small letters, digits, hyphen and underscore.
+abbrev pub host_byte : ℕ → Bool
+host_byte b = letter b || digit b || eqb b 45 || eqb b 95
+
+-- Names with one dot between two of them. `open'` says whether the name before this place has begun. The dot is 46.
+abbrev pub name_right : (open' : Bool) → List ℕ → Bool
+name_right open' [] = open'
+name_right open' (b ∷ rest) =
+  cond (eqb b 46) (open' && name_right false rest) (host_byte b && name_right true rest)
+
+-- Nothing, or a colon and a number up to 65535 that is not 443, the port that https has anyway.
+abbrev pub port_right : List ℕ → Bool
+port_right [] = true
+port_right (_ ∷ digits) =
+  leb 1 (length digits) && leb (length digits) 5 && not (eqb (get_or digits 0 0) 48) && digits_only digits
+  && not (same digits (bytes "443")) && leb (number 0 digits) 65535
+
+-- The colon is 58.
+abbrev pub authority_right : (host : List ℕ) → Bool
+authority_right host = name_right false (take (until 58 host) host) && port_right (drop (until 58 host) host)
+
+abbrev pub scheme : List ℕ
+scheme = bytes "https://"
+
+abbrev pub host_of : (url : List ℕ) → List ℕ
+host_of url = take (host_size (drop 8 url)) (drop 8 url)
+
+-- RFC 8292 section 2: "an "aud" (Audience) claim [...] MUST include the Unicode serialization of the origin of the push
+-- resource URL". RFC 6454 section 6.1: the scheme, "://", the host and, if it is not the default, the port.
+unfoldable pub origin_of : (url : List ℕ) → List ℕ
+origin_of url = take (8 + host_size (drop 8 url)) url
+
+unfoldable pub origin_right : (url : List ℕ) → Bool
+origin_right url = same (take 8 url) scheme && authority_right (host_of url)
+
+-- ---- The claims
+
+-- "exp" "MUST NOT be more than 24 hours from the time of the request". The number has at most 15 digits.
+abbrev pub day : ℕ
+day = 86400
+
+abbrev pub expiry_right : (now expires : ℕ) → Bool
+expiry_right now expires = ltb now expires && leb expires (now + day) && leb expires 999999999999999
+
+-- What a JSON string holds as it is, without white space: 0x21 to 0x7e, but no quote (34) and no backslash (92).
+abbrev pub plain_byte : ℕ → Bool
+plain_byte b = leb 33 b && leb b 126 && not (eqb b 34) && not (eqb b 92)
+
+abbrev pub plain : List ℕ → Bool
+plain [] = true
+plain (b ∷ rest) = plain_byte b && plain rest
+
+-- "The "sub" claim SHOULD include a contact URI for the application server as either a "mailto:" (email) [RFC6068] or an
+-- "https:" [RFC2818] URI." An empty one stands for no claim.
+abbrev pub subject_right : List ℕ → Bool
+subject_right [] = true
+subject_right (b ∷ rest) =
+  (same (take 7 (b ∷ rest)) (bytes "mailto:") || same (take 6 (b ∷ rest)) (bytes "https:")) && plain (b ∷ rest)
+
+-- The digit d is the byte 48 + d.
+abbrev pub decimal_in : (count n : ℕ) → List ℕ
+decimal_in zero n = []
+decimal_in (suc count) n = cond (ltb n 10) [ 48 + n ] (decimal_in count (n / 10) ++ [ 48 + n % 10 ])
+
+abbrev pub decimal : ℕ → List ℕ
+decimal n = decimal_in 15 n
+
+abbrev pub subject_part : List ℕ → List ℕ
+subject_part [] = bytes "}"
+subject_part (b ∷ rest) = (bytes ",\"sub\":\"" ++ (b ∷ rest)) ++ bytes "\"}"
+
+-- The claims as in the example of section 2.4: aud, exp and sub, without white space.
+unfoldable pub claims_of : (audience : List ℕ) (expires : ℕ) (subject : List ℕ) → List ℕ
+claims_of audience expires subject =
+  bytes "{\"aud\":\"" ++ (audience ++ (bytes "\",\"exp\":" ++ (decimal expires ++ subject_part subject)))
+
+-- "The JWT MUST use a JSON Web Signature (JWS) [RFC7515]. The signature MUST use ECDSA on the NIST P-256 curve [...]
+-- identified as "ES256"".
+abbrev pub jwt_header : List ℕ
+jwt_header = bytes "{\"typ\":\"JWT\",\"alg\":\"ES256\"}"
+
+-- ---- The field Authorization, sections 2 and 3
+
+-- The scheme "vapid", the token in the parameter t, and the public key in base64url in the parameter k.
+unfoldable pub value_of : (key claims signature : List ℕ) → List ℕ
+value_of key claims signature =
+  bytes "vapid t=" ++ (token_of jwt_header claims signature ++ (bytes ", k=" ++ encode (point key)))
+
+abbrev pub value_with : (own signature : Option (List ℕ)) (claims : List ℕ) → Option (List ℕ)
+value_with None signature claims = None
+value_with (Some own) None claims = None
+value_with (Some own) (Some signature) claims = Some (value_of own claims signature)
+
+-- The value for these claims and this signing secret, with the signature of RFC 6979. None if the secret is no secret.
+unfoldable pub authorization : (secret claims : List ℕ) → Option (List ℕ)
+authorization secret claims =
+  value_with (public_key secret) (sign secret (signing_input jwt_header claims)) claims
+
+abbrev pub value_size : (claims : ℕ) → ℕ
+value_size claims = 223 + text_size claims
+
+-- ---- Reading the field
+
+-- RFC 9110 section 11.1: the name of a scheme is "a case-insensitive token". So is the name of a parameter.
+abbrev pub lower : ℕ → ℕ
+lower b = cond (leb 65 b && leb b 90) (b + 32) b
+
+-- "vapid" and a space.
+abbrev pub scheme_right : (header : List ℕ) → Bool
+scheme_right header =
+  eqb (lower (get_or header 0 0)) 118 && eqb (lower (get_or header 1 0)) 97 && eqb (lower (get_or header 2 0)) 112
+  && eqb (lower (get_or header 3 0)) 105 && eqb (lower (get_or header 4 0)) 100 && eqb (get_or header 5 0) 32
+
+-- There is no quote in it. So no comma stands in a quoted string.
+abbrev pub unquoted : (header : List ℕ) → Bool
+unquoted header = eqb (until 34 header) (length header)
+
+abbrev pub onto : (b : ℕ) → List (List ℕ) → List (List ℕ)
+onto b [] = [ [ b ] ]
+onto b (first ∷ more) = (b ∷ first) ∷ more
+
+-- The parts between the commas.
+abbrev pub cut : List ℕ → List (List ℕ)
+cut [] = [ [] ]
+cut (b ∷ rest) = cond (eqb b 44) ([] ∷ cut rest) (onto b (cut rest))
+
+-- Spaces and tabs around a part do not count.
+abbrev pub blank : ℕ → Bool
+blank b = eqb b 32 || eqb b 9
+
+abbrev pub lead : List ℕ → List ℕ
+lead [] = []
+lead (b ∷ rest) = cond (blank b) (lead rest) (b ∷ rest)
+
+-- The length without the blanks at the end.
+abbrev pub kept : List ℕ → ℕ
+kept [] = 0
+kept (b ∷ rest) = cond (eqb (kept rest) 0 && blank b) 0 (suc (kept rest))
+
+abbrev pub trim : List ℕ → List ℕ
+trim text = take (kept (lead text)) (lead text)
+
+-- The name, which is one small letter here, and "=" (61).
+abbrev pub named : (name : ℕ) (part : List ℕ) → Bool
+named name part = eqb (lower (get_or part 0 0)) name && eqb (get_or part 1 0) 61
+
+-- All values that the parts give to a name.
+abbrev pub given : (name : ℕ) → List (List ℕ) → List (List ℕ)
+given name [] = []
+given name (part ∷ rest) = cond (named name (trim part)) (drop 2 (trim part) ∷ given name rest) (given name rest)
+
+-- The field says this token and this key: there is one t (116) and one k (107), and k is the key in the uncompressed
+-- form, in base64url. "Unknown parameters MUST be ignored".
+pub record Credentials (header token key : List ℕ) : Type 0 where
+  pub scheme_is : scheme_right header ≡ true
+  pub unquoted_is : unquoted header ≡ true
+  pub token_is : given 116 (cut (drop 6 header)) ≡ [ token ]
+  pub key_is : given 107 (cut (drop 6 header)) ≡ [ encode key ]
+  pub key_bytes : SomeBytes 65 key
+  pub form : get_or key 0 0 ≡ 4
+
+-- The rules of section 2 and 4.2 but for the 24 hours, which the code checks after this. The audience has to be there.
+abbrev pub push_policy : (audience : RefValue (List ℕ)) → Policy
+push_policy audience = record {
+  issuer = None; audience = Some audience; typ = record { now = bytes "JWT" }; typ_required = false;
+  expiry_required = true; leeway = 0;
+}
+
+-- The key of the subscription, if the caller gives one.
+abbrev pub KeyFits : (wanted : Option (RefValue (List ℕ))) (key : List ℕ) → Type 0
+KeyFits None key = ⊤
+KeyFits (Some wanted) key = key ≡ wanted.now
+
+-- The field is right: the token is signed with the key that the field shows, and its claims are right.
+pub record Trusted (header : List ℕ) (audience : RefValue (List ℕ)) (wanted : Option (RefValue (List ℕ))) (now : ℕ)
+    (payload : List ℕ) (sender : Sender) : Type 0 where
+  pub token : List ℕ
+  pub claims : Claims
+  pub credentials : Credentials header token sender.key
+  pub fits : KeyFits wanted sender.key
+  pub accepted : AcceptedES256 (drop 1 sender.key) token (push_policy audience) now payload claims
+  pub expires_is : claims.expires ≡ Some sender.expires
+  pub soon : sender.expires ≤ now + day
+
+abbrev pub BecauseVapid : Refusal → (secret endpoint subject : List ℕ) (now expires room : ℕ) → Type 0
+BecauseVapid Audience secret endpoint subject now expires room = origin_right endpoint ≡ false
+BecauseVapid Subject secret endpoint subject now expires room = subject_right subject ≡ false
+BecauseVapid Expiry secret endpoint subject now expires room = expiry_right now expires ≡ false
+BecauseVapid Long secret endpoint subject now expires room =
+  1024 < length (claims_of (origin_of endpoint) expires subject)
+BecauseVapid Room secret endpoint subject now expires room =
+  room < value_size (length (claims_of (origin_of endpoint) expires subject))
+BecauseVapid Secret secret endpoint subject now expires room =
+  authorization secret (claims_of (origin_of endpoint) expires subject) ≡ None
+BecauseVapid _ secret endpoint subject now expires room = ⊥
+
+-- Header: no token and key can be read. Each other reason is about the one token and key that the field says.
+abbrev pub BecauseCheck :
+  Refusal → (header : List ℕ) (audience : RefValue (List ℕ)) (wanted : Option (RefValue (List ℕ))) (now room : ℕ) → Type 0
+BecauseCheck Header header audience wanted now room = (token key : List ℕ) → Credentials header token key → ⊥
+BecauseCheck Key header audience wanted now room =
+  (token key : List ℕ) × Credentials header token key × (KeyFits wanted key → ⊥)
+BecauseCheck Room header audience wanted now room =
+  (token key : List ℕ) × Credentials header token key × (room < length token)
+BecauseCheck (Token why) header audience wanted now room =
+  (token key : List ℕ) × Credentials header token key
+  × BecauseES256 why (drop 1 key) token (push_policy audience) now room
+BecauseCheck Expiry header audience wanted now room =
+  (token key payload : List ℕ) × (claims : Claims) × (expires : ℕ) × Credentials header token key
+  × AcceptedES256 (drop 1 key) token (push_policy audience) now payload claims × (claims.expires ≡ Some expires)
+  × (now + day < expires)
+BecauseCheck _ header audience wanted now room = ⊥
+
+-- ---- Why a message is refused
+
+abbrev pub BecauseSeal : Refusal → (as_private ua_public : List ℕ) (text padding room : ℕ) → Type 0
+BecauseSeal Long as_private ua_public text padding room = 4096 < body_size text padding
+BecauseSeal Room as_private ua_public text padding room = room < body_size text padding
+BecauseSeal Secret as_private ua_public text padding room = public_key as_private ≡ None
+BecauseSeal Key as_private ua_public text padding room = shared_secret as_private ua_public ≡ None
+BecauseSeal _ as_private ua_public text padding room = ⊥
+
+-- Every reason but Room says that the body is not right for this receiver. Room says that the buffer is shorter than the
+-- text with its delimiter and padding.
+abbrev pub BecauseOpen : Refusal → (ua_private auth_secret body : List ℕ) (room : ℕ) → Type 0
+BecauseOpen Header ua_private auth_secret body room =
+  (one_record body ≡ false) × (opened ua_private auth_secret body ≡ None)
+BecauseOpen Room ua_private auth_secret body room = (one_record body ≡ true) × (room + 102 < length body)
+BecauseOpen Secret ua_private auth_secret body room =
+  (public_key ua_private ≡ None) × (opened ua_private auth_secret body ≡ None)
+BecauseOpen Key ua_private auth_secret body room =
+  (shared_secret ua_private (keyid_in body) ≡ None) × (opened ua_private auth_secret body ≡ None)
+BecauseOpen Sealed ua_private auth_secret body room = opened ua_private auth_secret body ≡ None
+BecauseOpen _ ua_private auth_secret body room = ⊥
+
+-- ---- For the code's own functions
+
+-- What a search for a name has found so far.
+abbrev pub held : Option (RefValue (List ℕ)) → List (List ℕ)
+held None = []
+held (Some it) = [ it.now ]
+
+-- `mark` is the last byte that is not 0, at the place `end`, and 0 if there is none.
+abbrev pub Marked : (end mark : ℕ) (plain : List ℕ) → Type 0
+Marked end mark plain =
+  ((mark ≡ 0) × (plain ≡ replicate (length plain) 0))
+  ⊎ ((1 ≤ mark) × (end < length plain) × (plain ≡ take end plain ++ (mark ∷ replicate (length plain - suc end) 0)))

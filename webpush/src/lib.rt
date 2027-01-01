@@ -1,0 +1,890 @@
+//! Web Push: the encrypted message of RFC 8291, in the content coding "aes128gcm" of RFC 8188, and the signed token of
+//! RFC 8292 (VAPID) that names the server. The definitions are in `specs/Defs.antt`.
+//!
+//! `seal` makes the body of the request to the push service, and `vapid` the value of its field `Authorization`. `open` is
+//! the receiver's half, and `check` the push service's. Nothing here draws random numbers, reads a clock or sends
+//! anything. The proofs are about the output, not about the time that the code takes.
+#![total]
+
+use stack_aesgcm::{open_128, seal_128};
+use stack_hkdf::{expand, extract};
+use stack_p256dh::shared_secret;
+use stack_jwt::{Policy, verify_es256};
+use stack_p256sign::{public_key, sign};
+
+ghost { from Rattle.stack_jws.specs.Defs use encode, signing_input, text_size };
+ghost { from text.TextBytes use bytes };
+ghost { from RattleOwnership.References use RefValue };
+ghost { from native.List use drop, get_or, replicate, take };
+
+/// The longest body that every push service takes, RFC 8291 section 4.
+pub const MAX_BODY: usize = 4096;
+
+/// The longest text together with its padding.
+pub const MAX_TEXT: usize = 3993;
+
+/// What the browser gives to the application for one subscription.
+#[derive(Clone, Copy)]
+pub struct Subscription<'a> {
+    /// `p256dh`: the byte 4, and then x and y.
+    pub public_key: &'a [u8; 65],
+    /// `auth`.
+    pub auth_secret: &'a [u8; 16],
+}
+
+/// What the sender has to draw at random for each message. `seal` takes it away, and it is not `Copy`, so that the
+/// same value is not used for two messages by accident.
+///
+/// Two messages with the same two values to one subscription have the same key and nonce. Who sees both bodies then learns
+/// how the texts differ, and can make bodies that the browser accepts.
+#[derive(Drop)]
+pub struct Fresh {
+    /// The secret of a key pair for this message alone. It is never the secret that signs the tokens.
+    pub secret: [u8; 32],
+    pub salt: [u8; 16],
+}
+
+/// Why a function of this library refuses.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Refusal {
+    /// The text and its padding have more than `MAX_TEXT` bytes together, or the claims more than 1024.
+    Long,
+    /// The buffer is too short.
+    Room,
+    /// The caller's own secret is 0 or not below n.
+    Secret,
+    /// The public key of the other side is not a point of the curve in the uncompressed form. For `check`: the key is
+    /// not the one of the subscription.
+    Key,
+    /// The body does not start with a right header, or what follows is not one record. For `check`: the field is not
+    /// `vapid` with one `t` and one `k` that is a key.
+    Header,
+    /// The record was not sealed for this receiver, or was changed, or its padding is not right.
+    Sealed,
+    /// The endpoint is not an `https` URL with its host in the normal form.
+    Audience,
+    /// The subject does not begin with `mailto:` or `https:`, or has a byte that would need an escape.
+    Subject,
+    /// The expiry is not after the time, or is more than 24 hours after it.
+    Expiry,
+    /// The token is refused, for this reason.
+    Token(stack_jwt::Refusal),
+}
+
+// ---- Buffers
+
+/// Store zeros everywhere.
+fn wipe(out: &mut [u8])
+    ensures { out.new ≡ replicate (length out.old) 0 }
+{
+    let mut i: usize = 0;
+    while i < out.len() {
+        out[i] = 0;
+        i += 1;
+    }
+}
+
+/// Write `bytes` over `out` from place `at` on. This gives the place after them.
+fn put(out: &mut [u8], at: usize, bytes: &[u8]) -> usize
+    requires { at + length bytes.now ≤ length out.old }
+    ensures end { result ≡ at + length bytes.now }
+    ensures text { specs.Put bytes.now at out.old out.new }
+    ensures size { length out.new ≡ length out.old }
+{
+    out[at..at + bytes.len()].copy_from_slice(bytes);
+    at + bytes.len()
+}
+
+// ---- The keys
+
+/// What both sides derive for one message.
+#[derive(Drop)]
+struct Keys {
+    key: [u8; 16],
+    nonce: [u8; 12],
+}
+
+/// The uncompressed form of a public key.
+fn point(key: &[u8; 64]) -> [u8; 65]
+    ensures { result ≡ specs.point key.now }
+{
+    let mut out = [4u8; 65];
+    put(&mut out, 1, key);
+    out
+}
+
+fn key_info(ua_public: &[u8; 65], as_public: &[u8; 65]) -> [u8; 144]
+    ensures { result ≡ specs.key_info ua_public.now as_public.now }
+{
+    let mut out = [0u8; 144];
+    let a = put(&mut out, 0, b"WebPush: info\x00");
+    let b = put(&mut out, a, ua_public);
+    put(&mut out, b, as_public);
+    out
+}
+
+fn message_keys(
+    ecdh_secret: &[u8; 32], auth_secret: &[u8; 16], salt: &[u8], ua_public: &[u8; 65], as_public: &[u8; 65],
+) -> Keys
+    ensures key {
+        result.key
+            ≡ specs.CEK (specs.message_prk ecdh_secret.now auth_secret.now salt.now ua_public.now as_public.now)
+    }
+    ensures nonce {
+        result.nonce
+            ≡ specs.NONCE (specs.message_prk ecdh_secret.now auth_secret.now salt.now ua_public.now as_public.now)
+    }
+{
+    let mut ikm = [0u8; 32];
+    expand(&extract(auth_secret, ecdh_secret), &key_info(ua_public, as_public), &mut ikm);
+    let prk = extract(salt, &ikm);
+    let mut key = [0u8; 16];
+    expand(&prk, b"Content-Encoding: aes128gcm\x00", &mut key);
+    let mut nonce = [0u8; 12];
+    expand(&prk, b"Content-Encoding: nonce\x00", &mut nonce);
+    Keys { key, nonce }
+}
+
+// ---- The sender
+
+/// The text, the delimiter 2 and the padding. They fill the buffer.
+fn fill_record(room: &mut [u8], text: &[u8], padding: usize)
+    requires { length room.old ≡ length text.now + 1 + padding }
+    ensures { room.new ≡ specs.record_of text.now padding }
+{
+    wipe(room);
+    let end = put(room, 0, text);
+    put(room, end, &[2]);
+}
+
+/// The encrypted record with its tag. It fills the buffer.
+fn fill_protected(room: &mut [u8], keys: &Keys, text: &[u8], padding: usize)
+    requires size { length room.old ≡ length text.now + padding + 17 }
+    requires small { length text.now + padding ≤ 3993 }
+    ensures { room.new ≡ specs.protect keys.now.key keys.now.nonce (specs.record_of text.now padding) }
+{
+    let (plain, last) = room.split_at_mut(text.len() + 1 + padding);
+    fill_record(plain, text, padding);
+    let (tag, _) = seal_128(&keys.key, &keys.nonce, &[], plain);
+    last.copy_from_slice(&tag);
+}
+
+/// Write the whole body at the start of `out`.
+fn write_body(
+    out: &mut [u8], keys: &Keys, salt: &[u8; 16], as_public: &[u8; 65], text: &[u8], padding: usize,
+)
+    requires room { specs.body_size (length text.now) padding ≤ length out.old }
+    requires small { length text.now + padding ≤ 3993 }
+    ensures {
+        specs.Put
+            (specs.header salt.now as_public.now
+                ++ specs.protect keys.now.key keys.now.nonce (specs.record_of text.now padding))
+            0 out.old out.new
+    }
+{
+    let a = put(out, 0, salt);
+    let b = put(out, a, &[0, 0, 16, 0, 65]);
+    let c = put(out, b, as_public);
+    fill_protected(&mut out[c..c + text.len() + padding + 17], keys, text, padding);
+}
+
+/// The length of the body for a text of this length with this padding. None if it is above `MAX_BODY`.
+pub fn body_len(text: usize, padding: usize) -> Option<usize>
+    ensures value { (size : ℕ) → result ≡ Some size → (size ≡ specs.body_size text padding) × (size ≤ 4096) }
+    ensures refused { result ≡ None → 4096 < specs.body_size text padding }
+    ensures limits { (types.MAX_BODY ≡ 4096) × (types.MAX_TEXT ≡ 3993) }
+{
+    if text > MAX_TEXT || padding > MAX_TEXT - text {
+        return None;
+    }
+    Some(103 + text + padding)
+}
+
+/// Encrypt a message for one subscription, and write the body of the request at the start of `out`. The result is its
+/// length, `body_len(text.len(), padding)`, and the rest of `out` is as it was. The request also needs the field
+/// `Content-Encoding: aes128gcm`.
+///
+/// The padding hides how long the text is: only the sum of the two lengths shows. If this refuses, `out` is unchanged.
+/// After `Secret`, draw a new secret: this happens to about one in 2^32 random secrets. `Key` says that the subscription
+/// is wrong, and no other secret helps.
+pub fn seal(
+    to: &Subscription<'_>, fresh: Fresh, text: &[u8], padding: usize, out: &mut [u8],
+) -> Result<usize, Refusal>
+    ensures sealed {
+        (size : ℕ) → result ≡ Ok size
+            → (specs.sealed fresh.secret fresh.salt to.now.public_key.now to.now.auth_secret.now text.now padding
+                    ≡ Some (take size out.new))
+                × (size ≡ specs.body_size (length text.now) padding) × (size ≤ 4096) × (size ≤ length out.old)
+                × (drop size out.new ≡ drop size out.old)
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → specs.BecauseSeal why fresh.secret to.now.public_key.now (length text.now) padding (length out.old)
+                × (out.new ≡ out.old)
+    }
+{
+    let Some(size) = body_len(text.len(), padding) else { return Err(Refusal::Long); };
+    if size > out.len() {
+        return Err(Refusal::Room);
+    }
+    let Some(own) = public_key(&fresh.secret) else { return Err(Refusal::Secret); };
+    let Some(ecdh_secret) = shared_secret(&fresh.secret, to.public_key) else { return Err(Refusal::Key); };
+    let as_public = point(&own);
+    let keys = message_keys(&ecdh_secret, to.auth_secret, &fresh.salt, to.public_key, &as_public);
+    write_body(out, &keys, &fresh.salt, &as_public, text, padding);
+    Ok(size)
+}
+
+// ---- The receiver
+
+/// One of two numbers, without a branch.
+fn pick(flag: bool, yes: usize, no: usize) -> usize
+    ensures { result ≡ cond flag yes no }
+{
+    let one = flag as usize;
+    yes * one + no * (1 - one)
+}
+
+/// The last byte that is not 0, and its place. It reads every byte, and its time does not depend on them.
+fn last_mark(plain: &[u8]) -> (usize, usize)
+    ensures { specs.Marked result.0 result.1 plain.now }
+{
+    let mut end: usize = 0;
+    let mut mark: usize = 0;
+    let mut i: usize = 0;
+    while i < plain.len() {
+        let b = plain[i] as usize;
+        end = pick(b != 0, i, end);
+        mark = pick(b != 0, b, mark);
+        i += 1;
+    }
+    (end, mark)
+}
+
+/// Decrypt in place. The buffer then holds the text and zeros, or nothing but zeros.
+fn unprotect(plain: &mut [u8], keys: &Keys, tag: &[u8; 16]) -> Option<usize>
+    requires { length plain.old < 2 ^ 32 }
+    ensures found {
+        (size : ℕ) → result ≡ Some size
+            → specs.Holds (specs.unprotect keys.now.key keys.now.nonce plain.old tag.now) size (length plain.old)
+                plain.new
+    }
+    ensures refused {
+        result ≡ None
+            → (specs.unprotect keys.now.key keys.now.nonce plain.old tag.now ≡ None)
+                × (plain.new ≡ replicate (length plain.old) 0)
+    }
+{
+    if !open_128(&keys.key, &keys.nonce, &[], plain, tag) {
+        wipe(plain);
+        return None;
+    }
+    let (end, mark) = last_mark(plain);
+    if mark != 2 {
+        wipe(plain);
+        return None;
+    }
+    wipe(plain.split_at_mut(end).1);
+    Some(end)
+}
+
+/// The parts of a body.
+#[derive(Clone, Copy)]
+struct Parts<'a> {
+    salt: &'a [u8],
+    as_public: [u8; 65],
+    sealed: &'a [u8],
+    tag: [u8; 16],
+}
+
+/// Take a body apart.
+fn parse(body: &[u8]) -> Option<Parts<'_>>
+    ensures found {
+        (it : types.Parts) → result ≡ Some it
+            → (specs.one_record body.now ≡ true) × (it.salt.now ≡ specs.salt_in body.now)
+                × (it.as_public ≡ specs.keyid_in body.now) × (it.sealed.now ≡ specs.sealed_in body.now)
+                × (it.tag ≡ specs.tag_in body.now) × (length it.sealed.now + 102 ≡ length body.now)
+                × (length it.sealed.now < 2 ^ 32)
+    }
+    ensures refused { result ≡ None → specs.one_record body.now ≡ false }
+{
+    let n = body.len();
+    if n < 103 || body[20] != 65 {
+        return None;
+    }
+    let mut rs = [0u8; 4];
+    rs.copy_from_slice(&body[16..20]);
+    let rs = u32::from_be_bytes(rs);
+    if rs < 18 || (n - 86) as u64 > rs as u64 {
+        return None;
+    }
+    let mut as_public = [0u8; 65];
+    as_public.copy_from_slice(&body[21..86]);
+    let mut tag = [0u8; 16];
+    tag.copy_from_slice(body.split_at(n - 16).1);
+    Some(Parts { salt: body.split_at(16).0, as_public, sealed: body.split_at(86).1.split_at(n - 102).0, tag })
+}
+
+/// Decrypt a body. `secret` is the receiver's, whose public key the subscription shows, and the result is the length of the
+/// text. `out` then holds the text and zeros up to its end. It needs room for `body.len() - 102` bytes, which is the text
+/// with its delimiter and its padding.
+///
+/// If this refuses, `out` has nothing but zeros, and what was in it before is gone. One record is accepted, as RFC 8291
+/// section 4 demands, with any record size from 18 on that the record does not exceed.
+pub fn open(secret: &[u8; 32], auth_secret: &[u8; 16], body: &[u8], out: &mut [u8]) -> Result<usize, Refusal>
+    ensures opened {
+        (size : ℕ) → result ≡ Ok size
+            → specs.Holds (specs.opened secret.now auth_secret.now body.now) size (length out.old) out.new
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → specs.BecauseOpen why secret.now auth_secret.now body.now (length out.old)
+                × (out.new ≡ replicate (length out.old) 0)
+    }
+{
+    wipe(out);
+    let Some(it) = parse(body) else { return Err(Refusal::Header); };
+    if it.sealed.len() > out.len() {
+        return Err(Refusal::Room);
+    }
+    let Some(own) = public_key(secret) else { return Err(Refusal::Secret); };
+    let Some(ecdh_secret) = shared_secret(secret, &it.as_public) else { return Err(Refusal::Key); };
+    let keys = message_keys(&ecdh_secret, auth_secret, it.salt, &point(&own), &it.as_public);
+    let (plain, _) = out.split_at_mut(it.sealed.len());
+    plain.copy_from_slice(it.sealed);
+    let Some(size) = unprotect(plain, &keys, &it.tag) else { return Err(Refusal::Sealed); };
+    Ok(size)
+}
+
+// ---- VAPID: the address
+
+fn host_byte(b: u8) -> bool
+    ensures { result ≡ specs.host_byte b }
+{
+    (b'a' <= b && b <= b'z') || (b'0' <= b && b <= b'9') || b == b'-' || b == b'_'
+}
+
+/// The byte at a place, or 0 after the end.
+fn byte_at(text: &[u8], i: usize) -> u8
+    ensures { result ≡ get_or text.now i 0 }
+{
+    if i < text.len() { text[i] } else { 0 }
+}
+
+/// What is left after the first `n` bytes.
+fn skip(text: &[u8], n: usize) -> &[u8]
+    ensures { result.now ≡ drop n text.now }
+{
+    if n < text.len() { text.split_at(n).1 } else { text.split_at(text.len()).1 }
+}
+
+/// The first `n` bytes, or all of them.
+fn front(text: &[u8], n: usize) -> &[u8]
+    ensures { result.now ≡ take n text.now }
+{
+    if n < text.len() { text.split_at(n).0 } else { text.split_at(text.len()).0 }
+}
+
+/// Whether two texts are equal.
+fn equal(one: &[u8], other: &[u8]) -> bool
+    ensures yes { result ≡ true → one.now ≡ other.now }
+    ensures no { result ≡ false → one.now ≡ other.now → ⊥ }
+{
+    one == other
+}
+
+/// The same, as the definitions say it.
+fn same(one: &[u8], other: &[u8]) -> bool
+    ensures { result ≡ specs.same one.now other.now }
+{
+    equal(one, other)
+}
+
+/// The place of the first `stop`, or the length.
+fn until(stop: u8, text: &[u8]) -> usize
+    ensures value { result ≡ specs.until stop text.now }
+    ensures bound { result ≤ length text.now }
+{
+    let mut i: usize = 0;
+    let mut rest = text;
+    while let [b, more @ ..] = rest {
+        if *b == stop {
+            return i;
+        }
+        i += 1;
+        rest = more;
+    }
+    i
+}
+
+/// The length of the host with its port.
+fn host_size(text: &[u8]) -> usize
+    ensures value { result ≡ specs.host_size text.now }
+    ensures bound { result ≤ length text.now }
+{
+    let mut i: usize = 0;
+    let mut rest = text;
+    while let [b, more @ ..] = rest {
+        if *b == b'/' || *b == b'?' || *b == b'#' {
+            return i;
+        }
+        i += 1;
+        rest = more;
+    }
+    i
+}
+
+/// Whether a text is names with one dot between two of them.
+fn is_name(text: &[u8]) -> bool
+    ensures { result ≡ specs.name_right false text.now }
+{
+    let mut open = false;
+    for &b in text {
+        if b == b'.' {
+            if !open {
+                return false;
+            }
+            open = false;
+        } else {
+            if !host_byte(b) {
+                return false;
+            }
+            open = true;
+        }
+    }
+    open
+}
+
+fn is_digits(text: &[u8]) -> bool
+    ensures { result ≡ specs.digits_only text.now }
+{
+    for &b in text {
+        if !(b'0' <= b && b <= b'9') {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether a number is at most 65535, the last port.
+fn fits_port(digits: &[u8]) -> bool
+    ensures { result ≡ leb (specs.number 0 digits.now) 65535 }
+{
+    let mut value: u32 = 0;
+    for &b in digits {
+        value = value * 10 + b.saturating_sub(48) as u32;
+        if value > 65535 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether a text is nothing, or a colon and a port that is not 443.
+fn is_port(text: &[u8]) -> bool
+    ensures { result ≡ specs.port_right text.now }
+{
+    let [_colon, digits @ ..] = text else { return true; };
+    1 <= digits.len() && digits.len() <= 5 && !(byte_at(digits, 0) == b'0') && is_digits(digits)
+        && !same(digits, b"443") && fits_port(digits)
+}
+
+fn is_authority(host: &[u8]) -> bool
+    ensures { result ≡ specs.authority_right host.now }
+{
+    let (name, port) = host.split_at(until(b':', host));
+    is_name(name) && is_port(port)
+}
+
+/// The origin of an `https` URL: the scheme, the host and the port, if there is one, without what follows. This is the
+/// audience of the token. The URL has to be in the form in which a browser writes it: small letters, and no port 443.
+/// There can be no user name, and no IPv6 address.
+///
+/// This does not say that the host is a push service, or that it is not a machine of the caller's own network.
+pub fn origin(url: &[u8]) -> Option<&[u8]>
+    ensures found {
+        (it : RefValue (List ℕ)) → result ≡ Some it
+            → (specs.origin_right url.now ≡ true) × (it.now ≡ specs.origin_of url.now)
+    }
+    ensures refused { result ≡ None → specs.origin_right url.now ≡ false }
+{
+    if !same(front(url, 8), b"https://") {
+        return None;
+    }
+    let beyond = skip(url, 8);
+    let size = host_size(beyond);
+    if !is_authority(beyond.split_at(size).0) {
+        return None;
+    }
+    Some(front(url, 8 + size))
+}
+
+// ---- VAPID: the claims
+
+fn is_plain(text: &[u8]) -> bool
+    ensures { result ≡ specs.plain text.now }
+{
+    for &b in text {
+        if !(33 <= b && b <= 126) || b == b'"' || b == b'\\' {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_subject(text: &[u8]) -> bool
+    ensures { result ≡ specs.subject_right text.now }
+{
+    if text.len() == 0 {
+        return true;
+    }
+    (same(front(text, 7), b"mailto:") || same(front(text, 6), b"https:")) && is_plain(text)
+}
+
+fn is_expiry(now: u64, expires: u64) -> bool
+    ensures { result ≡ specs.expiry_right now expires }
+{
+    now < expires && expires - now <= 86400 && expires <= 999999999999999
+}
+
+/// The digits of a time, at the end of the array. They start at the place that is returned with it.
+fn digits_of(n: u64) -> ([u8; 15], usize)
+    requires { n ≤ 999999999999999 }
+    ensures small { result.1 ≤ 14 }
+    ensures value { drop result.1 result.0 ≡ specs.decimal n }
+{
+    let mut digits = [0u8; 15];
+    let mut rest = n;
+    let mut i: usize = 14;
+    while rest >= 10 {
+        digits[i] = 48 + (rest % 10) as u8;
+        rest = rest / 10;
+        i -= 1;
+    }
+    digits[i] = 48 + rest as u8;
+    (digits, i)
+}
+
+/// Write the claim `sub`, if there is one, and the end of the object.
+fn put_subject(out: &mut [u8], at: usize, subject: &[u8]) -> usize
+    requires { at + length (specs.subject_part subject.now) ≤ length out.old }
+    ensures end { result ≡ at + length (specs.subject_part subject.now) }
+    ensures text { specs.Put (specs.subject_part subject.now) at out.old out.new }
+    ensures size { length out.new ≡ length out.old }
+{
+    if subject.len() == 0 {
+        return put(out, at, b"}");
+    }
+    let a = put(out, at, b",\"sub\":\"");
+    let b = put(out, a, subject);
+    put(out, b, b"\"}")
+}
+
+/// Write the claims at the start of `out`. None if they are too long.
+fn write_claims(out: &mut [u8], audience: &[u8], expires: u64, subject: &[u8]) -> Option<usize>
+    requires room { length out.old ≡ 1024 }
+    requires small { expires ≤ 999999999999999 }
+    ensures written {
+        (size : ℕ) → result ≡ Some size
+            → (size ≤ 1024) × (take size out.new ≡ specs.claims_of audience.now expires subject.now)
+    }
+    ensures refused { result ≡ None → 1024 < length (specs.claims_of audience.now expires subject.now) }
+{
+    let (digits, start) = digits_of(expires);
+    let digits = skip(&digits, start);
+    if audience.len() > 1024 || subject.len() > 1024 {
+        return None;
+    }
+    let last = if subject.len() == 0 { 1 } else { subject.len() + 10 };
+    if 16 + audience.len() + digits.len() + last > 1024 {
+        return None;
+    }
+    let a = put(out, 0, b"{\"aud\":\"");
+    let b = put(out, a, audience);
+    let c = put(out, b, b"\",\"exp\":");
+    let d = put(out, c, digits);
+    Some(put_subject(out, d, subject))
+}
+
+// ---- VAPID: the field
+
+/// Write the base64url text of `bytes` over `out` from place `at` on.
+fn put_encoded(out: &mut [u8], at: usize, bytes: &[u8]) -> usize
+    requires { at + text_size (length bytes.now) ≤ length out.old }
+    ensures end { result ≡ at + text_size (length bytes.now) }
+    ensures text { specs.Put (encode bytes.now) at out.old out.new }
+    ensures size { length out.new ≡ length out.old }
+{
+    let (_, rest) = out.split_at_mut(at);
+    match stack_jws::encode(bytes, rest) {
+        Some(size) => at + size,
+        None => at,
+    }
+}
+
+/// Write what is signed at the start of `out`.
+fn write_input(out: &mut [u8], claims: &[u8]) -> usize
+    requires room { length out.old ≡ 1403 }
+    requires small { length claims.now ≤ 1024 }
+    ensures end { result ≡ 37 + text_size (length claims.now) }
+    ensures text { take result out.new ≡ signing_input specs.jwt_header claims.now }
+{
+    let a = put_encoded(out, 0, b"{\"typ\":\"JWT\",\"alg\":\"ES256\"}");
+    let b = put(out, a, b".");
+    put_encoded(out, b, claims)
+}
+
+/// Write the value of the field at the start of `out`.
+fn write_value(out: &mut [u8], input: &[u8], signature: &[u8; 64], key: &[u8; 65])
+    requires { length input.now + 186 ≤ length out.old }
+    ensures {
+        specs.Put
+            (((((bytes "vapid t=" ++ input.now) ++ bytes ".") ++ encode signature.now) ++ bytes ", k=") ++ encode key.now)
+            0 out.old out.new
+    }
+{
+    let a = put(out, 0, b"vapid t=");
+    let b = put(out, a, input);
+    let c = put(out, b, b".");
+    let d = put_encoded(out, c, signature);
+    let e = put(out, d, b", k=");
+    put_encoded(out, e, key);
+}
+
+/// Write the value of the field `Authorization` for a request to this endpoint at the start of `out`:
+/// `vapid t=TOKEN, k=KEY`. The result is its length, and the rest of `out` is as it was.
+///
+/// `endpoint` is the URL of the subscription, or its origin alone. `subject` is a contact for the operator of the push
+/// service, `mailto:` or `https:`, or empty for none. `now` and `expires` are seconds since 1970, and `expires` may be at
+/// most 24 hours later. The value may serve for all requests to this origin until then. The claims may have at most 1024
+/// bytes, and 1589 bytes of room are always enough. If this refuses, `out` is unchanged.
+///
+/// `secret` signs tokens and nothing else. Its public key is the `applicationServerKey` of the subscriptions.
+pub fn vapid(
+    secret: &[u8; 32], endpoint: &[u8], subject: &[u8], now: u64, expires: u64, out: &mut [u8],
+) -> Result<usize, Refusal>
+    ensures signed {
+        (size : ℕ) → result ≡ Ok size
+            → (specs.authorization secret.now (specs.claims_of (specs.origin_of endpoint.now) expires subject.now)
+                    ≡ Some (take size out.new))
+                × (specs.origin_right endpoint.now ≡ true) × (specs.subject_right subject.now ≡ true)
+                × (now < expires) × (expires ≤ now + 86400)
+                × (size ≤ length out.old) × (drop size out.new ≡ drop size out.old)
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → specs.BecauseVapid why secret.now endpoint.now subject.now now expires (length out.old)
+                × (out.new ≡ out.old)
+    }
+{
+    let Some(audience) = origin(endpoint) else { return Err(Refusal::Audience); };
+    if !is_subject(subject) {
+        return Err(Refusal::Subject);
+    }
+    if !is_expiry(now, expires) {
+        return Err(Refusal::Expiry);
+    }
+    let mut claims = [0u8; 1024];
+    let Some(size) = write_claims(&mut claims, audience, expires, subject) else { return Err(Refusal::Long); };
+    let mut input = [0u8; 1403];
+    let end = write_input(&mut input, claims.split_at(size).0);
+    let input = input.split_at(end).0;
+    if end + 186 > out.len() {
+        return Err(Refusal::Room);
+    }
+    let Some(key) = public_key(secret) else { return Err(Refusal::Secret); };
+    let Some(signature) = sign(secret, input) else { return Err(Refusal::Secret); };
+    write_value(out, input, &signature, &point(&key));
+    Ok(end + 186)
+}
+
+// ---- VAPID: the check
+
+fn lower(b: u8) -> u8
+    ensures { result ≡ specs.lower b }
+{
+    if b'A' <= b && b <= b'Z' { b + 32 } else { b }
+}
+
+fn is_scheme(header: &[u8]) -> bool
+    ensures { result ≡ specs.scheme_right header.now }
+{
+    lower(byte_at(header, 0)) == b'v' && lower(byte_at(header, 1)) == b'a' && lower(byte_at(header, 2)) == b'p'
+        && lower(byte_at(header, 3)) == b'i' && lower(byte_at(header, 4)) == b'd' && byte_at(header, 5) == b' '
+}
+
+fn is_blank(b: u8) -> bool
+    ensures { result ≡ specs.blank b }
+{
+    b == b' ' || b == b'\t'
+}
+
+/// A text without the blanks in front.
+fn lead(text: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.lead text.now }
+{
+    let mut rest = text;
+    while let [b, more @ ..] = rest {
+        if !is_blank(*b) {
+            return rest;
+        }
+        rest = more;
+    }
+    rest
+}
+
+/// The length without the blanks at the end.
+fn kept(text: &[u8]) -> usize
+    ensures value { result ≡ specs.kept text.now }
+    ensures bound { result ≤ length text.now }
+{
+    let mut last: usize = 0;
+    let mut i: usize = 0;
+    while i < text.len() {
+        if !is_blank(text[i]) {
+            last = i + 1;
+        }
+        i += 1;
+    }
+    last
+}
+
+fn trim(text: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.trim text.now }
+{
+    let rest = lead(text);
+    rest.split_at(kept(rest)).0
+}
+
+fn is_named(name: u8, part: &[u8]) -> bool
+    ensures { result ≡ specs.named name part.now }
+{
+    lower(byte_at(part, 0)) == name && byte_at(part, 1) == b'='
+}
+
+/// The value of a parameter that occurs once.
+fn find(name: u8, text: &[u8]) -> Option<&[u8]>
+    ensures found {
+        (it : RefValue (List ℕ)) → result ≡ Some it → specs.given name (specs.cut text.now) ≡ [ it.now ]
+    }
+    ensures refused { result ≡ None → (it : List ℕ) → specs.given name (specs.cut text.now) ≡ [ it ] → ⊥ }
+{
+    let mut found: Option<&[u8]> = None;
+    let mut rest = text;
+    'parts: loop {
+        let at = until(b',', rest);
+        let part = trim(rest.split_at(at).0);
+        if is_named(name, part) {
+            if let Some(_) = found {
+                return None;
+            }
+            found = Some(skip(part, 2));
+        }
+        if at == rest.len() {
+            return found;
+        }
+        rest = rest.split_at(at + 1).1;
+    }
+}
+
+/// The token and the key that a field says.
+#[derive(Clone, Copy)]
+struct Said<'a> {
+    token: &'a [u8],
+    key: [u8; 65],
+}
+
+fn read(header: &[u8]) -> Option<Said<'_>>
+    ensures found { (it : types.Said) → result ≡ Some it → specs.Credentials header.now it.token.now it.key }
+    ensures refused { result ≡ None → (token key : List ℕ) → specs.Credentials header.now token key → ⊥ }
+{
+    if !is_scheme(header) || until(b'"', header) != header.len() {
+        return None;
+    }
+    let rest = skip(header, 6);
+    let Some(token) = find(b't', rest) else { return None; };
+    let Some(text) = find(b'k', rest) else { return None; };
+    let mut key = [0u8; 65];
+    let Some(size) = stack_jws::decode(text, &mut key) else { return None; };
+    if size != 65 || key[0] != 4 {
+        return None;
+    }
+    Some(Said { token, key })
+}
+
+/// Who sent a request.
+#[derive(Clone, Copy)]
+pub struct Sender {
+    /// The public key that signed the token, in the uncompressed form.
+    pub key: [u8; 65],
+    /// The number of bytes of the claims, which stand at the start of `out`.
+    pub length: usize,
+    /// `exp`.
+    pub expires: u64,
+}
+
+fn is_wanted(wanted: Option<&[u8; 65]>, key: &[u8; 65]) -> bool
+    ensures yes { result ≡ true → specs.KeyFits wanted key.now }
+    ensures no { result ≡ false → specs.KeyFits wanted key.now → ⊥ }
+{
+    match wanted {
+        None => true,
+        Some(wanted) => equal(key, wanted),
+    }
+}
+
+/// Check the field `Authorization` of a request, as a push service does. `audience` is the service's own origin, and
+/// `subscription_key` the key that the subscription is restricted to, if there is one. On success `out` holds the claims
+/// and then zeros; `sub` is for the caller to read. It needs at most as much room as the field is long. If this refuses,
+/// `out` has nothing but zeros.
+///
+/// Without `subscription_key` this says only that somebody has the secret of the key that the field shows.
+///
+/// A field with a quote is refused, although RFC 9110 allows parameters in quotes.
+pub fn check(
+    authorization: &[u8], audience: &[u8], subscription_key: Option<&[u8; 65]>, now: u64, out: &mut [u8],
+) -> Result<Sender, Refusal>
+    ensures trusted {
+        (sender : types.Sender) → result ≡ Ok sender
+            → (payload : List ℕ) × specs.Trusted authorization.now audience subscription_key now payload sender
+                × (sender.length ≡ length payload) × (sender.length ≤ length out.old)
+                × (out.new ≡ specs.filled payload (length out.old))
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → specs.BecauseCheck why authorization.now audience subscription_key now (length out.old)
+                × (out.new ≡ replicate (length out.old) 0)
+    }
+{
+    wipe(out);
+    let Some(said) = read(authorization) else { return Err(Refusal::Header); };
+    if !is_wanted(subscription_key, &said.key) {
+        return Err(Refusal::Key);
+    }
+    let mut key = [0u8; 64];
+    key.copy_from_slice(&said.key[1..65]);
+    let policy = Policy {
+        issuer: None, audience: Some(audience), typ: b"JWT", typ_required: false, expiry_required: true, leeway: 0,
+    };
+    match verify_es256(&key, said.token, &policy, now, out) {
+        Err(why) => {
+            wipe(out);
+            match why {
+                stack_jwt::Refusal::NoRoom => Err(Refusal::Room),
+                _ => Err(Refusal::Token(why)),
+            }
+        }
+        Ok(claims) => {
+            let Some(expires) = claims.expires else {
+                wipe(out);
+                return Err(Refusal::Expiry);
+            };
+            if expires.saturating_sub(now) > 86400 {
+                wipe(out);
+                return Err(Refusal::Expiry);
+            }
+            wipe(out.split_at_mut(claims.length).1);
+            Ok(Sender { key: said.key, length: claims.length, expires })
+        }
+    }
+}

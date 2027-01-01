@@ -1,0 +1,107 @@
+//! Make a push message that only the browser of the subscription can open, and whose length says nothing about its text.
+//! The exit code is the number of the first failing case, and zero when every case passes.
+#![total]
+
+use stack_p256sign::public_key;
+use stack_webpush::{Fresh, Subscription, check, open, origin, seal, vapid};
+
+ghost { from Rattle.stack_p256sign.specs.Defs use public_key as public_key_of };
+ghost { from Rattle.stack_webpush.specs.Defs use authorization, claims_of, opened, origin_of, point };
+ghost { from native.List use take };
+
+/// What a browser gave to the site, and the site stored.
+#[derive(Clone, Copy)]
+struct Browser<'a> {
+    endpoint: &'a [u8],
+    public_key: &'a [u8; 65],
+    auth_secret: &'a [u8; 16],
+}
+
+/// The field `Authorization` and the body of a request to the push service, for a text of at most 512 bytes. The results
+/// are their lengths. The token is good for twelve hours from `now`.
+fn message(
+    secret: &[u8; 32], contact: &[u8], browser: &Browser<'_>, fresh: Fresh, text: &[u8], now: u64, field: &mut [u8],
+    body: &mut [u8],
+) -> Option<(usize, usize)>
+    ensures readable {
+        (n m : ℕ) → result ≡ Some (n, m)
+            → (ua_private ua : List ℕ) → public_key_of ua_private ≡ Some ua → browser.now.public_key.now ≡ point ua
+            → opened ua_private browser.now.auth_secret.now (take m body.new) ≡ Some text.now
+    }
+    ensures even { (n m : ℕ) → result ≡ Some (n, m) → m ≡ 615 }
+    ensures signed {
+        (n m : ℕ) → result ≡ Some (n, m)
+            → (expires : ℕ) × (expires ≤ now + 86400)
+                × (authorization secret.now (claims_of (origin_of browser.now.endpoint.now) expires contact.now)
+                    ≡ Some (take n field.new))
+    }
+{
+    if text.len() > 512 {
+        return None;
+    }
+    let expires = now.saturating_add(43200);
+    let Ok(n) = vapid(secret, browser.endpoint, contact, now, expires, field) else { return None; };
+    let to = Subscription { public_key: browser.public_key, auth_secret: browser.auth_secret };
+    let Ok(m) = seal(&to, fresh, text, 512 - text.len(), body) else { return None; };
+    Some((n, m))
+}
+
+fn point_of(key: &[u8; 64]) -> [u8; 65] {
+    let mut out = [4u8; 65];
+    out[1..65].copy_from_slice(key);
+    out
+}
+
+fn main() -> u8 {
+    // The browser. Both secrets stay in it, and the site gets the public key and a copy of the second.
+    let (browser_secret, auth_secret) = ([7u8; 32], [8u8; 16]);
+    let Some(key) = public_key(&browser_secret) else { return 1; };
+    let browser_key = point_of(&key);
+    let browser = Browser {
+        endpoint: b"https://push.example.net/p/abc", public_key: &browser_key, auth_secret: &auth_secret,
+    };
+    // The site. Its public key is the `applicationServerKey` of the subscription.
+    let site_secret = [9u8; 32];
+    let Some(key) = public_key(&site_secret) else { return 1; };
+    let site_key = point_of(&key);
+
+    let text = b"Your parcel is here.";
+    let now = 1800000000;
+    let (mut field, mut body) = ([0u8; 400], [0u8; 615]);
+    // A real program draws both values from the operating system, for every message.
+    let fresh = Fresh { secret: [10u8; 32], salt: [11u8; 16] };
+    let Some((n, m)) = message(&site_secret, b"mailto:push@example.com", &browser, fresh, text, now, &mut field, &mut body)
+    else { return 2; };
+    if n > 400 || m > 615 {
+        return 2;
+    }
+    let field = field.split_at(n).0;
+    let sent = body.split_at(m).0;
+
+    // The push service: is this the site that the subscription belongs to? The body tells it nothing.
+    let Some(own) = origin(b"https://push.example.net") else { return 3; };
+    let mut claims = [0u8; 300];
+    if check(field, own, Some(&site_key), now + 60, &mut claims).is_err() {
+        return 4;
+    }
+    if check(field, own, Some(&browser_key), now + 60, &mut claims).is_ok() {
+        return 5;
+    }
+    if check(field, b"https://push.example.org", Some(&site_key), now + 60, &mut claims).is_ok() {
+        return 6;
+    }
+    if check(field, own, Some(&site_key), now + 43200, &mut claims).is_ok() {
+        return 7;
+    }
+
+    // The browser opens it, and nobody else does.
+    let mut plain = [0u8; 513];
+    let Ok(size) = open(&browser_secret, &auth_secret, sent, &mut plain) else { return 8; };
+    if size > 513 || plain.split_at(size).0 != text {
+        return 9;
+    }
+    if open(&browser_secret, &[0u8; 16], sent, &mut plain).is_ok() || plain != [0u8; 513] {
+        return 10;
+    }
+    0
+}

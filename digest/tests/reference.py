@@ -90,7 +90,7 @@ def rfc_bare(text):
         except binascii.Error:
             raise Fail from None
     if first == b'"':
-        return text.take(rb'"(?:[ !#-\[\]-~]|\\["\\])*"')[0].decode()
+        return text.take(rb'"(?:[\x20\x21\x23-\x5B\x5D-\x7E]|\\["\\])*"')[0].decode()
     if first == b"?":
         return text.take(rb"\?[01]")[0].decode()
     if first and first in b"-0123456789":

@@ -1,0 +1,105 @@
+-- The example of RFC 8291, section 5 and appendix A, computed from the definitions by the checker. The shared secret is
+-- taken from the appendix here; tests/src/main.rt starts from the private keys.
+
+from Prim.Native.Nat use ℕ
+from Rattle.stack_aesgcm.specs.Defs use
+    AES-128, Cipher, GCTR, GHASH, LastRound, MixColumns, Round, Rounds, Sbox, ShiftRows, SubBytes, affine,
+    counter_block, encrypt, extend, hash_blocks, inc32, keystream, mix, next_word as next_key, pad, product, product_steps,
+    tag, temp
+from Rattle.stack_hkdf.specs.Defs use expand, extract
+from Rattle.stack_hmac.specs.Defs use hmac
+from Rattle.stack_sha256.specs.Defs use
+    Ch, H0, K, Maj, T1, T2, add_words, compress, hash_padded, next_word, round, sha256, with_next, word_at, Σ0, Σ1, σ0, σ1
+from Rattle.stack_shamir.specs.Defs use inv, mul, pow
+from Rattle.stack_webpush.specs.Defs use
+    CEK, IKM, NONCE, PRK, body_of, cek_info, header, key_info, message_prk, nonce_info, protect, record_of
+from native.List use replicate
+from std.List use List, [], map, zip_with, ◌++◌, ◌∷◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+abbrev pub as_public : List ℕ
+as_public =
+    4 ∷ 254 ∷ 51 ∷ 244 ∷ 171 ∷ 13 ∷ 234 ∷ 113 ∷ 145 ∷ 77 ∷ 181 ∷ 88 ∷ 35 ∷ 247 ∷ 59 ∷ 84 ∷ 148 ∷ 143 ∷ 65 ∷ 48 ∷
+    109 ∷ 146 ∷ 7 ∷ 50 ∷ 219 ∷ 185 ∷ 165 ∷ 154 ∷ 83 ∷ 40 ∷ 100 ∷ 130 ∷ 32 ∷ 14 ∷ 89 ∷ 122 ∷ 123 ∷ 123 ∷ 194 ∷ 96 ∷
+    186 ∷ 28 ∷ 34 ∷ 121 ∷ 152 ∷ 88 ∷ 9 ∷ 146 ∷ 233 ∷ 57 ∷ 115 ∷ 0 ∷ 47 ∷ 48 ∷ 18 ∷ 162 ∷ 138 ∷ 232 ∷ 240 ∷ 107 ∷
+    187 ∷ 120 ∷ 229 ∷ 236 ∷ 15 ∷ []
+
+abbrev pub ua_public : List ℕ
+ua_public =
+    4 ∷ 37 ∷ 113 ∷ 178 ∷ 190 ∷ 205 ∷ 253 ∷ 227 ∷ 96 ∷ 85 ∷ 26 ∷ 175 ∷ 30 ∷ 208 ∷ 244 ∷ 205 ∷ 54 ∷ 108 ∷ 17 ∷ 206 ∷
+    190 ∷ 85 ∷ 95 ∷ 137 ∷ 188 ∷ 183 ∷ 177 ∷ 134 ∷ 165 ∷ 51 ∷ 57 ∷ 23 ∷ 49 ∷ 104 ∷ 236 ∷ 226 ∷ 235 ∷ 224 ∷ 24 ∷ 89 ∷
+    123 ∷ 211 ∷ 4 ∷ 121 ∷ 184 ∷ 110 ∷ 60 ∷ 143 ∷ 142 ∷ 206 ∷ 213 ∷ 119 ∷ 202 ∷ 89 ∷ 24 ∷ 126 ∷ 146 ∷ 70 ∷ 153 ∷ 13 ∷
+    182 ∷ 130 ∷ 0 ∷ 139 ∷ 14 ∷ []
+
+abbrev pub salt : List ℕ
+salt =
+    12 ∷ 107 ∷ 250 ∷ 173 ∷ 173 ∷ 103 ∷ 149 ∷ 136 ∷ 3 ∷ 9 ∷ 45 ∷ 69 ∷ 70 ∷ 118 ∷ 243 ∷ 151 ∷ []
+
+abbrev pub auth_secret : List ℕ
+auth_secret =
+    5 ∷ 48 ∷ 89 ∷ 50 ∷ 161 ∷ 199 ∷ 234 ∷ 190 ∷ 19 ∷ 182 ∷ 206 ∷ 201 ∷ 253 ∷ 164 ∷ 136 ∷ 130 ∷ []
+
+abbrev pub ecdh_secret : List ℕ
+ecdh_secret =
+    147 ∷ 42 ∷ 203 ∷ 214 ∷ 50 ∷ 8 ∷ 56 ∷ 113 ∷ 51 ∷ 131 ∷ 123 ∷ 12 ∷ 217 ∷ 149 ∷ 145 ∷ 28 ∷ 52 ∷ 65 ∷ 235 ∷ 102 ∷ 0 ∷
+    9 ∷ 152 ∷ 97 ∷ 74 ∷ 89 ∷ 39 ∷ 39 ∷ 174 ∷ 246 ∷ 145 ∷ 43 ∷ []
+
+abbrev pub ikm : List ℕ
+ikm =
+    75 ∷ 137 ∷ 88 ∷ 49 ∷ 191 ∷ 203 ∷ 208 ∷ 92 ∷ 66 ∷ 122 ∷ 173 ∷ 22 ∷ 132 ∷ 60 ∷ 124 ∷ 215 ∷ 114 ∷ 160 ∷ 73 ∷ 138 ∷
+    148 ∷ 219 ∷ 169 ∷ 14 ∷ 203 ∷ 53 ∷ 148 ∷ 118 ∷ 197 ∷ 216 ∷ 202 ∷ 184 ∷ []
+
+abbrev pub prk : List ℕ
+prk =
+    211 ∷ 223 ∷ 222 ∷ 81 ∷ 145 ∷ 171 ∷ 178 ∷ 252 ∷ 66 ∷ 132 ∷ 48 ∷ 134 ∷ 68 ∷ 39 ∷ 100 ∷ 46 ∷ 32 ∷ 215 ∷ 173 ∷ 23 ∷
+    134 ∷ 56 ∷ 69 ∷ 94 ∷ 72 ∷ 39 ∷ 66 ∷ 112 ∷ 240 ∷ 82 ∷ 37 ∷ 39 ∷ []
+
+abbrev pub cek : List ℕ
+cek =
+    160 ∷ 136 ∷ 85 ∷ 91 ∷ 78 ∷ 12 ∷ 69 ∷ 220 ∷ 182 ∷ 92 ∷ 223 ∷ 66 ∷ 136 ∷ 162 ∷ 241 ∷ 78 ∷ []
+
+abbrev pub nonce : List ℕ
+nonce =
+    226 ∷ 31 ∷ 253 ∷ 230 ∷ 73 ∷ 87 ∷ 39 ∷ 145 ∷ 63 ∷ 170 ∷ 122 ∷ 13 ∷ []
+
+abbrev pub ciphertext : List ℕ
+ciphertext =
+    242 ∷ 151 ∷ 222 ∷ 91 ∷ 66 ∷ 155 ∷ 186 ∷ 113 ∷ 83 ∷ 211 ∷ 164 ∷ 174 ∷ 12 ∷ 170 ∷ 9 ∷ 31 ∷ 212 ∷ 37 ∷ 243 ∷ 180 ∷
+    181 ∷ 65 ∷ 74 ∷ 221 ∷ 138 ∷ 179 ∷ 122 ∷ 25 ∷ 193 ∷ 187 ∷ 176 ∷ 92 ∷ 245 ∷ 203 ∷ 91 ∷ 42 ∷ 46 ∷ 5 ∷ 98 ∷ 213 ∷
+    88 ∷ 99 ∷ 86 ∷ 65 ∷ 236 ∷ 82 ∷ 129 ∷ 44 ∷ 108 ∷ 143 ∷ 244 ∷ 46 ∷ 149 ∷ 204 ∷ 184 ∷ 107 ∷ 231 ∷ 205 ∷ []
+
+pub IKM-is : IKM ecdh_secret auth_secret ua_public as_public ≡ ikm
+unfolding IKM key_info hmac Ch H0 K Maj T1 T2 add_words compress hash_padded next_word round sha256 with_next word_at Σ0 Σ1 σ0 σ1 replicate
+IKM-is = refl
+
+pub PRK-is : PRK salt ikm ≡ prk
+unfolding PRK hmac Ch H0 K Maj T1 T2 add_words compress hash_padded next_word round sha256 with_next word_at Σ0 Σ1 σ0 σ1 replicate
+PRK-is = refl
+
+pub CEK-is : CEK prk ≡ cek
+unfolding CEK cek_info hmac Ch H0 K Maj T1 T2 add_words compress hash_padded next_word round sha256 with_next word_at Σ0 Σ1 σ0 σ1 replicate
+CEK-is = refl
+
+pub NONCE-is : NONCE prk ≡ nonce
+unfolding NONCE nonce_info hmac Ch H0 K Maj T1 T2 add_words compress hash_padded next_word round sha256 with_next word_at Σ0 Σ1 σ0 σ1 replicate
+NONCE-is = refl
+
+abbrev pub plaintext : List ℕ
+plaintext = bytes "When I grow up, I want to be a watermelon"
+
+-- The ciphertext with its tag.
+pub sealed-is : protect cek nonce (record_of plaintext 0) ≡ ciphertext
+unfolding protect record_of AES-128 Cipher GCTR GHASH LastRound MixColumns Round Rounds Sbox ShiftRows SubBytes affine counter_block extend
+  hash_blocks inc32 keystream mix next_key pad product product_steps tag temp inv pow mul map zip_with replicate
+sealed-is = refl
+
+-- The body of the request.
+pub body-is : body_of ecdh_secret auth_secret salt ua_public as_public plaintext 0
+  ≡ salt ++ (0 ∷ 0 ∷ 16 ∷ 0 ∷ 65 ∷ as_public) ++ ciphertext
+unfolding body_of header message_prk
+body-is =
+  let prk-is = ap (PRK salt) IKM-is ∙ PRK-is in
+  (λ i. header salt as_public ++ protect (CEK (prk-is i)) (NONCE (prk-is i)) (record_of plaintext 0))
+    ∙ (λ i. header salt as_public ++ protect (CEK-is i) (NONCE-is i) (record_of plaintext 0))
+    ∙ ap (λ l. header salt as_public ++ l) sealed-is

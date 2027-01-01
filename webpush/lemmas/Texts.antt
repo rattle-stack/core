@@ -1,0 +1,199 @@
+-- Lists of bytes: pieces of a buffer, equal texts, and the padding.
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.stack_webpush.specs.Defs use Marked, Put, before, record_of, same, unpad, zeros
+from Rattle.stack_webpush.types use Refusal
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.Bool use eqb
+from native.List use
+    drop, drop-drop, drop-replicate, drop_left, drop_of_length-le, get_elem?, get_or, length, length-append, length-replicate,
+    length-take_of_le, replicate, replicate-append-replicate, take, take-take, take_left
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Equal texts
+
+pub eqb-self : (n : ℕ) → eqb n n ≡ true
+eqb-self n = grind
+
+pub same-refl : (text : List ℕ) → same text text ≡ true
+same-refl [] = refl
+same-refl (b ∷ rest) = ap (λ t. t && same rest rest) (eqb-self b) ∙ same-refl rest
+
+pub same-eq : (one other : List ℕ) → same one other ≡ true → one ≡ other
+same-eq [] [] is = refl
+same-eq [] (_ ∷ _) is = grind
+same-eq (_ ∷ _) [] is = grind
+same-eq (a ∷ one) (b ∷ other) is =
+  let first : a ≡ b = grind in
+  let rest : same one other ≡ true = grind in
+  cc only (first, same-eq one other rest)
+
+-- A comparison that the code makes, as the definition says it.
+pub same-tells : (answer : Bool) (one other : List ℕ) → (answer ≡ true → one ≡ other) → (answer ≡ false → one ≡ other → ⊥)
+  → answer ≡ same one other
+same-tells true one other if-so if-not = sym (ap (same one) (sym (if-so refl)) ∙ same-refl one)
+same-tells false one other if-so if-not = pick (same one other) refl
+  where
+    pick : (t : Bool) → same one other ≡ t → false ≡ same one other
+    pick true is = absurd (if-not refl (same-eq one other is))
+    pick false is = sym is
+
+-- ---- Results
+
+pub ok-same : {A : Type 0} {one other : A} → ◌≡◌ {A = Result A Refusal} (Ok one) (Ok other) → one ≡ other
+ok-same is = cc only is
+
+pub err-same : {A : Type 0} {one other : Refusal} → ◌≡◌ {A = Result A Refusal} (Err one) (Err other) → one ≡ other
+err-same is = cc only is
+
+pub some-same : {A : Type 0} {one other : A} → ◌≡◌ {A = Option A} (some one) (some other) → one ≡ other
+some-same is = cc only is
+
+-- ---- Pieces of a buffer
+
+-- What the code does with the piece `old[at..end]`.
+pub put-slice : (text old new : List ℕ) (at end : ℕ) → end ≡ at + length text
+  → new ≡ (take at (take end old) ++ text) ++ drop end old → Put text at old new
+put-slice text old new at end size is =
+  let front : min at end ≡ at = omega only size in
+  is ∙ ap (λ l. (l ++ text) ++ drop end old) (take-take at end old ∙ ap (λ n. take n old) front)
+    ∙ append_assoc (take at old) text (drop end old) ∙ ap (λ n. take at old ++ (text ++ drop n old)) size
+
+-- Two texts, one after the other.
+pub put-both :
+  (at : ℕ) (a b old middle new : List ℕ) → at + (length a + length b) ≤ length old → Put a at old middle
+  → Put b (at + length a) middle new → Put (a ++ b) at old new
+put-both at a b old middle new fits one two =
+  let start = take at old in
+  let tail = drop (at + length a) old in
+  let start-size : length start ≡ at = length-take_of_le at old (omega only fits) in
+  let here : middle ≡ (start ++ a) ++ tail = one ∙ sym (append_assoc start a tail) in
+  let size : at + length a ≡ length (start ++ a) = omega only (length-append start a, start-size) in
+  let first : take (at + length a) middle ≡ start ++ a = (λ i. take (size i) (here i)) ∙ take_left (start ++ a) tail in
+  let rest : drop (at + length a) middle ≡ tail = (λ i. drop (size i) (here i)) ∙ drop_left (start ++ a) tail in
+  let last : drop ((at + length a) + length b) middle ≡ drop (at + length (a ++ b)) old =
+    sym (drop-drop (length b) (at + length a) middle) ∙ ap (drop (length b)) rest
+      ∙ drop-drop (length b) (at + length a) old ∙ ap (λ n. drop n old) (omega only (length-append a b)) in
+  two ∙ (λ i. first i ++ (b ++ last i)) ∙ append_assoc start a (b ++ drop (at + length (a ++ b)) old)
+    ∙ ap (λ l. start ++ l) (sym (append_assoc a b (drop (at + length (a ++ b)) old)))
+
+-- A text that reaches the end.
+pub put-rest : (text old new : List ℕ) (at : ℕ) → length old ≤ at + length text → Put text at old new
+  → new ≡ take at old ++ text
+put-rest text old new at all is =
+  is ∙ ap (λ l. take at old ++ (text ++ l)) (drop_of_length-le old all) ∙ ap (λ l. take at old ++ l) (append-nil text)
+
+-- A text at the start: what is in front of its end, and behind it.
+pub put-front : (text old new : List ℕ) → Put text 0 old new → take (length text) new ≡ text
+put-front text old new is = ap (take (length text)) is ∙ take_left text (drop (0 + length text) old)
+
+pub put-back : (text old new : List ℕ) → Put text 0 old new → drop (length text) new ≡ drop (length text) old
+put-back text old new is =
+  ap (drop (length text)) is ∙ drop_left text (drop (0 + length text) old) ∙ ap (λ n. drop n old) omega
+
+pub elem-is : (l : List ℕ) (i x : ℕ) → get_elem? l i ≡ some x → get_or l i 0 ≡ x
+elem-is [] i x is = absurd (cc only is)
+elem-is (y ∷ l) zero x is = some-same is
+elem-is (y ∷ l) (suc i) x is = elem-is l i x is
+
+-- Behind a text whose length is known.
+pub past : (a b : List ℕ) (n k : ℕ) → n ≡ length a + k → drop n (a ++ b) ≡ drop k b
+past a b n k is = ap (λ m. drop m (a ++ b)) is ∙ sym (drop-drop k (length a) (a ++ b)) ∙ ap (drop k) (drop_left a b)
+
+pub get-past : (a b : List ℕ) (n k : ℕ) → n ≡ length a + k → get_or (a ++ b) n 0 ≡ get_or b k 0
+get-past [] b n k is = ap (λ m. get_or b m 0) (omega only (is))
+get-past (x ∷ a) b zero k is = absurd (omega only (is))
+get-past (x ∷ a) b (suc n) k is = get-past a b n k (omega only (is))
+
+pub front-of : (a b : List ℕ) (n : ℕ) → n ≡ length a → take n (a ++ b) ≡ a
+front-of a b n is = ap (λ m. take m (a ++ b)) is ∙ take_left a b
+
+-- ---- The padding
+
+pub zeros-replicate : (n : ℕ) → zeros (replicate n 0) ≡ true
+unfolding replicate
+zeros-replicate zero = refl
+zeros-replicate (suc n) = zeros-replicate n
+
+unpad-nothing : (n : ℕ) → unpad (replicate n 0) ≡ none
+unfolding replicate
+unpad-nothing zero = refl
+unpad-nothing (suc n) = ap (λ z. cond z none (before 0 (unpad (replicate n 0)))) (zeros-replicate n)
+
+not-zeros : (text : List ℕ) (mark : ℕ) (rest : List ℕ) → 1 ≤ mark → zeros (text ++ (mark ∷ rest)) ≡ false
+not-zeros [] mark rest some-mark = grind
+not-zeros (b ∷ text) mark rest some-mark = grind only (not-zeros text mark rest some-mark)
+
+keep : (right : Bool) (b : ℕ) (text : List ℕ) → before b (cond right (some text) none) ≡ cond right (some (b ∷ text)) none
+keep true b text = refl
+keep false b text = refl
+
+-- The last byte that is not 0 decides.
+pub unpad-at : (text : List ℕ) (mark n : ℕ) → 1 ≤ mark →
+  unpad (text ++ (mark ∷ replicate n 0)) ≡ cond (eqb mark 2) (some text) none
+unpad-at [] mark n some-mark =
+  ap (λ z. cond z (cond (eqb mark 2) (some []) none) (before mark (unpad (replicate n 0)))) (zeros-replicate n)
+unpad-at (b ∷ text) mark n some-mark =
+  let all = text ++ (mark ∷ replicate n 0) in
+  ap (λ z. cond z (cond (eqb b 2) (some []) none) (before b (unpad all))) (not-zeros text mark (replicate n 0) some-mark)
+    ∙ ap (before b) (unpad-at text mark n some-mark) ∙ keep (eqb mark 2) b text
+
+-- What the sender pads, the receiver cuts off.
+pub unpad-record : (text : List ℕ) (padding : ℕ) → unpad (record_of text padding) ≡ some text
+unfolding record_of
+unpad-record text padding = unpad-at text 2 padding omega
+
+-- ---- The search for the delimiter
+
+pub marked-more : (end mark b : ℕ) (front : List ℕ) → Marked end mark front
+  → Marked (cond (not (eqb b 0)) (length front) end) (cond (not (eqb b 0)) b mark) (front ++ (b ∷ []))
+unfolding replicate
+marked-more end mark zero front (inl (none-yet, is)) =
+  let n = length front in
+  inl (none-yet, ap (λ l. l ++ (0 ∷ [])) is ∙ replicate-append-replicate n 1 0
+    ∙ ap (λ k. replicate k 0) (sym (length-append front (0 ∷ []))))
+marked-more end mark zero front (inr (some-mark, less, is)) =
+  let all = front ++ (0 ∷ []) in
+  let size : length all ≡ length front + 1 = length-append front (0 ∷ []) in
+  let back = length front - suc end in
+  let start : take end all ≡ take end front = from-front end front (omega only less) in
+  inr (some-mark, omega only (size, less),
+    ap (λ l. l ++ (0 ∷ [])) is ∙ append_assoc (take end front) (mark ∷ replicate back 0) (0 ∷ [])
+      ∙ ap (λ l. take end front ++ (mark ∷ l)) (replicate-append-replicate back 1 0)
+      ∙ λ i. sym start i ++ (mark ∷ replicate (more size less i) 0))
+  where
+    from-front : (n : ℕ) (l : List ℕ) → n ≤ length l → take n (l ++ (0 ∷ [])) ≡ take n l
+    from-front zero l le = refl
+    from-front (suc n) [] le = absurd (omega only le)
+    from-front (suc n) (x ∷ l) le = ap (λ r. x ∷ r) (from-front n l (omega only le))
+    more : {n m e : ℕ} → m ≡ n + 1 → e < n → (n - suc e) + 1 ≡ m - suc e
+    more size less = omega only (size, less)
+marked-more end mark (suc b) front _ =
+  let all = front ++ (suc b ∷ []) in
+  let size : length all ≡ length front + 1 = length-append front (suc b ∷ []) in
+  let nothing : length all - suc (length front) ≡ 0 = omega only size in
+  let found : Marked (length front) (suc b) all =
+    inr (omega, omega only size,
+      λ i. sym (take_left front (suc b ∷ [])) i ++ (suc b ∷ replicate (sym nothing i) 0)) in
+  let some-byte : false ≡ eqb (suc b) 0 = grind in
+  subst (λ t. Marked (cond (not t) (length front) end) (cond (not t) (suc b) mark) all) some-byte found
+
+-- What the search finds decides what `unpad` gives.
+pub unpad-right : (end mark : ℕ) (plain : List ℕ) → Marked end mark plain → mark ≡ 2
+  → (unpad plain ≡ some (take end plain)) × (end < length plain)
+unpad-right end mark plain (inl (none-yet, _)) two = absurd (omega only (none-yet, two))
+unpad-right end mark plain (inr (some-mark, less, is)) two =
+  ( ap unpad is ∙ unpad-at (take end plain) mark (length plain - suc end) some-mark
+      ∙ ap (λ m. cond (eqb m 2) (some (take end plain)) none) two
+  , less )
+
+pub unpad-wrong : (end mark : ℕ) (plain : List ℕ) → Marked end mark plain → (mark ≡ 2 → ⊥) → unpad plain ≡ none
+unpad-wrong end mark plain (inl (_, is)) not-two = ap unpad is ∙ unpad-nothing (length plain)
+unpad-wrong end mark plain (inr (some-mark, less, is)) not-two =
+  let other : eqb mark 2 ≡ false = grind only (not-two) in
+  ap unpad is ∙ unpad-at (take end plain) mark (length plain - suc end) some-mark
+    ∙ ap (λ t. cond t (some (take end plain)) none) other

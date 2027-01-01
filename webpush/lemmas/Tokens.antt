@@ -1,0 +1,276 @@
+-- The field that `vapid` writes, read by `check`, and the example of RFC 8292.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+from Rattle.stack_jws.specs.Defs use Bytes, ES256, Lacks, SomeBytes, char, encode, sextets, signing_input, token_of
+from Rattle.stack_jwt.specs.Defs use AcceptedES256, Right
+from Rattle.stack_jwt.types use Claims
+from Rattle.stack_p256.specs.Defs use verify
+from Rattle.stack_webpush.specs.Defs use
+    Credentials, KeyFits, Trusted, authority_right, blank, claims_of, cut, day, digit, digits_only, given, host_byte,
+    host_of, host_size, jwt_header, kept, lead, name_right, named, onto, origin_of, origin_right, plain, plain_byte, point,
+    port_right, push_policy, same, scheme, trim, until, value_of
+from Rattle.stack_webpush.specs.Lemmas.Texts use same-eq
+from Rattle.stack_webpush.types use Sender
+from RattleOwnership.References use RefValue
+from native.Bool use eqb
+from native.List use drop, length, take, take-add, take-append-drop, take-length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- Texts without a byte
+
+lacks-append : (b : ℕ) (one other : List ℕ) → Lacks b one → Lacks b other → Lacks b (one ++ other)
+lacks-append b [] other _ second = second
+lacks-append b (x ∷ one) other first second = (first.0, lacks-append b one other first.1 second)
+
+encode-misses : (b : ℕ) → ((v : ℕ) → char v ≢ b) → (text : List ℕ) → Lacks b (encode text)
+encode-misses b misses text = go b misses (sextets text)
+  where
+    go : (b : ℕ) → ((v : ℕ) → char v ≢ b) → (values : List ℕ) → Lacks b (map char values)
+    go b misses [] = tt
+    go b misses (v ∷ rest) = (misses v, go b misses rest)
+
+no-comma : (v : ℕ) → char v ≢ 44
+no-comma v = grind
+no-quote : (v : ℕ) → char v ≢ 34
+no-quote v = grind
+no-space : (v : ℕ) → char v ≢ 32
+no-space v = grind
+no-tab : (v : ℕ) → char v ≢ 9
+no-tab v = grind
+
+other-byte : (b s : ℕ) → b ≢ s → eqb b s ≡ false
+other-byte b s other = grind
+
+until-none : (s : ℕ) (text : List ℕ) → Lacks s text → until s text ≡ length text
+until-none s [] _ = refl
+until-none s (b ∷ rest) lacks =
+  ap (λ t. cond t 0 (suc (until s rest))) (other-byte b s lacks.0) ∙ ap suc (until-none s rest lacks.1)
+
+cut-none : (text : List ℕ) → Lacks 44 text → cut text ≡ text ∷ []
+cut-none [] _ = refl
+cut-none (b ∷ rest) lacks =
+  ap (λ t. cond t ([] ∷ cut rest) (onto b (cut rest))) (other-byte b 44 lacks.0) ∙ ap (onto b) (cut-none rest lacks.1)
+
+cut-at : (text more : List ℕ) → Lacks 44 text → cut (text ++ (44 ∷ more)) ≡ text ∷ cut more
+cut-at [] more _ = refl
+cut-at (b ∷ rest) more lacks =
+  ap (λ t. cond t ([] ∷ cut (rest ++ (44 ∷ more))) (onto b (cut (rest ++ (44 ∷ more))))) (other-byte b 44 lacks.0)
+    ∙ ap (onto b) (cut-at rest more lacks.1)
+
+not-blank : (b : ℕ) → b ≢ 32 → b ≢ 9 → blank b ≡ false
+not-blank b one other = grind
+
+and-false : (t : Bool) → (t && false) ≡ false
+and-false true = refl
+and-false false = refl
+
+kept-all : (text : List ℕ) → Lacks 32 text → Lacks 9 text → kept text ≡ length text
+kept-all [] _ _ = refl
+kept-all (b ∷ rest) one other =
+  ap (λ t. cond (eqb (kept rest) 0 && t) 0 (suc (kept rest))) (not-blank b one.0 other.0)
+    ∙ ap (λ t. cond t 0 (suc (kept rest))) (and-false (eqb (kept rest) 0)) ∙ ap suc (kept-all rest one.1 other.1)
+
+-- ---- The field says its own token and key
+
+value-read : (t k : List ℕ) → ((b : ℕ) → (b ≡ 44) ⊎ ((b ≡ 32) ⊎ (b ≡ 9)) → Lacks b t × Lacks b k)
+  → (given 116 (cut (drop 6 (bytes "vapid t=" ++ (t ++ (bytes ", k=" ++ k))))) ≡ t ∷ [])
+    × (given 107 (cut (drop 6 (bytes "vapid t=" ++ (t ++ (bytes ", k=" ++ k))))) ≡ k ∷ [])
+value-read t k lacks =
+  let a : List ℕ = 116 ∷ 61 ∷ t in
+  let c : List ℕ = 107 ∷ 61 ∷ k in
+  let comma = lacks 44 (inl refl) in
+  let space = lacks 32 (inr (inl refl)) in
+  let tab = lacks 9 (inr (inr refl)) in
+  let parts : cut (a ++ (44 ∷ 32 ∷ c)) ≡ a ∷ (32 ∷ c) ∷ [] =
+    cut-at a (32 ∷ c) (omega, (omega, comma.0)) ∙ ap (λ l. a ∷ l) (cut-none (32 ∷ c) (omega, (omega, (omega, comma.1)))) in
+  let a-is : trim a ≡ a = ap (λ n. take n a) (kept-all a (omega, (omega, space.0)) (omega, (omega, tab.0))) ∙ take-length a in
+  let c-is : trim (32 ∷ c) ≡ c =
+    ap (λ n. take n c) (kept-all c (omega, (omega, space.1)) (omega, (omega, tab.1))) ∙ take-length c in
+  ( ap (given 116) parts ∙ λ i. read 116 (a-is i) (c-is i)
+  , ap (given 107) parts ∙ λ i. read 107 (a-is i) (c-is i) )
+  where
+    read : (name : ℕ) (one other : List ℕ) → List (List ℕ)
+    read name one other =
+      cond (named name one) (drop 2 one ∷ cond (named name other) (drop 2 other ∷ []) [])
+        (cond (named name other) (drop 2 other ∷ []) [])
+
+pub value-says : (key claims signature : List ℕ) → SomeBytes 64 key
+  → Credentials (value_of key claims signature) (token_of jwt_header claims signature) (point key)
+unfolding value_of point
+value-says key claims signature key-bytes =
+  let t = token_of jwt_header claims signature in
+  let k = encode (point key) in
+  let token-lacks : (b : ℕ) → ((v : ℕ) → char v ≢ b) → 46 ≢ b → Lacks b t = λ b misses dot.
+    lacks-append b (signing_input jwt_header claims) (46 ∷ encode signature)
+      (lacks-append b (encode jwt_header) (46 ∷ encode claims) (encode-misses b misses jwt_header)
+        (dot, encode-misses b misses claims))
+      (dot, encode-misses b misses signature) in
+  let all : (b : ℕ) → (b ≡ 44) ⊎ ((b ≡ 32) ⊎ (b ≡ 9)) → Lacks b t × Lacks b k = λ b which.
+    elim which
+      [ inl is ↦ subst (λ b. Lacks b t × Lacks b k) (sym is)
+          (token-lacks 44 no-comma omega, encode-misses 44 no-comma (point key))
+      | inr rest ↦ elim rest
+          [ inl is ↦ subst (λ b. Lacks b t × Lacks b k) (sym is)
+              (token-lacks 32 no-space omega, encode-misses 32 no-space (point key))
+          | inr is ↦ subst (λ b. Lacks b t × Lacks b k) (sym is)
+              (token-lacks 9 no-tab omega, encode-misses 9 no-tab (point key)) ] ] in
+  let said = value-read t k all in
+  let quotes : Lacks 34 (bytes "vapid t=" ++ (t ++ (bytes ", k=" ++ k))) =
+    (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, lacks-append 34 t (bytes ", k=" ++ k) (token-lacks 34 no-quote omega)
+        (omega, (omega, (omega, (omega, encode-misses 34 no-quote (point key))))))))))))) in
+  let size = length (bytes "vapid t=" ++ (t ++ (bytes ", k=" ++ k))) in
+  record {
+    scheme_is = refl;
+    unquoted_is = ap (λ n. eqb n size) (until-none 34 (bytes "vapid t=" ++ (t ++ (bytes ", k=" ++ k))) quotes) ∙ self size;
+    token_is = said.0;
+    key_is = said.1;
+    key_bytes = (ap suc key-bytes.0, (omega, key-bytes.1));
+    form = refl
+  }
+  where
+    self : (n : ℕ) → eqb n n ≡ true
+    self n = grind
+
+header-bytes : Bytes jwt_header
+header-bytes =
+  (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega,
+  (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega,
+  tt)))))))))))))))))))))))))))
+
+-- What `vapid` made is trusted. Two things are left to the caller of this lemma, because the libraries below do not prove
+-- them: that the signature check accepts this signature, and that the reader of stack_jwt finds these claims in the text.
+pub made-trusted :
+  (key subject signature : List ℕ) (audience : RefValue (List ℕ)) (expires now length' : ℕ) (claims : Claims)
+  → SomeBytes 64 key → SomeBytes 64 signature → Bytes (claims_of audience.now expires subject)
+  → verify key (signing_input jwt_header (claims_of audience.now expires subject)) signature ≡ true
+  → Right (bytes "ES256") (push_policy audience) now jwt_header (claims_of audience.now expires subject) claims
+  → claims.expires ≡ some expires → expires ≤ now + day
+  → Trusted (value_of key (claims_of audience.now expires subject) signature) audience none now
+      (claims_of audience.now expires subject) (record { key = point key; length = length'; expires = expires })
+unfolding point
+made-trusted key subject signature audience expires now length' claims key-bytes signature-bytes claims-bytes verified
+  right expires-is soon =
+  let text = claims_of audience.now expires subject in
+  record {
+    token = token_of jwt_header text signature;
+    claims = claims;
+    credentials = value-says key text signature key-bytes;
+    fits = tt;
+    accepted = record {
+      header = jwt_header;
+      header_bytes = header-bytes;
+      short = omega;
+      signed = (signature, signature-bytes, claims-bytes, refl, verified);
+      right = right
+    };
+    expires_is = expires-is;
+    soon = soon
+  }
+
+-- ---- The audience needs no escape
+
+plain-append : (one other : List ℕ) → plain one ≡ true → plain other ≡ true → plain (one ++ other) ≡ true
+plain-append [] other _ second = second
+plain-append (b ∷ one) other first second =
+  let here : plain_byte b ≡ true = grind only (first) in
+  let rest : plain one ≡ true = grind only (first) in
+  λ i. here i && plain-append one other rest second i
+
+name-plain : (open' : Bool) (text : List ℕ) → name_right open' text ≡ true → plain text ≡ true
+name-plain open' [] _ = refl
+name-plain open' (b ∷ rest) is = step (λ o. name-plain o rest) (eqb b 46) refl is
+  where
+    step : ((o : Bool) → name_right o rest ≡ true → plain rest ≡ true) → (dot : Bool) → eqb b 46 ≡ dot
+      → cond dot (open' && name_right false rest) (host_byte b && name_right true rest) ≡ true → plain (b ∷ rest) ≡ true
+    step later true dot is =
+      let here : plain_byte b ≡ true = grind only (dot) in
+      let more : name_right false rest ≡ true = grind only (is) in
+      λ i. here i && later false more i
+    step later false dot is =
+      let byte : host_byte b ≡ true = grind only (is) in
+      let here : plain_byte b ≡ true = grind only (byte) in
+      let more : name_right true rest ≡ true = grind only (is) in
+      λ i. here i && later true more i
+
+digits-plain : (text : List ℕ) → digits_only text ≡ true → plain text ≡ true
+digits-plain [] _ = refl
+digits-plain (b ∷ rest) is =
+  let byte : digit b ≡ true = grind only (is) in
+  let here : plain_byte b ≡ true = grind only (byte) in
+  let more : digits_only rest ≡ true = grind only (is) in
+  λ i. here i && digits-plain rest more i
+
+-- What is left from the first `stop` on is nothing, or begins with it.
+from-stop : (stop : ℕ) (text : List ℕ)
+  → (drop (until stop text) text ≡ []) ⊎ ((rest : List ℕ) × (drop (until stop text) text ≡ stop ∷ rest))
+from-stop stop [] = inl refl
+from-stop stop (b ∷ rest) = step (from-stop stop rest) (eqb b stop) refl
+  where
+    step : ((drop (until stop rest) rest ≡ []) ⊎ ((more : List ℕ) × (drop (until stop rest) rest ≡ stop ∷ more)))
+      → (t : Bool) → eqb b stop ≡ t
+      → (drop (cond t 0 (suc (until stop rest))) (b ∷ rest) ≡ [])
+        ⊎ ((more : List ℕ) × (drop (cond t 0 (suc (until stop rest))) (b ∷ rest) ≡ stop ∷ more))
+    step later true is = let same-byte : b ≡ stop = grind only (is) in inr (rest, ap (λ x. x ∷ rest) same-byte)
+    step later false is = later
+
+port-plain : (text : List ℕ) → (text ≡ []) ⊎ ((rest : List ℕ) × (text ≡ 58 ∷ rest)) → port_right text ≡ true
+  → plain text ≡ true
+port-plain text (inl is) _ = ap plain is
+port-plain text (inr (rest, is)) right =
+  let right' : port_right (58 ∷ rest) ≡ true = ap port_right (sym is) ∙ right in
+  let digits : digits_only rest ≡ true = grind only (right') in
+  ap plain is ∙ digits-plain rest digits
+
+pub origin-plain : (url : List ℕ) → origin_right url ≡ true → plain (origin_of url) ≡ true
+unfolding origin_right origin_of
+origin-plain url is =
+  let host = host_of url in
+  let first : same (take 8 url) scheme ≡ true = grind only (is) in
+  let second : authority_right host ≡ true = grind only (is) in
+  let name : name_right false (take (until 58 host) host) ≡ true = grind only (second) in
+  let port : port_right (drop (until 58 host) host) ≡ true = grind only (second) in
+  let host-plain : plain host ≡ true =
+    ap plain (sym (take-append-drop (until 58 host) host))
+      ∙ plain-append (take (until 58 host) host) (drop (until 58 host) host) (name-plain false (take (until 58 host) host) name)
+          (port-plain (drop (until 58 host) host) (from-stop 58 host) port) in
+  ap plain (take-add 8 (host_size (drop 8 url)) url)
+    ∙ plain-append (take 8 url) host (ap plain (same-eq (take 8 url) scheme first)) host-plain
+
+-- ---- RFC 8292 section 2.4, the example
+
+-- The public key x || y, and the signature of the example.
+abbrev example-key : List ℕ
+example-key =
+    13 ∷ 71 ∷ 199 ∷ 60 ∷ 162 ∷ 213 ∷ 21 ∷ 12 ∷ 213 ∷ 190 ∷ 112 ∷ 143 ∷ 27 ∷ 39 ∷ 238 ∷ 113 ∷ 177 ∷ 2 ∷ 204 ∷ 240 ∷
+    218 ∷ 238 ∷ 181 ∷ 155 ∷ 94 ∷ 184 ∷ 139 ∷ 115 ∷ 43 ∷ 0 ∷ 140 ∷ 71 ∷ 23 ∷ 166 ∷ 10 ∷ 230 ∷ 30 ∷ 18 ∷ 13 ∷ 136 ∷
+    156 ∷ 249 ∷ 212 ∷ 110 ∷ 83 ∷ 244 ∷ 66 ∷ 60 ∷ 39 ∷ 192 ∷ 229 ∷ 170 ∷ 189 ∷ 162 ∷ 52 ∷ 176 ∷ 147 ∷ 150 ∷ 54 ∷ 18 ∷
+    96 ∷ 165 ∷ 4 ∷ 251 ∷ []
+
+abbrev example-signature : List ℕ
+example-signature =
+    139 ∷ 112 ∷ 152 ∷ 111 ∷ 187 ∷ 120 ∷ 197 ∷ 252 ∷ 66 ∷ 14 ∷ 171 ∷ 169 ∷ 180 ∷ 83 ∷ 158 ∷ 164 ∷ 47 ∷ 70 ∷ 2 ∷ 239 ∷
+    199 ∷ 44 ∷ 105 ∷ 12 ∷ 148 ∷ 203 ∷ 130 ∷ 25 ∷ 34 ∷ 182 ∷ 174 ∷ 152 ∷ 148 ∷ 126 ∷ 114 ∷ 189 ∷ 162 ∷ 49 ∷ 112 ∷ 13 ∷
+    118 ∷ 245 ∷ 38 ∷ 177 ∷ 43 ∷ 182 ∷ 108 ∷ 172 ∷ 107 ∷ 51 ∷ 99 ∷ 142 ∷ 245 ∷ 182 ∷ 47 ∷ 211 ∷ 164 ∷ 73 ∷ 33 ∷ 243 ∷
+    190 ∷ 128 ∷ 245 ∷ 160 ∷ []
+
+pub example-claims : claims_of (bytes "https://push.example.net") 1453523768 (bytes "mailto:push@example.com")
+  ≡ bytes "{\"aud\":\"https://push.example.net\",\"exp\":1453523768,\"sub\":\"mailto:push@example.com\"}"
+unfolding claims_of
+example-claims = refl
+
+-- The field of the example, for its key, its claims and its signature.
+pub example-value :
+  value_of example-key (claims_of (bytes "https://push.example.net") 1453523768 (bytes "mailto:push@example.com"))
+      example-signature
+    ≡ bytes "vapid t=eyJ0eXAiOiJKV1QiLCJhbGciOiJFUzI1NiJ9."
+      ++ bytes "eyJhdWQiOiJodHRwczovL3B1c2guZXhhbXBsZS5uZXQiLCJleHAiOjE0NTM1MjM3NjgsInN1YiI6Im1haWx0bzpwdXNoQGV4"
+      ++ bytes "YW1wbGUuY29tIn0."
+      ++ bytes "i3CYb7t4xfxCDquptFOepC9GAu_HLGkMlMuCGSK2rpiUfnK9ojFwDXb1JrErtmysazNjjvW2L9OkSSHzvoD1oA"
+      ++ bytes ", k=BA1Hxzyi1RUM1b5wjxsn7nGxAszw2u61m164i3MrAIxHF6YK5h4SDYic-dRuU_RCPCfA5aq9ojSwk5Y2EmClBPs"
+unfolding value_of claims_of point
+example-value = refl
