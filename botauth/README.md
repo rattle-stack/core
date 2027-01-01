@@ -17,7 +17,8 @@ This is what the public pages said on 2 January 2027.
 | `Origin` | `sig1="https://bot.example"` | the same place | [Google](https://developers.google.com/crawling/docs/crawlers-fetchers/web-bot-auth) sends `g="https://agent.bot.goog"`, for some of its requests |
 | `Direct` | `sig1="https://bot.example/keys.json"` | at that address | The draft of October 2026. We found no published page of a bot that sends it |
 
-You say which forms you take, and the result says which one it was. The header alone decides the form, and no header has two.
+You say which forms you take, and the result says which one it was. The header and the label decide
+the form, and for one label there is never more than one.
 
 Each public function is proved against a [definition](specs/Defs.antt), for every input. None has a `requires`. Nothing
 allocates and nothing can panic. Signatures are checked by [`stack_httpsig`](../httpsig), and keys are read by
@@ -33,7 +34,14 @@ allocates and nothing can panic. Signatures are checked by [`stack_httpsig`](../
 - **A stranger chose the place in `Signature-Agent`.** Before you fetch it, read [this](#the-address-of-a-stranger).
 - **It does not stop replays.** Web Bot Auth asks only for the host and the agent to be covered. Then a copied signature is good
   for every method and path of your host, until it is too old. Mark `"@method"`, `"@path"` and `"@query"` as required if you
-  can, keep `max_age` small, and remember nonces.
+  can, keep `max_age` small, and remember nonces. A nonce may be missing: then `visitor.parameters.nonce` is `None`, and you can
+  refuse the request. Remember it with `host` and `path` for `max_age`, twice `tolerance` and one second. Do not use the label or the text
+  of the headers for this. With one string for all signatures, anybody can rename the label, and the signature stays right.
+- **Give your own host name as the value of `"@authority"`, and not the `Host` header of the request.** Every site that a bot
+  visits gets a signature for that site. If the value comes from the request, such a site can send the bot's headers on to you with
+  its own name in `Host`, and it passes as the bot. If you have several names, look the header up in your list first.
+- **The body is not signed.** Someone who has a copy of a signed POST can send it with another body. If you use the body, require
+  `"content-digest"`, and compare it with the body by [`stack_digest`](../digest).
 - **It says who sent a request, and not whether they are welcome.** Anybody can make a key and a directory.
 - **No theorem here is about forgery by someone without the key.** That Ed25519 resists this is an assumption.
 
@@ -54,7 +62,8 @@ let directory = Directory { host, path, keys };
 // 3. The values of this request, as your program will use them, and what you insist on.
 let components = [
     Component { identifier: b"\"@method\"", value: request_method, required: true },
-    Component { identifier: b"\"@authority\"", value: request_authority, required: true },
+    // Your own name, and never the Host header.
+    Component { identifier: b"\"@authority\"", value: b"shop.example", required: true },
     Component { identifier: b"\"@path\"", value: request_path, required: true },
     Component { identifier: b"\"@query\"", value: request_query, required: false },
     said.agent,
@@ -64,8 +73,13 @@ let mut covered = [false; 5];
 let Ok(visitor) = check(&directory, &forms, b"sig1", signature_agent, signature_input, signature, &components, now, 300, 5,
     &mut work, &mut covered) else { return false; };
 // The agent is `visitor.host` with `visitor.path`. Its nonce is in `visitor.parameters`.
-// If `covered[3]` is false, nobody signed the query.
+// A query that nobody signed is not theirs. `?` alone is the empty query.
+if !covered[3] && request_query.len() > 1 { return false; }
 ```
+
+Give the query with its question mark, and `?` if there is none, as RFC 9421 says. The label `sig1` is only an example: Google
+sends `g`. [Below](#what-is-left-to-you) is how to try the labels. 2048 bytes of `work` are too few for a long path or query, and then the
+answer is `Room`.
 
 Requests from chatgpt.com that were published in 2025 cover the host, the method, the path and the agent, and not the query. So
 the example asks for the query, but does not insist on it. Many bots sign only what the draft asks for: the host and the
@@ -96,8 +110,9 @@ directories is accepted for two at the same host and path, whatever forms you ta
 - **An agent that moves from a host to `https://bot.example/.well-known/http-message-signatures-directory` stays the same agent**,
   with the same `host` and `path`.
 - **One string is for all signatures of a request.** That does not let one bot use the string of another. Whoever
-  signs under any label has to have a key in the directory of that string, and has to cover the string. If a proxy adds a
-  signature of its own, that one is refused as `NoKey`, and the one of the bot still passes under its label.
+  signs under any label has to have a key in the directory of that string, and has to cover the string. If a proxy
+  adds only a signature of its own, that one is refused, and the one of the bot still passes under its label. If the proxy adds a
+  member to a header that is one string, the header is neither form, and the bot is refused too, as `Member`.
 - Two strings in one header, or a string next to a member, are refused. Nobody could say which is for whom.
 - **No other rule is looser for the older forms.** The drafts of 2025 already demanded `created`, `expires`, the tag, a `keyid` that is
   the thumbprint of the key, and a signature over the host and the header. `nonce` was a SHOULD, and `alg` was in no
@@ -115,7 +130,11 @@ Anybody can send a request with any address. So before the check has passed:
   else who wants to harm it.
 - **Do not let it reach your own network.** Refuse addresses that resolve to private, loopback and link-local ranges, and check
   the one that you connect to. This library does not look at what a host name means: `https://localhost/` and `https://10.0.0.1/`
-  pass `claim`.
+  pass `claim`. So do `https://2130706433/`, `https://127.1/` and `https://0x7f000001/`, which many programs read as 127.0.0.1.
+- **Names that only look like another pass too**, such as `https://famous.example.evil.example`, and punycode such as
+  `https://xn--fmous-3ve.example`. Show the host as it is, and do not turn it into other letters.
+- **`claim` says nothing about time.** A request from years ago passes it, also with a signature of zeros. Read `created` and
+  `expires` with `stack_httpsig::read` before you fetch, and refuse what is too old.
 - **Do not follow redirects,** and take only an answer with status 200. The draft demands both.
 - **Limit the fetch:** its time, the bytes after decompression, the number of keys, and how many fetches one sender can cause.
   A cache of failures for a few minutes helps. Without these limits, a stranger can use your server to send requests to others.
@@ -138,15 +157,20 @@ After the check has passed:
 - It does not read `nbf` and `exp` of a key. The draft has them in an example and gives no rule for them.
 - **Use only what you fetched from that place yourself.** A list of keys that somebody else collected proves nothing about the
   place, unless it has the signature of the directory itself. The library does not check those.
-- If you get `NoKey` and your copy is old, fetch once more: the agent may have a new key. A directory that came and does not
-  have the key replaces your copy. A fetch that failed does not.
+- **Do not keep a copy for ever.** An agent takes a stolen key out of its directory, and that reaches you only when you fetch
+  again. A request with the old key never gives `NoKey` while you have the old copy. So follow `Cache-Control`, with a limit of your
+  own such as a day, and replace the whole copy. If you get `NoKey` and your copy is old, fetch at once. A fetch that failed
+  does not replace a copy, and does not make it last longer.
+- **Look up the keys by host and path, and never by `keyid`.** A table of all keys that you know lets each of them pass as the others.
+- Take the answer only with the media type `application/http-message-signatures-directory+json`, which the draft demands. A file
+  that a stranger uploaded to the host seldom has it.
 - Refuse the published test key, whose thumbprint is `poqkLGiymh_W0uP6PZFw-dvez3QJT5SolqXBCW38r0U`. Everybody has its
   secret half. The library lets it in, because the published examples need it.
 
 ## Where this is stricter than the drafts
 
 - **Ed25519 only.** A request with RSA is refused. Cloudflare takes only Ed25519 too.
-- **The address has to be in the normal form of RFC 3986:** small letters in the host, no port 443, no segment that is `.` or `..`.
+- **The address has to be in the normal form of RFC 3986:** small letters in the host, no port 443 and none above 65535, no segment that is `.` or `..`.
   It may have no percent sign, no name of a user, no fragment and no IPv6 address. Only `https` is taken. The older drafts
   had `http` and `data` too.
 - **The address may have no query.** The draft drops the query from the name of the agent and keeps it in the fetch. So
@@ -164,7 +188,7 @@ The draft recommends that `expires` is at most 24 hours after `created`. Here `m
 ## What is left to you
 
 - All that [`stack_httpsig`](../httpsig) leaves to you, above all the right values for the components. `"@authority"` has to be
-  the host that the request came for, not one that the sender could choose freely.
+  a name of your own site.
 - Which label to check. `stack_httpsig::label_at` lists them. A request can have signatures that are not for Web Bot Auth, or
   several that are. So if one is refused, try the next, and **stop after a few, such as 4**.
 - The length of the headers and of the directory. Limit them.
@@ -183,7 +207,7 @@ Measured with the compiled code on one x86-64 machine, in milliseconds. A build 
 | A directory of 64 KB, the slowest of 9 | 0.001 | 1.5 |
 | All three headers and the directory with 64 KB | 0.32 | 1.9 |
 
-Trying `claim` for each of the 16251 labels of one header of 64 KB took 1.8 seconds. The first 4 took 0.7 milliseconds.
+Trying all labels of one header of 64 KB took 4.3 seconds with 32769 labels. The first 4 took under a millisecond.
 
 ## What would change with the draft
 

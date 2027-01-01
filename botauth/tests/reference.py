@@ -175,6 +175,8 @@ def split_address(text):
     found = ADDRESS.fullmatch(text.decode("latin-1"))
     if not found or {".", ".."} & set(found[2].split("/")):
         return None
+    if int(found[1].partition(":")[2] or 0) > 65535:
+        return None
     return found[1].encode(), found[2].encode()
 
 
@@ -696,6 +698,9 @@ ADDRESSES = [
     ("a port with a zero in front", b"https://bot.example:0443/", "Address"),
     ("a colon without a port", b"https://bot.example:/", "Address"),
     ("a port with six digits", b"https://bot.example:123456/", "Address"),
+    ("the last port", b"https://bot.example:65535/", None),
+    ("one more than the last port", b"https://bot.example:65536/", "Address"),
+    ("443 in 16 bits", b"https://bot.example:65979/", "Address"),
     ("two ports", b"https://bot.example:1:2/", "Address"),
     ("a name of a user", b"https://famous.example@bot.example/", "Address"),
     ("an address in brackets", b"https://[::1]/", "Address"),

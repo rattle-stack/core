@@ -23,10 +23,11 @@ reads and writes them.
 ```rattle
 use stack_httpsig::{Component, Parameters, read, sign, verify};
 
-// The values of this request, as your program will use them, and not the ones that you expect.
+// The values of this request, as your program will use them. The host is the exception: take your own name, and not the
+// Host header.
 let components = [
     Component { identifier: b"\"@method\"", value: request_method, required: true },
-    Component { identifier: b"\"@authority\"", value: request_authority, required: true },
+    Component { identifier: b"\"@authority\"", value: b"shop.example", required: true },
     Component { identifier: b"\"@path\"", value: request_path, required: true },
     Component { identifier: b"\"@query\"", value: request_query, required: true },
     Component { identifier: b"\"signature-agent\";key=\"sig1\"", value: request_agent, required: false },
@@ -144,6 +145,9 @@ any of this. Nothing is erased from memory.
 
 ## What is left to you
 
+- **Your own host name as the value of `@authority`.** If it comes from the `Host` header, another site that got a signed request can
+  send it on to you with its own name in `Host`, and it passes. If you have several names, look the header up in your
+  list first.
 - The values of the components, by section 2 of the RFC: names in small letters, no white space at the ends of a field,
   fields that occur twice joined. This library does not see a space too many, but then the signature does not fit.
 - The body. A signature covers it only through the field `content-digest`, and you have to compare that field with the

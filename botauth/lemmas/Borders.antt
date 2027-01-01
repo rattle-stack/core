@@ -1,15 +1,18 @@
 -- What a wrong definition would not pass: addresses, labels and keys at the edges. The checker computes both sides.
 
+from Prim.Native.Nat use suc, zero
 from Rattle.stack_botauth.specs.Defs use
-    Accepted, First, Fits, address_of, address_right, authority_right, bare, beyond, form_of, host_at, host_covered,
-    host_of, is_single, member_right, name_of, path_at, path_of, place_right, scheme, sent, tail_of, takes, until,
-    well_known
-from Rattle.stack_botauth.types use Direct, Forms, Origin, Single
+    Accepted, BecauseClaim, ClaimOf, Claims, First, Fits, address_of, address_right, authority_right, bare, beyond,
+    created_of, expires_of, form_of, host_at, host_byte, host_covered, host_of, is_single, keyid_of, member_right,
+    name_of, path_at, path_byte, path_of, place_right, scheme, sent, tag_of, tail_of, takes, until, well_known
+from Rattle.stack_botauth.types use Claim, Direct, Expires, Forms, Keyid, Origin, Single
 from Rattle.stack_httpsig.specs.Defs use same, unquote, value_at
 from Rattle.stack_httpsig.specs.Lemmas.Parts use same-eq
 from Rattle.stack_httpsig.types use Component, Parameters
+from Rattle.stack_jwk.specs.Defs use thumbprint
+from Rattle.stack_jws.specs.Defs use encode
 from RattleGenerated.Prelude use
-    Bool, List, [], cond, drop, false, inl, inr, refl, take, true, ℕ, ◌&&◌, ◌++◌, ◌∷◌, ◌≡◌
+    Bool, List, None, Some, [], cond, drop, false, inl, inr, refl, take, true, ℕ, ◌&&◌, ◌++◌, ◌+◌, ◌∷◌, ◌≡◌, ◌≤◌
 from native.List use take-append-drop
 from std.Path use ap, sym, ◌∙◌
 from text.TextBytes use bytes
@@ -237,3 +240,90 @@ none-there keyid key it = it
 pub second-key : (keyid one two key : List ℕ) → ((other : List ℕ) → Fits keyid one other → ⊥) → Fits keyid two key
   → First keyid (one ∷ two ∷ []) key
 second-key keyid one two key miss hit = inr (miss, inl hit)
+
+-- ---- Ports, and the bytes of hosts and paths
+
+pub last-port : address_right (bytes "https://bot.example:65535/") ≡ true
+last-port = refl
+
+pub port-too-large : address_right (bytes "https://bot.example:65536/") ≡ false
+port-too-large = refl
+
+pub five-digits : address_right (bytes "https://bot.example:12345/") ≡ true
+five-digits = refl
+
+pub six-digits : address_right (bytes "https://bot.example:100000/") ≡ false
+six-digits = refl
+
+pub no-digits : address_right (bytes "https://bot.example:/") ≡ false
+no-digits = refl
+
+-- These bytes and no other can be in the name of a host,
+abbrev below : (test : ℕ → Bool) (n : ℕ) → List ℕ
+below test zero = []
+below test (suc n) = cond (test n) (n ∷ below test n) (below test n)
+
+pub host-bytes : below host_byte 256 ≡ bytes "zyxwvutsrqponmlkjihgfedcba_9876543210-"
+host-bytes = refl
+
+-- and these in a path, beside the slash.
+pub path-bytes :
+  below path_byte 256 ≡ bytes "~zyxwvutsrqponmlkjihgfedcba_ZYXWVUTSRQPONMLKJIHGFEDCBA@=;:9876543210.-,+*)('&$!"
+path-bytes = refl
+
+pub first-dot : address_right (bytes "https://.bot.example/") ≡ false
+first-dot = refl
+
+pub double-dot : address_right (bytes "https://bot..example/") ≡ false
+double-dot = refl
+
+-- ---- The parameters of a claim
+
+abbrev said : List ℕ
+said = bytes "a=(\"@authority\");created=5;expires=6;nonce=\"n\";keyid=\"k\";tag=\"t\""
+
+pub each-parameter :
+  (created_of (bytes "a") said ≡ Some 5) × (expires_of (bytes "a") said ≡ Some 6)
+  × (keyid_of (bytes "a") said ≡ Some (bytes "k")) × (tag_of (bytes "a") said ≡ Some (bytes "t"))
+each-parameter = (refl, refl, refl, refl)
+
+pub claim-tag : (forms : Forms) (label agents input keyid : List ℕ) → Claims forms label agents input keyid
+  → tag_of label input ≡ Some (bytes "web-bot-auth")
+claim-tag forms label agents input keyid it = it.tag
+
+pub authority-enough : host_covered (bytes "\"@authority\"" ∷ []) ≡ true
+authority-enough = refl
+
+pub path-not-enough : host_covered (bytes "\"@path\"" ∷ bytes "\"@method\"" ∷ bytes "\"host\"" ∷ []) ≡ false
+path-not-enough = refl
+
+-- What `claim` gives for the list is required.
+pub claim-required : (claim : Claim) (label agents : List ℕ) → ClaimOf claim label agents → claim.agent.required ≡ true
+claim-required claim label agents it = it.required
+
+pub other-member-ascii :
+  member_right (bytes "sig1") (bytes "a=\"" ++ (255 ∷ (bytes "\", sig1=\"https://bot.example\""))) ≡ false
+other-member-ascii = refl
+
+-- Each of the two reasons says what its name says.
+pub expires-missing : (forms : Forms) (label agents input : List ℕ) → BecauseClaim Expires forms label agents input
+  → expires_of label input ≡ None
+expires-missing forms label agents input is = is
+
+pub keyid-missing : (forms : Forms) (label agents input : List ℕ) → BecauseClaim Keyid forms label agents input
+  → keyid_of label input ≡ None
+keyid-missing forms label agents input is = is
+
+-- ---- Keys and times
+
+pub keyid-thumbprint : (keyid element key : List ℕ) → Fits keyid element key → keyid ≡ encode (thumbprint key)
+keyid-thumbprint keyid element key it = it.1
+
+-- A request that is let in was made at most `tolerance` from now and at most `max_age` and `tolerance` ago.
+pub accepted-in-time :
+  (host path keys : List ℕ) (forms : Forms) (label agents input signature : List ℕ) (components : List Component)
+  (now max_age tolerance : ℕ) (keyid key : List ℕ) (p : Parameters)
+  → Accepted host path keys forms label agents input signature components now max_age tolerance keyid key p
+  → (p.created ≤ now + tolerance) × (now ≤ p.created + max_age + tolerance)
+accepted-in-time host path keys forms label agents input signature components now max_age tolerance keyid key p it =
+  it.signed.signed.in_time

@@ -32,6 +32,8 @@ bazel --ignore_all_rc_files run --override_module="rattle=$RATTLE_HOME/rattle" /
 **This is a demonstration.** It does not read HTTP, find keys or remember requests, so the same request passes again for
 about five minutes. The secret key in it is public. The libraries have not been audited.
 
+- `authority` has to be a name of your own site, and not just what the `Host` header says. Otherwise another site can send on a
+  request that was signed for it.
 - It does not look at the scheme, and not at `keyid`, `tag` and `nonce`. A signature that the same key made for another purpose
   passes if it covers the same six parts.
 - A request with no body has no `content-type`, so it needs a list without it.

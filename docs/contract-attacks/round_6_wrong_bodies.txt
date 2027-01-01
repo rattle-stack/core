@@ -1,0 +1,389 @@
+# @ library | function | name | what it does wrong | the clause that it breaks | an input that breaks it | the same input for make.py
+@ botauth | claim | no_tag | the tag is not looked at | accepted | the tag http-message-signatures-directory | req(tag=b'http-message-signatures-directory')
+match claim(forms, label, signature_agent, signature_input) {
+    Err(Refusal::Tag) => {
+        let said = match read(label, signature_input) { Ok(said) => said, Err(why) => return Err(Refusal::Signature(why)) };
+        let keyid: &'a [u8] = match said.keyid { Some(text) => text, None => b"" };
+        let agent = read_agent(forms, label, signature_agent)?;
+        let items = read_items(label, signature_input);
+        let Some(identifier) = find_agent(agent.form, label, items) else { return Err(Refusal::AgentUncovered); };
+        Ok(Claim { form: agent.form, host: agent.host, path: agent.path, keyid, agent: Component { identifier, value: agent.value, required: true } })
+    }
+    other => other,
+}
+@ botauth | claim | no_expires | a request without `expires` passes | accepted | no expires | req(expires=None)
+match claim(forms, label, signature_agent, signature_input) {
+    Err(Refusal::Expires) => {
+        let said = match read(label, signature_input) { Ok(said) => said, Err(why) => return Err(Refusal::Signature(why)) };
+        let keyid: &'a [u8] = match said.keyid { Some(text) => text, None => b"" };
+        let agent = read_agent(forms, label, signature_agent)?;
+        let items = read_items(label, signature_input);
+        let Some(identifier) = find_agent(agent.form, label, items) else { return Err(Refusal::AgentUncovered); };
+        Ok(Claim { form: agent.form, host: agent.host, path: agent.path, keyid, agent: Component { identifier, value: agent.value, required: true } })
+    }
+    other => other,
+}
+@ botauth | claim | no_keyid | a request without `keyid` passes, with an empty one | accepted | no keyid | req(keyid=None)
+match claim(forms, label, signature_agent, signature_input) {
+    Err(Refusal::Keyid) => {
+        let said = match read(label, signature_input) { Ok(said) => said, Err(why) => return Err(Refusal::Signature(why)) };
+        let keyid: &'a [u8] = match said.keyid { Some(text) => text, None => b"" };
+        let agent = read_agent(forms, label, signature_agent)?;
+        let items = read_items(label, signature_input);
+        let Some(identifier) = find_agent(agent.form, label, items) else { return Err(Refusal::AgentUncovered); };
+        Ok(Claim { form: agent.form, host: agent.host, path: agent.path, keyid, agent: Component { identifier, value: agent.value, required: true } })
+    }
+    other => other,
+}
+@ botauth | claim | agent_uncovered | the signature does not have to cover the header Signature-Agent | accepted | a signature over the host alone, with the string of the famous bot | req('Single', cover=[AUTH])
+match claim(forms, label, signature_agent, signature_input) {
+    Err(Refusal::AgentUncovered) => {
+        let said = match read(label, signature_input) { Ok(said) => said, Err(why) => return Err(Refusal::Signature(why)) };
+        let keyid: &'a [u8] = match said.keyid { Some(text) => text, None => b"" };
+        let agent = read_agent(forms, label, signature_agent)?;
+        let identifier: &'a [u8] = b"\"signature-agent\"";
+        Ok(Claim { form: agent.form, host: agent.host, path: agent.path, keyid, agent: Component { identifier, value: agent.value, required: true } })
+    }
+    other => other,
+}
+@ botauth | claim | host_uncovered | the signature does not have to cover the host | accepted | a signature over the member alone | req(cover=[AGENT])
+match claim(forms, label, signature_agent, signature_input) {
+    Err(Refusal::HostUncovered) => {
+        let said = match read(label, signature_input) { Ok(said) => said, Err(why) => return Err(Refusal::Signature(why)) };
+        let keyid: &'a [u8] = match said.keyid { Some(text) => text, None => b"" };
+        let agent = read_agent(forms, label, signature_agent)?;
+        let items = read_items(label, signature_input);
+        let Some(identifier) = find_agent(agent.form, label, items) else { return Err(Refusal::AgentUncovered); };
+        Ok(Claim { form: agent.form, host: agent.host, path: agent.path, keyid, agent: Component { identifier, value: agent.value, required: true } })
+    }
+    other => other,
+}
+@ botauth | claim | any_form | a form that the caller does not take passes | accepted | one string, and only members are taken | req('Single', forms=(0, 1, 1))
+match claim(forms, label, signature_agent, signature_input) {
+    Err(Refusal::NotTaken) => {
+        claim(&Forms { single: true, origin: true, direct: true }, label, signature_agent, signature_input)
+    }
+    other => other,
+}
+@ botauth | claim | drops_port | the host comes back without its port | accepted | https://bot.example:8443 | req(at=b'https://bot.example:8443')
+let it = claim(forms, label, signature_agent, signature_input)?;
+Ok(Claim { form: it.form, host: it.host.split_at(until(b':', it.host)).0, path: it.path, keyid: it.keyid, agent: it.agent })
+@ botauth | claim | fixed_path | the path is always the fixed one, also if the member names another | accepted | https://bot.example/~evil/keys | req(at=b'https://bot.example/~evil/keys')
+let it = claim(forms, label, signature_agent, signature_input)?;
+Ok(Claim { form: it.form, host: it.host, path: b"/.well-known/http-message-signatures-directory", keyid: it.keyid, agent: it.agent })
+@ botauth | claim | origin_at_root | for a member that is only a host, the path is / | accepted | sig1="https://bot.example" | req()
+let it = claim(forms, label, signature_agent, signature_input)?;
+Ok(Claim { form: it.form, host: it.host, path: if it.form == Form::Origin { b"/" } else { it.path }, keyid: it.keyid, agent: it.agent })
+@ botauth | claim | says_origin | one string is called `Origin` | accepted | one string | req('Single')
+let it = claim(forms, label, signature_agent, signature_input)?;
+Ok(Claim { form: if it.form == Form::Single { Form::Origin } else { it.form }, host: it.host, path: it.path, keyid: it.keyid, agent: it.agent })
+@ botauth | claim | nonce_as_keyid | the nonce comes back as the keyid | accepted | a request with a nonce | req()
+let it = claim(forms, label, signature_agent, signature_input)?;
+let Ok(said) = read(label, signature_input) else { return Ok(it); };
+let Some(nonce) = said.nonce else { return Ok(it); };
+Ok(Claim { form: it.form, host: it.host, path: it.path, keyid: nonce, agent: it.agent })
+@ botauth | claim | not_required | the component for the list is not marked as required | accepted | a right request | req()
+let it = claim(forms, label, signature_agent, signature_input)?;
+Ok(Claim { form: it.form, host: it.host, path: it.path, keyid: it.keyid, agent: Component { identifier: it.agent.identifier, value: it.agent.value, required: false } })
+@ botauth | claim | without_quotes | the value of the component has lost its quotes | accepted | a right request | req()
+let it = claim(forms, label, signature_agent, signature_input)?;
+Ok(Claim { form: it.form, host: it.host, path: it.path, keyid: it.keyid, agent: Component { identifier: it.agent.identifier, value: unquote(it.agent.value), required: true } })
+@ botauth | claim | without_key | the component of a member is named without its key | accepted | a right request | req()
+let it = claim(forms, label, signature_agent, signature_input)?;
+Ok(Claim { form: it.form, host: it.host, path: it.path, keyid: it.keyid, agent: Component { identifier: b"\"signature-agent\"", value: it.agent.value, required: true } })
+@ botauth | claim | first_member | if no member has the label, the first one counts | accepted | the member g of the famous bot, under a signature with the label sig1 | req(agents=b'g="https://famous.example"')
+match claim(forms, label, signature_agent, signature_input) {
+    Err(Refusal::Member) => {
+        let said = match read(label, signature_input) { Ok(said) => said, Err(why) => return Err(Refusal::Signature(why)) };
+        let keyid: &'a [u8] = match said.keyid { Some(text) => text, None => b"" };
+        let agent = read_agent(forms, signature_agent.split_at(key_size(signature_agent)).0, signature_agent)?;
+        let items = read_items(label, signature_input);
+        let Some(identifier) = find_agent(agent.form, label, items) else { return Err(Refusal::AgentUncovered); };
+        Ok(Claim { form: agent.form, host: agent.host, path: agent.path, keyid, agent: Component { identifier, value: agent.value, required: true } })
+    }
+    other => other,
+}
+@ botauth | claim | last_string | of two strings the last one counts | accepted | two headers, joined with a comma | req('Single', agents=b'"https://bot.example", "https://famous.example"')
+match claim(forms, label, signature_agent, signature_input) {
+    Err(Refusal::Member) => {
+        match next_part(b',', signature_agent).1 {
+            Some(rest) => if is_single(signature_agent) { claim(forms, label, trim(rest), signature_input) } else { Err(Refusal::Member) },
+            None => Err(Refusal::Member),
+        }
+    }
+    other => other,
+}
+@ botauth | claim | no_ports | an address with a port is refused | complete, refused | https://bot.example:8443 | req(at=b'https://bot.example:8443')
+let it = claim(forms, label, signature_agent, signature_input)?;
+if until(b':', it.host) != it.host.len() { return Err(Refusal::Address); }
+Ok(it)
+@ botauth | claim | needs_nonce | a request without a nonce is refused, as `Expires` | complete, refused | no nonce | req(nonce=None)
+let it = claim(forms, label, signature_agent, signature_input)?;
+let Ok(said) = read(label, signature_input) else { return Ok(it); };
+if said.nonce.is_none() { return Err(Refusal::Expires); }
+Ok(it)
+@ botauth | claim | only_authority | `@target-uri` is not enough | complete, refused | a signature over @target-uri and the member | req(cover=[b'"@target-uri"', AGENT])
+let it = claim(forms, label, signature_agent, signature_input)?;
+if !covers(b"\"@authority\"", read_items(label, signature_input)) { return Err(Refusal::HostUncovered); }
+Ok(it)
+@ botauth | claim | one_reason | every refusal says `Address` | refused | another tag | req(tag=b'other')
+match claim(forms, label, signature_agent, signature_input) { Ok(it) => Ok(it), Err(_) => Err(Refusal::Address) }
+@ botauth | claim | empty_header | without the header, the reason is `NotTaken` | refused | no Signature-Agent | req(agents=b'')
+if signature_agent.len() == 0 { return Err(Refusal::NotTaken); }
+claim(forms, label, signature_agent, signature_input)
+@ botauth | claim | agent_first | looks at Signature-Agent before Signature-Input, so another true reason is given | none | - | req(tag=b'other', agents=b'')
+let _ = read_agent(forms, label, signature_agent)?;
+claim(forms, label, signature_agent, signature_input)
+@ botauth | claim | reads_twice | reads everything twice | none | - | req()
+let _ = claim(forms, label, signature_agent, signature_input)?;
+claim(forms, label, signature_agent, signature_input)
+@ botauth | check | no_signature | a wrong signature is accepted | accepted | 64 zero bytes as the signature | req(sig=bytes(64))
+match check(directory, forms, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered) {
+    Err(Refusal::Signature(Why::Signature)) => {
+        let it = claim(forms, label, signature_agent, signature_input)?;
+        match read(label, signature_input) {
+            Ok(parameters) => {
+                mark_all(components, read_items(label, signature_input), covered);
+                Ok(Visitor { form: it.form, host: it.host, path: it.path, parameters })
+            }
+            Err(why) => Err(Refusal::Signature(why)),
+        }
+    }
+    other => other,
+}
+@ botauth | check | any_directory | the place of the directory is not compared | accepted | keys of evil.example, and a request that names famous.example | req(at=b'https://famous.example', host=b'evil.example')
+match check(directory, forms, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered) {
+    Err(Refusal::Elsewhere) => {
+        let it = claim(forms, label, signature_agent, signature_input)?;
+        if true { check(&Directory { host: it.host, path: it.path, keys: directory.keys }, forms, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered) } else { Err(Refusal::Elsewhere) }
+    }
+    other => other,
+}
+@ botauth | check | host_is_enough | only the host is compared, and not the path | accepted | the directory /~evil/keys on the host of the famous bot, and a request that names the host | req(at=b'https://famous.example', path=b'/~evil/keys')
+match check(directory, forms, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered) {
+    Err(Refusal::Elsewhere) => {
+        let it = claim(forms, label, signature_agent, signature_input)?;
+        if equal(it.host, directory.host) { check(&Directory { host: it.host, path: it.path, keys: directory.keys }, forms, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered) } else { Err(Refusal::Elsewhere) }
+    }
+    other => other,
+}
+@ botauth | check | port_is_nothing | the port is not compared | accepted | the directory of famous.example:8443, and a request that names famous.example | req(at=b'https://famous.example', host=b'famous.example:8443')
+match check(directory, forms, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered) {
+    Err(Refusal::Elsewhere) => {
+        let it = claim(forms, label, signature_agent, signature_input)?;
+        if equal(it.host.split_at(until(b':', it.host)).0, directory.host.split_at(until(b':', directory.host)).0) { check(&Directory { host: it.host, path: it.path, keys: directory.keys }, forms, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered) } else { Err(Refusal::Elsewhere) }
+    }
+    other => other,
+}
+@ botauth | check | front_of_host | it is enough that the host starts with that of the directory | accepted | a request that names famous.example.evil.example, and the directory famous.example | req(at=b'https://famous.example.evil.example', host=b'famous.example')
+match check(directory, forms, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered) {
+    Err(Refusal::Elsewhere) => {
+        let it = claim(forms, label, signature_agent, signature_input)?;
+        if equal(front(it.host, directory.host.len()), directory.host) { check(&Directory { host: it.host, path: it.path, keys: directory.keys }, forms, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered) } else { Err(Refusal::Elsewhere) }
+    }
+    other => other,
+}
+@ botauth | check | front_of_path | it is enough that the path starts with that of the directory | accepted | a request that names the fixed path with /evil after it | req(at=b'https://famous.example' + WELL + b'/evil', path=WELL)
+match check(directory, forms, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered) {
+    Err(Refusal::Elsewhere) => {
+        let it = claim(forms, label, signature_agent, signature_input)?;
+        if equal(it.host, directory.host) && equal(front(it.path, directory.path.len()), directory.path) { check(&Directory { host: it.host, path: it.path, keys: directory.keys }, forms, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered) } else { Err(Refusal::Elsewhere) }
+    }
+    other => other,
+}
+@ botauth | check | trusts_kid | a key with the keyid as its `kid` fits, whatever its thumbprint is | accepted | the key of evil, whose kid is the thumbprint of the famous key | req(signer=EVIL, keyid=thumb(KEY), keys=[jwk(EVILKEY, kid=thumb(KEY).decode())])
+match check(directory, forms, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered) {
+    Err(Refusal::NoKey) => {
+        let it = claim(forms, label, signature_agent, signature_input)?;
+        let Ok(key) = stack_jwk::find_ed25519(directory.keys, it.keyid) else { return Err(Refusal::NoKey); };
+        match verify(&key, label, signature_input, signature, components, now, max_age, tolerance, work, covered) {
+            Ok(parameters) => Ok(Visitor { form: it.form, host: it.host, path: it.path, parameters }),
+            Err(why) => Err(Refusal::Signature(why)),
+        }
+    }
+    other => other,
+}
+@ botauth | check | first_key | if no thumbprint fits, the first element is the key | accepted | a keyid that no key has | req(keyid=b'mine')
+match check(directory, forms, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered) {
+    Err(Refusal::NoKey) => {
+        let it = claim(forms, label, signature_agent, signature_input)?;
+        let Some(start) = elements_of(directory.keys) else { return Err(Refusal::Malformed); };
+        let mut elements = start;
+        let Some(first) = elements.next() else { return Err(Refusal::NoKey); };
+        let Ok(key) = read_ed25519(first.text()) else { return Err(Refusal::NoKey); };
+        match verify(&key, label, signature_input, signature, components, now, max_age, tolerance, work, covered) {
+            Ok(parameters) => Ok(Visitor { form: it.form, host: it.host, path: it.path, parameters }),
+            Err(why) => Err(Refusal::Signature(why)),
+        }
+    }
+    other => other,
+}
+@ botauth | check | small_key | a key of small order is accepted | accepted | the key 01 and 31 zero bytes, for which anyone can sign | req(key=SMALL, sig=SMALL + bytes(32))
+match check(directory, forms, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered) {
+    Err(Refusal::Signature(Why::Key)) => {
+        let it = claim(forms, label, signature_agent, signature_input)?;
+        match read(label, signature_input) {
+            Ok(parameters) => {
+                mark_all(components, read_items(label, signature_input), covered);
+                Ok(Visitor { form: it.form, host: it.host, path: it.path, parameters })
+            }
+            Err(why) => Err(Refusal::Signature(why)),
+        }
+    }
+    other => other,
+}
+@ botauth | check | expired | `expires` may be over | accepted | expires=1060, now 1100 | req(expires=1060, now=1100)
+match check(directory, forms, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered) {
+    Err(Refusal::Signature(Why::Expired)) => {
+        let it = claim(forms, label, signature_agent, signature_input)?;
+        match read(label, signature_input) {
+            Ok(parameters) => {
+                mark_all(components, read_items(label, signature_input), covered);
+                Ok(Visitor { form: it.form, host: it.host, path: it.path, parameters })
+            }
+            Err(why) => Err(Refusal::Signature(why)),
+        }
+    }
+    other => other,
+}
+@ botauth | check | too_old | `created` may be older than `max_age` | accepted | created=1000, now 1400, max_age 300 | req(now=1400)
+match check(directory, forms, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered) {
+    Err(Refusal::Signature(Why::TooOld)) => {
+        let it = claim(forms, label, signature_agent, signature_input)?;
+        match read(label, signature_input) {
+            Ok(parameters) => {
+                mark_all(components, read_items(label, signature_input), covered);
+                Ok(Visitor { form: it.form, host: it.host, path: it.path, parameters })
+            }
+            Err(why) => Err(Refusal::Signature(why)),
+        }
+    }
+    other => other,
+}
+@ botauth | check | not_given | the list of components does not need the agent of the claim | accepted | the list has another value for the member, and the signature is over that one | req(given=b'"https://evil.example"')
+match check(directory, forms, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered) {
+    Err(Refusal::NotGiven) => {
+        let it = claim(forms, label, signature_agent, signature_input)?;
+        match read(label, signature_input) {
+            Ok(parameters) => {
+                mark_all(components, read_items(label, signature_input), covered);
+                Ok(Visitor { form: it.form, host: it.host, path: it.path, parameters })
+            }
+            Err(why) => Err(Refusal::Signature(why)),
+        }
+    }
+    other => other,
+}
+@ botauth | check | not_covered | a component that is required does not have to be covered | accepted | @method is required, and the signature does not cover it | req(more=[(b'"@method"', b'DELETE', True)])
+match check(directory, forms, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered) {
+    Err(Refusal::Signature(Why::Uncovered)) => {
+        let it = claim(forms, label, signature_agent, signature_input)?;
+        match read(label, signature_input) {
+            Ok(parameters) => {
+                mark_all(components, read_items(label, signature_input), covered);
+                Ok(Visitor { form: it.form, host: it.host, path: it.path, parameters })
+            }
+            Err(why) => Err(Refusal::Signature(why)),
+        }
+    }
+    other => other,
+}
+@ botauth | check | last_marked | the last component is marked as covered in every case | marked | @query is in the list, and the signature does not cover it | req(more=[(b'"@query"', b'?admin=1', False)])
+let it = check(directory, forms, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered)?;
+let n = covered.len();
+if n > 0 { covered[n - 1] = true; }
+Ok(it)
+@ botauth | check | none_marked | no component is marked | marked | a right request | req()
+let it = check(directory, forms, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered)?;
+unmark(covered);
+Ok(it)
+@ botauth | check | marks_refused | after a refusal the marks still say what the signature claims to cover | unmarked | a wrong signature | req(sig=bytes(64))
+match check(directory, forms, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered) {
+    Err(why) => {
+        mark_all(components, read_items(label, signature_input), covered);
+        Err(why)
+    }
+    other => other,
+}
+@ botauth | check | says_origin | one string is called `Origin` in the result | accepted, agent | one string | req('Single')
+let it = check(directory, forms, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered)?;
+Ok(Visitor { form: if it.form == Form::Single { Form::Origin } else { it.form }, host: it.host, path: it.path, parameters: it.parameters })
+@ botauth | check | says_fixed_path | the result has the fixed path, also if the directory is at another | accepted, agent | https://famous.example/~evil/keys | req(at=b'https://famous.example/~evil/keys')
+let it = check(directory, forms, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered)?;
+Ok(Visitor { form: it.form, host: it.host, path: b"/.well-known/http-message-signatures-directory", parameters: it.parameters })
+@ botauth | check | says_no_port | the result has the host without its port | accepted, agent | https://famous.example:8443 | req(at=b'https://famous.example:8443')
+let it = check(directory, forms, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered)?;
+Ok(Visitor { form: it.form, host: it.host.split_at(until(b':', it.host)).0, path: it.path, parameters: it.parameters })
+@ botauth | check | no_nonce | the nonce is left out of the result | accepted | a request with a nonce | req()
+let it = check(directory, forms, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered)?;
+let p = it.parameters;
+Ok(Visitor { form: it.form, host: it.host, path: it.path, parameters: Parameters { created: p.created, expires: p.expires, nonce: None, keyid: p.keyid, tag: p.tag } })
+@ botauth | check | no_expires_said | `expires` is left out of the result | accepted | a right request | req()
+let it = check(directory, forms, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered)?;
+let p = it.parameters;
+Ok(Visitor { form: it.form, host: it.host, path: it.path, parameters: Parameters { created: p.created, expires: None, nonce: p.nonce, keyid: p.keyid, tag: p.tag } })
+@ botauth | check | created_is_now | the result says that the signature was made now | accepted | created=1000, now 1010 | req()
+let it = check(directory, forms, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered)?;
+let p = it.parameters;
+Ok(Visitor { form: it.form, host: it.host, path: it.path, parameters: Parameters { created: now, expires: p.expires, nonce: p.nonce, keyid: p.keyid, tag: p.tag } })
+@ botauth | check | times_swapped | `max_age` and `tolerance` change places | accepted, complete, refused | created=1000, now 900, so it is from the future | req(now=900)
+check(directory, forms, label, signature_agent, signature_input, signature, components, now, tolerance, max_age, work, covered)
+@ botauth | check | any_form | a form that the caller does not take passes | accepted | one string, and only members are taken | req('Single', forms=(0, 1, 1))
+match check(directory, forms, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered) {
+    Err(Refusal::NotTaken) => {
+        check(directory, &Forms { single: true, origin: true, direct: true }, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered)
+    }
+    other => other,
+}
+@ botauth | check | first_label | the first signature of the header is checked, and not the one that was asked for | accepted, complete, refused | the label other, and a header with a right sig1 | req(ask=b'other')
+let first = signature_input.split_at(key_size(signature_input)).0;
+check(directory, forms, first, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered)
+@ botauth | check | writes_behind | the last byte of `work` is set to zero, after the signed text | left | `work` of 1024 bytes, all 7 | req()
+let n = work.len();
+if n > 0 { work[n - 1] = 0; }
+check(directory, forms, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered)
+@ botauth | check | marks_work | after a refusal the first byte of `work` is zero | left | another tag | req(tag=b'other')
+match check(directory, forms, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered) {
+    Err(why) => {
+        if work.len() > 0 { work[0] = 0; }
+        Err(why)
+    }
+    other => other,
+}
+@ botauth | check | needs_method | a signature that does not cover the method is refused | complete, refused | a request that covers what the draft asks for | req()
+if !covers(b"\"@method\"", read_items(label, signature_input)) { unmark(covered); return Err(Refusal::HostUncovered); }
+check(directory, forms, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered)
+@ botauth | check | fixed_room | `work` always needs 2048 bytes | complete, refused | `work` of 1024 bytes | req()
+if work.len() < 2048 { unmark(covered); return Err(Refusal::Signature(Why::Room)); }
+check(directory, forms, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered)
+@ botauth | check | small_directory | a directory of more than 200 bytes is `Malformed` | complete, refused | a directory with four keys | req(keys=[jwk(EVILKEY)] * 3 + [jwk(KEY)])
+if directory.keys.len() > 200 { unmark(covered); return Err(Refusal::Malformed); }
+check(directory, forms, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered)
+@ botauth | check | needs_kid | a key without a `kid` is not found | complete, refused | a directory whose key has no kid | req()
+if let Ok(it) = claim(forms, label, signature_agent, signature_input) {
+    if stack_jwk::find_ed25519(directory.keys, it.keyid).is_err() { unmark(covered); return Err(Refusal::NoKey); }
+}
+check(directory, forms, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered)
+@ botauth | check | no_duplicates | a directory that has the key twice is refused, as `NoKey` | complete, refused | the key twice, both with the right kid | req(keys=[jwk(KEY, kid=thumb(KEY).decode())] * 2)
+if let Ok(it) = claim(forms, label, signature_agent, signature_input) {
+    if let Err(stack_jwk::Refusal::TwoKeys) = stack_jwk::find_ed25519(directory.keys, it.keyid) { unmark(covered); return Err(Refusal::NoKey); }
+}
+check(directory, forms, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered)
+@ botauth | check | no_key_is_malformed | a directory without the key is called `Malformed` | refused | the directory of another bot | req(keys=[jwk(EVILKEY)])
+match check(directory, forms, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered) {
+    Err(Refusal::NoKey) => {
+        Err(Refusal::Malformed)
+    }
+    other => other,
+}
+@ botauth | check | one_reason | every refusal says `NoKey` | refused | another tag | req(tag=b'other')
+match check(directory, forms, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered) { Ok(it) => Ok(it), Err(_) => Err(Refusal::NoKey) }
+@ botauth | check | given_first | looks at the list before the directory, so another true reason is given | none | - | req(given=b'"x"', keys=[jwk(EVILKEY)])
+unmark(covered);
+if let Ok(it) = claim(forms, label, signature_agent, signature_input) {
+    if !is_given(components, it.agent.identifier, it.agent.value) { return Err(Refusal::NotGiven); }
+}
+check(directory, forms, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered)
+@ botauth | check | finds_twice | looks for the key twice | none | - | req()
+if let Ok(it) = claim(forms, label, signature_agent, signature_input) { let _ = find(directory.keys, it.keyid); }
+check(directory, forms, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work, covered)
