@@ -3,10 +3,9 @@
 Checks and makes signed messages in the form COSE_Sign1, as [RFC 9052](https://www.rfc-editor.org/rfc/rfc9052) defines
 it. CBOR Web Tokens (CWT) are often in this form.
 
-- **Checking:** EdDSA with Ed25519, and ES256, which is ECDSA on P-256 with SHA-256
-  ([RFC 9053](https://www.rfc-editor.org/rfc/rfc9053)). Both are also accepted under the newer names Ed25519 and ESP256
-  of [RFC 9864](https://www.rfc-editor.org/rfc/rfc9864).
-- **Making:** EdDSA with Ed25519 only, under either name. [`stack_p256`](../p256) cannot sign.
+The algorithms are EdDSA with Ed25519, and ES256, which is ECDSA on P-256 with SHA-256
+([RFC 9053](https://www.rfc-editor.org/rfc/rfc9053)). Both can also be checked and made under the newer names Ed25519 and
+ESP256 of [RFC 9864](https://www.rfc-editor.org/rfc/rfc9864). ES256 signatures are made by [`stack_p256sign`](../p256sign).
 
 Each public function is proved against a [definition](specs/Defs.antt) that quotes the RFC, for every input. Nothing
 allocates and nothing can panic. CBOR comes from [`stack_cbor`](../cbor).
@@ -26,6 +25,9 @@ allocates and nothing can panic. CBOR comes from [`stack_cbor`](../cbor).
 - **One key, one use.** If a key also signs bytes that somebody else chooses, for example in a login, they can choose the
   text that a message needs, and then the signature is right here. RFC 9864 also says that a key MUST be used with a
   single algorithm, unless more is proven secure.
+- **Check each ES256 message before it goes out**, with `verify_es256` and the public key that you stored when you made
+  the secret. If the computer makes a mistake while it signs, a wrong signature can give the secret away. `sign_es256`
+  does not do this check for you, and the proofs assume a computer without mistakes.
 - **Check the key before you pass it.** The functions take only its bytes. For a COSE_Key, RFC 9053 says what `kty` and `crv`
   have to be, and that `alg` and `key_ops`, if they are there, have to match. So compare the key's `alg` with
   `it.protected.get_int(1)`.
@@ -69,6 +71,7 @@ let Ok(it) = verify_ed25519(&public_key, message, None, context, &mut work) else
 | `verify_es256(key: &[u8; 64], message, detached, context, work) -> Result<Verified, Refusal>` | The same for ES256. The key is x and then y, each in 32 bytes, the highest first |
 | `read(message, form) -> Result<Unverified, Refusal>` | The two headers, the payload if it is there, and the signature. `Ok` only for a well-formed message (`specs.WellFormed`), and `Err` with a true reason. The signature is not checked |
 | `sign_ed25519(seed, protected, kid, payload, place, context, work, out) -> Result<usize, Refusal>` | `out` starts with the message that the RFC describes, with the signature of RFC 8032. The result is its length, and the rest of `out` is unchanged. `specs.Signed` holds for the message and the public key of the seed. With `Err`, all of `out` is unchanged |
+| `sign_es256(secret, protected, kid, payload, place, context, work, out) -> Result<usize, Refusal>` | The same for ES256: `out` starts with `specs.signed_message_es256`, whose signature is that of FIPS 186-5 with the nonce of RFC 6979. `specs.Signed` holds for the message and the public key of the secret, without a condition. With `Err`, `specs.BecauseSignEs256` holds for the reason, and all of `out` is unchanged |
 | `work_len(protected, external, payload) -> Option<usize>` | The length of `work`. None if it does not fit a `usize` |
 | `message_len(form, protected, kid, payload) -> Option<usize>` | The length of `out`, from the lengths of the parts |
 
@@ -76,10 +79,16 @@ None of them has a `requires`.
 
 `detached` is `None` if the payload has to be in the message. Otherwise it is the payload, and the message has to have nil
 in its place. `protected` for `sign_ed25519` is a map in deterministic CBOR that names EdDSA or Ed25519.
-`EDDSA` and `ED25519` are the smallest ones. With `stack_cbor` you can write others.
+`EDDSA` and `ED25519` are the smallest ones. For `sign_es256` it names ES256 or ESP256, and the smallest ones are `ES256` and
+`ESP256`. With `stack_cbor` you can write others.
+
+**The secret for `sign_es256`** is a number from 1 to n - 1 in 32 bytes, the highest first. The nonce comes from the secret
+and the text, so no random numbers are needed, and the same arguments give the same message. Use a secret here only if the
+receiver asks for ES256. If you can choose, Ed25519 is simpler. People who try it out or build on the proofs
+should use it, and nobody who has something real to protect, because it is not audited.
 
 **Which number?** Sign with `&ED25519`, which is -19, if the receiver knows it. RFC 9864 recommends it and deprecates -8.
-Otherwise use `&EDDSA`. To see which one a message has, look label 1 up in the header that was signed:
+Otherwise use `&EDDSA`. In the same way, `&ESP256` is -9 and `&ES256` is the older -7. To see which one a message has, look label 1 up in the header that was signed:
 `it.protected.get_int(1)` gives the value, and its `as_i64()` is `Some(-8)` or `Some(-19)`, or for ES256 `Some(-7)` or
 `Some(-9)`.
 
@@ -98,15 +107,16 @@ that it is the first one:
 | `Header` | The protected header is no map in deterministic CBOR |
 | `Parameter` | A label is neither an integer nor a text, or a parameter has a value of the wrong type, or there are an IV and a Partial IV |
 | `Twice` | A label is in both headers |
-| `Algorithm` | The protected header names neither of the two numbers of the function: -8 and -19 for `verify_ed25519` and `sign_ed25519`, -7 and -9 for `verify_es256` |
+| `Algorithm` | The protected header names neither of the two numbers of the function: -8 and -19 for `verify_ed25519` and `sign_ed25519`, -7 and -9 for `verify_es256` and `sign_es256` |
 | `Critical` | `crit` is in the unprotected header, is no list, is empty or has more than 64 labels, or lists a label that is not in the protected header or that nobody understands |
 | `Payload` | The payload is in the message and the caller gave one too, or it is in neither |
 | `Room` | `work` is too short, or `out` when signing |
-| `Key` | The Ed25519 key has [small order](../ed25519/README.md#what-verify-accepts) |
+| `Key` | The Ed25519 key has [small order](../ed25519/README.md#what-verify-accepts). From `sign_es256`: there is no signature, because the secret is 0 or not below n. The definition also gives none if 8 candidates for the nonce in a row are refused, which nobody has seen |
 | `Signature` | The signature does not have 64 bytes, or it is wrong for this key and text |
 
 The lemma `signed-because` proves that none of these reasons can hold for a right message with a buffer that is long
-enough. So a message is never both right and refused.
+enough. So a message is never both right and refused. For `sign_es256`, `made-because` in `Lemmas.Signing` proves the same: with a header
+that may be signed, enough room and a signature, no reason can hold.
 
 ## Decisions
 
@@ -133,11 +143,12 @@ enough. So a message is never both right and refused.
 | `cose-type` | An untagged message of the media type `application/cose` needs this parameter (section 2). Your program has to look at it |
 | Countersignatures (labels 7, 9, 11 and 12) | Not checked. They are parameters like any other. Section 3.1 wants new implementations to understand label 7, and this one does not |
 | COSE_Sign, encryption and MACs | Not here |
-| What `sign_ed25519` writes outside of the protected header | Nothing, or the key id. Put all else into `protected`, where it is signed |
+| What the signers write outside of the protected header | Nothing, or the key id. Put all else into `protected`, where it is signed |
 
 `sign_ed25519` checks its own public key and message before it writes `out`. That a signature of RFC 8032 always passes
 needs the mathematics of the curve, which is not proved here. `Key` or `Signature` from it would mean that the computer
-made a mistake.
+made a mistake. For P-256 that mathematics is proved, in [`stack_p256sign`](../p256sign), so `sign_es256` has no such check
+and never gives `Signature`. Check its messages yourself, as above.
 
 ## Only deterministic CBOR
 
@@ -174,11 +185,12 @@ The CBOR reader uses about 6 KB of stack.
 
 Checking has only public inputs, and it branches on them. In signing, no branch or index of this library depends on the
 seed. At its end `sign_ed25519` checks its own message with the public key, and that check branches on the public key and the
-signature. They are public, but they change with the seed. No theorem says any of this.
+signature. They are public, but they change with the seed. In `sign_es256` the only branch of this library on the secret is
+whether there is a signature. Read the [notes on timing](../p256sign/README.md) of the signer too. No theorem says any of this.
 
-We ran a compiled signing program with six seeds and compared each instruction and memory address, except inside of
+We ran a compiled program that signs with `sign_ed25519`, with six seeds, and compared each instruction and memory address, except inside of
 those two calls (`has_small_order` and `verify`). They were the same. A control with a branch on the seed was caught. That
-covers one build and the lengths that ran.
+covers one build and the lengths that ran. `sign_es256` was not in it.
 
 ## For a proof that uses this library
 
@@ -187,6 +199,9 @@ covers one build and the lengths that ran.
   rule for empty headers in section 4.4 never matters.
 - `Lemmas.Writing`: `input-length`, `made-length` and `enough`, which is about `work_len`.
 - `Lemmas.Making`: `made-shape` says that what the signer writes has the shape of a message.
+- `Lemmas.Signing`: `made-right` says that what `sign_es256` writes is right for the public key of its secret, and `right-for`
+  says it for a key that you already have. `no-message`, `message-for-each` and `made-because` say when there is a message.
+  `round_trip_es256` in the [tests](tests/src/main.rt) proves that `verify_es256` takes each message of `sign_es256`.
 - `Lemmas.Borders`: what `crit` may list, where the payload may come from, and the types of labels and values. 13 changes to
   the definition passed everything else, and each of them fails here.
 - `Lemmas.Examples`: the definitions on official texts, and on texts that they have to refuse. The checker does not compute
@@ -196,22 +211,24 @@ covers one build and the lengths that ran.
 
 From the Core root, run `python3 -B cose/tests/reference.py`. It needs no Rattle compiler. It has a model of its own for
 the rules of RFC 9052. For CBOR, Ed25519 and P-256 it uses the models in the tests of those libraries. It makes the
-[cases](tests/src/cases.rt) and compares `Lemmas.Examples` with the official texts.
+[cases](tests/src/cases.rt) and compares `Lemmas.Examples` with the official texts. What `sign_es256` has to write comes from
+the model of `stack_p256sign`. The official ES256 examples have random nonces, so they are only for checking.
 
 There are 21 [official examples](tests/examples.json), and 16 of them use our algorithms. 6 of these pass. 6 have to fail
 and do. 4 are right and are refused: `sign-pass-01`, and the 3 that are not deterministic, which pass once the keys in their
 unprotected header are in order. [VECTORS.txt](tests/VECTORS.txt) says where they come from. Our own cases cover
 every reason, changed bytes, and headers, tags, payloads, keys and signatures that are wrong in one way each.
 
-On a [Linux proof host](../README.md#build-and-check), run the actual consumer and its negative control.
+On a [Linux proof host](../README.md#build-and-check), run the actual consumer and its negative controls.
 
 ```sh
 bazel --ignore_all_rc_files run --override_module="rattle=$RATTLE_HOME/rattle" //cose/tests:cose_vectors
 bash cose/tests/negative.sh
 ```
 
-The consumer returns zero if every case passes, and otherwise the number of the first group that fails. The negative
+The consumer returns zero if every case passes, and otherwise the number of the first group that fails. The first negative
 control takes the algorithm from the unprotected header if the protected one has none. The prover has to refuse it, at
-the clause `named` and nowhere else.
+the clause `named` and nowhere else. The [second](tests/wrong_external/src/lib.rt) leaves the external data out of the signature,
+and is refused at the clause `made`.
 
 No independent review.

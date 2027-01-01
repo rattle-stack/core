@@ -5,12 +5,13 @@
 mod cases;
 
 use stack_jws::{
-    decode, ed25519_len, encode, encoded_len, hs256_len, payload_len, sign_ed25519, sign_hs256, verify_ed25519,
-    verify_es256, verify_hs256, EDDSA_JWT, ES256_JWT, HS256_JWT,
+    decode, ed25519_len, encode, encoded_len, es256_len, hs256_len, payload_len, sign_ed25519, sign_es256, sign_hs256,
+    verify_ed25519, verify_es256, verify_hs256, EDDSA_JWT, ES256_JWT, HS256_JWT,
 };
+use stack_p256sign::public_key;
 
 ghost { from native.List use take };
-ghost { from Rattle.stack_jws.specs.Defs use token_size };
+ghost { from Rattle.stack_jws.specs.Defs use signed_es256, token_size };
 
 /// Sign, and check the token that was written with the same key. With a key of 32 bytes or more and room in
 /// both buffers this gives the payload back, for every header and payload. Proved from the contracts.
@@ -23,6 +24,23 @@ fn round_trip(key: &[u8], header: &[u8], payload: &[u8], token: &mut [u8], out: 
 {
     let Some(size) = sign_hs256(key, header, payload, token) else { return None; };
     verify_hs256(key, header, token.split_at(size).0, out)
+}
+
+/// The same for ES256, with the public key of the secret. If there is a signature for the header and the payload, and room
+/// in both buffers, this gives the payload back. Proved from the contracts, without a condition on the signature.
+fn round_trip_es256(
+    secret: &[u8; 32], header: &[u8], payload: &[u8], token: &mut [u8], out: &mut [u8],
+) -> Option<usize>
+    ensures works {
+        (signed_es256 secret.now header.now payload.now ≢ None)
+            → token_size (length header.now) (length payload.now) 64 ≤ length token.old
+            → length payload.now ≤ length out.old
+            → (result ≡ Some (length payload.now)) × (take (length payload.now) out.new ≡ payload.now)
+    }
+{
+    let Some(size) = sign_es256(secret, header, payload, token) else { return None; };
+    let Some(key) = public_key(secret) else { return None; };
+    verify_es256(&key, header, token.split_at(size).0, out)
 }
 
 fn same(one: &[u8], other: &[u8]) -> bool {
@@ -143,6 +161,33 @@ fn signs_ed25519(seed: &[u8; 32], header: &[u8], payload: &[u8], token: &[u8]) -
     let size = sign_ed25519(seed, header, payload, &mut buffer);
     is(size, true, token.len()) && holds(&buffer, token)
         && is(ed25519_len(header.len(), payload.len()), true, token.len())
+}
+
+/// Signing gives this token, which is then read back. An empty one stands for a refusal, which leaves the buffer as it was.
+fn signs_es256(secret: &[u8; 32], header: &[u8], payload: &[u8], token: &[u8]) -> bool {
+    let mut buffer = [165u8; 500];
+    let accepted = token.len() > 0;
+    if accepted && token.len() <= 500 {
+        let short = sign_es256(secret, header, payload, buffer.split_at_mut(token.len() - 1).0);
+        if !is(short, false, 0) || !holds(&buffer, b"") {
+            return false;
+        }
+        let exact = sign_es256(secret, header, payload, buffer.split_at_mut(token.len()).0);
+        if !is(exact, true, token.len()) || !holds(&buffer, token) {
+            return false;
+        }
+    }
+    let mut buffer = [165u8; 500];
+    let size = sign_es256(secret, header, payload, &mut buffer);
+    if !is(size, accepted, token.len()) || !holds(&buffer, token) {
+        return false;
+    }
+    if accepted && !is(es256_len(header.len(), payload.len()), true, token.len()) {
+        return false;
+    }
+    let mut back = [165u8; 500];
+    is(round_trip_es256(secret, header, payload, &mut buffer, &mut back), accepted, payload.len())
+        && (!accepted || holds(&back, payload))
 }
 
 fn main() -> u8 {

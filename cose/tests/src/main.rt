@@ -5,9 +5,11 @@
 mod cases;
 
 use stack_cose::{
-    Context, ED25519, EDDSA, Form, Label, Place, Refusal, message_len, read, sign_ed25519, verify_ed25519, verify_es256, work_len,
+    Context, ED25519, EDDSA, ES256, ESP256, Form, Label, Place, Refusal, message_len, read, sign_ed25519, sign_es256,
+    verify_ed25519, verify_es256, work_len,
 };
 use stack_ed25519::public_key;
+ghost { from Rattle.stack_cose.specs use carried_of, detached_of, given_size, input_size, message_size, shown, size_of };
 
 fn same(left: &[u8], right: &[u8]) -> bool {
     if left.len() != right.len() {
@@ -118,9 +120,47 @@ fn reads(
     }
 }
 
-/// Both buffers are checked, also with one byte less than is needed.
+fn sign(
+    ed: bool, secret: &[u8; 32], protected: &[u8], kid: Option<&[u8]>, payload: &[u8], place: Place, context: Context<'_>,
+    work: &mut [u8], out: &mut [u8],
+) -> Result<usize, Refusal> {
+    if ed {
+        sign_ed25519(secret, protected, kid, payload, place, context, work, out)
+    } else {
+        sign_es256(secret, protected, kid, payload, place, context, work, out)
+    }
+}
+
+/// Sign with ES256 and check the message with the public key of the secret. None if nothing was signed. If `work` is long
+/// enough for the check, the answer is never `Some(false)`. Proved from the contracts, without a condition on the signature.
+fn round_trip_es256(
+    secret: &[u8; 32], protected: &[u8], kid: Option<&[u8]>, payload: &[u8], place: Place, context: Context<'_>,
+    work: &mut [u8], out: &mut [u8],
+) -> Option<bool>
+    ensures works {
+        input_size
+                (message_size context.form (length protected.now) (size_of (shown kid)) (size_of (carried_of place payload.now)))
+                (length context.external.now) (given_size (detached_of place payload.now))
+            ≤ length work.old
+            → result ≢ Some false
+    }
+{
+    let Ok(size) = sign_es256(secret, protected, kid, payload, place, context, work, out) else { return None; };
+    let Some(key) = stack_p256sign::public_key(secret) else { return Some(false); };
+    let detached = match place {
+        Place::Inside => None,
+        Place::Detached => Some(payload),
+    };
+    match verify_es256(&key, out.split_at(size).0, detached, context, work) {
+        Ok(_) => Some(true),
+        Err(_) => Some(false),
+    }
+}
+
+/// Both buffers are checked, also with one byte less than is needed. If there is no signature, `work` holds what would have
+/// been signed.
 fn signs(
-    seed: &[u8], protected: &[u8], kid: Option<&[u8]>, payload: &[u8], detached: bool, form: Form, external: &[u8],
+    ed: bool, seed: &[u8], protected: &[u8], kid: Option<&[u8]>, payload: &[u8], detached: bool, form: Form, external: &[u8],
     understood: &[Label<'_>], why: u8, message: &[u8], whole: &[u8],
 ) -> bool {
     let Some(seed) = seed.as_array::<32>() else { return false; };
@@ -128,14 +168,14 @@ fn signs(
     let place = if detached { Place::Detached } else { Place::Inside };
     let mut work = [165u8; 700];
     let mut out = [165u8; 700];
-    let size = match sign_ed25519(seed, protected, kid, payload, place, context, &mut work, &mut out) {
+    let size = match sign(ed, seed, protected, kid, payload, place, context, &mut work, &mut out) {
         Ok(size) => {
             if why != 0 {
                 return false;
             }
             size
         }
-        Err(reason) => return why == number_of(reason) && holds(&work, &[]) && holds(&out, &[]),
+        Err(reason) => return why == number_of(reason) && holds(&work, whole) && holds(&out, &[]),
     };
     let name = match kid { Some(it) => Some(it.len()), None => None };
     let inside = if detached { None } else { Some(payload.len()) };
@@ -153,7 +193,7 @@ fn signs(
     let mut work = [165u8; 700];
     let mut out = [165u8; 700];
     let Some((small, _)) = out.split_at_mut_checked(size - 1) else { return false; };
-    let no_room = match sign_ed25519(seed, protected, kid, payload, place, context, &mut work, small) {
+    let no_room = match sign(ed, seed, protected, kid, payload, place, context, &mut work, small) {
         Ok(_) => false,
         Err(reason) => number_of(reason) == 10,
     };
@@ -161,11 +201,29 @@ fn signs(
         return false;
     }
     let Some((small, _)) = work.split_at_mut_checked(input - 1) else { return false; };
-    let no_room = match sign_ed25519(seed, protected, kid, payload, place, context, small, &mut out) {
+    let no_room = match sign(ed, seed, protected, kid, payload, place, context, small, &mut out) {
         Ok(_) => false,
         Err(reason) => number_of(reason) == 10,
     };
     no_room && holds(&out, &[]) && holds(&work, &[])
+}
+
+/// The same with ES256: the message passes, and the number in its header is the one that was asked for.
+fn returns_es256(header: &[u8], expected: i64, place: Place) -> bool {
+    let secret = [7u8; 32];
+    let context = Context { form: Form::Tagged, external: b"example.org/v1", understood: &[] };
+    let mut work = [0u8; 200];
+    let mut out = [0u8; 200];
+    let back = round_trip_es256(&secret, header, Some(b"key-1"), b"hello", place, context, &mut work, &mut out);
+    let Some(true) = back else { return false; };
+    let Ok(size) = sign_es256(&secret, header, None, b"hello", Place::Inside, context, &mut work, &mut out) else {
+        return false;
+    };
+    let Some(key) = stack_p256sign::public_key(&secret) else { return false; };
+    let Some((message, _)) = out.split_at_checked(size) else { return false; };
+    let Ok(it) = verify_es256(&key, message, None, context, &mut work) else { return false; };
+    let Some(number) = it.protected.get_int(1) else { return false; };
+    same(it.payload, b"hello") && match number.as_i64() { Some(found) => found == expected, None => false }
 }
 
 /// What the README shows.
@@ -208,6 +266,9 @@ fn has_number(header: &[u8], expected: i64) -> bool {
 fn main() -> u8 {
     if !returns() || !has_number(&EDDSA, -8) || !has_number(&ED25519, -19) {
         return 1;
+    }
+    if !returns_es256(&ES256, -7, Place::Inside) || !returns_es256(&ESP256, -9, Place::Detached) {
+        return 2;
     }
     cases::all()
 }

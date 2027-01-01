@@ -1,0 +1,193 @@
+-- What `sign_es256` writes is right for `verify_es256`, for every secret, header and payload, and without a condition.
+-- That a signature is accepted comes from stack_p256sign, and that each secret in range has a key from stack_p256ct.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌≤◌
+from Rattle.stack_cbor.specs.Defs use Word
+from Rattle.stack_cose.specs.Defs use
+    BecauseSignEs256, CritRight, Es256Fits, IsHeader, Names, ParametersRight, Shared, Signed, carried_of, detached_of,
+    es256_numbers, header_item, input_size, kid_map, kid_pairs, made, made_with, message_size, signed_message_es256, size_of,
+    to_be_signed
+from Rattle.stack_cose.specs.Lemmas.Making use Short, kid-is-map, made-shape, place-content, place-short
+from Rattle.stack_cose.specs.Lemmas.Messages use maps-same
+from Rattle.stack_cose.specs.Lemmas.Writing use input-length
+from Rattle.stack_cose.types use
+    Algorithm, Cbor, Critical, Form, Header, Key, Label, Parameter, Payload, Place, Refusal, Room, Signature, Structure, Tag, Twice
+from Rattle.stack_p256.specs.Defs use G, Point, affine, in_range, infinity, number, point_mul, verify
+from Rattle.stack_p256ct.specs.Defs use encode as encode_point, octets
+from Rattle.stack_p256ct.specs.Lemmas.Multiples use never-nothing
+from Rattle.stack_p256ct.specs.Lemmas.Octets use octets-length
+from Rattle.stack_p256sign.specs.Defs use
+    attempt, public_key, s_part, search, sign, sign_digest, start_key, start_value, x_mod_n
+from Rattle.stack_p256sign.specs.Lemmas.Accepted use accepted, one-candidate
+from Rattle.stack_p256sign.specs.Lemmas.Borders use no-secret
+from Rattle.stack_p256sign.specs.Lemmas.Every use key-for-each
+from Rattle.stack_p256sign.specs.Lemmas.Loop use search-signs
+from Rattle.stack_sha256.specs.Defs use sha256
+from native.Bool use eqb
+from native.List use length, length-append, take
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, ◌++◌
+from std.Logic use inl, inr, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- A signature has 64 bytes
+
+pair-length : (x y : ℕ) → length (octets 32 x ++ octets 32 y) ≡ 64
+pair-length x y = omega only (length-append (octets 32 x) (octets 32 y), octets-length 32 x, octets-length 32 y)
+
+some-same : {a b : List ℕ} → some a ≡ some b → a ≡ b
+some-same is = cc only is
+
+attempt-length : (d e k : ℕ) (signature : List ℕ) → attempt d e k ≡ some signature → (length signature ≡ 64)
+unfolding attempt
+attempt-length d e k signature is = pick (in_range k) (eqb r 0 || eqb s 0) is
+  where
+    r : ℕ
+    r = x_mod_n (point_mul 256 k G)
+    s : ℕ
+    s = s_part d e k r
+    pick : (a b : Bool) → cond a (cond b none (some (octets 32 r ++ octets 32 s))) none ≡ some signature → (length signature ≡ 64)
+    pick false b is = absurd (cc only is)
+    pick true true is = absurd (cc only is)
+    pick true false is = subst (λ l. length l ≡ 64) (some-same is) (pair-length r s)
+
+-- Whoever gets a signature had a secret in range, and the signature has 64 bytes.
+pub signature-good :
+  (secret message signature : List ℕ) → sign secret message ≡ some signature →
+  (in_range (number secret) ≡ true) × (length signature ≡ 64)
+unfolding sign sign_digest
+signature-good secret message signature is = pick (in_range d) refl is
+  where
+    d : ℕ
+    d = number secret
+    e : ℕ
+    e = number (take 32 (sha256 message))
+    pick : (a : Bool) → in_range d ≡ a → cond a (search 8 d e (start_key d e) (start_value d e)) none ≡ some signature
+      → (in_range d ≡ true) × (length signature ≡ 64)
+    pick false _ is = absurd (cc only is)
+    pick true range is =
+      let (k, found) = one-candidate d e (start_key d e) (start_value d e) signature
+        (search-signs 8 d e (start_key d e) (start_value d e) signature is) in
+      (range, attempt-length d e k signature found)
+
+-- ---- Each secret in range has a key
+
+pub key-exists : (secret : List ℕ) → in_range (number secret) ≡ true → (key : List ℕ) × (public_key secret ≡ some key)
+key-exists secret range =
+  let (key, is) = finite (point_mul 256 (number secret) G) (never-nothing (number secret) range) in
+  (key, key-for-each secret range ∙ is)
+  where
+    finite : (P : Point) → P ≢ infinity → (key : List ℕ) × (encode_point P ≡ some key)
+    finite infinity not = absurd (not refl)
+    finite (affine x y) _ = (octets 32 x ++ octets 32 y, unfold encode_point in refl)
+
+-- ---- The message
+
+-- Every message of the signer is right for the public key of the secret, and there is such a key. The header has to be one that
+-- the signer takes, and the lengths are those of slices.
+pub made-right :
+  (secret : List ℕ) (form : Form) (p : List ℕ) (name : Option (List ℕ)) (place : Place) (external b : List ℕ)
+  (understood : List Label) (message : List ℕ) (pairs : List (List ℕ × List ℕ))
+  → Word (length p) → Short name → Word (length b) → IsHeader pairs p → ParametersRight pairs (kid_pairs name)
+  → (Shared pairs (kid_pairs name) → ⊥) → Names es256_numbers pairs → CritRight understood pairs (kid_pairs name)
+  → signed_message_es256 secret form p name place external b ≡ some message
+  → (key : List ℕ) × (public_key secret ≡ some key)
+    × Signed (Es256Fits key) es256_numbers form (detached_of place b) external understood message p b
+made-right secret form p name place external b understood message pairs one two three header parameters once names critical is =
+  pick (sign secret input) refl is
+  where
+    input : List ℕ
+    input = to_be_signed p external b
+    pick : (signature : Option (List ℕ)) → sign secret input ≡ signature
+      → made_with form p name (carried_of place b) signature ≡ some message
+      → (key : List ℕ) × (public_key secret ≡ some key)
+        × Signed (Es256Fits key) es256_numbers form (detached_of place b) external understood message p b
+    pick none _ is = absurd (cc only is)
+    pick (some signature) signature-is is =
+      let (range, long) = signature-good secret input signature signature-is in
+      let (key, key-is) = key-exists secret range in
+      (key, key-is, subst (λ m. Signed (Es256Fits key) es256_numbers form (detached_of place b) external understood m p b)
+        (some-same is)
+        record {
+          unprotected = kid_map name;
+          carried = carried_of place b;
+          signature = signature;
+          well = record {
+            signed = pairs;
+            other = kid_pairs name;
+            headers = record {
+              shape = made-shape form p name (carried_of place b) signature one two (place-short place b three) (omega only long);
+              is_signed = header;
+              is_other = kid-is-map 127 name two;
+            };
+            parameters = parameters;
+            once = once;
+          };
+          names = names;
+          critical = critical;
+          content = place-content place b;
+          right = (long, accepted secret input key signature key-is signature-is);
+        })
+
+-- It is right for whatever key `public_key` gave, for example the one that was stored.
+pub right-for :
+  (secret key : List ℕ) (Right : List ℕ → Type 0) → public_key secret ≡ some key
+  → (other : List ℕ) × (public_key secret ≡ some other) × Right other → Right key
+right-for secret key Right key-is (other, other-is, right) = subst Right (some-same (sym other-is ∙ key-is)) right
+
+-- A secret that is 0 or not below n gives no message, whatever else the caller gives.
+pub no-message :
+  (secret : List ℕ) (form : Form) (p : List ℕ) (name : Option (List ℕ)) (place : Place) (external b : List ℕ)
+  → in_range (number secret) ≡ false → signed_message_es256 secret form p name place external b ≡ none
+no-message secret form p name place external b out =
+  ap (made_with form p name (carried_of place b)) (no-secret secret (to_be_signed p external b) out).1
+
+-- And nothing else stands in the way: whenever there is a signature for the text of section 4.4, the message with this very
+-- signature is made, for every header, key id, place, external data and payload.
+pub message-for-each :
+  (secret : List ℕ) (form : Form) (p : List ℕ) (name : Option (List ℕ)) (place : Place) (external b signature : List ℕ)
+  → sign secret (to_be_signed p external b) ≡ some signature
+  → signed_message_es256 secret form p name place external b ≡ some (made form p name (carried_of place b) signature)
+message-for-each secret form p name place external b signature is = ap (made_with form p name (carried_of place b)) is
+
+-- If the header is one that may be signed, both buffers are long enough and there is a signature, then no reason holds. So
+-- `sign_es256` makes the message.
+pub made-because :
+  (why : Refusal) (secret : List ℕ) (form : Form) (p : List ℕ) (name : Option (List ℕ)) (place : Place) (external b : List ℕ)
+  (understood : List Label) (pairs : List (List ℕ × List ℕ)) (signature : List ℕ) (work out : ℕ)
+  → IsHeader pairs p → ParametersRight pairs (kid_pairs name) → (Shared pairs (kid_pairs name) → ⊥) → Names es256_numbers pairs
+  → CritRight understood pairs (kid_pairs name) → sign secret (to_be_signed p external b) ≡ some signature
+  → input_size (length p) (length external) (length b) ≤ work
+  → message_size form (length p) (size_of name) (size_of (carried_of place b)) ≤ out
+  → BecauseSignEs256 why secret form p name place external understood b work out → ⊥
+made-because Header secret form p name place external b understood pairs signature work out header parameters once names critical is one two wrong =
+  wrong pairs header
+made-because Parameter secret form p name place external b understood pairs signature work out header parameters once names critical is one two (others, map, wrong) =
+  let same = maps-same others pairs (header_item p) map header in
+  wrong (subst (λ l. ParametersRight l (kid_pairs name)) (sym same) parameters)
+made-because Twice secret form p name place external b understood pairs signature work out header parameters once names critical is one two (others, map, wrong) =
+  let same = maps-same others pairs (header_item p) map header in
+  once (subst (λ l. Shared l (kid_pairs name)) same wrong)
+made-because Algorithm secret form p name place external b understood pairs signature work out header parameters once names critical is one two (others, map, wrong) =
+  let same = maps-same others pairs (header_item p) map header in
+  wrong (subst (Names es256_numbers) (sym same) names)
+made-because Critical secret form p name place external b understood pairs signature work out header parameters once names critical is one two (others, map, wrong) =
+  let same = maps-same others pairs (header_item p) map header in
+  wrong (subst (λ l. CritRight understood l (kid_pairs name)) (sym same) critical)
+made-because Room secret form p name place external b understood pairs signature work out header parameters once names critical is one two (inl short) =
+  absurd (omega only (short, input-length p external b, one))
+made-because Room secret form p name place external b understood pairs signature work out header parameters once names critical is one two (inr short) =
+  absurd (omega only (short, two))
+made-because Key secret form p name place external b understood pairs signature work out header parameters once names critical is one two wrong =
+  absurd (cc only (is, wrong))
+made-because Cbor secret form p name place external b understood pairs signature work out header parameters once names critical is one two wrong =
+  wrong
+made-because Tag secret form p name place external b understood pairs signature work out header parameters once names critical is one two wrong =
+  wrong
+made-because Structure secret form p name place external b understood pairs signature work out header parameters once names critical is one two wrong =
+  wrong
+made-because Payload secret form p name place external b understood pairs signature work out header parameters once names critical is one two wrong =
+  wrong
+made-because Signature secret form p name place external b understood pairs signature work out header parameters once names critical is one two wrong =
+  wrong

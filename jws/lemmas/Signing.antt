@@ -1,0 +1,142 @@
+-- What `sign_es256` writes is right for `verify_es256`, for every secret, header and payload, and without a condition.
+-- That a signature is accepted comes from stack_p256sign, and that each secret in range has a key from stack_p256ct.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌/◌
+from Rattle.stack_jws.specs.Defs use Bytes, ES256, SomeBytes, signed_es256, signing_input, token_of, token_size, token_with
+from Rattle.stack_jws.specs.Lemmas.Tokens use length-token
+from Rattle.stack_p256.specs.Defs use G, Point, affine, in_range, infinity, number, point_mul, verify
+from Rattle.stack_p256ct.specs.Defs use encode as encode_point, octets
+from Rattle.stack_p256ct.specs.Lemmas.Multiples use never-nothing
+from Rattle.stack_p256ct.specs.Lemmas.Octets use octets-length
+from Rattle.stack_p256sign.specs.Defs use
+    attempt, public_key, s_part, search, sign, sign_digest, start_key, start_value, x_mod_n
+from Rattle.stack_p256sign.specs.Lemmas.Accepted use accepted, one-candidate
+from Rattle.stack_p256sign.specs.Lemmas.Borders use no-secret
+from Rattle.stack_p256sign.specs.Lemmas.Every use key-for-each
+from Rattle.stack_p256sign.specs.Lemmas.Loop use search-signs
+from Rattle.stack_sha256.specs.Defs use sha256
+from native.Bool use eqb
+from native.List use length, length-append, take
+from native.Nat use mod-lt
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- A signature has 64 bytes
+
+bytes-both : (one other : List ℕ) → Bytes one → Bytes other → Bytes (one ++ other)
+bytes-both [] other _ second = second
+bytes-both (b ∷ one) other first second = (first.0, bytes-both one other first.1 second)
+
+octets-bytes : (count x : ℕ) → Bytes (octets count x)
+unfolding octets
+octets-bytes zero x = tt
+octets-bytes (suc count) x =
+  bytes-both (octets count (x / 256)) (x % 256 ∷ []) (octets-bytes count (x / 256)) (mod-lt x omega, tt)
+
+pair-bytes : (x y : ℕ) → SomeBytes 64 (octets 32 x ++ octets 32 y)
+pair-bytes x y =
+  ( omega only (length-append (octets 32 x) (octets 32 y), octets-length 32 x, octets-length 32 y)
+  , bytes-both (octets 32 x) (octets 32 y) (octets-bytes 32 x) (octets-bytes 32 y) )
+
+some-same : {a b : List ℕ} → some a ≡ some b → a ≡ b
+some-same is = cc only is
+
+attempt-bytes : (d e k : ℕ) (signature : List ℕ) → attempt d e k ≡ some signature → SomeBytes 64 signature
+unfolding attempt
+attempt-bytes d e k signature is = pick (in_range k) (eqb r 0 || eqb s 0) is
+  where
+    r : ℕ
+    r = x_mod_n (point_mul 256 k G)
+    s : ℕ
+    s = s_part d e k r
+    pick : (a b : Bool) → cond a (cond b none (some (octets 32 r ++ octets 32 s))) none ≡ some signature → SomeBytes 64 signature
+    pick false b is = absurd (cc only is)
+    pick true true is = absurd (cc only is)
+    pick true false is = subst (SomeBytes 64) (some-same is) (pair-bytes r s)
+
+-- Whoever gets a signature had a secret in range, and the signature has 64 bytes.
+pub signature-good :
+  (secret message signature : List ℕ) → sign secret message ≡ some signature →
+  (in_range (number secret) ≡ true) × SomeBytes 64 signature
+unfolding sign sign_digest
+signature-good secret message signature is = pick (in_range d) refl is
+  where
+    d : ℕ
+    d = number secret
+    e : ℕ
+    e = number (take 32 (sha256 message))
+    pick : (a : Bool) → in_range d ≡ a → cond a (search 8 d e (start_key d e) (start_value d e)) none ≡ some signature
+      → (in_range d ≡ true) × SomeBytes 64 signature
+    pick false _ is = absurd (cc only is)
+    pick true range is =
+      let (k, found) = one-candidate d e (start_key d e) (start_value d e) signature
+        (search-signs 8 d e (start_key d e) (start_value d e) signature is) in
+      (range, attempt-bytes d e k signature found)
+
+-- ---- Each secret in range has a key
+
+pub key-exists : (secret : List ℕ) → in_range (number secret) ≡ true → (key : List ℕ) × (public_key secret ≡ some key)
+key-exists secret range =
+  let (key, is) = finite (point_mul 256 (number secret) G) (never-nothing (number secret) range) in
+  (key, key-for-each secret range ∙ is)
+  where
+    finite : (P : Point) → P ≢ infinity → (key : List ℕ) × (encode_point P ≡ some key)
+    finite infinity not = absurd (not refl)
+    finite (affine x y) _ = (octets 32 x ++ octets 32 y, unfold encode_point in refl)
+
+-- ---- The token
+
+-- Every token of the signer is right for the public key of the secret, and there is such a key.
+pub made-right :
+  (secret header payload token : List ℕ) → Bytes payload → signed_es256 secret header payload ≡ some token →
+  (key : List ℕ) × (public_key secret ≡ some key) × ES256 key header payload token
+made-right secret header payload token fits made = pick (sign secret input) refl made
+  where
+    input : List ℕ
+    input = signing_input header payload
+    pick : (signature : Option (List ℕ)) → sign secret input ≡ signature → token_with header payload signature ≡ some token
+      → (key : List ℕ) × (public_key secret ≡ some key) × ES256 key header payload token
+    pick none _ is = absurd (cc only is)
+    pick (some signature) signature-is is =
+      let (range, good) = signature-good secret input signature signature-is in
+      let (key, key-is) = key-exists secret range in
+      (key, key-is, (signature, good, fits, sym (some-same is),
+        accepted secret input key signature key-is signature-is))
+
+-- It is right for whatever key `public_key` gave, for example the one that was stored.
+pub made-right-for :
+  (secret key header payload token : List ℕ) → Bytes payload → public_key secret ≡ some key →
+  signed_es256 secret header payload ≡ some token → ES256 key header payload token
+made-right-for secret key header payload token fits key-is made =
+  let (other, other-is, right) = made-right secret header payload token fits made in
+  subst (λ k. ES256 k header payload token) (some-same (sym other-is ∙ key-is)) right
+
+-- A secret that is 0 or not below n gives no token, for every header and payload.
+pub no-token :
+  (secret header payload : List ℕ) → in_range (number secret) ≡ false → signed_es256 secret header payload ≡ none
+no-token secret header payload out =
+  ap (token_with header payload) (no-secret secret (signing_input header payload) out).1
+
+-- And nothing else stands in the way: whenever there is a signature for the signing input, the token with this very signature is
+-- made, for every header and payload, the empty ones too.
+pub token-for-each :
+  (secret header payload signature : List ℕ) → sign secret (signing_input header payload) ≡ some signature →
+  signed_es256 secret header payload ≡ some (token_of header payload signature)
+token-for-each secret header payload signature is = ap (token_with header payload) is
+
+-- The length does not depend on the signature, so `es256_len` can say it before there is one.
+pub length-made :
+  (secret header payload token : List ℕ) → signed_es256 secret header payload ≡ some token →
+  length token ≡ token_size (length header) (length payload) 64
+length-made secret header payload token made = pick (sign secret (signing_input header payload)) refl made
+  where
+    pick : (signature : Option (List ℕ)) → sign secret (signing_input header payload) ≡ signature
+      → token_with header payload signature ≡ some token → length token ≡ token_size (length header) (length payload) 64
+    pick none _ is = absurd (cc only is)
+    pick (some signature) signature-is is =
+      let (_, good) = signature-good secret (signing_input header payload) signature signature-is in
+      ap length (sym (some-same is)) ∙ length-token header payload signature
+        ∙ ap (token_size (length header) (length payload)) good.0

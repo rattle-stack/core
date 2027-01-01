@@ -13,7 +13,7 @@ nothing can panic. Signatures come from [`stack_jws`](../jws) and JSON from [`st
 - **The proofs cover the output, not timing or other side channels.**
 - **No theorem here is about security.** That HMAC, Ed25519 and ECDSA are hard to forge is an assumption.
 - RSA tokens, ECDSA tokens other than ES256 (such as ES384), encrypted tokens (JWE), making tokens, and fetching keys
-  are not here. To make a token with HS256 or Ed25519, use `stack_jws`. Nothing here makes one with ES256.
+  are not here. To make a token, use the signers of `stack_jws`.
 - Each key must belong to one algorithm. Never call `verify_hs256` with a public key.
 
 ## Use

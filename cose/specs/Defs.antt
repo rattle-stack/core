@@ -13,6 +13,7 @@ from Rattle.stack_cose.types use
 from Rattle.stack_ed25519.specs.Defs use has_small_order, public_key, sign
 from Rattle.stack_ed25519.specs.Defs use verify as ed25519_verify
 from Rattle.stack_p256.specs.Defs use verify as p256_verify
+from Rattle.stack_p256sign.specs.Defs use sign as p256_sign
 from RattleOwnership.References use RefValue
 from native.List use drop, length, take
 from native.Bool use ltb
@@ -390,7 +391,7 @@ abbrev pub start : Form → List ℕ
 start Tagged = head 6 18 ++ head 4 4
 start Untagged = head 4 4
 
--- The unprotected header that `sign_ed25519` writes: the key id, or nothing.
+-- The unprotected header that the signers write: the key id, or nothing.
 abbrev pub kid_pairs : Option (List ℕ) → List (List ℕ × List ℕ)
 kid_pairs none = []
 kid_pairs (some name) = (kid, bstr name) ∷ []
@@ -441,26 +442,31 @@ abbrev pub size_of : Option (List ℕ) → Option ℕ
 size_of none = none
 size_of (some list) = some (length list)
 
--- The reasons for which a header is not signed.
+-- The reasons for which a header is not signed, if it has to name one of these algorithms.
+abbrev pub BecauseHeaderFor :
+  Refusal → (numbers : List (List ℕ)) (protected : List ℕ) (name : Option (List ℕ)) (understood : List Label) → Type 0
+BecauseHeaderFor Header numbers protected name understood =
+  (pairs : List (List ℕ × List ℕ)) → IsHeader pairs protected → ⊥
+BecauseHeaderFor Parameter numbers protected name understood =
+  (pairs : List (List ℕ × List ℕ)) × IsHeader pairs protected × (ParametersRight pairs (kid_pairs name) → ⊥)
+BecauseHeaderFor Twice numbers protected name understood =
+  (pairs : List (List ℕ × List ℕ)) × IsHeader pairs protected × Shared pairs (kid_pairs name)
+BecauseHeaderFor Algorithm numbers protected name understood =
+  (pairs : List (List ℕ × List ℕ)) × IsHeader pairs protected × (Names numbers pairs → ⊥)
+BecauseHeaderFor Critical numbers protected name understood =
+  (pairs : List (List ℕ × List ℕ)) × IsHeader pairs protected × (CritRight understood pairs (kid_pairs name) → ⊥)
+BecauseHeaderFor Cbor numbers protected name understood = ⊥
+BecauseHeaderFor Tag numbers protected name understood = ⊥
+BecauseHeaderFor Structure numbers protected name understood = ⊥
+BecauseHeaderFor Payload numbers protected name understood = ⊥
+BecauseHeaderFor Room numbers protected name understood = ⊥
+BecauseHeaderFor Key numbers protected name understood = ⊥
+BecauseHeaderFor Signature numbers protected name understood = ⊥
+
+-- The same for the algorithm numbers of `sign_ed25519`.
 abbrev pub BecauseHeader :
   Refusal → (protected : List ℕ) (name : Option (List ℕ)) (understood : List Label) → Type 0
-BecauseHeader Header protected name understood =
-  (pairs : List (List ℕ × List ℕ)) → IsHeader pairs protected → ⊥
-BecauseHeader Parameter protected name understood =
-  (pairs : List (List ℕ × List ℕ)) × IsHeader pairs protected × (ParametersRight pairs (kid_pairs name) → ⊥)
-BecauseHeader Twice protected name understood =
-  (pairs : List (List ℕ × List ℕ)) × IsHeader pairs protected × Shared pairs (kid_pairs name)
-BecauseHeader Algorithm protected name understood =
-  (pairs : List (List ℕ × List ℕ)) × IsHeader pairs protected × (Names ed25519_numbers pairs → ⊥)
-BecauseHeader Critical protected name understood =
-  (pairs : List (List ℕ × List ℕ)) × IsHeader pairs protected × (CritRight understood pairs (kid_pairs name) → ⊥)
-BecauseHeader Cbor protected name understood = ⊥
-BecauseHeader Tag protected name understood = ⊥
-BecauseHeader Structure protected name understood = ⊥
-BecauseHeader Payload protected name understood = ⊥
-BecauseHeader Room protected name understood = ⊥
-BecauseHeader Key protected name understood = ⊥
-BecauseHeader Signature protected name understood = ⊥
+BecauseHeader why protected name understood = BecauseHeaderFor why ed25519_numbers protected name understood
 
 -- The reasons for which no message is made. The header here is the protected one, which the caller gives.
 abbrev pub BecauseSign :
@@ -483,6 +489,45 @@ BecauseSign Cbor seed form protected name place external understood payload work
 BecauseSign Tag seed form protected name place external understood payload work out = ⊥
 BecauseSign Structure seed form protected name place external understood payload work out = ⊥
 BecauseSign Payload seed form protected name place external understood payload work out = ⊥
+
+-- ---- Making a message with ES256
+
+-- The message with this signature, if there is one.
+abbrev pub made_with : (form : Form) (protected : List ℕ) (name carried signature : Option (List ℕ)) → Option (List ℕ)
+made_with form protected name carried none = none
+made_with form protected name carried (some signature) = some (made form protected name carried signature)
+
+-- The signature is the one of FIPS 186-5 section 6.4.1 for the text of section 4.4, with SHA-256 and the nonce of RFC 6979.
+-- There is no message if `p256_sign` gives no signature: if the secret is 0 or not below n, or if it refuses 8 candidates for
+-- the nonce.
+abbrev pub signed_message_es256 : (secret : List ℕ) (form : Form) (protected : List ℕ) (name : Option (List ℕ)) (place : Place) (external payload : List ℕ) → Option (List ℕ)
+signed_message_es256 secret form protected name place external payload =
+  made_with form protected name (carried_of place payload) (p256_sign secret (to_be_signed protected external payload))
+
+-- The reasons for which `sign_es256` makes no message. Key says that there is no signature.
+abbrev pub BecauseSignEs256 :
+  Refusal → (secret : List ℕ) (form : Form) (protected : List ℕ) (name : Option (List ℕ)) (place : Place)
+  (external : List ℕ) (understood : List Label) (payload : List ℕ) (work out : ℕ) → Type 0
+BecauseSignEs256 Header secret form protected name place external understood payload work out =
+  BecauseHeaderFor Header es256_numbers protected name understood
+BecauseSignEs256 Parameter secret form protected name place external understood payload work out =
+  BecauseHeaderFor Parameter es256_numbers protected name understood
+BecauseSignEs256 Twice secret form protected name place external understood payload work out =
+  BecauseHeaderFor Twice es256_numbers protected name understood
+BecauseSignEs256 Algorithm secret form protected name place external understood payload work out =
+  BecauseHeaderFor Algorithm es256_numbers protected name understood
+BecauseSignEs256 Critical secret form protected name place external understood payload work out =
+  BecauseHeaderFor Critical es256_numbers protected name understood
+BecauseSignEs256 Room secret form protected name place external understood payload work out =
+  (work < length (to_be_signed protected external payload))
+  ⊎ (out < message_size form (length protected) (size_of name) (size_of (carried_of place payload)))
+BecauseSignEs256 Key secret form protected name place external understood payload work out =
+  p256_sign secret (to_be_signed protected external payload) ≡ none
+BecauseSignEs256 Cbor secret form protected name place external understood payload work out = ⊥
+BecauseSignEs256 Tag secret form protected name place external understood payload work out = ⊥
+BecauseSignEs256 Structure secret form protected name place external understood payload work out = ⊥
+BecauseSignEs256 Payload secret form protected name place external understood payload work out = ⊥
+BecauseSignEs256 Signature secret form protected name place external understood payload work out = ⊥
 
 -- ---- What is left in the buffer `work`
 

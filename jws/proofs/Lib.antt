@@ -23,6 +23,9 @@ from Rattle.stack_jws.crate.needs use
     encode_at-returns-clause-end-goal,
     encode_at-returns-clause-text-goal,
     encode_at-write-requires-clause-room-goal,
+    hash_text-loop-from-preserved-goal,
+    hash_text-returns-goal,
+    input_digest-returns-goal,
     is_text_of-loop-from-init-goal,
     is_text_of-loop-from-preserved-goal,
     is_text_of-returns-clause-yes-goal,
@@ -46,6 +49,10 @@ from Rattle.stack_jws.crate.needs use
     sign_ed25519-returns-clause-signed-goal,
     sign_ed25519-returns-then-not-verify-clause-refused-goal,
     sign_ed25519-returns-then-not-verify-clause-withheld-goal,
+    sign_es256-returns-clause-rest-goal,
+    sign_es256-returns-clause-right-goal,
+    sign_es256-returns-clause-signed-goal,
+    sign_es256-returns-else-sign_digest-clause-refused-goal,
     sign_hs256-returns-clause-rest-goal,
     sign_hs256-returns-clause-signed-goal,
     unpack-returns-goal,
@@ -71,14 +78,20 @@ from Rattle.stack_jws.crate.proofs.Steps use
     cut_at, drop_later, encode_round, finish, join, lacks-end, next_three, push_byte, push_none, same_rest,
     take_whole, token_cut, token_read, write_step
 from Rattle.stack_jws.specs.Defs use
-    Bytes, Lacks, decode, encode, signing_input, stream, token_of, token_size, value
+    Bytes, Lacks, decode, encode, signed_es256, signing_input, stream, token_of, token_size, token_with, value
 from Rattle.stack_jws.specs.Lemmas.RoundTrip use
     bytes-decode, decode-encode, encode-decode, encode-lacks, length-decode, length-encode, valid-iff
 from Rattle.stack_jws.specs.Lemmas.Sextets use bytes_from_items, never, stream-octets
+from Rattle.stack_jws.specs.Lemmas.Signing use made-right
 from Rattle.stack_jws.specs.Lemmas.Tokens use first_cut, length-input, no_cut, token-parts, token-unique
 from Rattle.stack_p256.specs.Defs use verify as p256_verify
+from Rattle.stack_p256sign.specs.Defs use sign as p256_sign
+from Rattle.stack_p256sign.specs.Defs use sign_digest
+from Rattle.stack_p256sign.specs.Lemmas.Every use sign-through-digest
+from Rattle.stack_sha256.specs.Defs use sha256
+from Rattle.stack_sha256.specs.Stream use Represents
 from RattleGenerated.Prelude use
-    List, Some, [], bit_and, drop, inl, inr, length, refl, take, true, ℕ, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌,
+    List, None, Some, [], bit_and, drop, inl, inr, length, refl, take, true, ℕ, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌,
     ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
 from native.Bits use bit_and-two-pow-sub-one
 from native.Bool use eqb-eq-true_iff
@@ -815,6 +828,113 @@ verify_ed25519-returns-clause-complete known payload right room =
   (got.0, ap (take (length payload)) known.end-out ∙ got.1)
 
 -- ---- ES256
+
+pub hash_text-loop-from-preserved {𝓁} : hash_text-loop-from-preserved-goal {𝓁}
+hash_text-loop-from-preserved known =
+  let input : List ℕ = known.args.input.now in
+  let from : ℕ = known.loop-from.from in
+  let count : ℕ = known.if-n-ge3.count in
+  let group : List ℕ = known.encode_group-group.result in
+  let sized : ((3 ≤ known.len-n.result) × (known.if-n-ge3.count ≡ 4))
+      ⊎ ((known.len-n.result < 3) × (known.if-n-ge3.count ≡ known.len-n.result + 1)) =
+    elim known.if-n-ge3.branch
+      [ inl way ↦ inl (way.if-n-ge3.is, way.count-is)
+      | inr way ↦ inr (way.if-n-ge3.is, way.count-is ∙ way.count.is) ] in
+  let round =
+    encode_round input known.index-left.result.now group from known.len-n.result count
+      known.index-left.ensures.value known.len-n.ensures.value
+      (omega only (known.loop-from-test.is, known.len.ensures.value)) sized known.encode_group-group.ensures.value in
+  let moves : ((3 ≤ known.len-n.result) × (known.if-n-ge3-2.value ≡ 3))
+      ⊎ ((known.len-n.result < 3) × (known.if-n-ge3-2.value ≡ known.len-n.result)) =
+    elim known.if-n-ge3-2.branch
+      [ inl way ↦ inl (way.if-n-ge3-2.is, way.value-is)
+      | inr way ↦ inr (way.if-n-ge3-2.is, way.value-is) ] in
+  let size : known.len-n.result ≡ length input - from =
+    known.len-n.ensures.value ∙ ap length known.index-left.ensures.value ∙ length-drop from input in
+  let later : drop 3 (drop from input) ≡ drop known.from.result input =
+    next_three input from known.from.result known.len-n.result known.if-n-ge3-2.value size known.from.is moves in
+  let front : List ℕ = known.split_at.result.0.now in
+  let rest : List ℕ = encode (drop known.from.result input) in
+  let here : front ++ rest ≡ encode (drop from input) =
+    (λ i. known.split_at.ensures.front i ++ encode (sym later i)) ∙ sym round.0 in
+  ( elim moves
+      [ inl way ↦ omega only (known.from.is, way.0, way.1, size, known.loop-from.invariant.0)
+      | inr way ↦ omega only (known.from.is, way.1, size, known.loop-from.invariant.0) ]
+  , λ seen start.
+      let (fed, holds, all) = known.loop-from.invariant.1 seen start in
+      (fed ++ front, known.update.ensures.appended fed holds,
+        append_assoc fed front rest ∙ ap (λ l. fed ++ l) here ∙ all)
+  )
+
+pub hash_text-returns {𝓁} : hash_text-returns-goal {𝓁}
+hash_text-returns known seen start =
+  let input : List ℕ = known.args.input.now in
+  let (fed, holds, all) = known.loop-from.invariant.1 seen start in
+  let none : encode (drop known.loop-from.from input) ≡ [] =
+    ap encode (drop_of_length-le input {i = known.loop-from.from}
+      (omega only (known.loop-from-test.is, known.len.ensures.value))) in
+  let whole : fed ≡ seen ++ encode input = sym (append-nil fed) ∙ ap (λ l. fed ++ l) (sym none) ∙ all in
+  subst (λ h. Represents h (seen ++ encode input)) (sym known.end-hasher) (subst (Represents known.loop-from.hasher) whole holds)
+
+pub input_digest-returns {𝓁} : input_digest-returns-goal {𝓁}
+input_digest-returns known =
+  let header : List ℕ = known.args.header.now in
+  let payload : List ℕ = known.args.payload.now in
+  let one = known.hash_text.ensures.value [] known.new-hasher.ensures.empty in
+  let two = known.update.ensures.appended (encode header) one in
+  let all = known.hash_text-2.ensures.value (encode header ++ [ 46 ]) two in
+  known.finish.ensures.value ((encode header ++ [ 46 ]) ++ encode payload) all
+    ∙ ap sha256 (append_assoc (encode header) [ 46 ] (encode payload))
+
+pub sign_es256-returns-else-sign_digest-clause-refused {𝓁} : sign_es256-returns-else-sign_digest-clause-refused-goal {𝓁}
+sign_es256-returns-else-sign_digest-clause-refused known _ =
+  let header : List ℕ = known.args.header.now in
+  let payload : List ℕ = known.args.payload.now in
+  let secret : List ℕ = known.args.secret.now in
+  let none_is : p256_sign secret (signing_input header payload) ≡ None =
+    sign-through-digest secret (signing_input header payload)
+      ∙ ap (sign_digest secret) (sym known.input_digest-digest.ensures.value)
+      ∙ sym known.sign_digest-signature.ensures.value ∙ known.in-None-sign_digest.is in
+  inr (ap (token_with header payload) none_is)
+
+pub sign_es256-returns-clause-signed {𝓁} : sign_es256-returns-clause-signed-goal {𝓁}
+sign_es256-returns-clause-signed known size is =
+  let header : List ℕ = known.args.header.now in
+  let payload : List ℕ = known.args.payload.now in
+  let secret : List ℕ = known.args.secret.now in
+  let new : List ℕ = known.args.out.new in
+  let same_size : known.write_signature.result ≡ size = cc only is in
+  let sig : List ℕ = known.in-Some-sign_digest.field-0 in
+  let written : take size new ≡ token_of header payload sig =
+    ap (λ n. take n new) (sym same_size) ∙ ap (take known.write_signature.result) known.end-out
+      ∙ known.write_signature.ensures.text ∙ ap (λ l. l ++ (46 ∷ encode sig)) known.write_input-end.ensures.text in
+  let size_is : size ≡ token_size (length header) (length payload) 64 =
+    omega only (same_size, known.write_signature.ensures.end, known.write_input-end.ensures.end,
+      known.ranges-value-field-0.signature-length) in
+  let fits : size ≤ length known.args.out.old =
+    omega only (size_is, known.if-size-len.is, known.len-3.ensures.value, known.len.ensures.value, known.len-2.ensures.value,
+      known.token_len-size.ensures.value known.in-Some.field-0 known.in-Some.is) in
+  let sig_is : p256_sign secret (signing_input header payload) ≡ Some sig =
+    sign-through-digest secret (signing_input header payload)
+      ∙ ap (sign_digest secret) (sym known.input_digest-digest.ensures.value)
+      ∙ sym known.sign_digest-signature.ensures.value ∙ known.in-Some-sign_digest.is in
+  (size_is, fits, ap (token_with header payload) sig_is ∙ ap Some (sym written))
+
+pub sign_es256-returns-clause-right {𝓁} : sign_es256-returns-clause-right-goal {𝓁}
+sign_es256-returns-clause-right known size is =
+  let made = sign_es256-returns-clause-signed known size is in
+  made-right known.args.secret.now known.args.header.now known.args.payload.now (take size known.args.out.new)
+    (bytes_from_items known.args.payload.now known.ranges.payload-items) made.2
+
+pub sign_es256-returns-clause-rest {𝓁} : sign_es256-returns-clause-rest-goal {𝓁}
+sign_es256-returns-clause-rest known size is =
+  let old : List ℕ = known.args.out.old in
+  let same_size : known.write_signature.result ≡ size = cc only is in
+  ap (λ n. drop n known.args.out.new) (sym same_size) ∙ ap (drop known.write_signature.result) known.end-out
+    ∙ known.write_signature.ensures.rest
+    ∙ drop_later known.borrow-write_input.new old known.write_input-end.result known.write_signature.result
+        (omega only known.write_signature.ensures.end) known.write_input-end.ensures.rest
+    ∙ ap (λ n. drop n old) same_size
 
 pub verify_es256-returns-else-open-clause-complete {𝓁} : verify_es256-returns-else-open-clause-complete-goal {𝓁}
 unfolding replicate

@@ -1,7 +1,6 @@
 //! Checks and makes COSE_Sign1 messages (RFC 9052). The definitions are in `specs/Defs.antt`.
 //!
-//! Checking: EdDSA with Ed25519, and ES256 on P-256. Making: EdDSA only. The reading and writing of CBOR comes from
-//! `stack_cbor`, which takes only the deterministic encoding.
+//! EdDSA with Ed25519, and ES256 on P-256. The reading and writing of CBOR comes from `stack_cbor`, which takes only the deterministic encoding.
 
 use stack_cbor::{Value, less, parse, write_bytes};
 use stack_ed25519::{has_small_order, public_key, sign, verify};
@@ -10,12 +9,19 @@ ghost { from native.List use drop, take };
 ghost { from Rattle.stack_cbor.specs.Defs use Has, IsMap };
 ghost { from Rattle.stack_ed25519.specs.Defs use public_key as ed25519_public };
 ghost { from Rattle.stack_ed25519.specs.Defs use has_small_order as small_order };
+ghost { from Rattle.stack_p256sign.specs.Defs use public_key as p256_public };
 
 /// The smallest protected header for `sign_ed25519`, {1: -8}: the algorithm is EdDSA.
 pub const EDDSA: [u8; 3] = [0xa1, 0x01, 0x27];
 
 /// The same with the number of RFC 9864, {1: -19}: the algorithm is Ed25519. Use it if the receiver knows this number.
 pub const ED25519: [u8; 3] = [0xa1, 0x01, 0x32];
+
+/// The smallest protected header for `sign_es256`, {1: -7}: the algorithm is ES256.
+pub const ES256: [u8; 3] = [0xa1, 0x01, 0x26];
+
+/// The same with the number of RFC 9864, {1: -9}: the algorithm is ESP256. Use it if the receiver knows this number.
+pub const ESP256: [u8; 3] = [0xa1, 0x01, 0x28];
 
 /// Whether a message stands in the CBOR tag 18. The protocol says which, so the caller has to.
 #[derive(Clone, Copy, PartialEq)]
@@ -24,7 +30,7 @@ pub enum Form {
     Untagged,
 }
 
-/// Where `sign_ed25519` leaves the payload.
+/// Where a signer leaves the payload.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Place {
     /// In the message.
@@ -52,7 +58,7 @@ pub struct Context<'a> {
     pub understood: &'a [Label<'a>],
 }
 
-/// Why a message is refused. `specs.Because` and `specs.BecauseSign` say what each of them means.
+/// Why a message is refused. `specs.Because`, `specs.BecauseSign` and `specs.BecauseSignEs256` say what each of them means.
 #[derive(Clone, Copy, PartialEq)]
 #[total]
 pub enum Refusal {
@@ -78,7 +84,7 @@ pub enum Refusal {
     Payload,
     /// A buffer is too short.
     Room,
-    /// The public key has small order, so that anyone can sign for it.
+    /// The public key has small order, so that anyone can sign for it. From `sign_es256`: the secret is 0 or not below n.
     Key,
     /// The signature is not right for this key, header, payload and external data.
     Signature,
@@ -803,19 +809,21 @@ fn write_message(
     put_bytes(out, d, signature)
 }
 
-/// Check the header that the caller wants to sign.
+/// Check the header that the caller wants to sign. It has to name one of these two algorithms.
 #[total]
-fn signable(protected: &[u8], kid: Option<&[u8]>, understood: &[Label<'_>]) -> Result<(), Refusal>
+fn signable(
+    protected: &[u8], kid: Option<&[u8]>, understood: &[Label<'_>], first: u8, second: u8,
+) -> Result<(), Refusal>
     ensures good {
         result ≡ Ok tt
             → (pairs : List (List ℕ × List ℕ)) × specs.IsHeader pairs protected.now
                 × specs.ParametersRight pairs (specs.kid_pairs (specs.shown kid))
-                × (specs.Shared pairs (specs.kid_pairs (specs.shown kid)) → ⊥) × specs.Names specs.ed25519_numbers pairs
+                × (specs.Shared pairs (specs.kid_pairs (specs.shown kid)) → ⊥) × specs.Names ([ first ] ∷ [ second ] ∷ []) pairs
                 × specs.CritRight understood.now pairs (specs.kid_pairs (specs.shown kid))
     }
     ensures refused {
         (why : types.Refusal) → result ≡ Err why
-            → specs.BecauseHeader why protected.now (specs.shown kid) understood.now
+            → specs.BecauseHeaderFor why ([ first ] ∷ [ second ] ∷ []) protected.now (specs.shown kid) understood.now
     }
 {
     let Some(signed) = header(protected) else { return Err(Refusal::Header); };
@@ -825,7 +833,7 @@ fn signable(protected: &[u8], kid: Option<&[u8]>, understood: &[Label<'_>]) -> R
     if kid.is_some() && has(signed, &[4]) {
         return Err(Refusal::Twice);
     }
-    if !names(signed, 0x27, 0x32) {
+    if !names(signed, first, second) {
         return Err(Refusal::Algorithm);
     }
     if !critical(signed, understood) {
@@ -880,7 +888,7 @@ pub fn sign_ed25519(
             ⊎ (work.new ≡ specs.over (specs.to_be_signed protected.now context.external.now payload.now) work.old)
     }
 {
-    signable(protected, kid, context.understood)?;
+    signable(protected, kid, context.understood, 0x27, 0x32)?;
     let carried = match place {
         Place::Inside => Some(payload),
         Place::Detached => None,
@@ -907,5 +915,77 @@ pub fn sign_ed25519(
     if !verify(&key, input, &signature) {
         return Err(Refusal::Signature);
     }
+    Ok(write_message(context.form, protected, kid, carried, &signature, out))
+}
+
+/// Sign a payload with ES256 on P-256, write the message at the start of `out`, and return its length.
+///
+/// `secret` is a number from 1 to n - 1 in 32 bytes, the highest first. `protected` is a map in deterministic CBOR that names
+/// ES256 or ESP256, such as `ES256` or `ESP256`. The other arguments are those of `sign_ed25519`. The signature is that of
+/// `stack_p256sign`, with the nonce of RFC 6979, so the same arguments always give the same message. It passes
+/// `verify_es256` with the public key of the secret and the same context.
+///
+/// `Err` if the header is not right, if `out` is shorter than `message_len` or `work` is shorter than `work_len`, or with
+/// `Key` if the secret is 0 or not below n. `Key` would also come back if 8 candidates for the nonce in a row were refused, which nobody
+/// has seen. With `Err`, `out` is unchanged. `work` holds what was signed afterwards, and nothing that is secret unless that is.
+///
+/// Before a message goes out, check it with `verify_es256` and the public key that you stored when you made the secret. If the
+/// computer makes a mistake while it signs, a wrong signature can give the secret away.
+#[total]
+pub fn sign_es256(
+    secret: &[u8; 32], protected: &[u8], kid: Option<&[u8]>, payload: &[u8], place: Place, context: Context<'_>,
+    work: &mut [u8], out: &mut [u8],
+) -> Result<usize, Refusal>
+    ensures constant { types.ES256 ≡ 161 ∷ 1 ∷ 38 ∷ [] }
+    ensures constant_new { types.ESP256 ≡ 161 ∷ 1 ∷ 40 ∷ [] }
+    ensures made {
+        (size : ℕ) → result ≡ Ok size
+            → (size ≤ length out.old)
+                × (specs.signed_message_es256 secret.now context.form protected.now (specs.shown kid) place context.external.now
+                        payload.now
+                    ≡ Some (take size out.new))
+                × (drop size out.new ≡ drop size out.old)
+    }
+    ensures size {
+        (size : ℕ) → result ≡ Ok size
+            → size ≡ specs.message_size context.form (length protected.now) (specs.size_of (specs.shown kid))
+                (specs.size_of (specs.carried_of place payload.now))
+    }
+    ensures right {
+        (size : ℕ) → result ≡ Ok size
+            → (key : List ℕ) × (p256_public secret.now ≡ Some key)
+                × specs.Signed (specs.Es256Fits key) specs.es256_numbers context.form (specs.detached_of place payload.now)
+                    context.external.now context.understood.now (take size out.new) protected.now payload.now
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → specs.BecauseSignEs256 why secret.now context.form protected.now (specs.shown kid) place context.external.now
+                    context.understood.now payload.now (length work.old) (length out.old)
+                × (out.new ≡ out.old)
+    }
+    ensures left {
+        (work.new ≡ work.old)
+            ⊎ (work.new ≡ specs.over (specs.to_be_signed protected.now context.external.now payload.now) work.old)
+    }
+{
+    signable(protected, kid, context.understood, 0x26, 0x28)?;
+    let carried = match place {
+        Place::Inside => Some(payload),
+        Place::Detached => None,
+    };
+    let name = match kid {
+        Some(name) => Some(name.len()),
+        None => None,
+    };
+    let inside = match place {
+        Place::Inside => Some(payload.len()),
+        Place::Detached => None,
+    };
+    let Some(size) = message_len(context.form, protected.len(), name, inside) else { return Err(Refusal::Room); };
+    if size > out.len() {
+        return Err(Refusal::Room);
+    }
+    let Some(end) = write_input(protected, context.external, payload, work) else { return Err(Refusal::Room); };
+    let Some(signature) = stack_p256sign::sign(secret, work.split_at(end).0) else { return Err(Refusal::Key); };
     Ok(write_message(context.form, protected, kid, carried, &signature, out))
 }

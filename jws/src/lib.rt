@@ -1,24 +1,29 @@
 //! Signed tokens in the compact form of RFC 7515, the outer layer of JSON Web Tokens:
 //! `base64url(header).base64url(payload).base64url(signature)`. Three algorithms: HS256, which is HMAC with
 //! SHA-256 (RFC 7518 section 3.2), EdDSA with Ed25519 (RFC 8037), and ES256, which is ECDSA on P-256 with
-//! SHA-256 (RFC 7518 section 3.4). ES256 tokens are only checked, not made. The definitions are in
-//! `specs/Defs.antt`.
+//! SHA-256 (RFC 7518 section 3.4). The definitions are in `specs/Defs.antt`.
 //!
 //! The function that the caller picks decides the algorithm, and nothing in a token does. The caller also
 //! gives the exact bytes of the header, and a token with any other header is refused. The payload is bytes
 //! here: nothing reads it, so nothing checks when a token expires or whom it is for.
 //!
 //! Lengths are public, and so are tokens that were refused. No branch, index or shift amount depends on a
-//! key, a seed or a correct MAC, except for the one answer whether the whole MAC was equal. A signer's
-//! payload is encoded without such branches too.
+//! key, a seed or a correct MAC, except for the one answer whether the whole MAC was equal, and what
+//! `stack_p256sign` says of a secret that is out of range. A signer's payload is encoded without such branches
+//! too.
 
 use stack_ed25519::{public_key, sign, verify};
 use stack_hmac::hmac_sha256;
+use stack_p256sign::sign_digest;
+use stack_sha256::Sha256;
 
 ghost { from text.TextBytes use bytes };
 ghost { from native.List use drop, get_or, take };
 ghost { from std.List use map };
 ghost { from Rattle.stack_ed25519.specs.Defs use public_key as ed25519_public };
+ghost { from Rattle.stack_p256sign.specs.Defs use public_key as p256_public };
+ghost { from Rattle.stack_sha256.specs.Defs use sha256 };
+ghost { from Rattle.stack_sha256.specs.Stream use Represents };
 
 /// The header `{"alg":"HS256","typ":"JWT"}`.
 pub const HS256_JWT: [u8; 27] = *b"{\"alg\":\"HS256\",\"typ\":\"JWT\"}";
@@ -587,6 +592,89 @@ pub fn verify_ed25519(public_key: &[u8; 32], header: &[u8], token: &[u8], out: &
 }
 
 // ---- ES256
+
+/// Feed the base64url text of `input` to the hasher.
+#[total]
+fn hash_text(hasher: &mut Sha256, input: &[u8])
+    ensures {
+        (seen : List ℕ) → Represents hasher.old seen → Represents hasher.new (seen ++ specs.encode input.now)
+    }
+{
+    let mut from = 0;
+    while from < input.len() {
+        let left = &input[from..];
+        let n = left.len();
+        let group = encode_group(left);
+        let count = if n >= 3 { 4 } else { n + 1 };
+        hasher.update(group.split_at(count).0);
+        from += if n >= 3 { 3 } else { n };
+    }
+}
+
+/// The SHA-256 digest of the signing input. It needs no room for the text, so a signer knows whether there is a
+/// signature before it writes anything.
+#[total]
+fn input_digest(header: &[u8], payload: &[u8]) -> [u8; 32]
+    ensures { result ≡ sha256 (specs.signing_input header.now payload.now) }
+{
+    let mut hasher = Sha256::new();
+    hash_text(&mut hasher, header);
+    hasher.update(b".");
+    hash_text(&mut hasher, payload);
+    hasher.finish()
+}
+
+/// The length of an ES256 token for a header and a payload of these many bytes. None if it does not fit a
+/// `usize`.
+#[total]
+pub fn es256_len(header: usize, payload: usize) -> Option<usize>
+    ensures value { (size : ℕ) → result ≡ Some size → size ≡ specs.token_size header payload 64 }
+    ensures overflow { result ≡ None → 2 ^ usize_bits ≤ specs.token_size header payload 64 }
+{
+    token_len(header, payload, 64)
+}
+
+/// Write the ES256 token for this secret, header and payload at the start of `out`, and return its length. The
+/// secret is a number from 1 to n - 1 in 32 bytes, the highest first. The signature is that of `stack_p256sign`,
+/// with the nonce of RFC 6979, so the same arguments always give the same token.
+///
+/// None if `out` is too short for the whole token, if the secret is 0 or not below n, or if 8 candidates for the
+/// nonce in a row are refused, which nobody has seen. `out` is then unchanged, in all three cases. The header is
+/// taken as it is: it should be JSON that names ES256, such as `ES256_JWT`.
+///
+/// Before a token goes out, check it with `verify_es256` and the public key that you stored when you made the
+/// secret. If the computer makes a mistake while it signs, a wrong signature can give the secret away.
+#[total]
+pub fn sign_es256(secret: &[u8; 32], header: &[u8], payload: &[u8], out: &mut [u8]) -> Option<usize>
+    ensures header { types.ES256_JWT ≡ bytes "{\"alg\":\"ES256\",\"typ\":\"JWT\"}" }
+    ensures size { length out.new ≡ length out.old }
+    ensures signed {
+        (size : ℕ) → result ≡ Some size
+            → (size ≡ specs.token_size (length header.now) (length payload.now) 64) × (size ≤ length out.old)
+                × (specs.signed_es256 secret.now header.now payload.now ≡ Some (take size out.new))
+    }
+    ensures right {
+        (size : ℕ) → result ≡ Some size
+            → (key : List ℕ) × (p256_public secret.now ≡ Some key)
+                × specs.ES256 key header.now payload.now (take size out.new)
+    }
+    ensures rest { (size : ℕ) → result ≡ Some size → drop size out.new ≡ drop size out.old }
+    ensures refused {
+        result ≡ None
+            → (length out.old < specs.token_size (length header.now) (length payload.now) 64)
+                ⊎ (specs.signed_es256 secret.now header.now payload.now ≡ None)
+    }
+    ensures kept { result ≡ None → out.new ≡ out.old }
+{
+    let Some(size) = token_len(header.len(), payload.len(), 64) else { return None; };
+    if size > out.len() {
+        return None;
+    }
+    let digest = input_digest(header, payload);
+    let Some(signature) = sign_digest(secret, &digest) else { return None; };
+    let end = write_input(header, payload, out);
+    Some(write_signature(&signature, out, end))
+}
 
 /// Check an ES256 token with the header that the caller expects. If it is right, writes its payload at the
 /// start of `out` and returns the payload's length. None for every other token, or if `out` is too short for

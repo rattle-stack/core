@@ -2,7 +2,9 @@
 """An independent model of stack_cose, which makes the cases in src/cases.rt and checks lemmas/Examples.antt.
 
 The model follows RFC 9052 with plain Python values. It reads CBOR with the model in cbor/tests/reference.py, and it takes
-Ed25519 and P-256 from ed25519/tests/reference.py and p256/tests/reference.py. It needs no other package and no network.
+Ed25519 and P-256 from ed25519/tests/reference.py and p256/tests/reference.py. The messages that `sign_es256` has to make
+come from the model in p256sign/tests/reference.py, which makes the nonce by RFC 6979. It needs no other package and no
+network.
 
 examples.json has the COSE_Sign1 examples of https://github.com/cose-wg/Examples. VECTORS.txt says where they are from.
 
@@ -32,7 +34,7 @@ def model(name):
     return module
 
 
-cbor, ed25519, p256 = model('cbor'), model('ed25519'), model('p256')
+cbor, ed25519, p256, p256sign = model('cbor'), model('ed25519'), model('p256'), model('p256sign')
 
 
 class Refused(Exception):
@@ -170,21 +172,26 @@ def check(ed, key, text, tagged, detached, external, understood, room):
     return '', shown, payload, written
 
 
-def sign(seed, protected, kid, payload, detached, tagged, external, understood, work, out):
+def sign(ed, secret, protected, kid, payload, detached, tagged, external, understood, work, out):
     """(reason, message, what was written to `work`)."""
+    written = b''
     try:
         signed, _ = pairs_of(protected)
         other = [] if kid is None else cbor.parse(header((b'\x04', bstr(kid))))[2]
         one, two = headers(signed, other)
-        choose(one, two, True, understood)
+        choose(one, two, ed, understood)
         whole = to_be_signed(protected, external, payload)
         unprotected = header() if kid is None else header((b'\x04', bstr(kid)))
-        made = message(protected, unprotected, None if detached else payload, ed25519.sign(seed, whole), tagged)
-        if len(made) > out or len(whole) > work:
+        inside = None if detached else payload
+        if len(message(protected, unprotected, inside, bytes(64), tagged)) > out or len(whole) > work:
             raise Refused('Room')
+        written = whole
+        signature = ed25519.sign(secret, whole) if ed else p256sign.sign_digest(secret, hashlib.sha256(whole).digest())
+        if signature is None:
+            raise Refused('Key')
     except Refused as why:
-        return why.args[0], b'', b''
-    return '', made, whole
+        return why.args[0], b'', written
+    return '', message(protected, unprotected, inside, signature, tagged), whole
 
 
 # ---- The keys. TEST KEYS: anyone can read these. Never sign anything that matters with them.
@@ -510,27 +517,43 @@ def checks():
 
 
 def signing():
-    """(name, seed, protected header, key id, payload, detached, tagged, external data, understood labels)."""
-    a = (b'\x01', EDDSA)
+    """(name, Ed25519 or not, secret, protected header, key id, payload, detached, tagged, external data, understood labels)."""
+    return signing_with(True, SEED) + signing_with(False, SECRET.to_bytes(32, 'big')) + secrets()
+
+
+def secrets():
+    """Secrets at the borders of the range from 1 to n - 1, and a key that the RFC publishes."""
+    rows = [(f'the secret {name}', value) for name, value in (
+        ('1', 1), ('n - 1', p256.N - 1), ('0', 0), ('n', p256.N), ('n + 1', p256.N + 1), ('2^256 - 1', 2**256 - 1),
+        ('of RFC 6979 appendix A.2.5', p256sign.SECRET))]
+    rows = [(name, False, value.to_bytes(32, 'big'), header((b'\x01', ES256)), b'11', b'This is the content.', False, True, b'', ())
+            for name, value in rows]
+    # The header is checked before the secret.
+    return rows + [('the secret 0 and a header for the other function', False, bytes(32), header((b'\x01', EDDSA)), None, b'', False,
+                    True, b'', ())]
+
+
+def signing_with(ed, secret):
+    a = (b'\x01', EDDSA if ed else ES256)
     text = b'This is the content.'
-    rows = [('a small message', SEED, header(a), None, text, False, True, b'', ()),
-            ('the number of RFC 9864, a key id and external data', SEED, header((b'\x01', integer(-19))), b'11', text, False, True,
+    rows = [('a small message', secret, header(a), None, text, False, True, b'', ()),
+            ('the number of RFC 9864, a key id and external data', secret, header((b'\x01', integer(-19 if ed else -9))), b'11', text, False, True,
              b'ext', ()),
-            ('a key id', SEED, header(a), b'11', text, False, True, b'', ()),
-            ('an empty key id', SEED, header(a), b'', text, False, True, b'', ()),
-            ('a key id of 24 bytes', SEED, header(a), bytes(24), text, False, True, b'', ()),
-            ('no tag', SEED, header(a), b'11', text, False, False, b'', ()),
-            ('a detached payload', SEED, header(a), None, text, True, True, b'', ()),
-            ('a detached payload, external data, a key id and no tag', SEED, header(a), b'k', text, True, False, b'ext', ()),
-            ('an empty payload', SEED, header(a), None, b'', False, True, b'', ()),
-            ('a payload of 256 bytes', SEED, header(a), None, bytes(range(256)), False, True, b'', ()),
-            ('external data of 24 bytes', SEED, header(a), None, text, False, True, bytes(24), ())]
-    for name, protected, _, understood in bad_headers(True):
-        rows.append((name, SEED, protected, None, text, False, True, b'', understood))
+            ('a key id', secret, header(a), b'11', text, False, True, b'', ()),
+            ('an empty key id', secret, header(a), b'', text, False, True, b'', ()),
+            ('a key id of 24 bytes', secret, header(a), bytes(24), text, False, True, b'', ()),
+            ('no tag', secret, header(a), b'11', text, False, False, b'', ()),
+            ('a detached payload', secret, header(a), None, text, True, True, b'', ()),
+            ('a detached payload, external data, a key id and no tag', secret, header(a), b'k', text, True, False, b'ext', ()),
+            ('an empty payload', secret, header(a), None, b'', False, True, b'', ()),
+            ('a payload of 256 bytes', secret, header(a), None, bytes(range(256)), False, True, b'', ()),
+            ('external data of 24 bytes', secret, header(a), None, text, False, True, bytes(24), ())]
+    for name, protected, _, understood in bad_headers(ed):
+        rows.append((name, secret, protected, None, text, False, True, b'', understood))
     for name, protected in (('a key id in both headers', header(a, (b'\x04', bstr(b'1')))),
                             ('a key id outside, and an IV inside', header(a, (b'\x05', bstr(b'1'))))):
-        rows.append((name, SEED, protected, b'11', text, False, True, b'', ()))
-    return rows
+        rows.append((name, secret, protected, b'11', text, False, True, b'', ()))
+    return [(row[0], ed, *row[1:]) for row in rows]
 
 
 def official_signing():
@@ -538,7 +561,7 @@ def official_signing():
     rows = []
     for one in official():
         if one['file'] == 'eddsa-examples/eddsa-sig-01.json':
-            rows.append((one['file'], bytes.fromhex(one['seed']), bytes.fromhex('a201270300'), b'11', b'This is the content.',
+            rows.append((one['file'], True, bytes.fromhex(one['seed']), bytes.fromhex('a201270300'), b'11', b'This is the content.',
                          False, True, b'', ()))
             if sign(*rows[-1][1:], 9999, 9999)[1].hex() != one['message']:
                 raise ValueError('the model signs the official example in another way')
@@ -573,9 +596,9 @@ def check_line(row):
 
 
 def sign_line(row):
-    name, seed, protected, kid, payload, detached, tagged, external, understood = row
+    name, ed, seed, protected, kid, payload, detached, tagged, external, understood = row
     why, text, whole = sign(*row[1:], 9999, 9999)
-    return name, (f'signs({literal(seed)}, {literal(protected)}, {option(kid)}, {literal(payload)}, {str(detached).lower()}, '
+    return name, (f'signs({str(ed).lower()}, {literal(seed)}, {literal(protected)}, {option(kid)}, {literal(payload)}, {str(detached).lower()}, '
                   f'{form(tagged)}, {literal(external)}, {labels(understood)}, {REASONS.index(why)}, {literal(text)}, '
                   f'{literal(whole)})')
 
@@ -659,8 +682,11 @@ def check_model():
         raise ValueError(f'other examples are refused: {reasons}')
     for row in signing() + official_signing():
         why, text, whole = sign(*row[1:], 9999, 9999)
-        _, seed, _, _, payload, detached, tagged, external, understood = row
-        if not why and check(True, ed25519.public_key(seed), text, tagged, payload if detached else None, external, understood,
+        _, ed, seed, _, _, payload, detached, tagged, external, understood = row
+        key = ed25519.public_key(seed) if ed else p256sign.public_key(seed)
+        if (why == 'Key') != (not ed and row[3] == header((b'\x01', ES256)) and not 0 < p256.number(seed) < p256.N):
+            raise ValueError(f'{row[0]}: the model refuses the wrong secrets')
+        if not why and check(ed, key, text, tagged, payload if detached else None, external, understood,
                              9999)[0]:
             raise ValueError(f'{row[0]}: the message that was made is refused')
     return len(rows), accepted, refused, odd

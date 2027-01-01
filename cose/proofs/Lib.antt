@@ -25,6 +25,7 @@ from Rattle.stack_cose.crate.needs use
     read-returns-then-not-parameters-clause-refused-goal, read-returns-then-shared-clause-refused-goal,
     ready-returns-2-clause-found-goal, ready-returns-then-not-critical-clause-refused-goal, shared-loop-x-init-goal,
     shared-loop-x-preserved-goal, shared-returns-clause-no-goal, shared-returns-else-less-clause-yes-goal,
+    sign_es256-returns-clause-made-goal, sign_es256-returns-clause-right-goal, sign_es256-returns-clause-size-goal,
     sign_ed25519-returns-clause-made-goal, sign_ed25519-returns-clause-right-goal,
     sign_ed25519-returns-clause-size-goal, sign_ed25519-returns-else-message_len-clause-refused-goal,
     sign_ed25519-returns-then-size-len-clause-refused-goal, signable-returns-clause-good-goal,
@@ -40,10 +41,10 @@ from Rattle.stack_cose.crate.needs use
 from Rattle.stack_cose.crate.proofs.Steps use
     Opens, inner, kid-short, kid-size-is, place-carried, place-size, shown-full, word-fits
 from Rattle.stack_cose.specs.Defs use
-    Because, BecauseHeader, BecauseRead, BecauseSign, Content, CritList, CritRight, Ed25519Fits, Ed25519Right,
+    Because, BecauseHeaderFor, BecauseRead, BecauseSign, Content, CritList, CritRight, Ed25519Fits, Ed25519Right,
     Es256Fits, IsFour, IsHeader, ParametersRight, Placed, Put, Shape, Shared, Signed, WrongTag, alg, bstr, carried_of,
     crit, detached_of, ed25519_numbers, es256_numbers, header_item, input_size, iv, kid, kid_map, kid_pairs, kid_size,
-    made, message_size, over, partial_iv, payload_item, shown, signed_message, size_of, start, to_be_signed
+    made, made_with, message_size, over, partial_iv, payload_item, shown, signed_message, size_of, start, to_be_signed
 from Rattle.stack_cose.specs.Lemmas.Making use
     kid-apart, kid-is-map, kid-no-crit, kid-parameters, kid-shared, length-signature, made-shape, place-content,
     place-short
@@ -57,8 +58,10 @@ from Rattle.stack_cose.specs.Lemmas.Writing use
     bstr-length, enough, input-length, made-length, over-drop, over-take, put-over, put-then
 from Rattle.stack_cose.types use
     Critical, Header, Opened, Parameter, Parts, Ready, Room, Signature, Structure, Twice, Untagged, Verified
+from Rattle.stack_cose.specs.Lemmas.Signing use made-right
 from Rattle.stack_ed25519.specs.Defs use has_small_order, public_key, sign
 from Rattle.stack_ed25519.specs.Defs use verify as ed25519_verify
+from Rattle.stack_p256sign.specs.Defs use sign as p256_sign
 from RattleGenerated.Prelude use usize_bits
 from RattleLanguage.Target use address_space
 from RattleStatements.ThisTarget use usize_bits_cases
@@ -904,7 +907,7 @@ signable-returns-then-has-2-clause-refused known why is =
   let (_, given) = is-full known.args.kid (sym known.is_some.ensures.value ∙ known.if-is_some.is) in
   let here = known.has-then-is_some.ensures.yes known.if-has-then-is_some.is pairs (subst (IsMap pairs) (sym text_is) header) in
   let same : Twice ≡ why = cc only is in
-  subst (λ w. BecauseHeader w p (shown known.args.kid) known.args.understood.now) same
+  subst (λ w. BecauseHeaderFor w ((known.args.first ∷ []) ∷ (known.args.second ∷ []) ∷ []) p (shown known.args.kid) known.args.understood.now) same
     (pairs, header, kid-shared pairs (shown known.args.kid) (ap (λ k. full (shown k)) given) here)
 
 pub signable-returns-clause-good {𝓁} : signable-returns-clause-good-goal {𝓁}
@@ -1117,3 +1120,72 @@ sign_ed25519-returns-clause-right known size is =
       content = place-content place b;
       right = ((long, checks), strong);
     }
+
+-- What the code of `sign_es256` knows when it has a signature: the signature is the one of the definitions, and `out` holds the
+-- message that is made with it.
+pub sign_es256-returns-clause-made {𝓁} : sign_es256-returns-clause-made-goal {𝓁}
+sign_es256-returns-clause-made known size is =
+  let form = known.args.context.form in
+  let p = known.args.protected.now in
+  let name = shown known.args.kid in
+  let b = known.args.payload.now in
+  let place = known.args.place in
+  let secret = known.args.secret.now in
+  let end = known.in-Some-write_input.field-0 in
+  let (long, _, text) = known.write_input-end.ensures.written end known.in-Some-write_input.is in
+  let input = to_be_signed p known.args.context.external.now b in
+  let input_is : known.split_at.result.0.now ≡ input =
+    known.split_at.ensures.front ∙ (λ i. take (long i) (text i)) ∙ over-take input known.args.work.old in
+  let signature = known.in-Some-sign.field-0 in
+  let signature_is : p256_sign secret input ≡ some signature =
+    ap (p256_sign secret) (sym input_is) ∙ sym known.sign-signature.ensures.value ∙ known.in-Some-sign.is in
+  let carried_is =
+    place-carried place known.args.payload known.match-place.carried
+      (elim known.match-place.branch
+        [ inl way ↦ inl (way.in-Inside.is, way.carried-is)
+        | inr way ↦ inr (way.in-Detached.is, way.carried-is) ]) in
+  let whole = made form p name (carried_of place b) signature in
+  let whole_is : made form p name (shown known.match-place.carried) signature ≡ whole =
+    λ i. made form p name (carried_is i) signature in
+  let size_is : size ≡ length whole = sym (cc only is) ∙ known.write_message.ensures.end ∙ ap length whole_is in
+  let out_is : known.args.out.new ≡ over whole known.args.out.old =
+    known.end-out ∙ known.write_message.ensures.text ∙ ap (λ m. over m known.args.out.old) whole_is in
+  let fits : length whole ≤ length known.args.out.old =
+    omega only (sym (ap length out_is), known.ranges.out-last_length,
+      length-append whole (drop (length whole) known.args.out.old)) in
+  let written : take size known.args.out.new ≡ whole =
+    (λ i. take (size_is i) (out_is i)) ∙ over-take whole known.args.out.old in
+  (omega only (size_is, fits),
+    ap (made_with form p name (carried_of place b)) signature_is ∙ ap some (sym written),
+    (λ i. drop (size_is i) (out_is i)) ∙ over-drop whole known.args.out.old ∙ ap (λ n. drop n known.args.out.old) (sym size_is))
+
+pub sign_es256-returns-clause-size {𝓁} : sign_es256-returns-clause-size-goal {𝓁}
+sign_es256-returns-clause-size known size is =
+  let form = known.args.context.form in
+  let p = known.args.protected.now in
+  let name = shown known.args.kid in
+  let b = known.args.payload.now in
+  let place = known.args.place in
+  let signature = known.in-Some-sign.field-0 in
+  let carried_is =
+    place-carried place known.args.payload known.match-place.carried
+      (elim known.match-place.branch
+        [ inl way ↦ inl (way.in-Inside.is, way.carried-is)
+        | inr way ↦ inr (way.in-Detached.is, way.carried-is) ]) in
+  let size_is : size ≡ length (made form p name (carried_of place b) signature) =
+    sym (cc only is) ∙ known.write_message.ensures.end ∙ (λ i. length (made form p name (carried_is i) signature)) in
+  size_is ∙ made-length form p name (carried_of place b) signature known.ranges-value-field-0.signature-length
+
+pub sign_es256-returns-clause-right {𝓁} : sign_es256-returns-clause-right-goal {𝓁}
+sign_es256-returns-clause-right known size is =
+  let p = known.args.protected.now in
+  let b = known.args.payload.now in
+  let word : (n : ℕ) → 2 * n < address_space known.target → Word n = λ n room.
+    word-fits n (address_space known.target) usize_bits usize_bits_cases room known.target-width in
+  let (pairs, header, right, once, names, critical) = known.signable.ensures.good (cc only known.in_ok-signable.is) in
+  let (_, message, _) = sign_es256-returns-clause-made known size is in
+  made-right known.args.secret.now known.args.context.form p (shown known.args.kid) known.args.place
+    known.args.context.external.now b known.args.context.understood.now (take size known.args.out.new) pairs
+    (word (length p) known.ranges.protected-length)
+    (kid-short known.args.kid (λ one given. word (length one.now) (known.ranges.kid-variants.Some one given).0))
+    (word (length b) known.ranges.payload-length) header right once names critical message
