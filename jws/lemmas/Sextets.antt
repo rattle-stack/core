@@ -1,0 +1,243 @@
+-- Facts about base64url: one character, a text character by character, and bytes to six-bit values and back.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.stack_jws.specs.Defs use
+    Bytes, all_chars, char, four, is_char, last_or, octets, sextets, stream, value
+from RattleGenerated.Prelude use
+    Bool, List, Some, [], cond, drop, false, leb, length, refl, take, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌,
+    ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌
+from native.List use get_elem?, get_or
+from std.List use map
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Booleans
+
+abbrev Flag : Bool → Type 0
+Flag true = ⊤
+Flag false = ⊥
+
+pub never : false ≡ true → ⊥
+never clash = subst Flag (sym clash) tt
+
+pub both : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+both true true _ = (refl, refl)
+both true false clash = absurd (never clash)
+both false b clash = absurd (never clash)
+
+pub joined : (a b : Bool) → a ≡ true → b ≡ true → (a && b) ≡ true
+joined a b is_a is_b = ap (λ x. x && b) is_a ∙ ap (λ x. true && x) is_b
+
+-- ---- One character
+
+-- The character of a value below 64 is in the alphabet,
+pub is_char-char : (v : ℕ) → v < 64 → is_char (char v) ≡ true
+is_char-char v small = grind
+
+-- and its value is the value that it was made from.
+pub value-char : (v : ℕ) → v < 64 → value (char v) ≡ v
+value-char v small = grind
+
+-- No byte has a value of 64 or more.
+pub value-small : (c : ℕ) → value c < 64
+value-small c = grind
+
+-- A character in the alphabet is the character of its value.
+pub char-value : (c : ℕ) → is_char c ≡ true → char (value c) ≡ c
+char-value c known = grind
+
+-- No character is a dot, whatever the value is.
+pub char-not_dot : (v : ℕ) → char v ≢ 46
+char-not_dot v is = grind only is
+
+-- ---- Texts
+
+-- A list of six-bit values: every item is below 64.
+abbrev pub Sixes : List ℕ → Type 0
+Sixes [] = ⊤
+Sixes (first ∷ rest) = (first < 64) × Sixes rest
+
+pub sixes-values : (text : List ℕ) → Sixes (map value text)
+sixes-values [] = tt
+sixes-values (c ∷ rest) = (value-small c, sixes-values rest)
+
+pub values-chars : (values : List ℕ) → Sixes values → map value (map char values) ≡ values
+values-chars [] _ = refl
+values-chars (v ∷ rest) fits =
+  ap (λ h. h ∷ map value (map char rest)) (value-char v fits.0) ∙ ap (λ t. v ∷ t) (values-chars rest fits.1)
+
+pub chars-values : (text : List ℕ) → all_chars text ≡ true → map char (map value text) ≡ text
+chars-values [] _ = refl
+chars-values (c ∷ rest) known =
+  let parts : (is_char c ≡ true) × (all_chars rest ≡ true) = both (is_char c) (all_chars rest) known in
+  ap (λ h. h ∷ map char (map value rest)) (char-value c parts.0) ∙ ap (λ t. c ∷ t) (chars-values rest parts.1)
+
+pub all_chars-chars : (values : List ℕ) → Sixes values → all_chars (map char values) ≡ true
+all_chars-chars [] _ = refl
+all_chars-chars (v ∷ rest) fits =
+  joined (is_char (char v)) (all_chars (map char rest)) (is_char-char v fits.0) (all_chars-chars rest fits.1)
+
+-- A list whose items are all below 256 is a list of bytes. A function's goals know this of each `&[u8]`
+-- as `EachItem`, which is the second argument here.
+pub bytes_from_items :
+  (list : List ℕ) → ((index item : ℕ) → get_elem? list index ≡ Some item → item < 256) → Bytes list
+bytes_from_items [] _ = tt
+bytes_from_items (first ∷ rest) each =
+  (each zero first refl, bytes_from_items rest (λ index item found. each (suc index) item found))
+
+-- ---- Sizes
+
+-- n bytes make ceil(4 * n / 3) values,
+pub length-sextets : (bytes : List ℕ) → length (sextets bytes) ≡ (4 * length bytes + 2) / 3
+length-sextets [] = refl
+length-sextets (a ∷ []) = refl
+length-sextets (a ∷ b ∷ []) = refl
+length-sextets (a ∷ b ∷ c ∷ rest) = omega (length-sextets rest)
+
+-- and n values make floor(6 * n / 8) bytes.
+pub length-octets : (values : List ℕ) → length (octets values) ≡ 6 * length values / 8
+length-octets [] = refl
+length-octets (p ∷ []) = refl
+length-octets (p ∷ q ∷ []) = refl
+length-octets (p ∷ q ∷ r ∷ []) = refl
+length-octets (p ∷ q ∷ r ∷ s ∷ rest) = omega (length-octets rest)
+
+-- ---- Ranges
+
+-- Values cut from bytes are below 64,
+pub sixes-sextets : (bytes : List ℕ) → Bytes bytes → Sixes (sextets bytes)
+sixes-sextets [] _ = tt
+sixes-sextets (a ∷ []) f = (omega (f.0), (omega, tt))
+sixes-sextets (a ∷ b ∷ []) f = (omega (f.0), (omega (f.1.0), (omega, tt)))
+sixes-sextets (a ∷ b ∷ c ∷ rest) f =
+  (omega (f.0), (omega (f.1.0), (omega (f.1.1.0), (omega, sixes-sextets rest f.1.1.1))))
+
+-- and bytes put together from values below 64 are below 256.
+pub bytes-octets : (values : List ℕ) → Sixes values → Bytes (octets values)
+bytes-octets [] _ = tt
+bytes-octets (p ∷ []) f = tt
+bytes-octets (p ∷ q ∷ []) f = (omega (f.0, f.1.0), tt)
+bytes-octets (p ∷ q ∷ r ∷ []) f = (omega (f.0, f.1.0), (omega (f.1.1.0), tt))
+bytes-octets (p ∷ q ∷ r ∷ s ∷ rest) f =
+  (omega (f.0, f.1.0), (omega (f.1.1.0), (omega (f.1.1.1.0), bytes-octets rest f.1.1.1.1)))
+
+-- ---- The two round trips
+
+same_front : (x y : ℕ) (xs ys : List ℕ) → x ≡ y → xs ≡ ys → x ∷ xs ≡ y ∷ ys
+same_front x y xs ys head tail = ap (λ h. h ∷ xs) head ∙ ap (λ t. y ∷ t) tail
+
+-- The bytes come back from their values.
+pub octets-sextets : (bytes : List ℕ) → Bytes bytes → octets (sextets bytes) ≡ bytes
+octets-sextets [] _ = refl
+octets-sextets (a ∷ []) f = same_front _ _ _ _ (omega (f.0)) refl
+octets-sextets (a ∷ b ∷ []) f =
+  same_front _ _ _ _ (omega (f.0, f.1.0)) (same_front _ _ _ _ (omega (f.1.0)) refl)
+octets-sextets (a ∷ b ∷ c ∷ rest) f =
+  same_front _ _ _ _ (omega (f.0, f.1.0))
+    (same_front _ _ _ _ (omega (f.1.0, f.1.1.0))
+      (same_front _ _ _ _ (omega (f.1.1.0)) (octets-sextets rest f.1.1.1)))
+
+-- What is said of the last of a list and of no value at all holds for a shorter list.
+last_later :
+  (w n : ℕ) (rest : List ℕ) → n ≡ length rest + 4 → last_or w rest % 2 ^ (6 * n % 8) ≡ 0 →
+  last_or 0 rest % 2 ^ (6 * length rest % 8) ≡ 0
+last_later w n [] _ _ = refl
+last_later w n (first ∷ rest) more zeros =
+  let same : 6 * n % 8 ≡ 6 * length (first ∷ rest) % 8 = omega more in
+  ap (λ k. last_or first rest % 2 ^ k) (sym same) ∙ zeros
+
+-- The values come back from their bytes, if no value is left over and the unused bits are zero.
+pub sextets-octets :
+  (values : List ℕ) → Sixes values → 6 * length values % 8 < 6 →
+  last_or 0 values % 2 ^ (6 * length values % 8) ≡ 0 →
+  sextets (octets values) ≡ values
+sextets-octets [] _ _ _ = refl
+sextets-octets (p ∷ []) f size _ = absurd (omega only size)
+sextets-octets (p ∷ q ∷ []) f size zeros =
+  let z : q % 16 ≡ 0 = zeros in
+  same_front _ _ _ _ (omega (f.1.0)) (same_front _ _ _ _ (omega (f.1.0, z)) refl)
+sextets-octets (p ∷ q ∷ r ∷ []) f size zeros =
+  let z : r % 4 ≡ 0 = zeros in
+  same_front _ _ _ _ (omega (f.1.0))
+    (same_front _ _ _ _ (omega (f.1.0, f.1.1.0)) (same_front _ _ _ _ (omega (f.1.1.0, z)) refl))
+sextets-octets (p ∷ q ∷ r ∷ s ∷ rest) f size zeros =
+  let size_rest : 6 * length rest % 8 < 6 = omega only size in
+  let later : sextets (octets rest) ≡ rest =
+    sextets-octets rest f.1.1.1.1 size_rest
+      (last_later s (length (p ∷ q ∷ r ∷ s ∷ rest)) rest omega zeros) in
+  same_front _ _ _ _ (omega (f.1.0))
+    (same_front _ _ _ _ (omega (f.1.0, f.1.1.0))
+      (same_front _ _ _ _ (omega (f.1.1.0, f.1.1.1.0)) (same_front _ _ _ _ (omega (f.1.1.1.0)) later)))
+
+-- The unused bits of the values of some bytes are zero, and fewer than six.
+pub size-sextets : (bytes : List ℕ) → 6 * length (sextets bytes) % 8 < 6
+size-sextets bytes = omega (length-sextets bytes)
+
+pub zeros-sextets :
+  (bytes : List ℕ) → last_or 0 (sextets bytes) % 2 ^ (6 * length (sextets bytes) % 8) ≡ 0
+zeros-sextets [] = refl
+zeros-sextets (a ∷ []) = let z : a % 4 * 16 % 16 ≡ 0 = omega in z
+zeros-sextets (a ∷ b ∷ []) = let z : b % 16 * 4 % 4 ≡ 0 = omega in z
+zeros-sextets (a ∷ b ∷ c ∷ rest) =
+  last_front (c % 64) (length (sextets (a ∷ b ∷ c ∷ rest))) (sextets rest) omega (zeros-sextets rest)
+  where
+    last_front :
+      (w n : ℕ) (list : List ℕ) → n ≡ length list + 4 →
+      last_or 0 list % 2 ^ (6 * length list % 8) ≡ 0 → last_or w list % 2 ^ (6 * n % 8) ≡ 0
+    last_front w n [] more _ =
+      let none : 6 * n % 8 ≡ 0 = omega more in
+      let one : w % 1 ≡ 0 = omega in
+      ap (λ k. w % 2 ^ k) none ∙ one
+    last_front w n (first ∷ others) more z =
+      let same : 6 * n % 8 ≡ 6 * length (first ∷ others) % 8 = omega more in
+      ap (λ k. last_or first others % 2 ^ k) same ∙ z
+
+-- ---- One round of the encoder
+
+-- How many values come from the next three bytes, if n bytes are left.
+abbrev pub round_size : ℕ → ℕ
+round_size n = cond (leb 3 n) 4 (n + 1)
+
+-- The values of a list that is not empty: those of its first three bytes, with 0 for a missing one and as
+-- many as the bytes there need, and then those of the rest.
+pub sextets-step :
+  (l : List ℕ) → 0 < length l →
+  sextets l
+    ≡ take (round_size (length l)) (four (get_or l 0 0) (get_or l 1 0) (get_or l 2 0)) ++ sextets (drop 3 l)
+sextets-step [] some = absurd (omega only some)
+sextets-step (a ∷ []) _ = same_front _ _ _ _ refl (same_front _ _ _ _ omega refl)
+sextets-step (a ∷ b ∷ []) _ =
+  same_front _ _ _ _ refl (same_front _ _ _ _ refl (same_front _ _ _ _ omega refl))
+sextets-step (a ∷ b ∷ c ∷ rest) _ =
+  let whole : round_size (length (a ∷ b ∷ c ∷ rest)) ≡ 4 = grind in
+  ap (λ n. take n (four a b c) ++ sextets rest) (sym whole)
+
+-- ---- One value at a time
+
+-- Going through the values with a few bits in hand gives the same bytes.
+stream2 :
+  (p q : ℕ) (rest : List ℕ) → stream 0 0 (p ∷ q ∷ rest) ≡ (p * 4 + q / 16) ∷ stream (q % 16) 4 rest
+stream2 p q rest =
+  same_front _ _ _ _ omega
+    (ap (λ held. stream held 4 rest) (let m : ((0 * 64 + p) * 64 + q) % 16 ≡ q % 16 = omega in m))
+
+stream3 :
+  (h r : ℕ) (rest : List ℕ) → stream h 4 (r ∷ rest) ≡ (h * 16 + r / 4) ∷ stream (r % 4) 2 rest
+stream3 h r rest =
+  same_front _ _ _ _ omega
+    (ap (λ held. stream held 2 rest) (let m : (h * 64 + r) % 4 ≡ r % 4 = omega in m))
+
+stream4 :
+  (h s : ℕ) (rest : List ℕ) → stream h 2 (s ∷ rest) ≡ (h * 64 + s) ∷ stream 0 0 rest
+stream4 h s rest =
+  same_front _ _ _ _ omega
+    (ap (λ held. stream held 0 rest) (let m : (h * 64 + s) % 1 ≡ 0 = omega in m))
+
+pub stream-octets : (values : List ℕ) → stream 0 0 values ≡ octets values
+stream-octets [] = refl
+stream-octets (p ∷ []) = refl
+stream-octets (p ∷ q ∷ []) = stream2 p q []
+stream-octets (p ∷ q ∷ r ∷ []) =
+  stream2 p q (r ∷ []) ∙ same_front _ _ _ _ refl (stream3 (q % 16) r [])
+stream-octets (p ∷ q ∷ r ∷ s ∷ rest) =
+  stream2 p q (r ∷ s ∷ rest) ∙ same_front _ _ _ _ refl (stream3 (q % 16) r (s ∷ rest)
+    ∙ same_front _ _ _ _ refl (stream4 (r % 4) s rest ∙ same_front _ _ _ _ refl (stream-octets rest)))

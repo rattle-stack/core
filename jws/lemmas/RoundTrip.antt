@@ -1,0 +1,96 @@
+-- The round trips of base64url without padding.
+--   decode-encode, valid-encode: the text of any bytes is well formed and gives the bytes back.
+--   encode-decode: encoding the bytes of a well-formed text gives that text back.
+-- So a well-formed text is the only text for its bytes, and `valid` accepts exactly the texts that
+-- `encode` can write (`valid-iff`).
+
+from Rattle.stack_jws.specs.Defs use
+    Bytes, Lacks, all_chars, char, decode, encode, last_or, octets, sextets, text_size, valid, value
+from Rattle.stack_jws.specs.Lemmas.Sextets use
+    all_chars-chars, both, bytes-octets, char-not_dot, chars-values, joined, length-octets, length-sextets,
+    octets-sextets, sextets-octets, sixes-sextets, sixes-values, size-sextets, values-chars, zeros-sextets
+from RattleGenerated.Prelude use
+    Bool, List, [], eqb, length, ltb, true, ℕ, ◌%◌, ◌&&◌, ◌*◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌↔◌
+from native.Bool use eqb-eq-true_iff
+from native.List use length-map
+from std.List use map
+from std.Path use ap, sym, ◌∙◌
+
+-- n bytes make ceil(4 * n / 3) characters.
+pub length-encode : (bytes : List ℕ) → length (encode bytes) ≡ text_size (length bytes)
+length-encode bytes = length-map (sextets bytes) char ∙ length-sextets bytes
+
+-- n characters make floor(6 * n / 8) bytes.
+pub length-decode : (text : List ℕ) → length (decode text) ≡ 6 * length text / 8
+length-decode text = length-octets (map value text) ∙ ap (λ n. 6 * n / 8) (length-map text value)
+
+pub decode-encode : (bytes : List ℕ) → Bytes bytes → decode (encode bytes) ≡ bytes
+decode-encode bytes fits =
+  ap octets (values-chars (sextets bytes) (sixes-sextets bytes fits)) ∙ octets-sextets bytes fits
+
+-- Different bytes have different texts.
+pub encode-injective : (a b : List ℕ) → Bytes a → Bytes b → encode a ≡ encode b → a ≡ b
+encode-injective a b all all' same = sym (decode-encode a all) ∙ ap decode same ∙ decode-encode b all'
+
+-- The three parts of a well-formed text.
+pub parts :
+  (text : List ℕ) → valid text ≡ true →
+  (6 * length text % 8 < 6) × (all_chars text ≡ true)
+  × (last_or 0 (map value text) % 2 ^ (6 * length text % 8) ≡ 0)
+parts text known =
+  let size : Bool = ltb (6 * length text % 8) 6 in
+  let zeros : Bool = eqb (last_or 0 (map value text) % 2 ^ (6 * length text % 8)) 0 in
+  let outer : ((size && all_chars text) ≡ true) × (zeros ≡ true) = both (size && all_chars text) zeros known in
+  let inner : (size ≡ true) × (all_chars text ≡ true) = both size (all_chars text) outer.0 in
+  let small : ltb (6 * length text % 8) 6 ≡ true = inner.0 in
+  ( grind only (small)
+  , inner.1
+  , (eqb-eq-true_iff (last_or 0 (map value text) % 2 ^ (6 * length text % 8)) 0).0 outer.1
+  )
+
+pub valid-encode : (bytes : List ℕ) → Bytes bytes → valid (encode bytes) ≡ true
+valid-encode bytes fits =
+  let text : List ℕ = encode bytes in
+  let same : length text ≡ length (sextets bytes) = length-map (sextets bytes) char in
+  let values : map value text ≡ sextets bytes = values-chars (sextets bytes) (sixes-sextets bytes fits) in
+  let size : 6 * length text % 8 < 6 = omega (same, size-sextets bytes) in
+  let zeros : last_or 0 (map value text) % 2 ^ (6 * length text % 8) ≡ 0 =
+    ap (λ n. last_or 0 (map value text) % 2 ^ (6 * n % 8)) same
+    ∙ ap (λ l. last_or 0 l % 2 ^ (6 * length (sextets bytes) % 8)) values
+    ∙ zeros-sextets bytes in
+  joined (ltb (6 * length text % 8) 6 && all_chars text)
+    (eqb (last_or 0 (map value text) % 2 ^ (6 * length text % 8)) 0)
+    (joined (ltb (6 * length text % 8) 6) (all_chars text)
+      (grind only (size)) (all_chars-chars (sextets bytes) (sixes-sextets bytes fits)))
+    ((eqb-eq-true_iff (last_or 0 (map value text) % 2 ^ (6 * length text % 8)) 0).1 zeros)
+
+pub encode-decode : (text : List ℕ) → valid text ≡ true → encode (decode text) ≡ text
+encode-decode text known =
+  let three :
+    (6 * length text % 8 < 6) × (all_chars text ≡ true)
+    × (last_or 0 (map value text) % 2 ^ (6 * length text % 8) ≡ 0) = parts text known in
+  let values : List ℕ = map value text in
+  let same : length values ≡ length text = length-map text value in
+  let zeros : last_or 0 values % 2 ^ (6 * length values % 8) ≡ 0 =
+    ap (λ n. last_or 0 values % 2 ^ (6 * n % 8)) same ∙ three.2 in
+  ap (map char) (sextets-octets values (sixes-values text) (omega (same, three.0)) zeros)
+  ∙ chars-values text three.1
+
+pub bytes-decode : (text : List ℕ) → Bytes (decode text)
+bytes-decode text = bytes-octets (map value text) (sixes-values text)
+
+-- A text is well formed exactly if it is the text of some bytes.
+pub valid-iff :
+  (text : List ℕ) → (valid text ≡ true) ↔ ((bytes : List ℕ) × Bytes bytes × (text ≡ encode bytes))
+valid-iff text =
+  ( λ known. (decode text, bytes-decode text, sym (encode-decode text known))
+  , λ made. ap valid made.2 ∙ valid-encode made.0 made.1
+  )
+
+-- No text has a dot in it.
+pub encode-lacks : (bytes : List ℕ) → Lacks 46 (encode bytes)
+encode-lacks bytes = go (sextets bytes)
+  where
+    go : (values : List ℕ) → Lacks 46 (map char values)
+    go [] = tt
+    go (v ∷ rest) = (char-not_dot v, go rest)

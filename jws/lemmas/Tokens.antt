@@ -1,0 +1,90 @@
+-- A token can be read in one way only.
+
+from Rattle.stack_hmac.specs.Defs use hmac
+from Rattle.stack_hmac.specs.Lemmas.Keys use all_bytes-hmac, length-hmac
+from Rattle.stack_jws.specs.Defs use
+    Bytes, EdDSA, HS256, Lacks, encode, signing_input, text_size, token_of, token_size
+from Rattle.stack_jws.specs.Lemmas.RoundTrip use encode-injective, encode-lacks, length-encode
+from RattleGenerated.Prelude use List, [], drop, length, refl, ℕ, ◌++◌, ◌+◌, ◌∷◌, ◌≡◌
+from native.List use length-append
+from std.List use append_assoc
+from std.Path use ap, sym, ◌∙◌
+
+-- What is before the first such byte, and what follows it.
+pub first_cut :
+  (byte : ℕ) (a a' b b' : List ℕ) → Lacks byte a → Lacks byte a' → a ++ (byte ∷ b) ≡ a' ++ (byte ∷ b')
+  → (a ≡ a') × (b ≡ b')
+first_cut byte [] [] b b' _ _ same = (refl, ap (drop 1) same)
+first_cut byte [] (x ∷ a') b b' _ lacks same = absurd (lacks.0 (cc only same))
+first_cut byte (x ∷ a) [] b b' lacks _ same = absurd (lacks.0 (cc only same))
+first_cut byte (x ∷ a) (y ∷ a') b b' lacks lacks' same =
+  let tails = first_cut byte a a' b b' lacks.1 lacks'.1 (ap (drop 1) same) in
+  let head : x ≡ y = cc only same in
+  ((λ i. head i ∷ tails.0 i), tails.1)
+
+-- A list without the byte has no such cut.
+pub no_cut : (byte : ℕ) (text a b : List ℕ) → Lacks byte text → text ≡ a ++ (byte ∷ b) → ⊥
+no_cut byte [] [] b _ same = absurd (cc only same)
+no_cut byte [] (x ∷ a) b _ same = absurd (cc only same)
+no_cut byte (y ∷ text) [] b lacks same = lacks.0 (cc only same)
+no_cut byte (y ∷ text) (x ∷ a) b lacks same = no_cut byte text a b lacks.1 (ap (drop 1) same)
+
+-- A token, with its parts nested the other way.
+pub token-parts :
+  (header payload signature : List ℕ) →
+  token_of header payload signature ≡ encode header ++ (46 ∷ (encode payload ++ (46 ∷ encode signature)))
+token-parts header payload signature =
+  append_assoc (encode header) (46 ∷ encode payload) (46 ∷ encode signature)
+
+pub length-input :
+  (header payload : List ℕ) →
+  length (signing_input header payload) ≡ text_size (length header) + 1 + text_size (length payload)
+length-input header payload =
+  omega (length-append (encode header) (46 ∷ encode payload), length-encode header, length-encode payload)
+
+pub length-token :
+  (header payload signature : List ℕ) →
+  length (token_of header payload signature) ≡ token_size (length header) (length payload) (length signature)
+length-token header payload signature =
+  omega (length-append (signing_input header payload) (46 ∷ encode signature),
+    length-append (encode header) (46 ∷ encode payload), length-encode header, length-encode payload,
+    length-encode signature)
+
+-- One text is the token of one header, one payload and one signature.
+pub token-unique :
+  (h p s h' p' s' : List ℕ) → Bytes h → Bytes p → Bytes s → Bytes h' → Bytes p' → Bytes s' →
+  token_of h p s ≡ token_of h' p' s' → (h ≡ h') × (p ≡ p') × (s ≡ s')
+token-unique h p s h' p' s' bh bp bs bh' bp' bs' same =
+  let first =
+    first_cut 46 (encode h) (encode h') _ _ (encode-lacks h) (encode-lacks h')
+      (sym (token-parts h p s) ∙ same ∙ token-parts h' p' s') in
+  let second = first_cut 46 (encode p) (encode p') _ _ (encode-lacks p) (encode-lacks p') first.1 in
+  (encode-injective h h' bh bh' first.0, encode-injective p p' bp bp' second.0,
+    encode-injective s s' bs bs' second.1)
+
+-- The length of the signature tells the algorithms apart. A token that is right under HS256 for some key is
+-- right under EdDSA for no key, whatever the two headers are.
+pub one-algorithm :
+  (key public_key h h' p p' token : List ℕ) → Bytes h → Bytes h' → HS256 key h p token →
+  EdDSA public_key h' p' token → ⊥
+one-algorithm key public_key h h' p p' token bh bh' mac signed =
+  let same =
+    token-unique h p (hmac key (signing_input h p)) h' p' signed.0 bh mac.1
+      (all_bytes-hmac key (signing_input h p)) bh' signed.2 (signed.1).1 (sym mac.2 ∙ signed.3) in
+  absurd (omega only (ap length same.2, length-hmac key (signing_input h p), (signed.1).0))
+
+-- A token with an empty signature, as the algorithm "none" has, is right under neither.
+pub never-unsigned-HS256 :
+  (key h h' p p' : List ℕ) → HS256 key h p (token_of h' p' []) → Bytes h → Bytes h' → Bytes p' → ⊥
+never-unsigned-HS256 key h h' p p' mac bh bh' bp' =
+  let same =
+    token-unique h p (hmac key (signing_input h p)) h' p' [] bh mac.1
+      (all_bytes-hmac key (signing_input h p)) bh' bp' tt (sym mac.2) in
+  absurd (omega only (ap length same.2, length-hmac key (signing_input h p)))
+
+pub never-unsigned-EdDSA :
+  (public_key h h' p p' : List ℕ) → EdDSA public_key h p (token_of h' p' []) → Bytes h → Bytes h' → Bytes p' → ⊥
+never-unsigned-EdDSA public_key h h' p p' signed bh bh' bp' =
+  let same =
+    token-unique h p signed.0 h' p' [] bh signed.2 (signed.1).1 bh' bp' tt (sym signed.3) in
+  absurd (omega only (ap length same.2, (signed.1).0))

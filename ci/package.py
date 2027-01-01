@@ -38,6 +38,7 @@ TARGETS = {
     "hmac": ["sha256", "tagcmp"],
     "hpke": ["aead", "chacha20", "hkdf", "hmac", "poly1305", "sha256", "x25519"],
     "inverse": ["numbers"],
+    "jws": ["ed25519", "hmac", "sha256"],
     "linear": ["math"],
     "math": [],
     "matrix": ["linear"],

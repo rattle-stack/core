@@ -62,6 +62,7 @@ ABOUT = {
     "hmac": "HMAC-SHA-256 of RFC 2104, with a check that compares whole tags",
     "hpke": "Hybrid public key encryption in base and PSK mode, proved equal to RFC 9180, for X25519 and ChaCha20-Poly1305",
     "inverse": "Modular inverses for 32- and 64-bit numbers, proved correct, complete and unique",
+    "jws": "Signed tokens in the compact form of RFC 7515, the outer layer of JSON Web Tokens, with HS256 and Ed25519",
     "linear": "2D and 3D binary32 vectors: dot, cross, squared norm and normalize",
     "math": "Reciprocal square root for binary32 and binary64",
     "matrix": "2x2 binary32 matrices: apply, multiply, transpose and determinant",

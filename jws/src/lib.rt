@@ -1,0 +1,595 @@
+//! Signed tokens in the compact form of RFC 7515, the outer layer of JSON Web Tokens:
+//! `base64url(header).base64url(payload).base64url(signature)`. Two algorithms: HS256, which is HMAC with
+//! SHA-256 (RFC 7518 section 3.2), and EdDSA with Ed25519 (RFC 8037). The definitions are in
+//! `specs/Defs.antt`.
+//!
+//! The function that the caller picks decides the algorithm, and nothing in a token does. The caller also
+//! gives the exact bytes of the header, and a token with any other header is refused. The payload is bytes
+//! here: nothing reads it, so nothing checks when a token expires or whom it is for.
+//!
+//! Lengths are public, and so are tokens that were refused. No branch, index or shift amount depends on a
+//! key, a seed or a correct MAC, except for the one answer whether the whole MAC was equal. A signer's
+//! payload is encoded without such branches too.
+
+use stack_ed25519::{public_key, sign, verify};
+use stack_hmac::hmac_sha256;
+
+ghost { from native.List use drop, get_or, take };
+ghost { from std.List use map };
+ghost { from Rattle.stack_ed25519.specs.Defs use public_key as ed25519_public };
+
+/// The header `{"alg":"HS256","typ":"JWT"}`.
+pub const HS256_JWT: [u8; 27] = *b"{\"alg\":\"HS256\",\"typ\":\"JWT\"}";
+
+/// The header `{"alg":"EdDSA","typ":"JWT"}`.
+pub const EDDSA_JWT: [u8; 27] = *b"{\"alg\":\"EdDSA\",\"typ\":\"JWT\"}";
+
+// ---- One character of base64url
+
+/// The character for a six-bit value. Each step adds what the alphabet jumps by at that value, and the last
+/// factor gives 0 for 64 and above.
+#[total]
+fn char_of(value: u8) -> u8
+    ensures { result ≡ specs.char value }
+{
+    let v = value as u32;
+    let c = v + 65 + 6 * ((v >= 26) as u32) + 49 * ((v >= 63) as u32)
+        - 75 * ((v >= 52) as u32) - 13 * ((v >= 62) as u32);
+    (c * ((v < 64) as u32)) as u8
+}
+
+/// The six-bit value of a character, with true. Any other byte gives (0, false).
+#[total]
+fn value_of(byte: u8) -> (u8, bool)
+    ensures value { result.0 ≡ specs.value byte }
+    ensures member { result.1 ≡ specs.is_char byte }
+    ensures small { result.0 < 64 }
+{
+    // Each of the five is 1 for a byte in its range and 0 for any other.
+    let b = byte as u32;
+    let upper = ((b >= 65) as u32) - ((b >= 91) as u32);
+    let lower = ((b >= 97) as u32) - ((b >= 123) as u32);
+    let digit = ((b >= 48) as u32) - ((b >= 58) as u32);
+    let minus = ((b >= 45) as u32) - ((b >= 46) as u32);
+    let under = ((b >= 95) as u32) - ((b >= 96) as u32);
+    let found = upper + lower + digit;
+    let value = b * found + 4 * digit + 62 * minus + 63 * under - 65 * upper - 71 * lower;
+    (value as u8, found + minus + under == 1)
+}
+
+// ---- Bytes to characters
+
+/// The byte at `i`, or 0 after the end.
+#[total]
+fn get(input: &[u8], i: usize) -> u8
+    ensures { result ≡ get_or input.now i 0 }
+{
+    if i < input.len() { input[i] } else { 0 }
+}
+
+/// The four characters for the first three bytes, with 0 for a missing byte.
+#[total]
+fn encode_group(input: &[u8]) -> [u8; 4]
+    ensures {
+        result ≡ map specs.char (specs.four (get_or input.now 0 0) (get_or input.now 1 0) (get_or input.now 2 0))
+    }
+{
+    let a = get(input, 0);
+    let b = get(input, 1);
+    let c = get(input, 2);
+    [char_of(a / 4), char_of(a % 4 * 16 + b / 16), char_of(b % 16 * 4 + c / 64), char_of(c % 64)]
+}
+
+/// Store the first `count` items at `at`. Nothing else changes.
+#[total]
+fn write(out: &mut [u8], at: usize, items: &[u8], count: usize)
+    requires small { count ≤ length items.now }
+    requires room { at + count ≤ length out.old }
+    ensures size { length out.new ≡ length out.old }
+    ensures before { take (at + count) out.new ≡ take at out.old ++ take count items.now }
+    ensures after { drop (at + count) out.new ≡ drop (at + count) out.old }
+{
+    let mut i = 0;
+    while i < count {
+        out[at + i] = items[i];
+        i += 1;
+    }
+}
+
+/// Write the text of `input` at `start`, and return where it ends.
+#[total]
+fn encode_at(input: &[u8], out: &mut [u8], start: usize) -> usize
+    requires { start + specs.text_size (length input.now) ≤ length out.old }
+    ensures end { result ≡ start + specs.text_size (length input.now) }
+    ensures size { length out.new ≡ length out.old }
+    ensures text { take result out.new ≡ take start out.old ++ specs.encode input.now }
+    ensures rest { drop result out.new ≡ drop result out.old }
+{
+    let mut at = start;
+    let mut from = 0;
+    while from < input.len() {
+        let left = &input[from..];
+        let n = left.len();
+        let group = encode_group(left);
+        let count = if n >= 3 { 4 } else { n + 1 };
+        write(out, at, &group, count);
+        at += count;
+        from += if n >= 3 { 3 } else { n };
+    }
+    at
+}
+
+/// The length of the base64url text for `n` bytes: 4 * n / 3, rounded up. None if that does not fit a
+/// `usize`.
+#[total]
+pub fn encoded_len(n: usize) -> Option<usize>
+    ensures value { (size : ℕ) → result ≡ Some size → size ≡ specs.text_size n }
+    ensures overflow { result ≡ None → 2 ^ usize_bits ≤ specs.text_size n }
+{
+    match (n / 3).checked_mul(4) {
+        Some(whole) => whole.checked_add((4 * (n % 3) + 2) / 3),
+        None => None,
+    }
+}
+
+/// Write the base64url text of `input`, without padding, at the start of `out`, and return its length. None
+/// if `out` is too short for the whole text, and then `out` is unchanged.
+#[total]
+pub fn encode(input: &[u8], out: &mut [u8]) -> Option<usize>
+    ensures size { length out.new ≡ length out.old }
+    ensures text {
+        (size : ℕ) → result ≡ Some size
+            → (size ≡ specs.text_size (length input.now)) × (size ≤ length out.old)
+                × (take size out.new ≡ specs.encode input.now)
+    }
+    ensures rest { (size : ℕ) → result ≡ Some size → drop size out.new ≡ drop size out.old }
+    ensures refused { result ≡ None → length out.old < specs.text_size (length input.now) }
+    ensures kept { result ≡ None → out.new ≡ out.old }
+{
+    let Some(size) = encoded_len(input.len()) else { return None; };
+    if size > out.len() {
+        return None;
+    }
+    Some(encode_at(input, out, 0))
+}
+
+// ---- Characters to bytes
+
+/// The lowest `k` bits of a word.
+#[total]
+fn low_bits(x: u32, k: u32) -> u32
+    requires { k < 8 }
+    ensures { result ≡ x % 2 ^ k }
+{
+    x & ((1 << k) - 1)
+}
+
+/// Take in one more six-bit value, when `bits` bits are in `held`. If that makes a byte, store it at `at`.
+/// Returns the new `at`, `held` and `bits`. `bits` only depends on how many values came before.
+#[total]
+fn push(out: &mut [u8], at: usize, held: u32, bits: u32, value: u8) -> (usize, u32, u32)
+    requires bits { bits < 8 }
+    requires held { held < 2 ^ bits }
+    requires value { value < 64 }
+    requires room { 2 ≤ bits → at < length out.old }
+    ensures size { length out.new ≡ length out.old }
+    ensures few { result.2 < 8 }
+    ensures small { result.1 < 2 ^ result.2 }
+    ensures step {
+        (rest : List ℕ) →
+            take result.0 out.new ++ specs.stream result.1 result.2 rest
+                ≡ take at out.old ++ specs.stream held bits (value ∷ rest)
+    }
+    ensures count {
+        (rest : List ℕ) →
+            result.0 + length (specs.stream result.1 result.2 rest)
+                ≡ at + length (specs.stream held bits (value ∷ rest))
+    }
+    ensures onward { at ≤ result.0 }
+    ensures after { drop result.0 out.new ≡ drop result.0 out.old }
+{
+    let word = held * 64 + value as u32;
+    if bits >= 2 {
+        let k = bits - 2;
+        out[at] = (word >> k) as u8;
+        (at + 1, low_bits(word, k), k)
+    } else {
+        (at, word, bits + 6)
+    }
+}
+
+/// Whether `n` characters, the last of which has the value `last`, can end a text: no character is left
+/// over, and the bits that fill no byte are zero.
+#[total]
+fn good_end(n: usize, last: u8) -> bool
+    ensures { result ≡ (ltb (6 * n % 8) 6 && eqb (last % 2 ^ (6 * n % 8)) 0) }
+{
+    let spare = 6 * (n % 4) % 8;
+    if spare >= 6 {
+        return false;
+    }
+    low_bits(last as u32, spare as u32) == 0
+}
+
+/// Whether a text is well formed. It reads every character, also after a bad one.
+#[total]
+fn check_text(text: &[u8]) -> bool
+    ensures { result ≡ specs.valid text.now }
+{
+    let mut good = true;
+    let mut last = 0;
+    for &c in text {
+        let (v, ok) = value_of(c);
+        good = good & ok;
+        last = v;
+    }
+    good & good_end(text.len(), last)
+}
+
+/// Write the bytes of a text, for which there must be room. Returns how many there are.
+#[total]
+fn read_text(text: &[u8], out: &mut [u8]) -> usize
+    requires { length (specs.decode text.now) ≤ length out.old }
+    ensures count { result ≡ length (specs.decode text.now) }
+    ensures size { length out.new ≡ length out.old }
+    ensures bytes { take result out.new ≡ specs.decode text.now }
+    ensures rest { drop result out.new ≡ drop result out.old }
+{
+    let mut at = 0;
+    let mut held = 0;
+    let mut bits = 0;
+    for &c in text {
+        let (v, _) = value_of(c);
+        let (next, kept, more) = push(out, at, held, bits, v);
+        at = next;
+        held = kept;
+        bits = more;
+    }
+    at
+}
+
+/// The number of bytes for `n` characters, rounded down.
+#[total]
+fn bytes_for(n: usize) -> usize
+    ensures { result ≡ 6 * n / 8 }
+{
+    n / 4 * 3 + n % 4 * 3 / 4
+}
+
+/// Write the bytes that a base64url text without padding stands for at the start of `out`, and return how
+/// many there are. None if `encode` writes this text for no bytes, or if `out` is too short for all of them,
+/// and then `out` is unchanged.
+#[total]
+pub fn decode(text: &[u8], out: &mut [u8]) -> Option<usize>
+    ensures size { length out.new ≡ length out.old }
+    ensures accepted {
+        (size : ℕ) → result ≡ Some size
+            → (size ≤ length out.old) × specs.Bytes (take size out.new)
+                × (text.now ≡ specs.encode (take size out.new))
+    }
+    ensures complete {
+        (bytes : List ℕ) → specs.Bytes bytes → text.now ≡ specs.encode bytes → length bytes ≤ length out.old
+            → (result ≡ Some (length bytes)) × (take (length bytes) out.new ≡ bytes)
+    }
+    ensures rest { (size : ℕ) → result ≡ Some size → drop size out.new ≡ drop size out.old }
+    ensures kept { result ≡ None → out.new ≡ out.old }
+{
+    if !check_text(text) {
+        return None;
+    }
+    if bytes_for(text.len()) > out.len() {
+        return None;
+    }
+    Some(read_text(text, out))
+}
+
+// ---- The parts of a token
+
+/// Whether two lists of bytes are equal. Only for the header, which is public.
+#[total]
+fn same(one: &[u8], other: &[u8]) -> bool
+    ensures yes { result ≡ true → one.now ≡ other.now }
+    ensures no { result ≡ false → one.now ≡ other.now → ⊥ }
+{
+    one == other
+}
+
+/// Whether a text is the base64url text of these bytes.
+#[total]
+fn is_text_of(text: &[u8], bytes: &[u8]) -> bool
+    ensures yes { result ≡ true → text.now ≡ specs.encode bytes.now }
+    ensures no { result ≡ false → text.now ≡ specs.encode bytes.now → ⊥ }
+{
+    let Some(size) = encoded_len(bytes.len()) else { return false; };
+    if size != text.len() {
+        return false;
+    }
+    let mut at = 0;
+    let mut from = 0;
+    while from < bytes.len() {
+        let left = &bytes[from..];
+        let n = left.len();
+        let group = encode_group(left);
+        let count = if n >= 3 { 4 } else { n + 1 };
+        if !same(text.split_at(at).1.split_at(count).0, group.split_at(count).0) {
+            return false;
+        }
+        at += count;
+        from += if n >= 3 { 3 } else { n };
+    }
+    true
+}
+
+/// What is before the first dot and what is after it. None if there is no dot.
+#[total]
+fn cut(text: &[u8]) -> Option<(&[u8], &[u8])>
+    ensures found {
+        (front rest : _) → result ≡ Some (front, rest)
+            → text.now ≡ front.now ++ (46 ∷ rest.now) × specs.Lacks 46 front.now
+    }
+    ensures missing { result ≡ None → specs.Lacks 46 text.now }
+{
+    let mut end: usize = 0;
+    while end < text.len() {
+        if text[end] == 46 {
+            return Some((text.split_at(end).0, text.split_at(end + 1).1));
+        }
+        end += 1;
+    }
+    None
+}
+
+/// Fill `out` from the text that stands for exactly as many bytes.
+#[total]
+fn unpack(text: &[u8], out: &mut [u8]) -> bool
+    ensures size { length out.new ≡ length out.old }
+    ensures value { result ≡ true → text.now ≡ specs.encode out.new }
+    ensures refused {
+        result ≡ false → (list : List ℕ) → specs.SomeBytes (length out.old) list → text.now ≡ specs.encode list → ⊥
+    }
+{
+    match decode(text, out) {
+        Some(count) => count == out.len(),
+        None => false,
+    }
+}
+
+/// Take a token with this header apart. Fills `signature`, and returns the text of the payload and the
+/// signing input. None if the header is another one, or the third part is not the text of a signature of
+/// this length, or there are not two dots before it.
+#[total]
+fn open<'a>(header: &[u8], token: &'a [u8], signature: &mut [u8]) -> Option<(&'a [u8], &'a [u8])>
+    ensures size { length signature.new ≡ length signature.old }
+    ensures found {
+        (body input : _) → result ≡ Some (body, input)
+            → (token.now ≡ input.now ++ (46 ∷ specs.encode signature.new))
+                × (input.now ≡ specs.encode header.now ++ (46 ∷ body.now)) × specs.Lacks 46 body.now
+    }
+    ensures refused {
+        result ≡ None → (body list : List ℕ) → specs.Lacks 46 body → specs.SomeBytes (length signature.old) list
+            → token.now ≡ (specs.encode header.now ++ (46 ∷ body)) ++ (46 ∷ specs.encode list) → ⊥
+    }
+{
+    let Some((head, after_head)) = cut(token) else { return None; };
+    let Some((body, tail)) = cut(after_head) else { return None; };
+    if !is_text_of(head, header) {
+        return None;
+    }
+    if !unpack(tail, signature) {
+        return None;
+    }
+    Some((body, token.split_at(head.len() + 1 + body.len()).0))
+}
+
+// ---- Writing a token
+
+/// The length of a token, from the lengths of its three parts in bytes.
+#[total]
+fn token_len(header: usize, payload: usize, signature: usize) -> Option<usize>
+    requires { signature ≤ 64 }
+    ensures value { (size : ℕ) → result ≡ Some size → size ≡ specs.token_size header payload signature }
+    ensures overflow { result ≡ None → 2 ^ usize_bits ≤ specs.token_size header payload signature }
+{
+    let Some(head) = encoded_len(header) else { return None; };
+    let Some(body) = encoded_len(payload) else { return None; };
+    let Some(sum) = head.checked_add(body) else { return None; };
+    sum.checked_add((4 * signature + 2) / 3 + 2)
+}
+
+/// Write the signing input at the start of `out`, and return its length.
+#[total]
+fn write_input(header: &[u8], payload: &[u8], out: &mut [u8]) -> usize
+    requires {
+        specs.text_size (length header.now) + 1 + specs.text_size (length payload.now) ≤ length out.old
+    }
+    ensures end { result ≡ specs.text_size (length header.now) + 1 + specs.text_size (length payload.now) }
+    ensures size { length out.new ≡ length out.old }
+    ensures text { take result out.new ≡ specs.signing_input header.now payload.now }
+    ensures rest { drop result out.new ≡ drop result out.old }
+{
+    let end = encode_at(header, out, 0);
+    write(out, end, b".", 1);
+    encode_at(payload, out, end + 1)
+}
+
+/// Write a dot and the text of the signature at `at`, and return where it ends.
+#[total]
+fn write_signature(signature: &[u8], out: &mut [u8], at: usize) -> usize
+    requires { at + 1 + specs.text_size (length signature.now) ≤ length out.old }
+    ensures end { result ≡ at + 1 + specs.text_size (length signature.now) }
+    ensures size { length out.new ≡ length out.old }
+    ensures text { take result out.new ≡ take at out.old ++ (46 ∷ specs.encode signature.now) }
+    ensures rest { drop result out.new ≡ drop result out.old }
+{
+    write(out, at, b".", 1);
+    encode_at(signature, out, at + 1)
+}
+
+// ---- HS256
+
+/// The length of an HS256 token for a header and a payload of these many bytes. None if it does not fit a
+/// `usize`.
+#[total]
+pub fn hs256_len(header: usize, payload: usize) -> Option<usize>
+    ensures value { (size : ℕ) → result ≡ Some size → size ≡ specs.token_size header payload 32 }
+    ensures overflow { result ≡ None → 2 ^ usize_bits ≤ specs.token_size header payload 32 }
+{
+    token_len(header, payload, 32)
+}
+
+/// Write the HS256 token for this key, header and payload at the start of `out`, and return its length. None
+/// if the key is shorter than 32 bytes or `out` is too short for the whole token, and then `out` is
+/// unchanged. The header is taken as it is: it should be JSON that names HS256, such as `HS256_JWT`.
+#[total]
+pub fn sign_hs256(key: &[u8], header: &[u8], payload: &[u8], out: &mut [u8]) -> Option<usize>
+    ensures size { length out.new ≡ length out.old }
+    ensures signed {
+        (size : ℕ) → result ≡ Some size
+            → (size ≡ specs.token_size (length header.now) (length payload.now) 32) × (size ≤ length out.old)
+                × specs.HS256 key.now header.now payload.now (take size out.new)
+    }
+    ensures rest { (size : ℕ) → result ≡ Some size → drop size out.new ≡ drop size out.old }
+    ensures refused {
+        result ≡ None
+            → (length key.now < 32)
+                ⊎ (length out.old < specs.token_size (length header.now) (length payload.now) 32)
+    }
+    ensures kept { result ≡ None → out.new ≡ out.old }
+{
+    if key.len() < 32 {
+        return None;
+    }
+    let Some(size) = token_len(header.len(), payload.len(), 32) else { return None; };
+    if size > out.len() {
+        return None;
+    }
+    let end = write_input(header, payload, out);
+    let mac = hmac_sha256(key, out.split_at(end).0);
+    Some(write_signature(&mac, out, end))
+}
+
+/// Check an HS256 token with the header that the caller expects. If it is right, writes its payload at the
+/// start of `out` and returns the payload's length. None for every other token, if the key is shorter than 32
+/// bytes, or if `out` is too short for the payload, and then `out` is unchanged. An `out` as long as the
+/// token is always long enough, and `payload_len` gives the exact length.
+#[total]
+pub fn verify_hs256(key: &[u8], header: &[u8], token: &[u8], out: &mut [u8]) -> Option<usize>
+    ensures size { length out.new ≡ length out.old }
+    ensures accepted {
+        (size : ℕ) → result ≡ Some size
+            → (size ≤ length out.old) × specs.HS256 key.now header.now (take size out.new) token.now
+    }
+    ensures complete {
+        (payload : List ℕ) → specs.HS256 key.now header.now payload token.now → length payload ≤ length out.old
+            → (result ≡ Some (length payload)) × (take (length payload) out.new ≡ payload)
+    }
+    ensures rest { (size : ℕ) → result ≡ Some size → drop size out.new ≡ drop size out.old }
+    ensures kept { result ≡ None → out.new ≡ out.old }
+{
+    if key.len() < 32 {
+        return None;
+    }
+    let mut mac = [0u8; 32];
+    let Some((body, input)) = open(header, token, &mut mac) else { return None; };
+    if !stack_hmac::verify(key, input, &mac) {
+        return None;
+    }
+    decode(body, out)
+}
+
+// ---- EdDSA with Ed25519
+
+/// The length of an Ed25519 token for a header and a payload of these many bytes. None if it does not fit a
+/// `usize`.
+#[total]
+pub fn ed25519_len(header: usize, payload: usize) -> Option<usize>
+    ensures value { (size : ℕ) → result ≡ Some size → size ≡ specs.token_size header payload 64 }
+    ensures overflow { result ≡ None → 2 ^ usize_bits ≤ specs.token_size header payload 64 }
+{
+    token_len(header, payload, 64)
+}
+
+/// Write the Ed25519 token for this secret seed, header and payload at the start of `out`, and return its
+/// length. The signature has passed `verify` for the public key of the seed. None if `out` is too short for
+/// the whole token, and then `out` is unchanged, or if that check fails, which would mean that the computer
+/// made a mistake. Then `out` starts with the signing input, and the signature is not in it. The header
+/// is taken as it is: it should be JSON that names EdDSA, such as `EDDSA_JWT`.
+#[total]
+pub fn sign_ed25519(seed: &[u8; 32], header: &[u8], payload: &[u8], out: &mut [u8]) -> Option<usize>
+    ensures size { length out.new ≡ length out.old }
+    ensures signed {
+        (size : ℕ) → result ≡ Some size
+            → (size ≡ specs.token_size (length header.now) (length payload.now) 64) × (size ≤ length out.old)
+                × (take size out.new ≡ specs.signed_ed25519 seed.now header.now payload.now)
+                × specs.EdDSA (ed25519_public seed.now) header.now payload.now (take size out.new)
+    }
+    ensures rest { (size : ℕ) → result ≡ Some size → drop size out.new ≡ drop size out.old }
+    ensures refused {
+        result ≡ None → specs.token_size (length header.now) (length payload.now) 64 ≤ length out.old
+            → specs.EdDSA (ed25519_public seed.now) header.now payload.now
+                (specs.signed_ed25519 seed.now header.now payload.now)
+            → ⊥
+    }
+    ensures kept {
+        result ≡ None → length out.old < specs.token_size (length header.now) (length payload.now) 64
+            → out.new ≡ out.old
+    }
+    ensures withheld {
+        result ≡ None → specs.token_size (length header.now) (length payload.now) 64 ≤ length out.old
+            → out.new ≡ specs.signing_input header.now payload.now
+                ++ drop (length (specs.signing_input header.now payload.now)) out.old
+    }
+{
+    let Some(size) = token_len(header.len(), payload.len(), 64) else { return None; };
+    if size > out.len() {
+        return None;
+    }
+    let end = write_input(header, payload, out);
+    let signature = sign(seed, out.split_at(end).0);
+    if !verify(&public_key(seed), out.split_at(end).0, &signature) {
+        return None;
+    }
+    Some(write_signature(&signature, out, end))
+}
+
+/// Check an Ed25519 token with the header that the caller expects. If it is right, writes its payload at the
+/// start of `out` and returns the payload's length. None for every other token, or if `out` is too short for
+/// the payload, and then `out` is unchanged. An `out` as long as the token is always long enough, and
+/// `payload_len` gives the exact length.
+#[total]
+pub fn verify_ed25519(public_key: &[u8; 32], header: &[u8], token: &[u8], out: &mut [u8]) -> Option<usize>
+    ensures size { length out.new ≡ length out.old }
+    ensures accepted {
+        (size : ℕ) → result ≡ Some size
+            → (size ≤ length out.old) × specs.EdDSA public_key.now header.now (take size out.new) token.now
+    }
+    ensures complete {
+        (payload : List ℕ) → specs.EdDSA public_key.now header.now payload token.now
+            → length payload ≤ length out.old
+            → (result ≡ Some (length payload)) × (take (length payload) out.new ≡ payload)
+    }
+    ensures rest { (size : ℕ) → result ≡ Some size → drop size out.new ≡ drop size out.old }
+    ensures kept { result ≡ None → out.new ≡ out.old }
+{
+    let mut signature = [0u8; 64];
+    let Some((body, input)) = open(header, token, &mut signature) else { return None; };
+    if !verify(public_key, input, &signature) {
+        return None;
+    }
+    decode(body, out)
+}
+
+/// The length of a token's payload in bytes, to make room for it before the check. This says nothing about
+/// whether the token is right. None if there are not two dots in it.
+#[total]
+pub fn payload_len(token: &[u8]) -> Option<usize>
+    ensures value {
+        (header payload signature : List ℕ) → token.now ≡ specs.token_of header payload signature
+            → result ≡ Some (length payload)
+    }
+    ensures bound { (size : ℕ) → result ≡ Some size → size ≤ length token.now }
+{
+    let Some((_head, after_head)) = cut(token) else { return None; };
+    let Some((body, _tail)) = cut(after_head) else { return None; };
+    Some(bytes_for(body.len()))
+}

@@ -47,6 +47,7 @@ targets=(
     //checkpoint:stack_checkpoint
     //hpke:stack_hpke
     //sshsig:stack_sshsig
+    //jws:stack_jws
     //examples/roundtrip:roundtrip //examples/frame:frame //examples/cursor:cursor
     //examples/stream:stream //examples/compressed_receiver:compressed_receiver
     //examples/sealed:sealed //examples/minisign:minisign_verify //examples/age:age_decrypt
@@ -97,6 +98,7 @@ executables=(
     //checkpoint/tests:checkpoint_vectors
     //hpke/tests:hpke_vectors
     //sshsig/tests:sshsig_vectors
+    //jws/tests:jws_vectors
 )
 
 case "${1:-full}" in

@@ -1,0 +1,140 @@
+//! Use stack_jws from another crate. The exit code is the number of the first failing case, and zero when
+//! every case passes.
+#![total]
+
+mod cases;
+
+use stack_jws::{
+    decode, ed25519_len, encode, encoded_len, hs256_len, payload_len, sign_ed25519, sign_hs256, verify_ed25519,
+    verify_hs256, EDDSA_JWT, HS256_JWT,
+};
+
+ghost { from native.List use take };
+ghost { from Rattle.stack_jws.specs.Defs use token_size };
+
+/// Sign, and check the token that was written with the same key. With a key of 32 bytes or more and room in
+/// both buffers this gives the payload back, for every header and payload. Proved from the contracts.
+fn round_trip(key: &[u8], header: &[u8], payload: &[u8], token: &mut [u8], out: &mut [u8]) -> Option<usize>
+    ensures works {
+        32 ≤ length key.now → token_size (length header.now) (length payload.now) 32 ≤ length token.old
+            → length payload.now ≤ length out.old
+            → (result ≡ Some (length payload.now)) × (take (length payload.now) out.new ≡ payload.now)
+    }
+{
+    let Some(size) = sign_hs256(key, header, payload, token) else { return None; };
+    verify_hs256(key, header, token.split_at(size).0, out)
+}
+
+fn same(one: &[u8], other: &[u8]) -> bool {
+    one == other
+}
+
+/// Whether `out` holds these bytes and then only the filler 165.
+fn holds(out: &[u8], expected: &[u8]) -> bool {
+    if out.len() < expected.len() {
+        return false;
+    }
+    let (front, rest) = out.split_at(expected.len());
+    let mut good = same(front, expected);
+    for &byte in rest {
+        good = good & (byte == 165);
+    }
+    good
+}
+
+fn is(found: Option<usize>, accepted: bool, size: usize) -> bool {
+    match found {
+        Some(n) => accepted && n == size,
+        None => !accepted,
+    }
+}
+
+/// Encoding gives this text, in a buffer that is just long enough and not in one that is a byte shorter.
+fn encodes(bytes: &[u8], text: &[u8]) -> bool {
+    let mut buffer = [165u8; 100];
+    if text.len() > 100 || !is(encoded_len(bytes.len()), true, text.len()) {
+        return false;
+    }
+    if text.len() > 0 {
+        let short = encode(bytes, buffer.split_at_mut(text.len() - 1).0);
+        if !is(short, false, 0) || !holds(&buffer, b"") {
+            return false;
+        }
+    }
+    let size = encode(bytes, buffer.split_at_mut(text.len()).0);
+    is(size, true, text.len()) && holds(&buffer, text)
+}
+
+/// Decoding gives these bytes, or refuses and leaves the buffer as it was.
+fn decodes(text: &[u8], accepted: bool, bytes: &[u8]) -> bool {
+    let mut buffer = [165u8; 100];
+    if accepted && bytes.len() > 0 && bytes.len() <= 100 {
+        let short = decode(text, buffer.split_at_mut(bytes.len() - 1).0);
+        if !is(short, false, 0) || !holds(&buffer, b"") {
+            return false;
+        }
+    }
+    let size = decode(text, &mut buffer);
+    is(size, accepted, bytes.len()) && holds(&buffer, bytes)
+}
+
+fn reads_hs256(key: &[u8], header: &[u8], token: &[u8], accepted: bool, payload: &[u8]) -> bool {
+    let mut buffer = [165u8; 300];
+    if accepted && payload.len() > 0 && payload.len() <= 300 {
+        // One byte too little room.
+        let short = verify_hs256(key, header, token, buffer.split_at_mut(payload.len() - 1).0);
+        if !is(short, false, 0) || !holds(&buffer, b"") || !is(payload_len(token), true, payload.len()) {
+            return false;
+        }
+    }
+    let size = verify_hs256(key, header, token, &mut buffer);
+    is(size, accepted, payload.len()) && holds(&buffer, payload)
+}
+
+fn reads_ed25519(key: &[u8; 32], header: &[u8], token: &[u8], accepted: bool, payload: &[u8]) -> bool {
+    let mut buffer = [165u8; 300];
+    let size = verify_ed25519(key, header, token, &mut buffer);
+    is(size, accepted, payload.len()) && holds(&buffer, payload)
+}
+
+/// Signing gives this token, which is then read back. An empty one stands for a refusal.
+fn signs_hs256(key: &[u8], header: &[u8], payload: &[u8], token: &[u8]) -> bool {
+    let mut buffer = [165u8; 300];
+    let accepted = token.len() > 0;
+    if accepted && token.len() <= 300 {
+        let short = sign_hs256(key, header, payload, buffer.split_at_mut(token.len() - 1).0);
+        if !is(short, false, 0) || !holds(&buffer, b"") {
+            return false;
+        }
+    }
+    let size = sign_hs256(key, header, payload, &mut buffer);
+    if !is(size, accepted, token.len()) || !holds(&buffer, token) {
+        return false;
+    }
+    if accepted && !is(hs256_len(header.len(), payload.len()), true, token.len()) {
+        return false;
+    }
+    let mut back = [165u8; 300];
+    is(round_trip(key, header, payload, &mut buffer, &mut back), accepted, payload.len())
+        && (!accepted || holds(&back, payload))
+}
+
+fn signs_ed25519(seed: &[u8; 32], header: &[u8], payload: &[u8], token: &[u8]) -> bool {
+    let mut buffer = [165u8; 300];
+    if token.len() > 0 && token.len() <= 300 {
+        let short = sign_ed25519(seed, header, payload, buffer.split_at_mut(token.len() - 1).0);
+        if !is(short, false, 0) || !holds(&buffer, b"") {
+            return false;
+        }
+    }
+    let size = sign_ed25519(seed, header, payload, &mut buffer);
+    is(size, true, token.len()) && holds(&buffer, token)
+        && is(ed25519_len(header.len(), payload.len()), true, token.len())
+}
+
+fn main() -> u8 {
+    if !same(&HS256_JWT, b"{\"alg\":\"HS256\",\"typ\":\"JWT\"}") || !same(&EDDSA_JWT, b"{\"alg\":\"EdDSA\",\"typ\":\"JWT\"}") {
+        return 255;
+    }
+    cases::run()
+}

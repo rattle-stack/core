@@ -1,0 +1,213 @@
+-- Facts about lists that the loops and the answers use. None cites a goal.
+from RattleGenerated.Prelude use
+    List, Some, [], cond, drop, false, inl, inr, leb, refl, take, true, ℕ, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌,
+    ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, take_next, written_next
+from Rattle.stack_jws.specs.Defs use
+    Bytes, Lacks, char, encode, four, sextets, signing_input, stream, token_of
+from Rattle.stack_jws.specs.Lemmas.RoundTrip use encode-injective, encode-lacks
+from Rattle.stack_jws.specs.Lemmas.Sextets use round_size, sextets-step
+from Rattle.stack_jws.specs.Lemmas.Tokens use first_cut, token-parts
+from native.List use
+    drop-drop, drop-set_of_lt, drop_of_length-le, get_elem?, get_or, length, length-append, length-drop,
+    length-take_of_le, map-take, set, take-append-drop, take_left
+from std.List use append-nil, append_assoc, map
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Writing
+
+-- What is untouched after n places is untouched after m, if m is not less.
+pub drop_later :
+  (old orig : List ℕ) (n m : ℕ) → n ≤ m → drop n old ≡ drop n orig → drop m old ≡ drop m orig
+drop_later old orig n m order same =
+  let sum : n + (m - n) ≡ m = omega only order in
+  subst (λ k. drop k old ≡ drop k orig) sum
+    (sym (drop-drop (m - n) n old) ∙ ap (drop (m - n)) same ∙ drop-drop (m - n) n orig)
+
+-- One more item stored by write.
+pub write_step :
+  (orig old items : List ℕ) (at i i' v : ℕ) → i' ≡ i + 1 → at + i < length old →
+  get_elem? items i ≡ Some v →
+  take (at + i) old ≡ take at orig ++ take i items → drop (at + i) old ≡ drop (at + i) orig →
+  (take (at + i') (set old (at + i) v) ≡ take at orig ++ take i' items)
+  × (drop (at + i') (set old (at + i) v) ≡ drop (at + i') orig)
+write_step orig old items at i i' v next room found front back =
+  let n : at + i' ≡ at + i + 1 = omega only next in
+  ( ap (λ k. take k (set old (at + i) v)) n
+    ∙ written_next old (at + i) v room
+    ∙ ap (λ l. l ++ [ v ]) front
+    ∙ append_assoc (take at orig) (take i items) [ v ]
+    ∙ ap (λ l. take at orig ++ l) (sym (take_next items i found))
+    ∙ ap (λ k. take at orig ++ take k items) (sym next)
+  , drop-set_of_lt (at + i') old (at + i) v (omega only next)
+    ∙ drop_later old orig (at + i) (at + i') (omega only next) back
+  )
+
+-- ---- The encoder's loop
+
+-- The characters of a list that is not empty: those of its first three bytes, then the rest.
+pub encode_step :
+  (l : List ℕ) → 0 < length l →
+  encode l
+    ≡ take (round_size (length l)) (map char (four (get_or l 0 0) (get_or l 1 0) (get_or l 2 0)))
+      ++ encode (drop 3 l)
+encode_step l some =
+  let group : List ℕ = four (get_or l 0 0) (get_or l 1 0) (get_or l 2 0) in
+  let n : ℕ = round_size (length l) in
+  ap (map char) (sextets-step l some)
+  ∙ map_append char (take n group) (sextets (drop 3 l))
+  ∙ ap (λ front. front ++ encode (drop 3 l)) (map-take char n group)
+  where
+    map_append :
+      (f : ℕ → ℕ) (one other : List ℕ) → map f (one ++ other) ≡ map f one ++ map f other
+    map_append f [] other = refl
+    map_append f (x ∷ rest) other = ap (λ t. f x ∷ t) (map_append f rest other)
+
+-- The start of the next round is three bytes on, or the end.
+pub next_three :
+  (l : List ℕ) (from from' n step : ℕ) → n ≡ length l - from → from' ≡ from + step →
+  ((3 ≤ n) × (step ≡ 3)) ⊎ ((n < 3) × (step ≡ n)) →
+  drop 3 (drop from l) ≡ drop from' l
+next_three l from from' n step size next (inl long) =
+  drop-drop 3 from l ∙ ap (λ k. drop k l) (omega only (next, long.1))
+next_three l from from' n step size next (inr short) =
+  drop-drop 3 from l
+  ∙ drop_of_length-le l {i = from + 3} (omega only (size, short.0))
+  ∙ sym (drop_of_length-le l {i = from'} (omega only (size, next, short.1)))
+
+-- One round: the text from here on is the piece, and then the text of what is left.
+pub encode_round :
+  (input left group : List ℕ) (from n count : ℕ) →
+  left ≡ drop from input → n ≡ length left → from < length input →
+  ((3 ≤ n) × (count ≡ 4)) ⊎ ((n < 3) × (count ≡ n + 1)) →
+  group ≡ map char (four (get_or left 0 0) (get_or left 1 0) (get_or left 2 0)) →
+  (encode (drop from input) ≡ take count group ++ encode (drop 3 (drop from input)))
+  × (length (take count group) ≡ count)
+  × (length (encode (drop from input)) ≡ count + length (encode (drop 3 (drop from input))))
+encode_round input left group from n count is_left is_n more sized is_group =
+  let some : 0 < length left = omega only (ap length is_left, length-drop from input, more) in
+  let rest : List ℕ = encode (drop 3 left) in
+  let size : round_size (length left) ≡ count =
+    elim sized [ inl way ↦ grind only (is_n, way.0, way.1) | inr way ↦ grind only (is_n, way.0, way.1) ] in
+  let here : encode left ≡ take count group ++ rest =
+    encode_step left some
+      ∙ ap (λ k. take k (map char (four (get_or left 0 0) (get_or left 1 0) (get_or left 2 0))) ++ rest) size
+      ∙ ap (λ g. take count g ++ rest) (sym is_group) in
+  let few : count ≤ length group =
+    elim sized [ inl way ↦ omega only (way.1, ap length is_group) | inr way ↦ omega only (way.0, way.1, ap length is_group) ] in
+  let piece : length (take count group) ≡ count = length-take_of_le count group few in
+  let sum : length (encode left) ≡ count + length rest =
+    omega only (ap length here, length-append (take count group) rest, piece) in
+  ( subst (λ l. encode l ≡ take count group ++ encode (drop 3 l)) is_left here
+  , piece
+  , subst (λ l. length (encode l) ≡ count + length (encode (drop 3 l))) is_left sum
+  )
+
+pub same_rest : (front a b : List ℕ) → front ++ a ≡ front ++ b → a ≡ b
+same_rest [] a b same = same
+same_rest (x ∷ front) a b same = same_rest front a b (ap (drop 1) same)
+
+-- A piece just written joins the text so far.
+pub join :
+  (old new piece later all : List ℕ) (at count : ℕ) →
+  take (at + count) new ≡ take at old ++ piece → take at old ++ (piece ++ later) ≡ all →
+  take (at + count) new ++ later ≡ all
+join old new piece later all at count written so_far =
+  ap (λ front. front ++ later) written ∙ append_assoc (take at old) piece later ∙ so_far
+
+-- When nothing is left, what is written is everything.
+pub finish :
+  (out later all : List ℕ) (at total : ℕ) → later ≡ [] → take at out ++ later ≡ all →
+  at + length later ≡ total → (at ≡ total) × (take at out ≡ all)
+finish out later all at total none so_far sum =
+  ( omega (ap length none, sum)
+  , sym (append-nil (take at out)) ∙ ap (λ l. take at out ++ l) (sym none) ∙ so_far
+  )
+
+-- ---- The decoder's loop
+
+-- A value that fills a byte.
+pub push_byte :
+  (old rest : List ℕ) (at held bits v word k low : ℕ) → 2 ≤ bits → at < length old →
+  word ≡ held * 64 + v → k ≡ bits - 2 → low ≡ word % 2 ^ k →
+  take (at + 1) (set old at (word / 2 ^ k)) ++ stream low k rest
+    ≡ take at old ++ stream held bits (v ∷ rest)
+push_byte old rest at held bits v word k low enough room is_word is_k is_low =
+  let fills : leb 2 bits ≡ true = grind only (enough) in
+  let bytes : stream held bits (v ∷ rest) ≡ (word / 2 ^ k) ∷ stream low k rest =
+    ap (λ b. cond b
+        ((held * 64 + v) / 2 ^ (bits - 2)
+          ∷ stream ((held * 64 + v) % 2 ^ (bits - 2)) (bits - 2) rest)
+        (stream (held * 64 + v) (bits + 6) rest)) fills
+    ∙ ap (λ w. w / 2 ^ (bits - 2) ∷ stream (w % 2 ^ (bits - 2)) (bits - 2) rest) (sym is_word)
+    ∙ ap (λ j. word / 2 ^ j ∷ stream (word % 2 ^ j) j rest) (sym is_k)
+    ∙ ap (λ h. word / 2 ^ k ∷ stream h k rest) (sym is_low) in
+  ap (λ front. front ++ stream low k rest) (written_next old at (word / 2 ^ k) room)
+  ∙ append_assoc (take at old) [ word / 2 ^ k ] (stream low k rest)
+  ∙ ap (λ l. take at old ++ l) (sym bytes)
+
+-- A value that does not.
+pub push_none :
+  (old rest : List ℕ) (at held bits v word : ℕ) → bits < 2 → word ≡ held * 64 + v →
+  take at old ++ stream word (bits + 6) rest ≡ take at old ++ stream held bits (v ∷ rest)
+push_none old rest at held bits v word few is_word =
+  let waits : leb 2 bits ≡ false = grind only (few) in
+  ap (λ l. take at old ++ l)
+    (ap (λ w. stream w (bits + 6) rest) is_word
+     ∙ sym (ap (λ b. cond b
+        ((held * 64 + v) / 2 ^ (bits - 2)
+          ∷ stream ((held * 64 + v) % 2 ^ (bits - 2)) (bits - 2) rest)
+        (stream (held * 64 + v) (bits + 6) rest)) waits))
+
+-- ---- Dots
+
+pub lacks-end : (byte v : ℕ) (list : List ℕ) → Lacks byte list → v ≢ byte → Lacks byte (list ++ [ v ])
+lacks-end byte v [] _ other = (other, tt)
+lacks-end byte v (x ∷ list) lacks other = (lacks.0, lacks-end byte v list lacks.1 other)
+
+-- What is before the byte at place i, that byte, and the rest.
+pub cut_at :
+  (byte : ℕ) (text : List ℕ) (i : ℕ) → get_elem? text i ≡ Some byte →
+  text ≡ take i text ++ (byte ∷ drop (i + 1) text)
+cut_at byte text i found =
+  sym (take-append-drop i text) ∙ ap (λ l. take i text ++ l) (drop_next text i found)
+
+-- ---- Tokens
+
+-- If a token with this header was taken apart, and it is the token of a payload and a signature, then those
+-- are what was found.
+pub token_read :
+  (token input body header payload sig s : List ℕ) →
+  token ≡ input ++ (46 ∷ encode sig) → input ≡ encode header ++ (46 ∷ body) → Lacks 46 body →
+  Bytes sig → Bytes s → token ≡ token_of header payload s →
+  (body ≡ encode payload) × (sig ≡ s) × (input ≡ signing_input header payload)
+token_read token input body header payload sig s is_token is_input lacks fits fits' read =
+  let whole :
+    encode header ++ (46 ∷ (body ++ (46 ∷ encode sig)))
+      ≡ encode header ++ (46 ∷ (encode payload ++ (46 ∷ encode s))) =
+    sym (append_assoc (encode header) (46 ∷ body) (46 ∷ encode sig))
+      ∙ ap (λ l. l ++ (46 ∷ encode sig)) (sym is_input) ∙ sym is_token ∙ read
+      ∙ token-parts header payload s in
+  let first =
+    first_cut 46 (encode header) (encode header) (body ++ (46 ∷ encode sig))
+      (encode payload ++ (46 ∷ encode s)) (encode-lacks header) (encode-lacks header) whole in
+  let second =
+    first_cut 46 body (encode payload) (encode sig) (encode s) lacks (encode-lacks payload) first.1 in
+  (second.0, encode-injective sig s fits fits' second.1,
+    is_input ∙ ap (λ l. encode header ++ (46 ∷ l)) second.0)
+
+-- The parts that were found, against any body and signature that the token might have.
+pub token_cut :
+  (token head after body tail header body' : List ℕ) (list : List ℕ) →
+  token ≡ head ++ (46 ∷ after) → Lacks 46 head → after ≡ body ++ (46 ∷ tail) → Lacks 46 body → Lacks 46 body' →
+  token ≡ (encode header ++ (46 ∷ body')) ++ (46 ∷ encode list) →
+  (head ≡ encode header) × (tail ≡ encode list)
+token_cut token head after body tail header body' list one lacks two lacks' lacks'' read =
+  let first =
+    first_cut 46 head (encode header) after (body' ++ (46 ∷ encode list)) lacks (encode-lacks header)
+      (sym one ∙ read ∙ append_assoc (encode header) (46 ∷ body') (46 ∷ encode list)) in
+  let second = first_cut 46 body body' tail (encode list) lacks' lacks'' (sym two ∙ first.1) in
+  (first.0, second.1)
+
+pub take_whole : (n : ℕ) (a b : List ℕ) → n ≡ length a → take n (a ++ b) ≡ a
+take_whole n a b size = ap (λ k. take k (a ++ b)) size ∙ take_left a b
