@@ -1,0 +1,238 @@
+-- A decapsulation key that ML-KEM-768's key generation made passes the check of FIPS 203, section 7.3, and
+-- decapsulation with it always gives a key. So X-Wing's Decapsulate is `none` only if GenerateKeyPairDerand is.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌≤◌
+from Rattle.stack_mlkem.specs.Defs use
+    Add, ByteEncode, BytesToBits, DecapsulationKeyCheck, Decaps_internal, G₁, G₂, H, J, K-PKE-Decrypt,
+    K-PKE-Encrypt, K-PKE-Encrypt-with, K-PKE-KeyGen, K-PKE-KeyGen-with, KeyGen_internal, NTT, PRF,
+    SamplePolyCBD, butterflies, butterfly, dot, entry, layer, matrix, minus, noise, part, same, total, zetas, η
+from Rattle.stack_mlkem.specs.Lemmas.Bits use length-ByteEncode
+from Rattle.stack_mlkem.specs.Lemmas.Lists use length-tabulate
+from Rattle.stack_sha3.specs.Defs use sha3_256, sha3_512, shake256
+from Rattle.stack_sha3.specs.Lemmas.Blocks use length-sha3_256, length-sha3_512
+from Rattle.stack_x25519.specs.Defs use X25519, basepoint
+from Rattle.stack_xwing.specs.Defs use Combiner, Decapsulate, GenerateKeyPairDerand, expandDecapsulationKey
+from native.List use
+    drop, drop_left, get_or, length, length-append, length-drop, length-set, length-take_of_le, take,
+    take_left, take_of_length-le
+from std.Bool use cond
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Options.
+
+abbrev chosen {ℓ} : {A : Type ℓ} (fallback : A) → Option A → A
+chosen fallback o = elim o [ none ↦ fallback | some a ↦ a ]
+
+pub some-same {ℓ} : {A : Type ℓ} {a b : A} → some a ≡ some b → a ≡ b
+some-same {a} is = ap (chosen a) is
+
+abbrev IsNone {ℓ} : {A : Type ℓ} → Option A → Type 0
+IsNone o = elim o [ none ↦ ℕ | some a ↦ ⊥ ]
+
+pub none-not-some {ℓ} : {A : Type ℓ} {a : A} → none ≡ some a → ⊥
+none-not-some is = subst IsNone is zero
+
+-- Parts of lists.
+
+pub length-part : (list : List ℕ) (at count : ℕ) → at + count ≤ length list → length (part at count list) ≡ count
+length-part list at count room = length-take_of_le count (drop at list) (omega (length-drop at list, room))
+
+pub part-at :
+  (a b c : List ℕ) (at count : ℕ) → length a ≡ at → length b ≡ count → part at count (a ++ b ++ c) ≡ b
+part-at a b c at count before size =
+  ap (λ l. take count (drop at l)) (append_assoc a b c)
+    ∙ ap (λ n. take count (drop n (a ++ (b ++ c)))) (sym before)
+    ∙ ap (take count) (drop_left a (b ++ c))
+    ∙ ap (λ n. take n (b ++ c)) (sym size) ∙ take_left b c
+
+pub part-end : (a b : List ℕ) (at count : ℕ) → length a ≡ at → length b ≡ count → part at count (a ++ b) ≡ b
+part-end a b at count before size =
+  ap (λ n. take count (drop n (a ++ b))) (sym before)
+    ∙ ap (take count) (drop_left a b) ∙ take_of_length-le b (omega size)
+
+-- The lengths of the two keys.
+
+length-butterflies :
+  (zeta len start count : ℕ) (f : List ℕ) → length (butterflies zeta len start count f) ≡ length f
+unfolding butterfly
+length-butterflies zeta len start zero f = refl
+length-butterflies zeta len start (suc count) f =
+  length-set _ (start + count) _ ∙ length-set _ (start + count + len) _ ∙ length-butterflies zeta len start count f
+
+length-layer : (len i₀ count : ℕ) (f : List ℕ) → length (layer len i₀ count f) ≡ length f
+length-layer len i₀ zero f = refl
+length-layer len i₀ (suc count) f =
+  length-butterflies (zetas (i₀ + suc count)) len (2 * len * count) len (layer len i₀ count f)
+    ∙ length-layer len i₀ count f
+
+length-secret : (s : List ℕ) (n : ℕ) → length (NTT (noise s n)) ≡ 256
+unfolding NTT SamplePolyCBD
+length-secret s n =
+  let bit : ℕ → ℕ = λ i. get_or (BytesToBits (PRF η s n)) i 0 in
+  length-layer 2 63 64 _ ∙ length-layer 4 31 32 _ ∙ length-layer 8 15 16 _ ∙ length-layer 16 7 8 _
+    ∙ length-layer 32 3 4 _ ∙ length-layer 64 1 2 _ ∙ length-layer 128 0 1 (noise s n)
+    ∙ length-tabulate 256 (λ i. minus (total (λ j. bit (2 * i * η + j)) η) (total (λ j. bit (2 * i * η + η + j)) η))
+
+length-Add : (f g : List ℕ) → length (Add f g) ≡ 256
+unfolding Add
+length-Add f g = length-tabulate 256 (λ i. (get_or f i 0 + get_or g i 0) % 3329)
+
+three : (a b c : List ℕ) → length a ≡ 384 → length b ≡ 384 → length c ≡ 384 → length ((a ++ b) ++ c) ≡ 1152
+three a b c size_a size_b size_c =
+  omega only (length-append (a ++ b) c, length-append a b, size_a, size_b, size_c)
+
+-- The coefficients of the public key, before they are encoded.
+abbrev row_of : (𝐀̂ : List (List ℕ)) (σ : List ℕ) (i : ℕ) → List ℕ
+row_of 𝐀̂ σ i = Add (dot (entry 𝐀̂ i) (λ i. NTT (noise σ i)) 3) (NTT (noise σ (3 + i)))
+
+abbrev rows : (𝐀̂ : List (List ℕ)) (σ : List ℕ) → List ℕ
+rows 𝐀̂ σ =
+  (ByteEncode 12 (row_of 𝐀̂ σ 0) ++ ByteEncode 12 (row_of 𝐀̂ σ 1)) ++ ByteEncode 12 (row_of 𝐀̂ σ 2)
+
+abbrev secrets : (σ : List ℕ) → List ℕ
+secrets σ =
+  (ByteEncode 12 (NTT (noise σ 0)) ++ ByteEncode 12 (NTT (noise σ 1))) ++ ByteEncode 12 (NTT (noise σ 2))
+
+pair-is : (𝐀̂ : List (List ℕ)) (ρ σ : List ℕ) → K-PKE-KeyGen-with 𝐀̂ ρ σ ≡ (rows 𝐀̂ σ ++ ρ, secrets σ)
+unfolding K-PKE-KeyGen-with
+pair-is 𝐀̂ ρ σ = refl
+
+length-rows : (𝐀̂ : List (List ℕ)) (σ : List ℕ) → length (rows 𝐀̂ σ) ≡ 1152
+length-rows 𝐀̂ σ =
+  let one : (i : ℕ) → length (ByteEncode 12 (row_of 𝐀̂ σ i)) ≡ 384 = λ i.
+    length-ByteEncode 12 (row_of 𝐀̂ σ i) (length-Add _ _) in
+  three _ _ _ (one 0) (one 1) (one 2)
+
+length-secrets : (σ : List ℕ) → length (secrets σ) ≡ 1152
+length-secrets σ =
+  let one : (i : ℕ) → length (ByteEncode 12 (NTT (noise σ i))) ≡ 384 = λ i.
+    length-ByteEncode 12 (NTT (noise σ i)) (length-secret σ i) in
+  three _ _ _ (one 0) (one 1) (one 2)
+
+-- What decapsulation needs of a key: the check passes, and the matrix was found within the limit.
+abbrev pub Usable : (limit : ℕ) (dk : List ℕ) → Type 0
+Usable limit dk =
+  DecapsulationKeyCheck dk × ((c : List ℕ) → (K : List ℕ) × (Decaps_internal limit dk c ≡ some K))
+
+encrypts :
+  (limit : ℕ) (ek m r : List ℕ) (𝐀̂ : List (List ℕ)) → matrix limit (part 1152 32 ek) ≡ some 𝐀̂
+  → K-PKE-Encrypt limit ek m r ≡ some (K-PKE-Encrypt-with 𝐀̂ ek m r)
+unfolding K-PKE-Encrypt
+encrypts limit ek m r 𝐀̂ found =
+  ap (λ o. elim o [ none ↦ none | some 𝐀̂ ↦ some (K-PKE-Encrypt-with 𝐀̂ ek m r) ]) found
+
+decapsulates :
+  (limit : ℕ) (dk c : List ℕ) (𝐀̂ : List (List ℕ)) → matrix limit (part 1152 32 (part 1152 1184 dk)) ≡ some 𝐀̂
+  → (K : List ℕ) × (Decaps_internal limit dk c ≡ some K)
+unfolding Decaps_internal
+decapsulates limit dk c 𝐀̂ found =
+  let ek : List ℕ = part 1152 1184 dk in
+  let h : List ℕ = part 2336 32 dk in
+  let m : List ℕ = K-PKE-Decrypt (part 0 1152 dk) c in
+  let K' : List ℕ = G₁ (m ++ h) in
+  let other : List ℕ = J (part 2368 32 dk ++ c) in
+  ( cond (same c (K-PKE-Encrypt-with 𝐀̂ ek m (G₂ (m ++ h)))) K' other
+  , ap (λ o. elim o [ none ↦ none | some c' ↦ some (cond (same c c') K' other) ])
+      (encrypts limit ek m (G₂ (m ++ h)) 𝐀̂ found)
+  )
+
+-- A key of four pieces s ‖ (t ‖ ρ) ‖ H(t ‖ ρ) ‖ z, whose ρ gives a matrix.
+pieces :
+  (limit : ℕ) (s t ρ z : List ℕ) (𝐀̂ : List (List ℕ))
+  → length s ≡ 1152 → length t ≡ 1152 → length ρ ≡ 32 → matrix limit ρ ≡ some 𝐀̂
+  → Usable limit (s ++ (t ++ ρ) ++ H (t ++ ρ) ++ z)
+unfolding DecapsulationKeyCheck
+pieces limit s t ρ z 𝐀̂ size_s size_t size_ρ found =
+  let ek : List ℕ = t ++ ρ in
+  let dk : List ℕ = s ++ ek ++ H ek ++ z in
+  let size_ek : length ek ≡ 1184 = omega only (length-append t ρ, size_t, size_ρ) in
+  let size_front : length (s ++ ek) ≡ 2336 = omega only (length-append s ek, size_s, size_ek) in
+  let ek_is : part 1152 1184 dk ≡ ek =
+    ap (part 1152 1184) (append_assoc (s ++ ek) (H ek) z) ∙ part-at s ek (H ek ++ z) 1152 1184 size_s size_ek in
+  let h_is : part 2336 32 dk ≡ H ek =
+    part-at (s ++ ek) (H ek) z 2336 32 size_front (length-sha3_256 ek) in
+  let ρ_is : part 1152 32 (part 1152 1184 dk) ≡ ρ =
+    ap (part 1152 32) ek_is ∙ part-end t ρ 1152 32 size_t size_ρ in
+  (ap sha3_256 ek_is ∙ sym h_is, λ c. decapsulates limit dk c 𝐀̂ (ap (matrix limit) ρ_is ∙ found))
+
+-- Algorithms 13 and 16 after the matrix.
+abbrev pke_pair : (ρ σ : List ℕ) → Option (List (List ℕ)) → Option (List ℕ × List ℕ)
+pke_pair ρ σ o = elim o [ none ↦ none | some 𝐀̂ ↦ some (K-PKE-KeyGen-with 𝐀̂ ρ σ) ]
+
+abbrev kem_pair : (z : List ℕ) → Option (List ℕ × List ℕ) → Option (List ℕ × List ℕ)
+kem_pair z o = elim o [ none ↦ none | some pair ↦ some (pair.0, pair.1 ++ pair.0 ++ H pair.0 ++ z) ]
+
+from_matrix :
+  (limit : ℕ) (ρ σ z ek dk : List ℕ) (o : Option (List (List ℕ))) → length ρ ≡ 32 → matrix limit ρ ≡ o
+  → kem_pair z (pke_pair ρ σ o) ≡ some (ek, dk) → Usable limit dk
+from_matrix limit ρ σ z ek dk none size found is = absurd (none-not-some is)
+from_matrix limit ρ σ z ek dk (some 𝐀̂) size found is =
+  let whole : secrets σ ++ (rows 𝐀̂ σ ++ ρ) ++ H (rows 𝐀̂ σ ++ ρ) ++ z ≡ dk =
+    ap (λ p. p.1)
+      (some-same (ap (λ p. kem_pair z (some p)) (sym (pair-is 𝐀̂ ρ σ)) ∙ is)) in
+  subst (Usable limit) whole
+    (pieces limit (secrets σ) (rows 𝐀̂ σ) ρ z 𝐀̂ (length-secrets σ) (length-rows 𝐀̂ σ) size found)
+
+-- Every key that ML-KEM.KeyGen_internal makes is usable.
+pub made-usable :
+  (limit : ℕ) (d z ek dk : List ℕ) → KeyGen_internal limit d z ≡ some (ek, dk) → Usable limit dk
+unfolding KeyGen_internal K-PKE-KeyGen
+made-usable limit d z ek dk is =
+  let seed : List ℕ = d ++ [ 3 ] in
+  from_matrix limit (G₁ seed) (G₂ seed) z ek dk (matrix limit (G₁ seed))
+    (length-part (sha3_512 seed) 0 32 (omega (length-sha3_512 seed))) refl is
+
+-- X-Wing.
+
+abbrev pub keys_of : (sk_X : List ℕ) → Option (List ℕ × List ℕ) → Option (List ℕ × List ℕ × List ℕ × List ℕ)
+keys_of sk_X o = elim o [ none ↦ none | some pair ↦ some (pair.1, sk_X, pair.0, X25519 sk_X basepoint) ]
+
+made-keys :
+  (limit : ℕ) (d z sk_X : List ℕ) (keys : List ℕ × List ℕ × List ℕ × List ℕ) (o : Option (List ℕ × List ℕ))
+  → KeyGen_internal limit d z ≡ o → keys_of sk_X o ≡ some keys → Usable limit keys.0
+made-keys limit d z sk_X keys none made is = absurd (none-not-some is)
+made-keys limit d z sk_X keys (some pair) made is =
+  subst (Usable limit) (ap (λ k. k.0) (some-same is)) (made-usable limit d z pair.0 pair.1 made)
+
+pub expanded-usable :
+  (limit : ℕ) (sk : List ℕ) (keys : List ℕ × List ℕ × List ℕ × List ℕ)
+  → expandDecapsulationKey limit sk ≡ some keys → Usable limit keys.0
+unfolding expandDecapsulationKey
+expanded-usable limit sk keys is =
+  let expanded : List ℕ = shake256 sk 96 in
+  made-keys limit (part 0 32 expanded) (part 32 32 expanded) (part 64 32 expanded) keys
+    (KeyGen_internal limit (part 0 32 expanded) (part 32 32 expanded)) refl is
+
+abbrev pub secret_of : (limit : ℕ) (ct : List ℕ) → Option (List ℕ × List ℕ × List ℕ × List ℕ) → Option (List ℕ)
+secret_of limit ct o =
+  elim o [
+    | none ↦ none
+    | some keys ↦ elim (Decaps_internal limit keys.0 (part 0 1088 ct)) [
+        | none ↦ none
+        | some ss_M ↦ some (Combiner ss_M (X25519 keys.1 (part 1088 32 ct)) (part 1088 32 ct) keys.3)
+      ]
+  ]
+
+abbrev pub public_of : (sk : List ℕ) → Option (List ℕ × List ℕ × List ℕ × List ℕ) → Option (List ℕ × List ℕ)
+public_of sk o = elim o [ none ↦ none | some keys ↦ some (sk, keys.2 ++ keys.3) ]
+
+answers :
+  (limit : ℕ) (ct sk : List ℕ) (pair : List ℕ × List ℕ) (o : Option (List ℕ × List ℕ × List ℕ × List ℕ))
+  → expandDecapsulationKey limit sk ≡ o → public_of sk o ≡ some pair
+  → (ss : List ℕ) × (secret_of limit ct o ≡ some ss)
+answers limit ct sk pair none expanded is = absurd (none-not-some is)
+answers limit ct sk pair (some keys) expanded is =
+  let ct_X : List ℕ = part 1088 32 ct in
+  let inner : (K : List ℕ) × (Decaps_internal limit keys.0 (part 0 1088 ct) ≡ some K) =
+    (expanded-usable limit sk keys expanded).1 (part 0 1088 ct) in
+  ( Combiner inner.0 (X25519 keys.1 ct_X) ct_X keys.3
+  , ap (λ o. elim o [ none ↦ none | some ss_M ↦ some (Combiner ss_M (X25519 keys.1 ct_X) ct_X keys.3) ]) inner.1
+  )
+
+-- If a seed gives a key pair, then it gives a shared secret for every ciphertext.
+pub Decapsulate-answers :
+  (limit : ℕ) (ct sk : List ℕ) (pair : List ℕ × List ℕ) → GenerateKeyPairDerand limit sk ≡ some pair
+  → (ss : List ℕ) × (Decapsulate limit ct sk ≡ some ss)
+unfolding GenerateKeyPairDerand Decapsulate
+Decapsulate-answers limit ct sk pair is = answers limit ct sk pair (expandDecapsulationKey limit sk) refl is

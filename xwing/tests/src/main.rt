@@ -1,0 +1,90 @@
+//! X-Wing, known answers. The exit code is 0 or the number of the first failing case, or 255.
+#![total]
+
+mod cases;
+
+use stack_xwing::{decapsulate, encapsulate, generate_key_pair};
+
+ghost { from Rattle.stack_xwing.specs.Lemmas.Example use ss };
+ghost { from std.Option use some };
+
+/// Decapsulation in the draft's first test vector. The contract is proved from the lemma `Example.decapsulated`, so
+/// the build itself shows this result.
+fn known_secret() -> Option<[u8; 32]>
+    ensures value { result ≡ some ss }
+{
+    decapsulate(&cases::DRAFT_1_SEED, &cases::DRAFT_1_CT)
+}
+
+/// Whether two byte strings are equal. Nothing here is secret.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < a.len() && i < b.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Put the 32 bytes of `piece` into `data` from place `at` on.
+fn put(data: &mut [u8], at: usize, piece: &[u8; 32]) {
+    let mut i: usize = 0;
+    while i < 32 {
+        if at < data.len() && i < data.len() - at {
+            data[at + i] = piece[i];
+        }
+        i += 1;
+    }
+}
+
+fn is(got: Option<[u8; 32]>, want: &[u8; 32]) -> bool {
+    match got {
+        Some(secret) => same(&secret, want),
+        None => false,
+    }
+}
+
+/// A test vector of the draft: key generation, encapsulation and decapsulation.
+fn check_all(seed: &[u8; 32], pk: &[u8; 1216], eseed: &[u8; 64], ct: &[u8; 1120], ss: &[u8; 32]) -> bool {
+    let made = match generate_key_pair(seed) {
+        Some(public) => same(&public, pk),
+        None => false,
+    };
+    let mut out = [0u8; 1120];
+    made && is(encapsulate(pk, eseed, &mut out), ss) && same(&out, ct) && is(decapsulate(seed, ct), ss)
+}
+
+/// Decapsulation of a ciphertext with 32 other bytes from place `at` on.
+fn check_decapsulate(seed: &[u8; 32], ct: &[u8; 1120], at: usize, piece: &[u8; 32], ss: &[u8; 32]) -> bool {
+    let mut changed = *ct;
+    put(&mut changed, at, piece);
+    is(decapsulate(seed, &changed), ss)
+}
+
+/// Encapsulation to a key with 32 other bytes from place `at` on. Without an expected answer the key must be refused,
+/// and the array for the ciphertext must stay as it was.
+fn check_encapsulate(
+    pk: &[u8; 1216], eseed: &[u8; 64], at: usize, piece: &[u8; 32], want: Option<(&[u8; 1120], &[u8; 32])>,
+) -> bool {
+    let mut changed = *pk;
+    put(&mut changed, at, piece);
+    let mut out = [7u8; 1120];
+    let got = encapsulate(&changed, eseed, &mut out);
+    match want {
+        Some((ct, ss)) => is(got, ss) && same(&out, ct),
+        None => match got {
+            Some(_) => false,
+            None => same(&out, &[7u8; 1120]),
+        },
+    }
+}
+
+fn main() -> u8 {
+    if !is(known_secret(), &cases::DRAFT_1_SS) { return 255; }
+    cases::run()
+}

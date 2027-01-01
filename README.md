@@ -54,7 +54,8 @@ A proof is only as good as its contract, so we [attacked our own contracts](docs
 | [Ed25519](ed25519/) | Public keys, signatures and their verification, equal to the procedure of RFC 8032 for every input. The mathematics of the curve is not part of the proof. | sha512 |
 | [ECDSA P-256](p256/) | Check the signatures of ES256 tokens, most passkeys and many web certificates, equal to the procedure of FIPS 186-5 for every input. Also reads keys and DER signatures, each in one exact form. Checking only. | numbers, sha256 |
 | [ML-DSA](mldsa/) | Check post-quantum signatures of all three sizes (ML-DSA-44, 65 and 87), equal to the procedure of FIPS 204 as long as its two sampling loops end within a fixed limit. Checking only: no keys and no signing. | sha3 |
-| [ML-KEM-768](mlkem/) | Agree on a shared key with the post-quantum standard FIPS 203: make keys, encapsulate and decapsulate. Use it together with X25519, not alone. The caller brings the random bytes. | sha3, tagcmp |
+| [ML-KEM-768](mlkem/) | Agree on a shared key with the post-quantum standard FIPS 203: make keys, encapsulate and decapsulate. Use it together with X25519, as X-Wing does, and not alone. The caller brings the random bytes. | sha3, tagcmp |
+| [X-Wing](xwing/) | Agree on a shared key with X25519 and ML-KEM-768 together, by version 11 of an Internet-Draft that may still change. The caller brings the random bytes. | mlkem, sha3, x25519 |
 | [minisig](minisig/) | Reads minisign keys and signature files, and accepts exactly the signatures that its written definition does. Signs too, and checks each signature before it is returned. Commands [check](examples/minisign/) and [sign](examples/minisign_sign/) files. | base64, ed25519 |
 | [SSH signatures](sshsig/) | Check and make the signatures of `ssh-keygen -Y sign`, which git uses for signed commits, for `ssh-ed25519` keys. It accepts exactly the files that its written definition allows. | base64, ed25519, sha256, sha512 |
 | [Signed tokens](jws/) | Make and check tokens in the compact form that JSON Web Tokens use, with HS256 or Ed25519, and check those with ES256. The function that you call picks the algorithm, never the token, and each content has one accepted text. It does not read the payload. | ed25519, hmac, p256, sha256 |
@@ -75,7 +76,7 @@ The cryptography libraries are proved equal to their published standards. The pr
 
 ## Start a project
 
-Download [core.json](https://github.com/rattle-stack/core/releases/download/v0.15.0/core.json) from the [0.15.0 release](https://github.com/rattle-stack/core/releases/tag/v0.15.0). In a Python 3.11+ virtual environment, run these commands in the directory containing the catalog.
+Download [core.json](https://github.com/rattle-stack/core/releases/download/v0.16.0/core.json) from the [0.16.0 release](https://github.com/rattle-stack/core/releases/tag/v0.16.0). In a Python 3.11+ virtual environment, run these commands in the directory containing the catalog.
 
 ```sh
 python3 -m pip install "rattle-init>=0.4,<1"
@@ -206,24 +207,24 @@ Now `src/lib.rt` can import `use stack_bytes::read_be;`. A module checkout conta
 
 ### Pin Core from GitHub
 
-Core is distributed as a [versioned source archive](https://github.com/rattle-stack/core/releases/tag/v0.15.0). Add the pin to the **root application’s** `MODULE.bazel`. Bazel ignores overrides in transitive modules.
+Core is distributed as a [versioned source archive](https://github.com/rattle-stack/core/releases/tag/v0.16.0). Add the pin to the **root application’s** `MODULE.bazel`. Bazel ignores overrides in transitive modules.
 
 ```python
 module(name = "consumer")
 
 bazel_dep(name = "rattle")
-bazel_dep(name = "rattlestack_core", version = "0.15.0")
+bazel_dep(name = "rattlestack_core", version = "0.16.0")
 archive_override(
     module_name = "rattlestack_core",
-    urls = ["https://github.com/rattle-stack/core/releases/download/v0.15.0/rattlestack-core-0.15.0.zip"],
-    sha256 = "259c78de084e0acdf6ba9e70536e357b522cc8808ba74733bbb9e3ac85ad7c73",
-    strip_prefix = "rattlestack-core-0.15.0",
+    urls = ["https://github.com/rattle-stack/core/releases/download/v0.16.0/rattlestack-core-0.16.0.zip"],
+    sha256 = "5173877bd4db54f37d66a0b302f3ebc7e9ed4fb8666a0712defaddeeabb41827",
+    strip_prefix = "rattlestack-core-0.16.0",
 )
 ```
 
-Use `@rattlestack_core//binary:stack_binary` to depend on the readers or `@rattlestack_core//linear:stack_linear` for vectors. The ZIP contains every crate but only selected targets and their dependencies enter the build. The [machine-readable catalog](https://github.com/rattle-stack/core/releases/download/v0.15.0/core.json) records targets, dependencies and source digests. Use the named ZIP rather than the automatic GitHub repository archives. Their contents and checksums differ.
+Use `@rattlestack_core//binary:stack_binary` to depend on the readers or `@rattlestack_core//linear:stack_linear` for vectors. The ZIP contains every crate but only selected targets and their dependencies enter the build. The [machine-readable catalog](https://github.com/rattle-stack/core/releases/download/v0.16.0/core.json) records targets, dependencies and source digests. Use the named ZIP rather than the automatic GitHub repository archives. Their contents and checksums differ.
 
-To compare the release catalog with an existing generated project, download [core.json](https://github.com/rattle-stack/core/releases/download/v0.15.0/core.json) alongside `packets/`. Run these commands from the directory containing both.
+To compare the release catalog with an existing generated project, download [core.json](https://github.com/rattle-stack/core/releases/download/v0.16.0/core.json) alongside `packets/`. Run these commands from the directory containing both.
 
 ```sh
 rattle-add --catalog core.json --print binary
@@ -251,9 +252,9 @@ List the package in your program's `Rattle.json`:
 {
   "packages": {
     "rattlestack": {
-      "version": "0.15.0",
-      "url": "https://github.com/rattle-stack/core/releases/download/v0.15.0/rattlestack-0.15.0.zip",
-      "sha256": "1c8343eb4e03d84c6fd1b9fd90668e18aa2df87dba37a3daa1436cf759d863ca"
+      "version": "0.16.0",
+      "url": "https://github.com/rattle-stack/core/releases/download/v0.16.0/rattlestack-0.16.0.zip",
+      "sha256": "d0c920616c5e412841430ea994cea098988eb38aa2ac1faa17af03edd9a91ed4"
     }
   }
 }

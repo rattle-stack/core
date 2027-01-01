@@ -1,0 +1,97 @@
+-- X-Wing as draft-connolly-cfrg-xwing-kem-11 defines it: "X-Wing: general-purpose hybrid post-quantum KEM",
+-- an Internet-Draft of 23 September 2026. It is work in progress and may change.
+-- The names and the section numbers are the draft's. pk_M is the ML-KEM-768 part of a key and pk_X the X25519
+-- part, and so on for sk, ct and ss.
+--
+-- A byte is a natural number below 256, and a byte string is a list of them. ML-KEM-768, X25519, SHAKE256 and
+-- SHA3-256 are the definitions of stack_mlkem (FIPS 203), stack_x25519 (RFC 7748) and stack_sha3 (FIPS 202).
+
+from Prim.Native.Nat use ℕ
+from Rattle.stack_mlkem.specs.Defs use Decaps_internal, EncapsulationKeyCheck, Encaps_internal, KeyGen_internal, part
+from Rattle.stack_sha3.specs.Defs use sha3_256, shake256
+from Rattle.stack_x25519.specs.Defs use X25519, basepoint
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- `part at count bytes` is the draft's bytes[at : at + count].
+
+-- The `limit` in the definitions below is not in the draft. ML-KEM makes its public matrix from the output of
+-- SHAKE128, which it reads for as long as it needs. Here it gets `limit` bytes for each entry, and the result is
+-- `none` if they are not enough. A larger limit never changes another result: `Lemmas.Limits` of stack_mlkem.
+
+-- Section 5.3. The 6 bytes \./ and /^\ in ASCII, in hexadecimal 5c2e2f2f5e5c.
+abbrev pub XWingLabel : List ℕ
+XWingLabel = 0x5c ∷ 0x2e ∷ 0x2f ∷ 0x2f ∷ 0x5e ∷ 0x5c ∷ []
+
+-- Section 5.3.
+--   return SHA3-256(concat(ss_M, ss_X, ct_X, pk_X, XWingLabel))
+unfoldable pub Combiner : (ss_M ss_X ct_X pk_X : List ℕ) → List ℕ
+Combiner ss_M ss_X ct_X pk_X = sha3_256 (ss_M ++ ss_X ++ ct_X ++ pk_X ++ XWingLabel)
+
+-- Section 5.2: sk_M, sk_X, pk_M and pk_X.
+--   expanded = SHAKE256(sk, 96*8)
+--   (pk_M, sk_M) = ML-KEM-768.KeyGen_internal(expanded[0:32], expanded[32:64])
+--   sk_X = expanded[64:96]
+--   pk_X = X25519(sk_X, X25519_BASE)
+-- The draft counts the output of SHAKE256 in bits. `shake256` counts bytes.
+unfoldable pub expandDecapsulationKey : (limit : ℕ) (sk : List ℕ) → Option (List ℕ × List ℕ × List ℕ × List ℕ)
+expandDecapsulationKey limit sk =
+  let expanded : List ℕ = shake256 sk 96 in
+  let sk_X : List ℕ = part 64 32 expanded in
+  elim (KeyGen_internal limit (part 0 32 expanded) (part 32 32 expanded)) [
+    | none ↦ none
+    | some pair ↦ some (pair.1, sk_X, pair.0, X25519 sk_X basepoint)
+  ]
+
+-- Section 5.2.1: the decapsulation key, which is sk itself, and the encapsulation key concat(pk_M, pk_X).
+-- GenerateKeyPair() is this for 32 random bytes sk.
+unfoldable pub GenerateKeyPairDerand : (limit : ℕ) (sk : List ℕ) → Option (List ℕ × List ℕ)
+GenerateKeyPairDerand limit sk =
+  elim (expandDecapsulationKey limit sk) [ none ↦ none | some keys ↦ some (sk, keys.2 ++ keys.3) ]
+
+-- Section 4: ML-KEM-768's encapsulation "MUST perform the encapsulation key check of [MLKEM] §7.2 and raise an
+-- error if it fails". That check, of the first 1184 bytes of an X-Wing encapsulation key.
+abbrev pub KeyCheck : (pk : List ℕ) → Type 0
+KeyCheck pk = EncapsulationKeyCheck (part 0 1184 pk)
+
+-- Section 5.4.1: ss and ct, for a key that passes the check.
+--   ek_X = eseed[32:64]
+--   ct_X = X25519(ek_X, X25519_BASE)
+--   ss_X = X25519(ek_X, pk_X)
+--   (ss_M, ct_M) = ML-KEM-768.EncapsDerand(pk_M, eseed[0:32])
+--   ss = Combiner(ss_M, ss_X, ct_X, pk_X)
+--   ct = concat(ct_M, ct_X)
+-- EncapsDerand is what section 4 calls ML-KEM-768.Encaps_internal. Encapsulate(pk) is this for 64 random bytes eseed.
+unfoldable pub EncapsulateDerand : (limit : ℕ) (pk eseed : List ℕ) → Option (List ℕ × List ℕ)
+EncapsulateDerand limit pk eseed =
+  let pk_M : List ℕ = part 0 1184 pk in
+  let pk_X : List ℕ = part 1184 32 pk in
+  let ek_X : List ℕ = part 32 32 eseed in
+  let ct_X : List ℕ = X25519 ek_X basepoint in
+  let ss_X : List ℕ = X25519 ek_X pk_X in
+  elim (Encaps_internal limit pk_M (part 0 32 eseed)) [
+    | none ↦ none
+    | some both ↦ some (Combiner both.0 ss_X ct_X pk_X, both.1 ++ ct_X)
+  ]
+
+-- Section 5.5.
+--   (sk_M, sk_X, pk_M, pk_X) = expandDecapsulationKey(sk)
+--   ct_M = ct[0:1088]
+--   ct_X = ct[1088:1120]
+--   ss_M = ML-KEM-768.Decapsulate(ct_M, sk_M)
+--   ss_X = X25519(sk_X, ct_X)
+--   return Combiner(ss_M, ss_X, ct_X, pk_X)
+-- ML-KEM-768.Decapsulate is what section 4 calls ML-KEM-768.Decap: FIPS 203's Decaps_internal. Section 4 does not
+-- require the decapsulation key check. `Lemmas.Keys` proves that it holds for every key made here.
+-- The draft does not ask for a check of an ss_X of 32 zero bytes, here or in encapsulation.
+unfoldable pub Decapsulate : (limit : ℕ) (ct sk : List ℕ) → Option (List ℕ)
+Decapsulate limit ct sk =
+  let ct_M : List ℕ = part 0 1088 ct in
+  let ct_X : List ℕ = part 1088 32 ct in
+  elim (expandDecapsulationKey limit sk) [
+    | none ↦ none
+    | some keys ↦ elim (Decaps_internal limit keys.0 ct_M) [
+        | none ↦ none
+        | some ss_M ↦ some (Combiner ss_M (X25519 keys.1 ct_X) ct_X keys.3)
+      ]
+  ]

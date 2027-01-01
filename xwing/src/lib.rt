@@ -1,0 +1,178 @@
+//! X-Wing, a hybrid key exchange from X25519 and ML-KEM-768, as draft-connolly-cfrg-xwing-kem-11 defines it.
+
+use stack_mlkem::keygen;
+use stack_sha3::{sha3_256, shake256};
+use stack_x25519::{x25519, x25519_base};
+
+ghost { from Rattle.stack_mlkem.specs.Defs use part };
+ghost { from native.List use length, take };
+ghost { from std.List use List, ◌++◌ };
+ghost { from std.Logic use ◌⊎◌ };
+ghost { from std.Option use none, some };
+
+/// Section 5.3: the bytes \./ and /^\ in ASCII.
+const LABEL: [u8; 6] = [0x5c, 0x2e, 0x2f, 0x2f, 0x5e, 0x5c];
+
+/// Copy `count` bytes of `from`, those from place `at` on, to place `start` of `to`.
+#[total]
+fn copy(from: &[u8], at: usize, count: usize, to: &mut [u8], start: usize)
+    requires { at + count ≤ length from.now × start + count ≤ length to.old }
+    ensures value { take (start + count) to.new ≡ take start to.old ++ part at count from.now }
+{
+    let mut i: usize = 0;
+    while i < count {
+        to[start + i] = from[at + i];
+        i += 1;
+    }
+}
+
+/// 32 bytes from place `at` on.
+#[total]
+fn cut(from: &[u8], at: usize) -> [u8; 32]
+    requires { at + 32 ≤ length from.now }
+    ensures value { result ≡ part at 32 from.now }
+{
+    let mut out = [0u8; 32];
+    copy(from, at, 32, &mut out, 0);
+    out
+}
+
+/// Section 5.3, Combiner: the shared secret from those of ML-KEM-768 and X25519, the X25519 ciphertext and the
+/// X25519 public key.
+#[total]
+fn combiner(ss_m: &[u8; 32], ss_x: &[u8; 32], ct_x: &[u8; 32], pk_x: &[u8; 32]) -> [u8; 32]
+    ensures value { result ≡ specs.Combiner ss_m.now ss_x.now ct_x.now pk_x.now }
+{
+    let mut text = [0u8; 134];
+    copy(ss_m, 0, 32, &mut text, 0);
+    copy(ss_x, 0, 32, &mut text, 32);
+    copy(ct_x, 0, 32, &mut text, 64);
+    copy(pk_x, 0, 32, &mut text, 96);
+    copy(&LABEL, 0, 6, &mut text, 128);
+    sha3_256(&text)
+}
+
+/// Section 5.2, expandDecapsulationKey. The result is false if the matrix of ML-KEM needs more than 1008 bytes of
+/// SHAKE128's output for an entry.
+#[total]
+fn expand(
+    sk: &[u8; 32], sk_m: &mut [u8; 2400], sk_x: &mut [u8; 32], pk_m: &mut [u8; 1184], pk_x: &mut [u8; 32],
+) -> bool
+    ensures accepted {
+        result ≡ true → specs.expandDecapsulationKey 1008 sk.now ≡ some (sk_m.new, sk_x.new, pk_m.new, pk_x.new)
+    }
+    ensures refused { result ≡ false → specs.expandDecapsulationKey 1008 sk.now ≡ none }
+{
+    let mut expanded = [0u8; 96];
+    shake256(sk, &mut expanded);
+    let d = cut(&expanded, 0);
+    let z = cut(&expanded, 32);
+    if !keygen(&d, &z, pk_m, sk_m) {
+        return false;
+    }
+    *sk_x = cut(&expanded, 64);
+    *pk_x = x25519_base(sk_x);
+    true
+}
+
+/// Section 5.2.1, GenerateKeyPairDerand: the encapsulation key, which is public, for a seed of 32 bytes. The seed is
+/// the decapsulation key. The caller must bring fresh bytes from a generator that is approved for keys and keep
+/// them secret: whoever knows the seed can open every ciphertext.
+///
+/// The result is None if an entry of ML-KEM's matrix needs more than 1008 bytes of SHAKE128's output. Then try
+/// again with a new seed.
+#[total]
+pub fn generate_key_pair(seed: &[u8; 32]) -> Option<[u8; 1216]>
+    ensures accepted {
+        (pk : List ℕ) → result ≡ some pk → specs.GenerateKeyPairDerand 1008 seed.now ≡ some (seed.now, pk)
+    }
+    ensures refused { result ≡ none → specs.GenerateKeyPairDerand 1008 seed.now ≡ none }
+{
+    let mut sk_m = [0u8; 2400];
+    let mut sk_x = [0u8; 32];
+    let mut pk_m = [0u8; 1184];
+    let mut pk_x = [0u8; 32];
+    if !expand(seed, &mut sk_m, &mut sk_x, &mut pk_m, &mut pk_x) {
+        return None;
+    }
+    let mut pk = [0u8; 1216];
+    copy(&pk_m, 0, 1184, &mut pk, 0);
+    copy(&pk_x, 0, 32, &mut pk, 1184);
+    Some(pk)
+}
+
+/// Section 5.4.1, EncapsulateDerand: a shared secret and its ciphertext, from an encapsulation key and 64 random
+/// bytes. The caller must bring fresh bytes from a generator that is approved for keys, use them once and keep
+/// them secret: whoever knows them knows the shared secret.
+///
+/// The result is None, and `ciphertext` is as it was, if the ML-KEM part of the key fails the check of FIPS 203,
+/// section 7.2, or if an entry of ML-KEM's matrix needs more than 1008 bytes of SHAKE128's output. Both depend on
+/// the key alone, so trying again does not help: the other side needs a new key.
+#[total]
+pub fn encapsulate(
+    public_key: &[u8; 1216], randomness: &[u8; 64], ciphertext: &mut [u8; 1120],
+) -> Option<[u8; 32]>
+    ensures accepted {
+        (ss : List ℕ) → result ≡ some ss
+            → specs.KeyCheck public_key.now
+                × specs.EncapsulateDerand 1008 public_key.now randomness.now ≡ some (ss, ciphertext.new)
+    }
+    ensures refused {
+        result ≡ none
+            → (specs.KeyCheck public_key.now → ⊥)
+                ⊎ (specs.EncapsulateDerand 1008 public_key.now randomness.now ≡ none)
+    }
+    ensures kept { result ≡ none → ciphertext.new ≡ ciphertext.old }
+{
+    let mut pk_m = [0u8; 1184];
+    copy(public_key, 0, 1184, &mut pk_m, 0);
+    let pk_x = cut(public_key, 1184);
+    let m = cut(randomness, 0);
+    let ek_x = cut(randomness, 32);
+    let mut ct_m = [0u8; 1088];
+    let ss_m = match stack_mlkem::encapsulate(&pk_m, &m, &mut ct_m) {
+        Some(key) => key,
+        None => return None,
+    };
+    let ct_x = x25519_base(&ek_x);
+    let ss_x = x25519(&ek_x, &pk_x);
+    let mut ct = [0u8; 1120];
+    copy(&ct_m, 0, 1088, &mut ct, 0);
+    copy(&ct_x, 0, 32, &mut ct, 1088);
+    *ciphertext = ct;
+    Some(combiner(&ss_m, &ss_x, &ct_x, &pk_x))
+}
+
+/// Section 5.5, Decapsulate: the shared secret from the seed and a ciphertext. For a ciphertext that encapsulation
+/// did not make, the result is another secret, and nothing says that this happened: the two sides find out
+/// because their secrets differ.
+///
+/// The result is None only if `generate_key_pair` gives None for the same seed, whatever the ciphertext is.
+#[total]
+pub fn decapsulate(seed: &[u8; 32], ciphertext: &[u8; 1120]) -> Option<[u8; 32]>
+    ensures accepted {
+        (ss : List ℕ) → result ≡ some ss → specs.Decapsulate 1008 ciphertext.now seed.now ≡ some ss
+    }
+    ensures refused {
+        result ≡ none
+            → specs.Decapsulate 1008 ciphertext.now seed.now ≡ none × specs.GenerateKeyPairDerand 1008 seed.now ≡ none
+    }
+{
+    let mut sk_m = [0u8; 2400];
+    let mut sk_x = [0u8; 32];
+    let mut pk_m = [0u8; 1184];
+    let mut pk_x = [0u8; 32];
+    if !expand(seed, &mut sk_m, &mut sk_x, &mut pk_m, &mut pk_x) {
+        return None;
+    }
+    let mut ct_m = [0u8; 1088];
+    copy(ciphertext, 0, 1088, &mut ct_m, 0);
+    let ct_x = cut(ciphertext, 1088);
+    // The key comes from `expand`, so this is never None. The proof shows it.
+    let ss_m = match stack_mlkem::decapsulate(&sk_m, &ct_m) {
+        Some(key) => key,
+        None => return None,
+    };
+    let ss_x = x25519(&sk_x, &ct_x);
+    Some(combiner(&ss_m, &ss_x, &ct_x, &pk_x))
+}

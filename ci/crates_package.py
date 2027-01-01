@@ -94,6 +94,7 @@ ABOUT = {
     "text": "Find a byte, consume a prefix and decode one UTF-8 scalar from a byte slice",
     "varint": "LEB128 variable-length integers for 32 and 64 bits, with the write-then-read round trip proved",
     "x25519": "X25519 key exchange, proved equal to the procedure of RFC 7748",
+    "xwing": "Agree on a shared key with X-Wing, X25519 and ML-KEM-768 together, by version 11 of its Internet-Draft",
 }
 
 

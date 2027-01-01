@@ -56,6 +56,7 @@ targets=(
     //p256:stack_p256
     //passkey:stack_passkey
     //mlkem:stack_mlkem
+    //xwing:stack_xwing
     //examples/roundtrip:roundtrip //examples/frame:frame //examples/cursor:cursor
     //examples/stream:stream //examples/compressed_receiver:compressed_receiver
     //examples/sealed:sealed //examples/minisign:minisign_verify //examples/age:age_decrypt
@@ -116,6 +117,7 @@ executables=(
     //p256/tests:p256_vectors
     //passkey/tests:passkey_vectors
     //mlkem/tests:mlkem_vectors
+    //xwing/tests:xwing_vectors
 )
 
 case "${1:-full}" in

@@ -1,0 +1,152 @@
+-- X-Wing from the pieces that the code computes, stated on plain lists.
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from Rattle.stack_mlkem.specs.Defs use Decaps_internal, Encaps_internal, KeyGen_internal, part
+from Rattle.stack_mlkem.specs.Lemmas.Lists use part-all
+from Rattle.stack_sha3.specs.Defs use sha3_256, shake256
+from Rattle.stack_x25519.specs.Defs use X25519, basepoint
+from Rattle.stack_xwing.specs.Defs use
+    Combiner, Decapsulate, EncapsulateDerand, GenerateKeyPairDerand, XWingLabel, expandDecapsulationKey
+from Rattle.stack_xwing.specs.Lemmas.Keys use keys_of, public_of, secret_of
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, length, take
+from std.List use List, ◌++◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub got : (list : List ℕ) (i : ℕ) {v : ℕ} → get_elem? list i ≡ some v → v ≡ get_or list i 0
+got list i is = grind_qf only (is, get_elem?-eq-get_or list 0 (at_bound list i is))
+
+-- A list of two pieces that the code writes one after the other.
+pub two_pieces :
+  (old first after a b : List ℕ) (n count whole : ℕ)
+  → length a ≡ n → length b ≡ count → length after ≡ whole
+  → take n first ≡ take 0 old ++ part 0 n a → take whole after ≡ take n first ++ part 0 count b
+  → after ≡ a ++ b
+two_pieces old first after a b n count whole size_a size_b size one two =
+  sym (part-all after whole size) ∙ two
+    ∙ ap (λ l. take n first ++ l) (part-all b count size_b)
+    ∙ ap (λ l. l ++ b) (one ∙ part-all a n size_a)
+
+-- Section 5.3.
+pub combined :
+  (c₀ c₁ c₂ c₃ c₄ text ss_M ss_X ct_X pk_X : List ℕ)
+  → length ss_M ≡ 32 → length ss_X ≡ 32 → length ct_X ≡ 32 → length pk_X ≡ 32 → length text ≡ 134
+  → take 32 c₁ ≡ take 0 c₀ ++ part 0 32 ss_M → take 64 c₂ ≡ take 32 c₁ ++ part 0 32 ss_X
+  → take 96 c₃ ≡ take 64 c₂ ++ part 0 32 ct_X → take 128 c₄ ≡ take 96 c₃ ++ part 0 32 pk_X
+  → take 134 text ≡ take 128 c₄ ++ part 0 6 XWingLabel
+  → sha3_256 text ≡ Combiner ss_M ss_X ct_X pk_X
+unfolding Combiner
+combined c₀ c₁ c₂ c₃ c₄ text ss_M ss_X ct_X pk_X n₁ n₂ n₃ n₄ size h₁ h₂ h₃ h₄ h₅ =
+  let i₁ : take 32 c₁ ≡ ss_M = h₁ ∙ part-all ss_M 32 n₁ in
+  let i₂ : take 64 c₂ ≡ ss_M ++ ss_X =
+    h₂ ∙ ap (λ l. take 32 c₁ ++ l) (part-all ss_X 32 n₂) ∙ ap (λ l. l ++ ss_X) i₁ in
+  let i₃ : take 96 c₃ ≡ (ss_M ++ ss_X) ++ ct_X =
+    h₃ ∙ ap (λ l. take 64 c₂ ++ l) (part-all ct_X 32 n₃) ∙ ap (λ l. l ++ ct_X) i₂ in
+  let i₄ : take 128 c₄ ≡ ((ss_M ++ ss_X) ++ ct_X) ++ pk_X =
+    h₄ ∙ ap (λ l. take 96 c₃ ++ l) (part-all pk_X 32 n₄) ∙ ap (λ l. l ++ pk_X) i₃ in
+  ap sha3_256
+    (sym (part-all text 134 size) ∙ h₅ ∙ ap (λ l. take 128 c₄ ++ l) (part-all XWingLabel 6 refl)
+      ∙ ap (λ l. l ++ XWingLabel) i₄)
+
+-- Section 5.2.
+
+pub kem_keys :
+  (sk expanded d z : List ℕ) → expanded ≡ shake256 sk 96 → d ≡ part 0 32 expanded → z ≡ part 32 32 expanded
+  → KeyGen_internal 1008 d z ≡ KeyGen_internal 1008 (part 0 32 (shake256 sk 96)) (part 32 32 (shake256 sk 96))
+kem_keys sk expanded d z is d_is z_is =
+  ap (λ d. KeyGen_internal 1008 d z) (d_is ∙ ap (part 0 32) is)
+    ∙ ap (KeyGen_internal 1008 (part 0 32 (shake256 sk 96))) (z_is ∙ ap (part 32 32) is)
+
+pub not_expanded :
+  (sk expanded d z : List ℕ) → expanded ≡ shake256 sk 96 → d ≡ part 0 32 expanded → z ≡ part 32 32 expanded
+  → KeyGen_internal 1008 d z ≡ none → expandDecapsulationKey 1008 sk ≡ none
+unfolding expandDecapsulationKey
+not_expanded sk expanded d z is d_is z_is nothing =
+  ap (keys_of (part 64 32 (shake256 sk 96))) (sym (kem_keys sk expanded d z is d_is z_is) ∙ nothing)
+
+pub expanded_keys :
+  (sk expanded d z pk_M sk_M cut_X sk_X pk_X : List ℕ)
+  → expanded ≡ shake256 sk 96 → d ≡ part 0 32 expanded → z ≡ part 32 32 expanded → cut_X ≡ part 64 32 expanded
+  → sk_X ≡ cut_X → pk_X ≡ X25519 cut_X basepoint
+  → KeyGen_internal 1008 d z ≡ some (pk_M, sk_M)
+  → expandDecapsulationKey 1008 sk ≡ some (sk_M, sk_X, pk_M, pk_X)
+unfolding expandDecapsulationKey
+expanded_keys sk expanded d z pk_M sk_M cut_X sk_X pk_X is d_is z_is cut_is sk_is pk_is made =
+  ap (keys_of (part 64 32 (shake256 sk 96))) (sym (kem_keys sk expanded d z is d_is z_is) ∙ made)
+    ∙ ap (λ x. some (sk_M, x, pk_M, X25519 x basepoint)) (sym (cut_is ∙ ap (part 64 32) is))
+    ∙ ap (λ x. some (sk_M, x, pk_M, X25519 cut_X basepoint)) (sym sk_is)
+    ∙ ap (λ x. some (sk_M, sk_X, pk_M, x)) (sym pk_is)
+
+-- Section 5.2.1.
+
+pub no_pair : (sk : List ℕ) → expandDecapsulationKey 1008 sk ≡ none → GenerateKeyPairDerand 1008 sk ≡ none
+unfolding GenerateKeyPairDerand
+no_pair sk nothing = ap (public_of sk) nothing
+
+pub pair_made :
+  (sk sk_M sk_X pk_M pk_X pk : List ℕ) → expandDecapsulationKey 1008 sk ≡ some (sk_M, sk_X, pk_M, pk_X)
+  → pk ≡ pk_M ++ pk_X → GenerateKeyPairDerand 1008 sk ≡ some (sk, pk)
+unfolding GenerateKeyPairDerand
+pair_made sk sk_M sk_X pk_M pk_X pk made is = ap (public_of sk) made ∙ ap (λ l. some (sk, l)) (sym is)
+
+-- Section 5.4.1.
+
+abbrev sent_of : (ek_X pk_X : List ℕ) → Option (List ℕ × List ℕ) → Option (List ℕ × List ℕ)
+sent_of ek_X pk_X o =
+  elim o [
+    | none ↦ none
+    | some both ↦ some
+        (Combiner both.0 (X25519 ek_X pk_X) (X25519 ek_X basepoint) pk_X, both.1 ++ X25519 ek_X basepoint)
+  ]
+
+kem_sent :
+  (pk eseed pk_M m : List ℕ) → pk_M ≡ part 0 1184 pk → m ≡ part 0 32 eseed
+  → Encaps_internal 1008 (part 0 1184 pk) (part 0 32 eseed) ≡ Encaps_internal 1008 pk_M m
+kem_sent pk eseed pk_M m pk_is m_is =
+  sym (ap (λ k. Encaps_internal 1008 k m) pk_is ∙ ap (Encaps_internal 1008 (part 0 1184 pk)) m_is)
+
+pub not_sent :
+  (pk eseed pk_M m : List ℕ) → pk_M ≡ part 0 1184 pk → m ≡ part 0 32 eseed
+  → Encaps_internal 1008 pk_M m ≡ none → EncapsulateDerand 1008 pk eseed ≡ none
+unfolding EncapsulateDerand
+not_sent pk eseed pk_M m pk_is m_is nothing =
+  ap (sent_of (part 32 32 eseed) (part 1184 32 pk)) (kem_sent pk eseed pk_M m pk_is m_is ∙ nothing)
+
+pub sent :
+  (pk eseed pk_M pk_X m ek_X ss_M ct_M ct_X ss_X ss ct : List ℕ)
+  → pk_M ≡ part 0 1184 pk → pk_X ≡ part 1184 32 pk → m ≡ part 0 32 eseed → ek_X ≡ part 32 32 eseed
+  → Encaps_internal 1008 pk_M m ≡ some (ss_M, ct_M)
+  → ct_X ≡ X25519 ek_X basepoint → ss_X ≡ X25519 ek_X pk_X
+  → ss ≡ Combiner ss_M ss_X ct_X pk_X → ct ≡ ct_M ++ ct_X
+  → EncapsulateDerand 1008 pk eseed ≡ some (ss, ct)
+unfolding EncapsulateDerand
+sent pk eseed pk_M pk_X m ek_X ss_M ct_M ct_X ss_X ss ct pk_is pk_X_is m_is ek_is made ct_X_is ss_X_is ss_is ct_is =
+  ap (sent_of (part 32 32 eseed) (part 1184 32 pk)) (kem_sent pk eseed pk_M m pk_is m_is ∙ made)
+    ∙ ap (λ e. sent_of e (part 1184 32 pk) (some (ss_M, ct_M))) (sym ek_is)
+    ∙ ap (λ k. sent_of ek_X k (some (ss_M, ct_M))) (sym pk_X_is)
+    ∙ ap (λ s. some (Combiner ss_M s (X25519 ek_X basepoint) pk_X, ct_M ++ X25519 ek_X basepoint)) (sym ss_X_is)
+    ∙ ap (λ c. some (Combiner ss_M ss_X c pk_X, ct_M ++ c)) (sym ct_X_is)
+    ∙ ap (λ s. some (s, ct_M ++ ct_X)) (sym ss_is) ∙ ap (λ c. some (ss, c)) (sym ct_is)
+
+-- Section 5.5.
+
+pub not_opened :
+  (ct sk : List ℕ) → expandDecapsulationKey 1008 sk ≡ none → Decapsulate 1008 ct sk ≡ none
+unfolding Decapsulate
+not_opened ct sk nothing = ap (secret_of 1008 ct) nothing
+
+pub opened :
+  (ct sk sk_M sk_X pk_M pk_X ct_M ct_X ss_M ss_X ss : List ℕ)
+  → expandDecapsulationKey 1008 sk ≡ some (sk_M, sk_X, pk_M, pk_X)
+  → ct_M ≡ part 0 1088 ct → ct_X ≡ part 1088 32 ct
+  → Decaps_internal 1008 sk_M ct_M ≡ some ss_M → ss_X ≡ X25519 sk_X ct_X
+  → ss ≡ Combiner ss_M ss_X ct_X pk_X
+  → Decapsulate 1008 ct sk ≡ some ss
+unfolding Decapsulate
+opened ct sk sk_M sk_X pk_M pk_X ct_M ct_X ss_M ss_X ss made ct_M_is ct_X_is kem ss_X_is ss_is =
+  let last : List ℕ → Option (List ℕ) → Option (List ℕ) = λ c o.
+    elim o [ none ↦ none | some ss_M ↦ some (Combiner ss_M (X25519 sk_X c) c pk_X) ] in
+  ap (secret_of 1008 ct) made
+    ∙ ap (last (part 1088 32 ct)) (ap (Decaps_internal 1008 sk_M) (sym ct_M_is) ∙ kem)
+    ∙ ap (λ c. some (Combiner ss_M (X25519 sk_X c) c pk_X)) (sym ct_X_is)
+    ∙ ap (λ s. some (Combiner ss_M s ct_X pk_X)) (sym ss_X_is) ∙ ap some (sym ss_is)

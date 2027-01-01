@@ -70,6 +70,7 @@ TARGETS = {
     "text": [],
     "varint": [],
     "x25519": [],
+    "xwing": ["mlkem", "sha3", "x25519"],
 }
 
 

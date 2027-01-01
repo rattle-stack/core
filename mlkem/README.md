@@ -15,7 +15,7 @@ comparison of ciphertexts from [`stack_tagcmp`](../tagcmp).
   standard). Whoever knows them knows the key. No contract can check this.
 - **Use it together with X25519, not alone.** TLS does this with its group X25519MLKEM768: both key agreements
   run, and both results go into the key derivation. Then a mistake in one of them does not give the key away.
-  [`stack_x25519`](../x25519) has the other half. This library does not combine them.
+  [`stack_xwing`](../xwing) combines this library with [`stack_x25519`](../x25519) in another way, by a draft standard.
 - **Decapsulation does not say that a ciphertext was bad.** It gives another key. See "Implicit rejection".
 - **No theorem here is about security**, and none says that decapsulation gives back the encapsulated key. See
   "What is not proved".
