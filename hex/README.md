@@ -119,8 +119,9 @@ texts on which the definitions are computed.
   `decode-encode` but is not written down.
 - `decode` has no clause for a text that comes in pieces. Decode a whole
   even-length text in one call.
-- The contracts say nothing about time. `decode` is not constant-time
-  and must not be used on secrets where timing matters.
+- The contracts say nothing about time. `encode` has no branch on the data, and
+  the [timing test](../timing/) runs it on six secrets. `decode` is not
+  constant-time and must not be used on secrets where timing matters.
 - The definitions are the meaning. If they are wrong, the proofs prove
   the wrong thing. The [Python model](tests/reference.py) compares them
   with `binascii` on the test cases, and nothing more.

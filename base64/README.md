@@ -117,8 +117,9 @@ buffer and decodes into another, and proves from the contracts that this gives t
 - Only this one alphabet and only padded text. There is no URL-safe alphabet, no
   unpadded form, and no skipping of line breaks as MIME needs.
 - `encode` and `decode` take two separate slices. Nothing works in place.
-- Nothing is said about timing. The code branches on the data, so do not use it
-  where the time taken must not depend on a secret.
+- The proofs do not cover timing. `encode` has no branch on the data, and the
+  [timing test](../timing/) runs it on six secrets. `decode` does branch on the
+  text, so do not read a secret with it where its timing could be seen.
 - The specs are the definition of Base64 here. They agree with RFC 4648's test
   vectors and with Python's `base64` module on the cases in `tests/reference.py`,
   but that agreement is tested, not proved.
