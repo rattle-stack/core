@@ -66,11 +66,11 @@ A proof is only as good as its contract, so we [attacked our own contracts](docs
 | [Login codes](otp/) | The codes of authenticator apps (HOTP and TOTP, RFC 4226 and RFC 6238). A code is accepted exactly when it is right for a time step in the window that is later than the last one used, so the same step never passes twice. | hmac, sha256 |
 | [agepass](agepass/) | Reads and writes the headers of [age](https://age-encryption.org) files with a passphrase. What it writes is proved to open again with the same passphrase, and it finds every header that the passphrase opens. `age` does the rest of the file. | aead, age, base64, chacha20, hkdf, hmac, poly1305, scrypt, sha256 |
 
-The cryptography libraries are proved equal to their published standards. The proofs do not cover timing, so a separate [timing test](timing/) runs the compiled code with different secrets and fails if any jump, memory address or division depends on them. The test leaves out `scrypt` and `argon2id` themselves, and `agepass` and `phc`, which call them. `scrypt` and `argon2id` read memory at places that depend on the password by design. It also leaves out `minisig`, `sshsig` and the Ed25519 half of `jws`: their signers hand the secret to `ed25519`, which the test covers, and then check their own signature in a time that depends on that signature, which is public. Nobody has audited these libraries. Do not protect real secrets with them.
+The cryptography libraries are proved equal to their published standards. The proofs do not cover timing, so a separate [timing test](timing/) runs the compiled code with different secrets and fails if any jump, memory address or division depends on them. The test leaves out `scrypt` and `argon2id` themselves, and `agepass` and `phc`, which call them. `scrypt` and `argon2id` read memory at places that depend on the password by design. `jwt` is left out too: it hands its key to `jws`, which the test covers for HS256, and does nothing else with it. It also leaves out `minisig`, `sshsig` and the Ed25519 half of `jws`: their signers hand the secret to `ed25519`, which the test covers, and then check their own signature in a time that depends on that signature, which is public. Nobody has audited these libraries. Do not protect real secrets with them.
 
 ## Start a project
 
-Download [core.json](https://github.com/rattle-stack/core/releases/download/v0.14.0/core.json) from the [0.14.0 release](https://github.com/rattle-stack/core/releases/tag/v0.14.0). In a Python 3.11+ virtual environment, run these commands in the directory containing the catalog.
+Download [core.json](https://github.com/rattle-stack/core/releases/download/v0.15.0/core.json) from the [0.15.0 release](https://github.com/rattle-stack/core/releases/tag/v0.15.0). In a Python 3.11+ virtual environment, run these commands in the directory containing the catalog.
 
 ```sh
 python3 -m pip install "rattle-init>=0.4,<1"
@@ -201,24 +201,24 @@ Now `src/lib.rt` can import `use stack_bytes::read_be;`. A module checkout conta
 
 ### Pin Core from GitHub
 
-Core is distributed as a [versioned source archive](https://github.com/rattle-stack/core/releases/tag/v0.14.0). Add the pin to the **root application’s** `MODULE.bazel`. Bazel ignores overrides in transitive modules.
+Core is distributed as a [versioned source archive](https://github.com/rattle-stack/core/releases/tag/v0.15.0). Add the pin to the **root application’s** `MODULE.bazel`. Bazel ignores overrides in transitive modules.
 
 ```python
 module(name = "consumer")
 
 bazel_dep(name = "rattle")
-bazel_dep(name = "rattlestack_core", version = "0.14.0")
+bazel_dep(name = "rattlestack_core", version = "0.15.0")
 archive_override(
     module_name = "rattlestack_core",
-    urls = ["https://github.com/rattle-stack/core/releases/download/v0.14.0/rattlestack-core-0.14.0.zip"],
-    sha256 = "4602b2d27fc75f838ce396d4c7075cdfb5772366dd32eaf3842558a407f4171c",
-    strip_prefix = "rattlestack-core-0.14.0",
+    urls = ["https://github.com/rattle-stack/core/releases/download/v0.15.0/rattlestack-core-0.15.0.zip"],
+    sha256 = "93f97044721cd7cbbe8d570f62d83d1e974426f663f1168eb753fcb6336ddfef",
+    strip_prefix = "rattlestack-core-0.15.0",
 )
 ```
 
-Use `@rattlestack_core//binary:stack_binary` to depend on the readers or `@rattlestack_core//linear:stack_linear` for vectors. The ZIP contains every crate but only selected targets and their dependencies enter the build. The [machine-readable catalog](https://github.com/rattle-stack/core/releases/download/v0.14.0/core.json) records targets, dependencies and source digests. Use the named ZIP rather than the automatic GitHub repository archives. Their contents and checksums differ.
+Use `@rattlestack_core//binary:stack_binary` to depend on the readers or `@rattlestack_core//linear:stack_linear` for vectors. The ZIP contains every crate but only selected targets and their dependencies enter the build. The [machine-readable catalog](https://github.com/rattle-stack/core/releases/download/v0.15.0/core.json) records targets, dependencies and source digests. Use the named ZIP rather than the automatic GitHub repository archives. Their contents and checksums differ.
 
-To compare the release catalog with an existing generated project, download [core.json](https://github.com/rattle-stack/core/releases/download/v0.14.0/core.json) alongside `packets/`. Run these commands from the directory containing both.
+To compare the release catalog with an existing generated project, download [core.json](https://github.com/rattle-stack/core/releases/download/v0.15.0/core.json) alongside `packets/`. Run these commands from the directory containing both.
 
 ```sh
 rattle-add --catalog core.json --print binary
@@ -246,9 +246,9 @@ List the package in your program's `Rattle.json`:
 {
   "packages": {
     "rattlestack": {
-      "version": "0.14.0",
-      "url": "https://github.com/rattle-stack/core/releases/download/v0.14.0/rattlestack-0.14.0.zip",
-      "sha256": "4ee32d27aaa94c574005dd41d93d1d48f1835314d04d12e4ed3884112923a0fd"
+      "version": "0.15.0",
+      "url": "https://github.com/rattle-stack/core/releases/download/v0.15.0/rattlestack-0.15.0.zip",
+      "sha256": "6310410d7e184e856df0e11a0ecacf378e0b9ffc3634373db24ddd8156511075"
     }
   }
 }
