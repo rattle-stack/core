@@ -1,0 +1,462 @@
+//! AES-256-GCM and AES-128-GCM from FIPS 197 and NIST SP 800-38D: encryption with a 16-byte tag that
+//! also covers additional data. The functions are proved equal to the definitions in `specs/Defs.antt`.
+//! A nonce must never be used twice with one key.
+//!
+//! There is no table. The S-box is computed: an inverse in GF(2^8) as a fixed chain of products, then
+//! the affine map, for 16 bytes at a time. No branch, index, shift amount or division depends on key,
+//! message, keystream or computed tag bytes. Only the lengths and the final answer of the comparison
+//! decide what runs. That is how the code is written. The proofs do not cover timing.
+
+use core::simd::{u8x16, u8x32};
+use stack_tagcmp::equal16;
+
+/// Twice each byte in GF(2^8), the xtime of FIPS 197 section 4.2. The top bit becomes a mask.
+#[total]
+fn double_bytes(x: u8x16) -> u8x16
+    ensures value { result ≡ specs.doubled x }
+{
+    let over = u8x16::splat(0) - (x >> u8x16::splat(7));
+    (x << u8x16::splat(1)) ^ (u8x16::splat(0x1b) & over)
+}
+
+/// Sixteen products in GF(2^8), lane by lane. Always eight steps.
+#[total]
+fn multiply_bytes(a: u8x16, b: u8x16) -> u8x16
+    ensures value { result ≡ specs.products a b }
+{
+    let zero = u8x16::splat(0);
+    let one = u8x16::splat(1);
+    let mut x = a;
+    let mut y = b;
+    let mut sum = zero;
+    let mut i: usize = 0;
+    while i < 8 {
+        // All ones in the lanes where the bit is set, and zero in the others.
+        let chosen = zero - (y & one);
+        sum = sum ^ (x & chosen);
+        x = double_bytes(x);
+        y = y >> one;
+        i += 1;
+    }
+    sum
+}
+
+/// The inverse of each byte, as its power 254: 14 products. The result for 0 is 0.
+#[total]
+fn invert_bytes(a: u8x16) -> u8x16
+    ensures value { result ≡ specs.inverses a }
+{
+    let mut x = a;
+    let mut r = u8x16::splat(1);
+    let mut i: usize = 0;
+    while i < 7 {
+        x = multiply_bytes(x, x);
+        r = multiply_bytes(r, x);
+        i += 1;
+    }
+    r
+}
+
+/// Rotate each byte to the left.
+#[total]
+fn rotate_bytes(b: u8x16, by: u8) -> u8x16
+    requires { 0 < by × by < 8 }
+    ensures value { result ≡ specs.rotated by b }
+{
+    (b << u8x16::splat(by)) ^ (b >> u8x16::splat(8 - by))
+}
+
+/// SubBytes of FIPS 197 section 5.1.1, without a table.
+#[total]
+fn sub_bytes(s: u8x16) -> u8x16
+    ensures value { result ≡ specs.SubBytes s }
+{
+    let b = invert_bytes(s);
+    b ^ rotate_bytes(b, 1) ^ rotate_bytes(b, 2) ^ rotate_bytes(b, 3) ^ rotate_bytes(b, 4) ^ u8x16::splat(0x63)
+}
+
+/// ShiftRows of section 5.1.2.
+#[total]
+fn shift_rows(s: u8x16) -> u8x16
+    ensures value { result ≡ specs.ShiftRows s }
+{
+    s.swizzle([0, 5, 10, 15, 4, 9, 14, 3, 8, 13, 2, 7, 12, 1, 6, 11])
+}
+
+/// MixColumns of section 5.1.3. Each byte meets the three below it in its column.
+#[total]
+fn mix_columns(s: u8x16) -> u8x16
+    ensures value { result ≡ specs.MixColumns s }
+{
+    let one = s.swizzle([1, 2, 3, 0, 5, 6, 7, 4, 9, 10, 11, 8, 13, 14, 15, 12]);
+    let two = s.swizzle([2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13]);
+    let three = s.swizzle([3, 0, 1, 2, 7, 4, 5, 6, 11, 8, 9, 10, 15, 12, 13, 14]);
+    double_bytes(s) ^ (double_bytes(one) ^ one) ^ two ^ three
+}
+
+/// The key of one round, from the key schedule.
+#[total]
+fn round_key(w: &[u8], round: usize) -> u8x16
+    requires { 16 * (round + 1) ≤ length w.now }
+    ensures value { result ≡ specs.round_key w.now round }
+{
+    u8x16::from_slice(w.split_at(16 * round).1)
+}
+
+/// The cipher of section 5.1, algorithm 1, with a key schedule `w`.
+#[total]
+fn cipher(input: &[u8; 16], rounds: usize, w: &[u8]) -> [u8; 16]
+    requires { 1 ≤ rounds × rounds ≤ 14 × length w.now ≡ 16 * (rounds + 1) }
+    ensures value { result ≡ specs.Cipher input.now rounds w.now }
+{
+    let mut s = u8x16::from_array(*input) ^ round_key(w, 0);
+    let mut round: usize = 1;
+    while round < rounds {
+        s = mix_columns(shift_rows(sub_bytes(s))) ^ round_key(w, round);
+        round += 1;
+    }
+    (shift_rows(sub_bytes(s)) ^ round_key(w, rounds)).to_array()
+}
+
+/// The word w[i] of a key schedule.
+#[total]
+fn read_word(w: &[u8], i: usize) -> [u8; 4]
+    requires { 4 * (i + 1) ≤ length w.now }
+    ensures value { result ≡ specs.word w.now i }
+{
+    let at = 4 * i;
+    [w[at], w[at + 1], w[at + 2], w[at + 3]]
+}
+
+/// SubWord of section 5.2.
+#[total]
+fn sub_word(t: [u8; 4]) -> [u8; 4]
+    ensures value { result ≡ specs.SubWord t }
+{
+    let s = sub_bytes(u8x16::from_array([t[0], t[1], t[2], t[3], 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])).to_array();
+    [s[0], s[1], s[2], s[3]]
+}
+
+/// One turn of algorithm 2 in section 5.2: write the word w[i]. Nk, i and the round constant are public.
+#[total]
+fn add_word(w: &mut [u8], nk: usize, i: usize, phase: usize, rcon: u8)
+    requires {
+        0 < nk × nk ≤ i × 4 * (i + 1) ≤ length w.old × phase ≡ i % nk × (phase ≡ 0 → specs.Rcon (i / nk) ≡ [ rcon, 0, 0, 0 ])
+    }
+    ensures value {
+        take (4 * (i + 1)) w.new ≡ take (4 * i) w.old ++ specs.next_word nk i (take (4 * i) w.old)
+    }
+    ensures size { length w.new ≡ length w.old }
+{
+    let mut t = read_word(w, i - 1);
+    if phase == 0 {
+        let s = sub_word([t[1], t[2], t[3], t[0]]);
+        t = [s[0] ^ rcon, s[1], s[2], s[3]];
+    } else if nk > 6 && phase == 4 {
+        t = sub_word(t);
+    }
+    let from = read_word(w, i - nk);
+    let at = 4 * i;
+    w[at] = from[0] ^ t[0];
+    w[at + 1] = from[1] ^ t[1];
+    w[at + 2] = from[2] ^ t[2];
+    w[at + 3] = from[3] ^ t[3];
+}
+
+/// Twice a round constant.
+#[total]
+fn double(x: u8) -> u8
+    ensures value { result ≡ specs.xtime x }
+{
+    (x << 1) ^ (0x1b & 0u8.wrapping_sub(x >> 7))
+}
+
+/// KeyExpansion for AES-128: 44 words.
+#[total]
+fn expand_128(key: &[u8; 16]) -> [u8; 176]
+    ensures value { result ≡ specs.KeyExpansion 4 10 key.now }
+{
+    let mut w = [0u8; 176];
+    u8x16::from_array(*key).copy_to_slice(&mut w);
+    let mut rcon: u8 = 1;
+    let mut i: usize = 4;
+    while i < 44 {
+        add_word(&mut w, 4, i, i % 4, rcon);
+        if i % 4 == 0 {
+            rcon = double(rcon);
+        }
+        i += 1;
+    }
+    w
+}
+
+/// KeyExpansion for AES-256: 60 words.
+#[total]
+fn expand_256(key: &[u8; 32]) -> [u8; 240]
+    ensures value { result ≡ specs.KeyExpansion 8 14 key.now }
+{
+    let mut w = [0u8; 240];
+    u8x32::from_array(*key).copy_to_slice(&mut w);
+    let mut rcon: u8 = 1;
+    let mut i: usize = 8;
+    while i < 60 {
+        add_word(&mut w, 8, i, i % 8, rcon);
+        if i % 8 == 0 {
+            rcon = double(rcon);
+        }
+        i += 1;
+    }
+    w
+}
+
+/// One block under AES-128. This is the bare cipher, for checks against FIPS 197: on its own it
+/// neither hides repeated blocks nor detects a change. Use `seal_128` for messages.
+#[total]
+pub fn encrypt_block_128(key: &[u8; 16], block: &[u8; 16]) -> [u8; 16]
+    ensures value { result ≡ specs.AES-128 key.now block.now }
+{
+    cipher(block, 10, &expand_128(key))
+}
+
+/// One block under AES-256. The same warning holds.
+#[total]
+pub fn encrypt_block_256(key: &[u8; 32], block: &[u8; 16]) -> [u8; 16]
+    ensures value { result ≡ specs.AES-256 key.now block.now }
+{
+    cipher(block, 14, &expand_256(key))
+}
+
+/// The nonce and a 32-bit counter, highest byte first.
+#[total]
+fn counter_block(nonce: &[u8; 12], n: u32) -> [u8; 16]
+    ensures value { result ≡ nonce.now ++ specs.big_endian 4 n }
+{
+    let c = n.to_be_bytes();
+    [
+        nonce[0], nonce[1], nonce[2], nonce[3], nonce[4], nonce[5], nonce[6], nonce[7], nonce[8],
+        nonce[9], nonce[10], nonce[11], c[0], c[1], c[2], c[3],
+    ]
+}
+
+/// GCTR of SP 800-38D section 6.5, in place. The first counter block is the nonce and `first`.
+#[total]
+fn gctr(w: &[u8], rounds: usize, nonce: &[u8; 12], first: u32, data: &mut [u8])
+    requires schedule { 1 ≤ rounds × rounds ≤ 14 × length w.now ≡ 16 * (rounds + 1) }
+    requires fits { length data.old ≤ 16 * (2 ^ 32 - first) }
+    ensures value {
+        data.new ≡ specs.GCTR (specs.keyed rounds w.now) (nonce.now ++ specs.big_endian 4 first) data.old
+    }
+    ensures size { length data.new ≡ length data.old }
+{
+    let mut pad = [0u8; 16];
+    let mut pos: usize = 0;
+    while pos < data.len() {
+        // Which branch runs depends only on the position.
+        if pos % 16 == 0 {
+            pad = cipher(&counter_block(nonce, first + (pos / 16) as u32), rounds, w);
+        }
+        data[pos] = data[pos] ^ pad[pos % 16];
+        pos += 1;
+    }
+}
+
+/// The product of two blocks in GF(2^128), SP 800-38D section 6.3. Always 128 steps, with masks.
+/// The shift amount is the number of the step.
+#[total]
+fn multiply_blocks(x: u128, y: u128) -> u128
+    ensures value { result ≡ specs.product x y }
+{
+    let mut z: u128 = 0;
+    let mut v = y;
+    let mut i: u32 = 0;
+    while i < 128 {
+        let chosen = 0u128.wrapping_sub((x >> (127 - i)) & 1);
+        let over = 0u128.wrapping_sub(v & 1);
+        z = z ^ (v & chosen);
+        v = (v >> 1) ^ (0xe100_0000_0000_0000_0000_0000_0000_0000 & over);
+        i += 1;
+    }
+    z
+}
+
+/// The first 16 bytes as a number, highest byte first. Zeros stand for what is missing.
+#[total]
+fn load_block(data: &[u8]) -> u128
+    requires { 0 < length data.now }
+    ensures value { result ≡ specs.of_big_endian (take 16 (specs.pad data.now)) }
+{
+    let mut block = [0u8; 16];
+    let count = if data.len() < 16 { data.len() } else { 16 };
+    let mut i: usize = 0;
+    while i < count {
+        block[i] = data[i];
+        i += 1;
+    }
+    u128::from_be_bytes(block)
+}
+
+/// GHASH of section 6.4, from the value `start` on, over the data and zeros up to a whole block.
+#[total]
+fn absorb(h: u128, start: u128, data: &[u8]) -> u128
+    ensures value { result ≡ specs.hash_blocks (length (specs.pad data.now) / 16) h start (specs.pad data.now) }
+{
+    let mut y = start;
+    let mut rest = data;
+    'blocks: while rest.len() > 0 {
+        y = multiply_blocks(y ^ load_block(rest), h);
+        let count = if rest.len() < 16 { rest.len() } else { 16 };
+        rest = rest.split_at(count).1;
+    }
+    y
+}
+
+/// The tag of additional data and a ciphertext: steps 1, 5 and 6 of section 7.1.
+#[total]
+fn compute_tag(w: &[u8], rounds: usize, nonce: &[u8; 12], aad: &[u8], sent: &[u8]) -> [u8; 16]
+    requires schedule { 1 ≤ rounds × rounds ≤ 14 × length w.now ≡ 16 * (rounds + 1) }
+    requires allowed { specs.Allowed aad.now sent.now }
+    ensures value { result ≡ specs.tag (specs.keyed rounds w.now) nonce.now aad.now sent.now }
+{
+    let h = u128::from_be_bytes(cipher(&[0u8; 16], rounds, w));
+    let first = absorb(h, 0, aad);
+    let second = absorb(h, first, sent);
+    let lengths = (aad.len() as u128) * 8 * 0x1_0000_0000_0000_0000 + (sent.len() as u128) * 8;
+    let mut tag = multiply_blocks(second ^ lengths, h).to_be_bytes();
+    gctr(w, rounds, nonce, 1, &mut tag);
+    tag
+}
+
+/// Whether SP 800-38D section 5.2.1.1 allows these lengths.
+#[total]
+fn is_allowed(aad: &[u8], data: &[u8]) -> bool
+    ensures yes { result ≡ true → specs.Allowed aad.now data.now }
+    ensures complete { specs.Allowed aad.now data.now → result ≡ true }
+{
+    aad.len() as u64 <= 0x1fff_ffff_ffff_ffff && data.len() as u64 <= 0xf_ffff_ffe0
+}
+
+/// GCM-AE of section 7.1 with a key schedule.
+#[total]
+fn seal(w: &[u8], rounds: usize, nonce: &[u8; 12], aad: &[u8], data: &mut [u8]) -> ([u8; 16], bool)
+    requires { 1 ≤ rounds × rounds ≤ 14 × length w.now ≡ 16 * (rounds + 1) }
+    ensures accepts { specs.Allowed aad.now data.old → result.1 ≡ true }
+    ensures valid { result.1 ≡ true → specs.Allowed aad.now data.old }
+    ensures value { result.1 ≡ true → data.new ≡ specs.encrypt (specs.keyed rounds w.now) nonce.now data.old }
+    ensures tag {
+        result.1 ≡ true → result.0 ≡ specs.tag (specs.keyed rounds w.now) nonce.now aad.now data.new
+    }
+    ensures size { length data.new ≡ length data.old }
+    ensures kept { result.1 ≡ false → data.new ≡ data.old }
+    ensures blank { result.1 ≡ false → result.0 ≡ specs.no_tag }
+{
+    if !is_allowed(aad, data) {
+        return ([0u8; 16], false);
+    }
+    gctr(w, rounds, nonce, 2, data);
+    (compute_tag(w, rounds, nonce, aad, data), true)
+}
+
+/// GCM-AD of section 7.2 with a key schedule. The tag comes first.
+#[total]
+fn open(w: &[u8], rounds: usize, nonce: &[u8; 12], aad: &[u8], data: &mut [u8], tag: &[u8; 16]) -> bool
+    requires { 1 ≤ rounds × rounds ≤ 14 × length w.now ≡ 16 * (rounds + 1) }
+    ensures accepts {
+        specs.Allowed aad.now data.old
+            → tag.now ≡ specs.tag (specs.keyed rounds w.now) nonce.now aad.now data.old → result ≡ true
+    }
+    ensures allowed { result ≡ true → specs.Allowed aad.now data.old }
+    ensures authentic {
+        result ≡ true → tag.now ≡ specs.tag (specs.keyed rounds w.now) nonce.now aad.now data.old
+    }
+    ensures value { result ≡ true → data.new ≡ specs.decrypt (specs.keyed rounds w.now) nonce.now data.old }
+    ensures size { length data.new ≡ length data.old }
+    ensures kept { result ≡ false → data.new ≡ data.old }
+{
+    if !is_allowed(aad, data) {
+        return false;
+    }
+    let expected = compute_tag(w, rounds, nonce, aad, data);
+    if !equal16(&expected, tag) {
+        return false;
+    }
+    gctr(w, rounds, nonce, 2, data);
+    true
+}
+
+/// AES-256-GCM: encrypt `data` in place and return the tag and true. If `data` is longer than
+/// 2^36 - 32 bytes or `aad` than 2^61 - 1, return a tag of zeros and false, and leave `data` as it
+/// was. `data` is then still plaintext, so check the flag before sending it.
+#[total]
+pub fn seal_256(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], data: &mut [u8]) -> ([u8; 16], bool)
+    ensures accepts { specs.Allowed aad.now data.old → result.1 ≡ true }
+    ensures valid { result.1 ≡ true → specs.Allowed aad.now data.old }
+    ensures value { result.1 ≡ true → data.new ≡ specs.encrypt (specs.AES-256 key.now) nonce.now data.old }
+    ensures tag {
+        result.1 ≡ true
+            → result.0
+              ≡ specs.tag (specs.AES-256 key.now) nonce.now aad.now (specs.encrypt (specs.AES-256 key.now) nonce.now data.old)
+    }
+    ensures size { length data.new ≡ length data.old }
+    ensures kept { result.1 ≡ false → data.new ≡ data.old }
+    ensures blank { result.1 ≡ false → result.0 ≡ specs.no_tag }
+{
+    seal(&expand_256(key), 14, nonce, aad, data)
+}
+
+/// AES-256-GCM: check the tag of the ciphertext in `data`, and only then decrypt it in place.
+/// The result is true exactly when `tag` is the right tag and the lengths are allowed.
+/// If it is false, `data` holds the ciphertext when the call returns. The contract is about that
+/// moment only: that the tag is checked before anything is decrypted is how the code is written.
+#[total]
+pub fn open_256(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], data: &mut [u8], tag: &[u8; 16]) -> bool
+    ensures accepts {
+        specs.Allowed aad.now data.old → tag.now ≡ specs.tag (specs.AES-256 key.now) nonce.now aad.now data.old
+            → result ≡ true
+    }
+    ensures allowed { result ≡ true → specs.Allowed aad.now data.old }
+    ensures authentic { result ≡ true → tag.now ≡ specs.tag (specs.AES-256 key.now) nonce.now aad.now data.old }
+    ensures value { result ≡ true → data.new ≡ specs.decrypt (specs.AES-256 key.now) nonce.now data.old }
+    ensures size { length data.new ≡ length data.old }
+    ensures kept { result ≡ false → data.new ≡ data.old }
+{
+    open(&expand_256(key), 14, nonce, aad, data, tag)
+}
+
+/// AES-128-GCM: encrypt `data` in place and return the tag and true. If `data` is longer than
+/// 2^36 - 32 bytes or `aad` than 2^61 - 1, return a tag of zeros and false, and leave `data` as it
+/// was. `data` is then still plaintext, so check the flag before sending it.
+#[total]
+pub fn seal_128(key: &[u8; 16], nonce: &[u8; 12], aad: &[u8], data: &mut [u8]) -> ([u8; 16], bool)
+    ensures accepts { specs.Allowed aad.now data.old → result.1 ≡ true }
+    ensures valid { result.1 ≡ true → specs.Allowed aad.now data.old }
+    ensures value { result.1 ≡ true → data.new ≡ specs.encrypt (specs.AES-128 key.now) nonce.now data.old }
+    ensures tag {
+        result.1 ≡ true
+            → result.0
+              ≡ specs.tag (specs.AES-128 key.now) nonce.now aad.now (specs.encrypt (specs.AES-128 key.now) nonce.now data.old)
+    }
+    ensures size { length data.new ≡ length data.old }
+    ensures kept { result.1 ≡ false → data.new ≡ data.old }
+    ensures blank { result.1 ≡ false → result.0 ≡ specs.no_tag }
+{
+    seal(&expand_128(key), 10, nonce, aad, data)
+}
+
+/// AES-128-GCM: check the tag of the ciphertext in `data`, and only then decrypt it in place.
+/// The result is true exactly when `tag` is the right tag and the lengths are allowed.
+/// If it is false, `data` holds the ciphertext when the call returns. The contract is about that
+/// moment only: that the tag is checked before anything is decrypted is how the code is written.
+#[total]
+pub fn open_128(key: &[u8; 16], nonce: &[u8; 12], aad: &[u8], data: &mut [u8], tag: &[u8; 16]) -> bool
+    ensures accepts {
+        specs.Allowed aad.now data.old → tag.now ≡ specs.tag (specs.AES-128 key.now) nonce.now aad.now data.old
+            → result ≡ true
+    }
+    ensures allowed { result ≡ true → specs.Allowed aad.now data.old }
+    ensures authentic { result ≡ true → tag.now ≡ specs.tag (specs.AES-128 key.now) nonce.now aad.now data.old }
+    ensures value { result ≡ true → data.new ≡ specs.decrypt (specs.AES-128 key.now) nonce.now data.old }
+    ensures size { length data.new ≡ length data.old }
+    ensures kept { result ≡ false → data.new ≡ data.old }
+{
+    open(&expand_128(key), 10, nonce, aad, data, tag)
+}

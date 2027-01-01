@@ -1,0 +1,198 @@
+-- Lists of bytes, place by place, and the steps of the S-box in one place.
+
+from Prim.Native.Nat use bit_and, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_aesgcm.specs.Defs use MixColumns, Sbox, affine, at, mix, state
+from Rattle.stack_aesgcm.specs.Lemmas.Lists use all-places
+from Rattle.stack_shamir.specs.Defs use inv, mul, mul_bits, xtime
+from Rattle.stack_shamir.specs.Lemmas.Field use inv_steps
+from RattleTypes.Slice.Masks use get_or-zip_with
+from native.Bits use
+    bit_and-two-pow-sub-one, bit_and-zero, bit_xor-zero, bit_xor_assoc, bit_xor_comm
+from native.Bool use all_below, eq_of_all_below
+from native.List use
+    ext_get_or, get_elem?, get_or, get_or-map_of_lt, get_or-replicate, length, length-map, length-zip_with, replicate
+from native.Nat use mod-eq_of_lt, one-mul, zero-mul
+from std.List use List, [], map, zip_with, ◌∷◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Sixteen places
+
+pub zipped : (f : ℕ → ℕ → ℕ) (a b r : List ℕ) (k : ℕ) → r ≡ zip_with f a b
+  → length a ≡ 16 → length b ≡ 16 → k < 16 → get_or r k 0 ≡ f (get_or a k 0) (get_or b k 0)
+zipped f a b r k is la lb low =
+  ap (λ l. get_or l k 0) is ∙ get_or-zip_with f a b k 0 0 0 (omega only (la, low)) (omega only (lb, low))
+
+pub mapped : (f : ℕ → ℕ) (a r : List ℕ) (k : ℕ) → r ≡ map f a → length a ≡ 16 → k < 16
+  → get_or r k 0 ≡ f (get_or a k 0)
+mapped f a r k is la low = ap (λ l. get_or l k 0) is ∙ get_or-map_of_lt a 0 0 k f (omega only (la, low))
+
+pub copied : (c k : ℕ) (r : List ℕ) → r ≡ replicate 16 c → k < 16 → get_or r k 0 ≡ c
+copied c k r is low = ap (λ l. get_or l k 0) is ∙ get_or-replicate c 0 16 low
+
+pub to-zip : (f : ℕ → ℕ → ℕ) (a b r : List ℕ) → length r ≡ 16 → length a ≡ 16 → length b ≡ 16
+  → ((k : ℕ) → k < 16 → get_or r k 0 ≡ f (get_or a k 0) (get_or b k 0)) → r ≡ zip_with f a b
+to-zip f a b r lr la lb each =
+  let size : length (zip_with f a b) ≡ 16 = omega only (length-zip_with f a b, la, lb) in
+  ext_get_or 0 r (zip_with f a b) (lr ∙ sym size) (λ k low.
+    let low' : k < 16 = omega only (low, lr) in
+    each k low' ∙ sym (zipped f a b (zip_with f a b) k refl la lb low'))
+
+pub to-map : (f : ℕ → ℕ) (a r : List ℕ) → length r ≡ 16 → length a ≡ 16
+  → ((k : ℕ) → k < 16 → get_or r k 0 ≡ f (get_or a k 0)) → r ≡ map f a
+to-map f a r lr la each =
+  ext_get_or 0 r (map f a) (lr ∙ sym (length-map a f ∙ la)) (λ k low.
+    let low' : k < 16 = omega only (low, lr) in
+    each k low' ∙ sym (get_or-map_of_lt a 0 0 k f (omega only (low', la))))
+
+-- ---- Masks
+
+-- A mask is 0 or 255, and it keeps nothing or the whole byte.
+pub masked : (v b : ℕ) → v < 256 → b < 2 → bit_and v ((0 + 256 - b) % 256) ≡ b * v
+masked v zero lv lb = bit_and-zero v ∙ sym (zero-mul v)
+masked v (suc zero) lv lb = bit_and-two-pow-sub-one 8 v ∙ mod-eq_of_lt lv ∙ sym (one-mul v)
+masked v (suc (suc b)) lv lb = absurd omega
+
+pub low_bit : (y : ℕ) → bit_and y 1 ≡ y % 2
+low_bit y = bit_and-two-pow-sub-one 1 y
+
+-- One bit of the multiplier.
+pub multiplied : (i k s x y all : ℕ) → k ≡ i + 1 → i < 8 → x < 256
+  → bit_xor s (mul_bits (8 - i) x y) ≡ all
+  → bit_xor (bit_xor s (bit_and x ((0 + 256 - bit_and y 1) % 256))) (mul_bits (8 - k) (xtime x) (y / 2)) ≡ all
+multiplied i k s x y all next more lx before =
+  let bit : bit_and x ((0 + 256 - bit_and y 1) % 256) ≡ y % 2 * x =
+    ap (λ t. bit_and x ((0 + 256 - t) % 256)) (low_bit y) ∙ masked x (y % 2) lx omega in
+  let count : 8 - i ≡ suc (8 - k) = omega in
+  ap (λ t. bit_xor (bit_xor s t) (mul_bits (8 - k) (xtime x) (y / 2))) bit
+    ∙ bit_xor_assoc s (y % 2 * x) (mul_bits (8 - k) (xtime x) (y / 2))
+    ∙ ap (λ n. bit_xor s (mul_bits n x y)) (sym count)
+    ∙ before
+
+pub whole-product : (a b : ℕ) → a < 256 → b < 256 → mul_bits 8 a b ≡ mul a b
+unfolding mul
+whole-product a b la lb = ap₂ (mul_bits 8) (sym (mod-eq_of_lt la)) (sym (mod-eq_of_lt lb))
+
+pub xtimed : (x : ℕ) → x < 256
+  → bit_xor (x * 2 % 256) (bit_and 27 ((0 + 256 - x / 128) % 256)) ≡ xtime x
+xtimed x lx =
+  ap (bit_xor (x * 2 % 256)) (masked 27 (x / 128) omega omega
+    ∙ ap (λ t. t * 27) (sym (mod-eq_of_lt {n = x / 128} {m = 2} omega)))
+
+pub squared : (i k x r all : ℕ) → k ≡ i + 1 → i < 7
+  → inv_steps (7 - i) x r ≡ all → inv_steps (7 - k) (mul x x) (mul r (mul x x)) ≡ all
+unfolding inv_steps
+squared i k x r all next more before =
+  let count : 7 - i ≡ suc (7 - k) = omega in ap (λ n. inv_steps n x r) (sym count) ∙ before
+
+-- ---- The affine transformation
+
+abbrev pub rotations : ℕ → ℕ
+rotations b =
+  bit_xor (bit_xor (bit_xor (bit_xor (bit_xor b
+    (bit_xor (b * 2 ^ 1 % 256) (b / 2 ^ (8 - 1))))
+    (bit_xor (b * 2 ^ 2 % 256) (b / 2 ^ (8 - 2))))
+    (bit_xor (b * 2 ^ 3 % 256) (b / 2 ^ (8 - 3))))
+    (bit_xor (b * 2 ^ 4 % 256) (b / 2 ^ (8 - 4))))
+    0x63
+
+-- Checked for each of the 256 bytes.
+pub rotations-affine : (b : ℕ) → b < 256 → rotations b ≡ affine b
+unfolding affine
+rotations-affine b low = eq_of_all_below 256 rotations affine refl b low
+
+pub sbox-lane : (v b r1 r2 r3 r4 : ℕ) → v < 256 → b ≡ inv v → b < 256
+  → r1 ≡ bit_xor (b * 2 ^ 1 % 256) (b / 2 ^ (8 - 1)) → r2 ≡ bit_xor (b * 2 ^ 2 % 256) (b / 2 ^ (8 - 2))
+  → r3 ≡ bit_xor (b * 2 ^ 3 % 256) (b / 2 ^ (8 - 3)) → r4 ≡ bit_xor (b * 2 ^ 4 % 256) (b / 2 ^ (8 - 4))
+  → bit_xor (bit_xor (bit_xor (bit_xor (bit_xor b r1) r2) r3) r4) 0x63 ≡ Sbox v
+unfolding Sbox
+sbox-lane v b r1 r2 r3 r4 lv is lb e1 e2 e3 e4 =
+  ap₂ (λ p q. bit_xor (bit_xor (bit_xor (bit_xor (bit_xor b p) q) r3) r4) 0x63) e1 e2
+    ∙ ap₂ (λ p q. bit_xor (bit_xor (bit_xor (bit_xor (bit_xor b
+        (bit_xor (b * 2 ^ 1 % 256) (b / 2 ^ (8 - 1)))) (bit_xor (b * 2 ^ 2 % 256) (b / 2 ^ (8 - 2)))) p) q) 0x63) e3 e4
+    ∙ rotations-affine b lb ∙ ap affine is
+
+-- ---- Whole states
+
+pub to-state : (f : ℕ → ℕ → ℕ) (r : List ℕ) → length r ≡ 16
+  → get_or r 0 0 ≡ f 0 0  → get_or r 1 0 ≡ f 1 0  → get_or r 2 0 ≡ f 2 0  → get_or r 3 0 ≡ f 3 0
+  → get_or r 4 0 ≡ f 0 1  → get_or r 5 0 ≡ f 1 1  → get_or r 6 0 ≡ f 2 1  → get_or r 7 0 ≡ f 3 1
+  → get_or r 8 0 ≡ f 0 2  → get_or r 9 0 ≡ f 1 2  → get_or r 10 0 ≡ f 2 2  → get_or r 11 0 ≡ f 3 2
+  → get_or r 12 0 ≡ f 0 3  → get_or r 13 0 ≡ f 1 3  → get_or r 14 0 ≡ f 2 3  → get_or r 15 0 ≡ f 3 3
+  → r ≡ state f
+to-state f r size h0 h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 =
+  all-places 16 r size ∙ cc only (h0, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15)
+
+-- What the code computes in one lane from a byte and the three below it in its column.
+abbrev pub mixing : (a b c d : ℕ) → ℕ
+mixing a b c d = bit_xor (bit_xor (bit_xor (xtime a) (bit_xor (xtime b) b)) c) d
+
+pub twice-at : (a : ℕ) → a < 256 → xtime a ≡ mul 2 a
+unfolding mul
+twice-at a low = eq_of_all_below 256 xtime (mul 2) refl a low
+
+thrice-at : (a : ℕ) → a < 256 → bit_xor (xtime a) a ≡ mul 3 a
+unfolding mul
+thrice-at a low = eq_of_all_below 256 (λ a. bit_xor (xtime a) a) (mul 3) refl a low
+
+-- The last of four terms goes to the front.
+turn : (p q r s : ℕ) → bit_xor (bit_xor (bit_xor p q) r) s ≡ bit_xor (bit_xor (bit_xor s p) q) r
+turn p q r s =
+  bit_xor_comm (bit_xor (bit_xor p q) r) s ∙ sym (bit_xor_assoc s (bit_xor p q) r)
+    ∙ ap (λ t. bit_xor t r) (sym (bit_xor_assoc s p q))
+
+mixed-terms : (a b c d : ℕ) → a < 256 → b < 256 → mixing a b c d ≡ bit_xor (bit_xor (bit_xor (mul 2 a) (mul 3 b)) c) d
+mixed-terms a b c d la lb = ap₂ (λ p q. bit_xor (bit_xor (bit_xor p q) c) d) (twice-at a la) (thrice-at b lb)
+
+mix-0 : (s0 s1 s2 s3 : ℕ) → s0 < 256 → s1 < 256 → s2 < 256 → s3 < 256 → mixing s0 s1 s2 s3 ≡ mix 0 s0 s1 s2 s3
+unfolding mix
+mix-0 s0 s1 s2 s3 l0 l1 l2 l3 = mixed-terms s0 s1 s2 s3 l0 l1
+
+mix-1 : (s0 s1 s2 s3 : ℕ) → s0 < 256 → s1 < 256 → s2 < 256 → s3 < 256 → mixing s1 s2 s3 s0 ≡ mix 1 s0 s1 s2 s3
+unfolding mix
+mix-1 s0 s1 s2 s3 l0 l1 l2 l3 = mixed-terms s1 s2 s3 s0 l1 l2 ∙ turn (mul 2 s1) (mul 3 s2) s3 s0
+
+mix-2 : (s0 s1 s2 s3 : ℕ) → s0 < 256 → s1 < 256 → s2 < 256 → s3 < 256 → mixing s2 s3 s0 s1 ≡ mix 2 s0 s1 s2 s3
+unfolding mix
+mix-2 s0 s1 s2 s3 l0 l1 l2 l3 =
+  mixed-terms s2 s3 s0 s1 l2 l3 ∙ turn (mul 2 s2) (mul 3 s3) s0 s1 ∙ turn s1 (mul 2 s2) (mul 3 s3) s0
+
+mix-3 : (s0 s1 s2 s3 : ℕ) → s0 < 256 → s1 < 256 → s2 < 256 → s3 < 256 → mixing s3 s0 s1 s2 ≡ mix 3 s0 s1 s2 s3
+unfolding mix
+mix-3 s0 s1 s2 s3 l0 l1 l2 l3 =
+  mixed-terms s3 s0 s1 s2 l3 l0 ∙ turn (mul 2 s3) (mul 3 s0) s1 s2 ∙ turn s2 (mul 2 s3) (mul 3 s0) s1
+    ∙ turn s1 s2 (mul 2 s3) (mul 3 s0)
+
+-- The places that are 1, 2 and 3 rows below.
+abbrev pub below : (d : ℕ) → List ℕ
+below zero = []
+below (suc zero) = 1 ∷ 2 ∷ 3 ∷ 0 ∷ 5 ∷ 6 ∷ 7 ∷ 4 ∷ 9 ∷ 10 ∷ 11 ∷ 8 ∷ 13 ∷ 14 ∷ 15 ∷ 12 ∷ []
+below (suc (suc zero)) = 2 ∷ 3 ∷ 0 ∷ 1 ∷ 6 ∷ 7 ∷ 4 ∷ 5 ∷ 10 ∷ 11 ∷ 8 ∷ 9 ∷ 14 ∷ 15 ∷ 12 ∷ 13 ∷ []
+below (suc (suc (suc d))) = 3 ∷ 0 ∷ 1 ∷ 2 ∷ 7 ∷ 4 ∷ 5 ∷ 6 ∷ 11 ∷ 8 ∷ 9 ∷ 10 ∷ 15 ∷ 12 ∷ 13 ∷ 14 ∷ []
+
+abbrev pub picked : (s indices : List ℕ) → List ℕ
+picked s indices = map (λ i. get_or s i 0) indices
+
+pub mixed : (s r : List ℕ) → length r ≡ 16 → ((k : ℕ) → k < 16 → get_or s k 0 < 256)
+  → ((k : ℕ) → k < 16 → get_or r k 0
+      ≡ mixing (get_or s k 0) (get_or (picked s (below 1)) k 0) (get_or (picked s (below 2)) k 0)
+          (get_or (picked s (below 3)) k 0))
+  → r ≡ MixColumns s
+unfolding MixColumns
+mixed s r size byte lane =
+  to-state (λ r c. mix r (at s 0 c) (at s 1 c) (at s 2 c) (at s 3 c)) r size
+    (lane 0 omega ∙ mix-0 (get_or s 0 0) (get_or s 1 0) (get_or s 2 0) (get_or s 3 0) (byte 0 omega) (byte 1 omega) (byte 2 omega) (byte 3 omega))
+    (lane 1 omega ∙ mix-1 (get_or s 0 0) (get_or s 1 0) (get_or s 2 0) (get_or s 3 0) (byte 0 omega) (byte 1 omega) (byte 2 omega) (byte 3 omega))
+    (lane 2 omega ∙ mix-2 (get_or s 0 0) (get_or s 1 0) (get_or s 2 0) (get_or s 3 0) (byte 0 omega) (byte 1 omega) (byte 2 omega) (byte 3 omega))
+    (lane 3 omega ∙ mix-3 (get_or s 0 0) (get_or s 1 0) (get_or s 2 0) (get_or s 3 0) (byte 0 omega) (byte 1 omega) (byte 2 omega) (byte 3 omega))
+    (lane 4 omega ∙ mix-0 (get_or s 4 0) (get_or s 5 0) (get_or s 6 0) (get_or s 7 0) (byte 4 omega) (byte 5 omega) (byte 6 omega) (byte 7 omega))
+    (lane 5 omega ∙ mix-1 (get_or s 4 0) (get_or s 5 0) (get_or s 6 0) (get_or s 7 0) (byte 4 omega) (byte 5 omega) (byte 6 omega) (byte 7 omega))
+    (lane 6 omega ∙ mix-2 (get_or s 4 0) (get_or s 5 0) (get_or s 6 0) (get_or s 7 0) (byte 4 omega) (byte 5 omega) (byte 6 omega) (byte 7 omega))
+    (lane 7 omega ∙ mix-3 (get_or s 4 0) (get_or s 5 0) (get_or s 6 0) (get_or s 7 0) (byte 4 omega) (byte 5 omega) (byte 6 omega) (byte 7 omega))
+    (lane 8 omega ∙ mix-0 (get_or s 8 0) (get_or s 9 0) (get_or s 10 0) (get_or s 11 0) (byte 8 omega) (byte 9 omega) (byte 10 omega) (byte 11 omega))
+    (lane 9 omega ∙ mix-1 (get_or s 8 0) (get_or s 9 0) (get_or s 10 0) (get_or s 11 0) (byte 8 omega) (byte 9 omega) (byte 10 omega) (byte 11 omega))
+    (lane 10 omega ∙ mix-2 (get_or s 8 0) (get_or s 9 0) (get_or s 10 0) (get_or s 11 0) (byte 8 omega) (byte 9 omega) (byte 10 omega) (byte 11 omega))
+    (lane 11 omega ∙ mix-3 (get_or s 8 0) (get_or s 9 0) (get_or s 10 0) (get_or s 11 0) (byte 8 omega) (byte 9 omega) (byte 10 omega) (byte 11 omega))
+    (lane 12 omega ∙ mix-0 (get_or s 12 0) (get_or s 13 0) (get_or s 14 0) (get_or s 15 0) (byte 12 omega) (byte 13 omega) (byte 14 omega) (byte 15 omega))
+    (lane 13 omega ∙ mix-1 (get_or s 12 0) (get_or s 13 0) (get_or s 14 0) (get_or s 15 0) (byte 12 omega) (byte 13 omega) (byte 14 omega) (byte 15 omega))
+    (lane 14 omega ∙ mix-2 (get_or s 12 0) (get_or s 13 0) (get_or s 14 0) (get_or s 15 0) (byte 12 omega) (byte 13 omega) (byte 14 omega) (byte 15 omega))
+    (lane 15 omega ∙ mix-3 (get_or s 12 0) (get_or s 13 0) (get_or s 14 0) (get_or s 15 0) (byte 12 omega) (byte 13 omega) (byte 14 omega) (byte 15 omega))

@@ -1,0 +1,75 @@
+//! Encrypt a secret message under a secret key, open it, and refuse two forged ones, with both key sizes.
+//! `timing/trace.py` replaces the marker.
+#![total]
+
+use stack_aesgcm::{open_128, open_256, seal_128, seal_256};
+
+const SECRET: [u8; 32] = *b"RATTLESTACK-TIMING-SECRET-BYTES!";
+
+fn key_32(secret: &[u8; 32]) -> [u8; 32] {
+    *secret
+}
+
+/// Both halves of the secret, so that every byte of it counts.
+fn key_16(secret: &[u8; 32]) -> [u8; 16] {
+    let mut key = [0u8; 16];
+    for i in 0..16 {
+        key[i] = secret[i] ^ secret[16 + i];
+    }
+    key
+}
+
+fn round_trip_256(secret: &[u8; 32]) -> u8 {
+    let key: [u8; 32] = key_32(secret);
+    let nonce = [9u8; 12];
+    let aad = [1u8, 2, 3];
+    // Two whole blocks and a short one.
+    let mut data = [0u8; 45];
+    for i in 0..45 {
+        data[i] = secret[i % 32];
+    }
+    let (tag, sealed) = seal_256(&key, &nonce, &aad, &mut data);
+    // Which byte of the forged tag is wrong depends on the secret, so a comparison that stops early is caught.
+    let place = secret[0] % 16;
+    let mut forged = tag;
+    for i in 0..16 {
+        forged[i] = tag[i] ^ ((i as u8 == place) as u8);
+    }
+    let refused = open_256(&key, &nonce, &aad, &mut data, &forged);
+    // Here the ciphertext is wrong, so the whole tag is.
+    data[20] = data[20] ^ 1;
+    let refused_too = open_256(&key, &nonce, &aad, &mut data, &tag);
+    data[20] = data[20] ^ 1;
+    let opened = open_256(&key, &nonce, &aad, &mut data, &tag);
+    data[0] ^ data[44] ^ tag[0] ^ (sealed as u8) ^ (refused as u8) ^ (refused_too as u8) ^ (opened as u8)
+}
+
+fn round_trip_128(secret: &[u8; 32]) -> u8 {
+    let key: [u8; 16] = key_16(secret);
+    let nonce = [9u8; 12];
+    let aad = [1u8, 2, 3];
+    // Two whole blocks and a short one.
+    let mut data = [0u8; 45];
+    for i in 0..45 {
+        data[i] = secret[i % 32];
+    }
+    let (tag, sealed) = seal_128(&key, &nonce, &aad, &mut data);
+    // Which byte of the forged tag is wrong depends on the secret, so a comparison that stops early is caught.
+    let place = secret[0] % 16;
+    let mut forged = tag;
+    for i in 0..16 {
+        forged[i] = tag[i] ^ ((i as u8 == place) as u8);
+    }
+    let refused = open_128(&key, &nonce, &aad, &mut data, &forged);
+    // Here the ciphertext is wrong, so the whole tag is.
+    data[20] = data[20] ^ 1;
+    let refused_too = open_128(&key, &nonce, &aad, &mut data, &tag);
+    data[20] = data[20] ^ 1;
+    let opened = open_128(&key, &nonce, &aad, &mut data, &tag);
+    data[0] ^ data[44] ^ tag[0] ^ (sealed as u8) ^ (refused as u8) ^ (refused_too as u8) ^ (opened as u8)
+}
+
+fn main() -> u8 {
+    let secret = SECRET;
+    round_trip_256(&secret) ^ round_trip_128(&secret)
+}

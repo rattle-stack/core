@@ -1,0 +1,72 @@
+-- One word of the key schedule, and the round constants.
+
+from Prim.Native.Nat use bit_xor, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.stack_aesgcm.specs.Defs use Rcon, RotWord, Sbox, SubWord, temp, word, xor
+from Rattle.stack_aesgcm.specs.Lemmas.Lanes use twice-at
+from Rattle.stack_aesgcm.specs.Lemmas.Lists use all-places, get_or-of
+from Rattle.stack_shamir.specs.Defs use pow, xtime
+from Rattle.stack_shamir.specs.Lemmas.Field use pow-byte
+from native.Bits use bit_xor-zero
+from native.Bool use eqb, ltb
+from native.List use drop, drop-take, get_elem?, get_or, length, take, take-take
+from std.Bool use cond, false, true, ◌&&◌
+from std.List use List, [], map, zip_with, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use some
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- A word before the place i is also one of the first i words.
+pub word-take : (w : List ℕ) (i j : ℕ) → j < i → word (take (4 * i) w) j ≡ word w j
+word-take w i j before =
+  let small : min 4 (4 * i - 4 * j) ≡ 4 = omega in
+  ap (take 4) (drop-take (4 * j) (4 * i) w) ∙ take-take 4 (4 * i - 4 * j) (drop (4 * j) w)
+    ∙ ap (λ n. take n (drop (4 * j) w)) small
+
+pub temp-first : (Nk i : ℕ) (t : List ℕ) → i % Nk ≡ 0 → temp Nk i t ≡ xor (SubWord (RotWord t)) (Rcon (i / Nk))
+unfolding temp
+temp-first Nk i t is =
+  ap (λ r. cond (eqb r 0) (xor (SubWord (RotWord t)) (Rcon (i / Nk)))
+    (cond (ltb 6 Nk && eqb r 4) (SubWord t) t)) is
+
+pub temp-middle : (Nk i : ℕ) (t : List ℕ) → 6 < Nk → i % Nk ≡ 4 → temp Nk i t ≡ SubWord t
+unfolding temp
+temp-middle Nk i t long is =
+  let big : ltb 6 Nk ≡ true = grind in
+  ap₂ (λ r b. cond (eqb r 0) (xor (SubWord (RotWord t)) (Rcon (i / Nk))) (cond (b && eqb r 4) (SubWord t) t)) is big
+
+pub temp-other : (Nk i : ℕ) (t : List ℕ) → ¬ (i % Nk ≡ 0) → (ltb 6 Nk && eqb (i % Nk) 4) ≡ false → temp Nk i t ≡ t
+unfolding temp
+temp-other Nk i t not_first not_middle =
+  let one : eqb (i % Nk) 0 ≡ false = grind in
+  ap₂ (λ a b. cond a (xor (SubWord (RotWord t)) (Rcon (i / Nk))) (cond b (SubWord t) t)) one not_middle
+
+-- What the code writes for a turned and substituted word with its round constant.
+pub turned : (t s : List ℕ) (e1 e2 e3 e0 s0 s1 s2 s3 rcon : ℕ) → length s ≡ 4
+  → get_elem? t 1 ≡ some e1 → get_elem? t 2 ≡ some e2 → get_elem? t 3 ≡ some e3 → get_elem? t 0 ≡ some e0
+  → s ≡ SubWord (e1 ∷ e2 ∷ e3 ∷ e0 ∷ [])
+  → get_elem? s 0 ≡ some s0 → get_elem? s 1 ≡ some s1 → get_elem? s 2 ≡ some s2 → get_elem? s 3 ≡ some s3
+  → bit_xor s0 rcon ∷ s1 ∷ s2 ∷ s3 ∷ [] ≡ xor (SubWord (RotWord t)) (rcon ∷ 0 ∷ 0 ∷ 0 ∷ [])
+unfolding zip_with
+turned t s e1 e2 e3 e0 s0 s1 s2 s3 rcon size t1 t2 t3 t0 is a0 a1 a2 a3 =
+  let word : e1 ∷ e2 ∷ e3 ∷ e0 ∷ [] ≡ RotWord t =
+    cc only (get_or-of t 1 t1, get_or-of t 2 t2, get_or-of t 3 t3, get_or-of t 0 t0) in
+  let whole : s0 ∷ s1 ∷ s2 ∷ s3 ∷ [] ≡ s =
+    sym (all-places 4 s size ∙ cc only (get_or-of s 0 a0, get_or-of s 1 a1, get_or-of s 2 a2, get_or-of s 3 a3)) in
+  cc only (bit_xor-zero s1, bit_xor-zero s2, bit_xor-zero s3)
+    ∙ ap (λ l. xor l (rcon ∷ 0 ∷ 0 ∷ 0 ∷ [])) (whole ∙ is ∙ ap SubWord word)
+
+pub xor-read : (f t : List ℕ) (f0 f1 f2 f3 t0 t1 t2 t3 : ℕ) → length f ≡ 4 → length t ≡ 4
+  → get_elem? f 0 ≡ some f0 → get_elem? f 1 ≡ some f1 → get_elem? f 2 ≡ some f2 → get_elem? f 3 ≡ some f3
+  → get_elem? t 0 ≡ some t0 → get_elem? t 1 ≡ some t1 → get_elem? t 2 ≡ some t2 → get_elem? t 3 ≡ some t3
+  → bit_xor f0 t0 ∷ bit_xor f1 t1 ∷ bit_xor f2 t2 ∷ bit_xor f3 t3 ∷ [] ≡ xor f t
+unfolding zip_with
+xor-read f t f0 f1 f2 f3 t0 t1 t2 t3 lf lt a0 a1 a2 a3 b0 b1 b2 b3 =
+  let one : f0 ∷ f1 ∷ f2 ∷ f3 ∷ [] ≡ f =
+    sym (all-places 4 f lf ∙ cc only (get_or-of f 0 a0, get_or-of f 1 a1, get_or-of f 2 a2, get_or-of f 3 a3)) in
+  let two : t0 ∷ t1 ∷ t2 ∷ t3 ∷ [] ≡ t =
+    sym (all-places 4 t lt ∙ cc only (get_or-of t 0 b0, get_or-of t 1 b1, get_or-of t 2 b2, get_or-of t 3 b3)) in
+  ap₂ xor one two
+
+pub rcon-next : (m : ℕ) → xtime (pow 2 m) ≡ pow 2 (suc m)
+unfolding pow
+rcon-next m = twice-at (pow 2 m) (pow-byte 2 m)

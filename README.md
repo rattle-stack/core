@@ -49,6 +49,7 @@ A proof is only as good as its contract, so we [attacked our own contracts](docs
 | [HKDF](hkdf/) | Derive keys with HKDF-SHA-256, extract and expand. | hmac, sha256 |
 | [Poly1305](poly1305/) | The RFC 8439 one-time authenticator, whole or in blocks. | None |
 | [AEAD](aead/) | ChaCha20-Poly1305 of RFC 8439: encrypt and authenticate in place. Opening is proved to accept exactly the right tag, and to give the message back. | chacha20, poly1305, tagcmp |
+| [AES-GCM](aesgcm/) | AES-256-GCM and AES-128-GCM, for a format or a partner that asks for them. The S-box is computed, not looked up in a table, so it is slower than AEAD above. Opening is proved to accept exactly the right tag, and to give the message back. | shamir, tagcmp |
 | [HPKE](hpke/) | Encrypt to a public key with HPKE (RFC 9180), in base mode and PSK mode, with X25519 and ChaCha20-Poly1305. The round trip is proved on one named condition about the curve. | aead, chacha20, hkdf, hmac, poly1305, sha256, x25519 |
 | [X25519](x25519/) | Agree on a shared secret, equal to the procedure of RFC 7748 for every key. Derive keys from it with HKDF. | None |
 | [Ed25519](ed25519/) | Public keys, signatures and their verification, equal to the procedure of RFC 8032 for every input. The mathematics of the curve is not part of the proof. | sha512 |

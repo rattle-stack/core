@@ -1,0 +1,165 @@
+-- The steps of the product of two blocks, and GHASH taken in piece by piece.
+
+from Prim.Native.Nat use bit_and, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.stack_aesgcm.specs.Defs use
+    GHASH, R, big_endian, hash_blocks, lengths, of_big_endian, pad, product, product_steps
+from Rattle.stack_aesgcm.specs.Lemmas.Lanes use low_bit
+from native.Bits use bit_and-two-pow-sub-one, bit_and-zero
+from native.List use
+    drop, drop-append_of_le, drop_left, drop_of_length-le, get_elem?, length, length-drop, length-append,
+    length-replicate, replicate, set, take, take-append_of_le, take_left, take_of_length-le
+from native.Nat use mod-eq_of_lt, one-mul, zero-mul
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- One product
+
+-- A mask of 128 bits is zero or all ones.
+masked : (v b : ℕ) → v < 2 ^ 128 → b < 2 → bit_and v ((0 + 2 ^ 128 - b) % 2 ^ 128) ≡ b * v
+masked v zero lv lb = bit_and-zero v ∙ sym (zero-mul v)
+masked v (suc zero) lv lb = bit_and-two-pow-sub-one 128 v ∙ mod-eq_of_lt lv ∙ sym (one-mul v)
+masked v (suc (suc b)) lv lb = absurd omega
+
+pub step : (i k x z v chosen over z' v' all : ℕ) → k ≡ i + 1 → i < 128 → v < 2 ^ 128
+  → chosen ≡ (0 + 2 ^ 128 - bit_and (x / 2 ^ (127 - i)) 1) % 2 ^ 128
+  → over ≡ (0 + 2 ^ 128 - bit_and v 1) % 2 ^ 128
+  → z' ≡ bit_xor z (bit_and v chosen) → v' ≡ bit_xor (v / 2) (bit_and R over)
+  → product_steps (128 - i) i x z v ≡ all → product_steps (128 - k) k x z' v' ≡ all
+unfolding product_steps
+step i k x z v chosen over z' v' all next more lv c o zi vi before =
+  let bit : ℕ = x / 2 ^ (127 - i) % 2 in
+  let count : 128 - i ≡ suc (128 - k) = omega in
+  let next' : k ≡ suc i = omega in
+  let one : z' ≡ bit_xor z (bit * v) =
+    zi ∙ ap (λ t. bit_xor z (bit_and v t)) (c ∙ ap (λ t. (0 + 2 ^ 128 - t) % 2 ^ 128) (low_bit (x / 2 ^ (127 - i))))
+      ∙ ap (bit_xor z) (masked v bit lv omega) in
+  let two : v' ≡ bit_xor (v / 2) (v % 2 * R) =
+    vi ∙ ap (λ t. bit_xor (v / 2) (bit_and R t)) (o ∙ ap (λ t. (0 + 2 ^ 128 - t) % 2 ^ 128) (low_bit v))
+      ∙ ap (bit_xor (v / 2)) (masked R (v % 2) omega omega) in
+  ap (λ n. product_steps (128 - k) n x z' v') next'
+    ∙ ap₂ (product_steps (128 - k) (suc i) x) one two
+    ∙ ap (λ n. product_steps n i x z v) (sym count) ∙ before
+
+-- ---- Whole blocks
+
+pub length-pad : (xs : List ℕ) → length (pad xs) ≡ 16 * ((length xs + 15) / 16)
+unfolding pad
+length-pad xs =
+  let n : ℕ = (16 - length xs % 16) % 16 in
+  omega (length-append xs (replicate n 0), length-replicate {A = ℕ} n 0)
+
+-- One byte more in a block that is zero behind them.
+pub fill : (i m : ℕ) (d : List ℕ) (v : ℕ) → get_elem? d i ≡ some v
+  → set (take i d ++ replicate (suc m) 0) i v ≡ take (suc i) d ++ replicate m 0
+unfolding replicate
+fill zero m [] v found = absurd grind
+fill zero m (x ∷ xs) v found = grind
+fill (suc i) m [] v found = absurd grind
+fill (suc i) m (x ∷ xs) v found = ap (λ l. x ∷ l) (fill i m xs v found)
+
+pub first-short : (xs : List ℕ) → 0 < length xs → length xs < 16 → xs ++ replicate (16 - length xs) 0 ≡ take 16 (pad xs)
+unfolding pad
+first-short xs some_ short =
+  let same : (16 - length xs % 16) % 16 ≡ 16 - length xs = omega in
+  let small : length (pad xs) ≤ 16 = omega (length-pad xs) in
+  ap (λ n. xs ++ replicate n 0) (sym same) ∙ sym (take_of_length-le (pad xs) small)
+
+pub first-long : (xs : List ℕ) → 16 ≤ length xs → take 16 xs ++ [] ≡ take 16 (pad xs)
+unfolding pad
+first-long xs long =
+  append-nil (take 16 xs) ∙ sym (take-append_of_le 16 xs (replicate ((16 - length xs % 16) % 16) 0) long)
+
+rest-long : (xs : List ℕ) → 16 ≤ length xs → drop 16 (pad xs) ≡ pad (drop 16 xs)
+unfolding pad
+rest-long xs long =
+  let same : (16 - length xs % 16) % 16 ≡ (16 - length (drop 16 xs) % 16) % 16 = omega (length-drop 16 xs) in
+  drop-append_of_le 16 xs (replicate ((16 - length xs % 16) % 16) 0) long
+    ∙ ap (λ n. drop 16 xs ++ replicate n 0) same
+
+rest-short : (xs : List ℕ) → length xs < 16 → drop 16 (pad xs) ≡ pad (drop (length xs) xs)
+unfolding pad replicate
+rest-short xs short =
+  let small : length (pad xs) ≤ 16 = omega (length-pad xs) in
+  let all : length xs ≤ length xs = omega in
+  drop_of_length-le (pad xs) small ∙ ap pad (sym (drop_of_length-le xs all))
+
+-- One block taken in, where `left` is what is behind it.
+taken : (h y : ℕ) (xs left : List ℕ) → 0 < length xs → drop 16 (pad xs) ≡ pad left
+  → hash_blocks (length (pad left) / 16) h (product (bit_xor y (of_big_endian (take 16 (pad xs)))) h) (pad left)
+    ≡ hash_blocks (length (pad xs) / 16) h y (pad xs)
+unfolding hash_blocks
+taken h y xs left some_ rest =
+  let count : suc (length (pad left) / 16) ≡ length (pad xs) / 16 =
+    omega (length-pad xs, length-drop 16 (pad xs), ap length rest) in
+  ap (hash_blocks (length (pad left) / 16) h (product (bit_xor y (of_big_endian (take 16 (pad xs)))) h)) (sym rest)
+    ∙ ap (λ n. hash_blocks n h y (pad xs)) count
+
+pub taken-long : (h y : ℕ) (xs : List ℕ) → 16 ≤ length xs
+  → hash_blocks (length (pad (drop 16 xs)) / 16) h (product (bit_xor y (of_big_endian (take 16 (pad xs)))) h)
+      (pad (drop 16 xs))
+    ≡ hash_blocks (length (pad xs) / 16) h y (pad xs)
+taken-long h y xs long = taken h y xs (drop 16 xs) omega (rest-long xs long)
+
+pub taken-short : (h y : ℕ) (xs : List ℕ) → 0 < length xs → length xs < 16
+  → hash_blocks (length (pad (drop (length xs) xs)) / 16) h
+      (product (bit_xor y (of_big_endian (take 16 (pad xs)))) h) (pad (drop (length xs) xs))
+    ≡ hash_blocks (length (pad xs) / 16) h y (pad xs)
+taken-short h y xs some_ short = taken h y xs (drop (length xs) xs) some_ (rest-short xs short)
+
+pub hash-none : (h y : ℕ) (xs : List ℕ) → length xs ≤ 0 → hash_blocks (length (pad xs) / 16) h y (pad xs) ≡ y
+unfolding hash_blocks pad replicate
+hash-none h y [] none = refl
+hash-none h y (x ∷ xs) none = absurd omega
+
+-- Blocks in two parts.
+hash-append : (n m h y : ℕ) (xs ys : List ℕ) → length xs ≡ 16 * n
+  → hash_blocks (n + m) h y (xs ++ ys) ≡ hash_blocks m h (hash_blocks n h y xs) ys
+unfolding hash_blocks
+hash-append zero m h y [] ys size = let e : 0 + m ≡ m = omega in ap (λ k. hash_blocks k h y ys) e
+hash-append zero m h y (x ∷ xs) ys size = absurd omega
+hash-append (suc n) m h y xs ys size =
+  let e : suc n + m ≡ suc (n + m) = omega in
+  let long : 16 ≤ length xs = omega in
+  let size' : length (drop 16 xs) ≡ 16 * n = omega (length-drop 16 xs) in
+  let next : ℕ → ℕ = λ t. product (bit_xor y t) h in
+  ap (λ k. hash_blocks k h y (xs ++ ys)) e
+    ∙ ap₂ (λ a b. hash_blocks (n + m) h (next (of_big_endian a)) b) (take-append_of_le 16 xs ys long)
+        (drop-append_of_le 16 xs ys long)
+    ∙ hash-append n m h (next (of_big_endian (take 16 xs))) (drop 16 xs) ys size'
+
+lengths-number : (a c : ℕ) → a < 2 ^ 64 → c < 2 ^ 64
+  → of_big_endian (big_endian 8 a ++ big_endian 8 c) ≡ a * 2 ^ 64 + c
+lengths-number a c la lc = omega
+
+length-lengths : (A C : List ℕ) → length (lengths A C) ≡ 16
+length-lengths A C = refl
+
+-- GHASH over the padded data, the padded ciphertext and their lengths, one after the other.
+pub hash-all : (h A C : List ℕ) (number : ℕ) → 8 * length A < 2 ^ 64 → 8 * length C < 2 ^ 64
+  → number ≡ 8 * length A * 2 ^ 64 + 8 * length C
+  → big_endian 16 (product (bit_xor
+        (hash_blocks (length (pad C) / 16) (of_big_endian h)
+          (hash_blocks (length (pad A) / 16) (of_big_endian h) 0 (pad A)) (pad C)) number) (of_big_endian h))
+    ≡ GHASH h (pad A ++ pad C ++ lengths A C)
+unfolding GHASH hash_blocks
+hash-all h A C number la lc is =
+  let k : ℕ = of_big_endian h in
+  let L : List ℕ = lengths A C in
+  let size : length L ≡ 16 = length-lengths A C in
+  let a : ℕ = length (pad A) / 16 in
+  let c : ℕ = length (pad C) / 16 in
+  let wa : length (pad A) ≡ 16 * a = omega (length-pad A) in
+  let wc : length (pad C) ≡ 16 * c = omega (length-pad C) in
+  let total : length (pad A ++ pad C ++ L) / 16 ≡ a + c + 1 =
+    omega (length-append (pad A ++ pad C) L, length-append (pad A) (pad C), size, wa, wc) in
+  let both : length (pad A ++ pad C) ≡ 16 * (a + c) = omega (length-append (pad A) (pad C), wa, wc) in
+  let small : length L ≤ 16 = omega size in
+  let block : number ≡ of_big_endian (take 16 L) =
+    is ∙ sym (ap of_big_endian (take_of_length-le L small) ∙ lengths-number (8 * length A) (8 * length C) la lc) in
+  let y : ℕ = hash_blocks c k (hash_blocks a k 0 (pad A)) (pad C) in
+  ap (big_endian 16)
+    (ap (λ t. product (bit_xor y t) k) block
+      ∙ sym (ap (λ n. hash_blocks n k 0 (pad A ++ pad C ++ L)) total
+        ∙ hash-append (a + c) 1 k 0 (pad A ++ pad C) L both
+        ∙ ap (λ t. hash_blocks 1 k t L) (hash-append a c k 0 (pad A) (pad C) wa)))

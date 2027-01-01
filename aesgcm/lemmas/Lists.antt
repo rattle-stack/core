@@ -1,0 +1,75 @@
+-- Lists read and written place by place.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, drop_next, written_next
+from Rattle.core.specs.Numbers.Simd use are_below
+from native.List use
+    drop, get_elem?, get_elem?-eq-get_or, get_or, get_or-append, length, length-set, set, take
+from std.Bool use true
+from std.List use List, [], append_assoc, map, ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- What a program reads at place i is what `get_or` gives there.
+pub get_or-of : (xs : List ℕ) (i : ℕ) {v : ℕ} → get_elem? xs i ≡ some v → get_or xs i 0 ≡ v
+get_or-of xs i found = grind_qf only (found, get_elem?-eq-get_or xs 0 (at_bound xs i found))
+
+-- The n places of a list from j on.
+abbrev pub places : (n j : ℕ) (xs : List ℕ) → List ℕ
+places zero j xs = []
+places (suc n) j xs = get_or xs j 0 ∷ places n (suc j) xs
+
+places-tail : (n j x : ℕ) (xs : List ℕ) → places n (suc j) (x ∷ xs) ≡ places n j xs
+places-tail zero j x xs = refl
+places-tail (suc n) j x xs = ap (λ l. get_or xs j 0 ∷ l) (places-tail n (suc j) x xs)
+
+pub all-places : (n : ℕ) (xs : List ℕ) → length xs ≡ n → xs ≡ places n 0 xs
+all-places zero [] size = refl
+all-places zero (x ∷ xs) size = absurd omega
+all-places (suc n) [] size = absurd omega
+all-places (suc n) (x ∷ xs) size =
+  let size' : length xs ≡ n = omega in
+  ap (λ l. x ∷ l) (all-places n xs size' ∙ sym (places-tail n 0 x xs))
+
+-- Four places read one after the other.
+pub four-at : (w : List ℕ) (i a b c d : ℕ) → get_elem? w i ≡ some a → get_elem? w (i + 1) ≡ some b
+  → get_elem? w (i + 2) ≡ some c → get_elem? w (i + 3) ≡ some d → a ∷ b ∷ c ∷ d ∷ [] ≡ take 4 (drop i w)
+four-at w i a b c d ea eb ec ed =
+  let n2 : i + 1 + 1 ≡ i + 2 = omega in
+  let n3 : i + 2 + 1 ≡ i + 3 = omega in
+  let all : drop i w ≡ a ∷ b ∷ c ∷ d ∷ drop (i + 3 + 1) w =
+    drop_next w i ea ∙ ap (λ l. a ∷ l) (drop_next w (i + 1) eb
+      ∙ ap (λ l. b ∷ l) (ap (λ n. drop n w) n2 ∙ drop_next w (i + 2) ec
+        ∙ ap (λ l. c ∷ l) (ap (λ n. drop n w) n3 ∙ drop_next w (i + 3) ed))) in
+  sym (ap (take 4) all)
+
+-- A shuffle counts the lanes of two vectors, here twice the same one.
+pub shuffled : (s indices : List ℕ) → length s ≡ 16 → are_below 16 indices ≡ true
+  → map (λ i. get_or (s ++ s) i 0) indices ≡ map (λ i. get_or s i 0) indices
+shuffled s [] size all = refl
+shuffled s (i ∷ rest) size all =
+  let low : i < 16 = grind only all in
+  let others : are_below 16 rest ≡ true = grind only all in
+  ap₂ (λ a l. a ∷ l) (get_or-append s s 0 i (omega only (low, size))) (shuffled s rest size others)
+
+-- Four places written one after the other.
+pub four-written : (w : List ℕ) (i a b c d : ℕ) → i + 4 ≤ length w
+  → take (i + 4) (set (set (set (set w i a) (i + 1) b) (i + 2) c) (i + 3) d) ≡ take i w ++ (a ∷ b ∷ c ∷ d ∷ [])
+four-written w i a b c d room =
+  let w1 : List ℕ = set w i a in
+  let w2 : List ℕ = set w1 (i + 1) b in
+  let w3 : List ℕ = set w2 (i + 2) c in
+  let l1 = length-set w i a in
+  let l2 = length-set w1 (i + 1) b in
+  let l3 = length-set w2 (i + 2) c in
+  let n2 : i + 2 ≡ i + 1 + 1 = omega in
+  let n3 : i + 3 ≡ i + 2 + 1 = omega in
+  let n4 : i + 4 ≡ i + 3 + 1 = omega in
+  let s1 = written_next w i a (omega only room) in
+  let s2 = ap (λ n. take n w2) n2 ∙ written_next w1 (i + 1) b (omega only (room, l1)) in
+  let s3 = ap (λ n. take n w3) n3 ∙ written_next w2 (i + 2) c (omega only (room, l1, l2)) in
+  let s4 = ap (λ n. take n (set w3 (i + 3) d)) n4 ∙ written_next w3 (i + 3) d (omega only (room, l1, l2, l3)) in
+  s4 ∙ ap (λ l. l ++ (d ∷ [])) (s3 ∙ ap (λ l. l ++ (c ∷ [])) (s2 ∙ ap (λ l. l ++ (b ∷ [])) s1))
+    ∙ append_assoc (take i w ++ (a ∷ []) ++ (b ∷ [])) (c ∷ []) (d ∷ [])
+    ∙ append_assoc (take i w ++ (a ∷ [])) (b ∷ []) (c ∷ d ∷ [])
+    ∙ append_assoc (take i w) (a ∷ []) (b ∷ c ∷ d ∷ [])

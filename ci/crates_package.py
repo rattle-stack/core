@@ -39,6 +39,7 @@ Apache-2.0. Not affiliated with Anthropic.
 """
 ABOUT = {
     "aead": "ChaCha20-Poly1305 authenticated encryption of RFC 8439, with a proved round trip",
+    "aesgcm": "AES-256-GCM and AES-128-GCM without tables: encryption with a tag, by FIPS 197 and NIST SP 800-38D",
     "age": "Reads and writes age files for X25519 keys: the identity, the recipient, the header and each chunk of the payload",
     "agepass": "Headers of age files with a passphrase: what one call writes, the other opens with the same passphrase",
     "argon2": "Argon2id password hashing, proved equal to RFC 9106, in memory that the caller owns",

@@ -1,0 +1,247 @@
+-- AES from FIPS 197 (with update 1 of 2023), and GCM from NIST SP 800-38D. The names are those of the standards.
+-- A byte is a natural number below 256. A block, a state, a word, a key and a text are lists of bytes, in the
+-- order in which the standards write them. In section 6.3 of SP 800-38D a block is also a number below 2 ^ 128,
+-- whose highest bit is the block's first.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌≤◌, ◌^◌
+pub from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian
+-- FIPS 197 sections 4.2 and 4.4. `mul` is the product in GF(2^8), by repeated xtime, and `inv b` is b^254.
+pub from Rattle.stack_shamir.specs.Defs use inv, mul, pow, xtime
+from native.Bool use eqb, ltb
+from native.List use drop, get_or, length, replicate, take
+from std.Bool use cond, ◌&&◌
+from std.List use List, [], map, zip_with, ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+
+-- ---- FIPS 197
+
+-- Sections 4.2 and 4.4, for each byte of a list: {02} • b, a • b, and the inverse.
+abbrev pub doubled : List ℕ → List ℕ
+doubled a = map xtime a
+
+abbrev pub products : (a b : List ℕ) → List ℕ
+products a b = zip_with mul a b
+
+abbrev pub inverses : List ℕ → List ℕ
+inverses a = map inv a
+
+-- Each byte rotated to the left. The code uses it for the affine transformation below.
+abbrev pub rotated : (by : ℕ) (a : List ℕ) → List ℕ
+rotated by a = map (λ b. bit_xor (b * 2 ^ by % 256) (b / 2 ^ (8 - by))) a
+
+-- Bit i of a byte. Bit 0 is the lowest.
+abbrev pub bit : (b i : ℕ) → ℕ
+bit b i = b / 2 ^ i % 2
+
+-- Section 5.1.1, equation 5.3, with c = {01100011}. A sum modulo 2 is the xor of bits.
+abbrev pub affine_bit : (b i : ℕ) → ℕ
+affine_bit b i =
+    (bit b i + bit b ((i + 4) % 8) + bit b ((i + 5) % 8) + bit b ((i + 6) % 8) + bit b ((i + 7) % 8)
+      + bit 0x63 i) % 2
+
+unfoldable pub affine : ℕ → ℕ
+affine b =
+    affine_bit b 0 + 2 * affine_bit b 1 + 4 * affine_bit b 2 + 8 * affine_bit b 3
+    + 16 * affine_bit b 4 + 32 * affine_bit b 5 + 64 * affine_bit b 6 + 128 * affine_bit b 7
+
+-- Section 5.1.1. The inverse, where {00} stays {00}, and then the affine transformation.
+unfoldable pub Sbox : ℕ → ℕ
+Sbox b = affine (inv b)
+
+-- Section 3.4. The state has s[r, c] at place r + 4c. `state f` is the state with f r c there.
+abbrev pub at : (s : List ℕ) (r c : ℕ) → ℕ
+at s r c = get_or s (r + 4 * c) 0
+
+abbrev pub state : (ℕ → ℕ → ℕ) → List ℕ
+state f =
+    f 0 0 ∷ f 1 0 ∷ f 2 0 ∷ f 3 0
+    ∷ f 0 1 ∷ f 1 1 ∷ f 2 1 ∷ f 3 1
+    ∷ f 0 2 ∷ f 1 2 ∷ f 2 2 ∷ f 3 2
+    ∷ f 0 3 ∷ f 1 3 ∷ f 2 3 ∷ f 3 3 ∷ []
+
+-- Section 5.1.1.
+unfoldable pub SubBytes : List ℕ → List ℕ
+SubBytes s = map Sbox s
+
+-- Section 5.1.2, equation 5.5.
+unfoldable pub ShiftRows : List ℕ → List ℕ
+ShiftRows s = state (λ r c. at s r ((c + r) % 4))
+
+-- Section 5.1.3, equation 5.8: row r of a column whose bytes were s0 to s3.
+unfoldable pub mix : (r s0 s1 s2 s3 : ℕ) → ℕ
+mix zero s0 s1 s2 s3 = bit_xor (bit_xor (bit_xor (mul 2 s0) (mul 3 s1)) s2) s3
+mix (suc zero) s0 s1 s2 s3 = bit_xor (bit_xor (bit_xor s0 (mul 2 s1)) (mul 3 s2)) s3
+mix (suc (suc zero)) s0 s1 s2 s3 = bit_xor (bit_xor (bit_xor s0 s1) (mul 2 s2)) (mul 3 s3)
+mix (suc (suc (suc r))) s0 s1 s2 s3 = bit_xor (bit_xor (bit_xor (mul 3 s0) s1) s2) (mul 2 s3)
+
+unfoldable pub MixColumns : List ℕ → List ℕ
+MixColumns s = state (λ r c. mix r (at s 0 c) (at s 1 c) (at s 2 c) (at s 3 c))
+
+-- Section 5.1.4, and the xor of two words in section 5.2.
+abbrev pub xor : List ℕ → List ℕ → List ℕ
+xor a b = zip_with bit_xor a b
+
+-- The 16 bytes w[4 * round .. 4 * round + 3] of a key schedule, and the 4 bytes w[i].
+abbrev pub round_key : (w : List ℕ) (round : ℕ) → List ℕ
+round_key w round = take 16 (drop (16 * round) w)
+
+abbrev pub word : (w : List ℕ) (i : ℕ) → List ℕ
+word w i = take 4 (drop (4 * i) w)
+
+-- Algorithm 1, lines 5 to 8.
+unfoldable pub Round : (w : List ℕ) (round : ℕ) (s : List ℕ) → List ℕ
+Round w round s = xor (MixColumns (ShiftRows (SubBytes s))) (round_key w round)
+
+-- Algorithm 1, the loop: `count` rounds, and the first of them is `round`.
+unfoldable pub Rounds : (count : ℕ) (w : List ℕ) (round : ℕ) (s : List ℕ) → List ℕ
+Rounds zero w round s = s
+Rounds (suc count) w round s = Rounds count w (suc round) (Round w round s)
+
+-- Algorithm 1, lines 10 to 12.
+unfoldable pub LastRound : (w : List ℕ) (round : ℕ) (s : List ℕ) → List ℕ
+LastRound w round s = xor (ShiftRows (SubBytes s)) (round_key w round)
+
+-- Algorithm 1, Cipher(in, Nr, w).
+unfoldable pub Cipher : (input : List ℕ) (Nr : ℕ) (w : List ℕ) → List ℕ
+Cipher input Nr w = LastRound w Nr (Rounds (Nr - 1) w 1 (xor input (round_key w 0)))
+
+-- Section 5.2, equations 5.10 and 5.11, and table 5: Rcon[j] is x^(j - 1) and three zeros.
+abbrev pub RotWord : List ℕ → List ℕ
+RotWord a = get_or a 1 0 ∷ get_or a 2 0 ∷ get_or a 3 0 ∷ get_or a 0 0 ∷ []
+
+abbrev pub SubWord : List ℕ → List ℕ
+SubWord a = map Sbox a
+
+abbrev pub Rcon : ℕ → List ℕ
+Rcon j = pow 2 (j - 1) ∷ 0 ∷ 0 ∷ 0 ∷ []
+
+-- Algorithm 2, lines 9 to 13: what becomes of temp = w[i - 1].
+unfoldable pub temp : (Nk i : ℕ) (t : List ℕ) → List ℕ
+temp Nk i t =
+  cond (eqb (i % Nk) 0) (xor (SubWord (RotWord t)) (Rcon (i / Nk)))
+    (cond (ltb 6 Nk && eqb (i % Nk) 4) (SubWord t) t)
+
+-- Algorithm 2, line 14: w[i], from the words before it.
+unfoldable pub next_word : (Nk i : ℕ) (w : List ℕ) → List ℕ
+next_word Nk i w = xor (word w (i - Nk)) (temp Nk i (word w (i - 1)))
+
+-- Algorithm 2, the loop from line 7: `count` words more, and the first of them is w[i].
+unfoldable pub extend : (count Nk i : ℕ) (w : List ℕ) → List ℕ
+extend zero Nk i w = w
+extend (suc count) Nk i w = extend count Nk (suc i) (w ++ next_word Nk i w)
+
+-- Algorithm 2, for a key of Nk words: 4 * (Nr + 1) words in all.
+abbrev pub KeyExpansion : (Nk Nr : ℕ) (key : List ℕ) → List ℕ
+KeyExpansion Nk Nr key = extend (4 * (Nr + 1) - Nk) Nk Nk key
+
+-- Section 5, equation 5.1 and table 3.
+unfoldable pub AES-128 : (key input : List ℕ) → List ℕ
+AES-128 key input = Cipher input 10 (KeyExpansion 4 10 key)
+
+unfoldable pub AES-256 : (key input : List ℕ) → List ℕ
+AES-256 key input = Cipher input 14 (KeyExpansion 8 14 key)
+
+-- The cipher with a key schedule that is already made.
+abbrev pub keyed : (Nr : ℕ) (w : List ℕ) → (input : List ℕ) → List ℕ
+keyed Nr w input = Cipher input Nr w
+
+-- ---- NIST SP 800-38D. `CIPH` is the block cipher with its key.
+
+-- Section 6.2. The last four bytes, as a number, grow by one modulo 2 ^ 32.
+unfoldable pub inc32 : List ℕ → List ℕ
+inc32 x = take 12 x ++ big_endian 4 ((of_big_endian (drop 12 x) + 1) % 2 ^ 32)
+
+-- Section 6.3. R is 11100001 and 120 zeros.
+abbrev pub R : ℕ
+R = 0xe1 * 2 ^ 120
+
+-- Section 6.3, algorithm 1, step 3, from i on: `count` turns are left. Bit x_i of a block is bit 127 - i of its
+-- number, LSB_1 is the remainder by 2, and a shift to the right is the half.
+unfoldable pub product_steps : (count i x z v : ℕ) → ℕ
+product_steps zero i x z v = z
+product_steps (suc count) i x z v =
+  product_steps count (suc i) x (bit_xor z (bit x (127 - i) * v)) (bit_xor (v / 2) (v % 2 * R))
+
+-- Section 6.3. The product of two blocks.
+unfoldable pub product : (x y : ℕ) → ℕ
+product x y = product_steps 128 0 x 0 y
+
+-- Section 6.4, algorithm 2, step 3: take in the first `count` blocks of xs, where y is the last Y.
+unfoldable pub hash_blocks : (count h y : ℕ) (xs : List ℕ) → ℕ
+hash_blocks zero h y xs = y
+hash_blocks (suc count) h y xs =
+  hash_blocks count h (product (bit_xor y (of_big_endian (take 16 xs))) h) (drop 16 xs)
+
+-- Section 6.4. GHASH for the subkey h, of whole blocks.
+unfoldable pub GHASH : (h xs : List ℕ) → List ℕ
+GHASH h xs = big_endian 16 (hash_blocks (length xs / 16) (of_big_endian h) 0 xs)
+
+-- Section 6.5, algorithm 3, steps 4 and 5: the block that is `n` after ICB.
+unfoldable pub counter_block : (ICB : List ℕ) (n : ℕ) → List ℕ
+counter_block ICB zero = ICB
+counter_block ICB (suc n) = inc32 (counter_block ICB n)
+
+-- Byte i of CIPH(CB_1) || CIPH(CB_2) || ...
+unfoldable pub keystream : (CIPH : List ℕ → List ℕ) (ICB : List ℕ) (i : ℕ) → ℕ
+keystream CIPH ICB i = get_or (CIPH (counter_block ICB (i / 16))) (i % 16) 0
+
+-- Xor a list with a stream, from place i of the stream on.
+abbrev pub xor_from : (stream : ℕ → ℕ) (i : ℕ) (xs : List ℕ) → List ℕ
+xor_from stream i [] = []
+xor_from stream i (x ∷ xs) = bit_xor x (stream i) ∷ xor_from stream (suc i) xs
+
+-- Xor only the first n numbers. A loop that has done n of them holds this list.
+unfoldable pub xor_first : (stream : ℕ → ℕ) (i n : ℕ) (xs : List ℕ) → List ℕ
+xor_first stream i zero xs = xs
+xor_first stream i (suc n) [] = []
+xor_first stream i (suc n) (x ∷ xs) = bit_xor x (stream i) ∷ xor_first stream (suc i) n xs
+
+-- Section 6.5, algorithm 3, steps 6 to 8. Each byte of X meets the byte of its own block of the keystream, and a last
+-- block that is not full meets only the first bytes of its one.
+unfoldable pub GCTR : (CIPH : List ℕ → List ℕ) (ICB X : List ℕ) → List ℕ
+GCTR CIPH ICB X = xor_from (keystream CIPH ICB) 0 X
+
+-- Section 7.1, algorithm 4, step 2, for an IV of 96 bits.
+abbrev pub J0 : (IV : List ℕ) → List ℕ
+J0 IV = IV ++ (0 ∷ 0 ∷ 0 ∷ 1 ∷ [])
+
+-- Steps 4 and 5: a list, and zeros up to a multiple of 16 bytes.
+unfoldable pub pad : List ℕ → List ℕ
+pad xs = xs ++ replicate ((16 - length xs % 16) % 16) 0
+
+-- Step 5: [len(A)]_64 || [len(C)]_64, where len counts bits.
+abbrev pub lengths : (A C : List ℕ) → List ℕ
+lengths A C = big_endian 8 (8 * length A) ++ big_endian 8 (8 * length C)
+
+-- Steps 1, 5 and 6: the tag of additional data and a ciphertext, with all its 128 bits.
+unfoldable pub tag : (CIPH : List ℕ → List ℕ) (IV A C : List ℕ) → List ℕ
+tag CIPH IV A C = GCTR CIPH (J0 IV) (GHASH (CIPH (replicate 16 0)) (pad A ++ pad C ++ lengths A C))
+
+-- Step 3. Decryption, in step 4 of algorithm 5, is the same on the ciphertext.
+abbrev pub encrypt : (CIPH : List ℕ → List ℕ) (IV P : List ℕ) → List ℕ
+encrypt CIPH IV P = GCTR CIPH (inc32 (J0 IV)) P
+
+abbrev pub decrypt : (CIPH : List ℕ → List ℕ) (IV C : List ℕ) → List ℕ
+decrypt CIPH IV C = GCTR CIPH (inc32 (J0 IV)) C
+
+-- Section 5.2.1.1, in bytes: a text has at most 2 ^ 39 - 256 bits, and additional data at most 2 ^ 64 - 1.
+abbrev pub max_text : ℕ
+max_text = 2 ^ 36 - 32
+
+abbrev pub max_aad : ℕ
+max_aad = 2 ^ 61 - 1
+
+abbrev pub Allowed : (A P : List ℕ) → Type 0
+Allowed A P = (length A ≤ max_aad) × (length P ≤ max_text)
+
+-- Section 7.1, algorithm 4: GCM-AE(IV, P, A) = (C, T).
+abbrev pub GCM-AE : (CIPH : List ℕ → List ℕ) (IV P A : List ℕ) → List ℕ × List ℕ
+GCM-AE CIPH IV P A = (encrypt CIPH IV P, tag CIPH IV A (encrypt CIPH IV P))
+
+-- Section 7.2, algorithm 5: what GCM-AD(IV, C, A, T) accepts, and the text that it then returns.
+abbrev pub Opens : (CIPH : List ℕ → List ℕ) (IV C A T P : List ℕ) → Type 0
+Opens CIPH IV C A T P = Allowed A C × (T ≡ tag CIPH IV A C) × (P ≡ decrypt CIPH IV C)
+
+-- What `seal` returns in place of a tag when it refuses. Not in the standard.
+abbrev pub no_tag : List ℕ
+no_tag = replicate 16 0

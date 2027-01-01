@@ -1,0 +1,33 @@
+//! Negative control. The tag must be checked before anything is decrypted.
+use stack_aesgcm::seal_256;
+use stack_tagcmp::equal16;
+
+ghost { from Rattle.stack_aesgcm.specs.Defs use AES-256 as AES_256, Allowed, decrypt, tag as spec_tag };
+
+/// A copy of `open_256` in src/lib.rt with one deliberate bug. The functions behind it are private to that
+/// crate, so the right tag comes in as an argument, `expected`, and `seal_256` decrypts: in GCM that is the
+/// same step as to encrypt.
+#[total]
+pub fn decrypt_first(
+    key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], data: &mut [u8], tag: &[u8; 16],
+    expected: &[u8; 16],
+) -> bool
+    requires { expected.now ≡ spec_tag (AES_256 key.now) nonce.now aad.now data.old }
+    ensures accepts {
+        Allowed aad.now data.old → tag.now ≡ spec_tag (AES_256 key.now) nonce.now aad.now data.old
+            → result ≡ true
+    }
+    ensures allowed { result ≡ true → Allowed aad.now data.old }
+    ensures authentic { result ≡ true → tag.now ≡ spec_tag (AES_256 key.now) nonce.now aad.now data.old }
+    ensures value { result ≡ true → data.new ≡ decrypt (AES_256 key.now) nonce.now data.old }
+    ensures size { length data.new ≡ length data.old }
+    ensures kept { result ≡ false → data.new ≡ data.old }
+{
+    // Wrong: a forged message has been decrypted by the time its tag is refused, and the
+    // unauthenticated plaintext stays in `data`. The comparison must come first.
+    let (_, done) = seal_256(key, nonce, aad, data);
+    if !done {
+        return false;
+    }
+    equal16(expected, tag)
+}

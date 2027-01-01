@@ -60,6 +60,7 @@ targets=(
     //enroll:stack_enroll
     //webhook:stack_webhook
     //paseto:stack_paseto
+    //aesgcm:stack_aesgcm
     //examples/roundtrip:roundtrip //examples/frame:frame //examples/cursor:cursor
     //examples/stream:stream //examples/compressed_receiver:compressed_receiver
     //examples/sealed:sealed //examples/minisign:minisign_verify //examples/age:age_decrypt
@@ -124,6 +125,7 @@ executables=(
     //enroll/tests:enroll_vectors
     //webhook/tests:webhook_vectors
     //paseto/tests:paseto_vectors
+    //aesgcm/tests:aesgcm_vectors
 )
 
 case "${1:-full}" in

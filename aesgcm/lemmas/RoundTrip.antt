@@ -1,0 +1,39 @@
+-- Opening what was sealed gives the message back, for any block cipher in the place of CIPH.
+
+from Prim.Native.Nat use bit_xor, suc, ℕ
+from Rattle.stack_aesgcm.specs.Defs use
+    Allowed, GCM-AE, GCTR, J0, Opens, decrypt, encrypt, inc32, keystream, max_aad, max_text, xor_from
+from native.Bits use bit_xor_cancel_right
+from native.List use length
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+length-xor_from : (stream : ℕ → ℕ) (i : ℕ) (xs : List ℕ) → length (xor_from stream i xs) ≡ length xs
+length-xor_from stream i [] = refl
+length-xor_from stream i (x ∷ xs) = ap suc (length-xor_from stream (suc i) xs)
+
+xor_from-twice : (stream : ℕ → ℕ) (i : ℕ) (xs : List ℕ) → xor_from stream i (xor_from stream i xs) ≡ xs
+xor_from-twice stream i [] = refl
+xor_from-twice stream i (x ∷ xs) = cc (bit_xor_cancel_right x (stream i), xor_from-twice stream (suc i) xs)
+
+pub GCTR-length : (CIPH : List ℕ → List ℕ) (ICB X : List ℕ) → length (GCTR CIPH ICB X) ≡ length X
+unfolding GCTR
+GCTR-length CIPH ICB X = length-xor_from (keystream CIPH ICB) 0 X
+
+pub encrypt-length : (CIPH : List ℕ → List ℕ) (IV P : List ℕ) → length (encrypt CIPH IV P) ≡ length P
+encrypt-length CIPH IV P = GCTR-length CIPH (inc32 (J0 IV)) P
+
+pub decrypt-encrypt : (CIPH : List ℕ → List ℕ) (IV P : List ℕ) → decrypt CIPH IV (encrypt CIPH IV P) ≡ P
+unfolding GCTR
+decrypt-encrypt CIPH IV P = xor_from-twice (keystream CIPH (inc32 (J0 IV))) 0 P
+
+-- The headline. What GCM makes of a message of an allowed length is accepted by the receiver, who reads that message.
+pub open-seal : (CIPH : List ℕ → List ℕ) (IV P A : List ℕ) → Allowed A P
+  → Opens CIPH IV (GCM-AE CIPH IV P A).0 A (GCM-AE CIPH IV P A).1 P
+open-seal CIPH IV P A fits =
+  ((fits.0, omega only (fits.1, encrypt-length CIPH IV P)), refl, sym (decrypt-encrypt CIPH IV P))
+
+-- A ciphertext opens to one message only.
+pub opens-one : (CIPH : List ℕ → List ℕ) (IV C A T one other : List ℕ)
+  → Opens CIPH IV C A T one → Opens CIPH IV C A T other → one ≡ other
+opens-one CIPH IV C A T one other p q = p.2 ∙ sym q.2

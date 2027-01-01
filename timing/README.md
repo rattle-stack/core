@@ -22,9 +22,9 @@ timing_leaky_jump: secret 'ones': a jump depends on it in timing_leaky_jump::mai
 
 ## Would it notice?
 
-A test that passes can also be a test that can't fail. So we broke 24 libraries in 54 ways that keep
+A test that passes can also be a test that can't fail. So we broke 25 libraries in 59 ways that keep
 every answer right and leak: a table, a branch on a secret bit, a comparison that stops early. Each
-of the 54 is caught by the program of its own library. They were release builds without proofs, made
+of the 59 is caught by the program of its own library. They were release builds without proofs, made
 with Preview 4 of the Rattle Foundation's compiler. Three were missed at first, and the programs now have
 inputs for them:
 

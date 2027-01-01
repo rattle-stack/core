@@ -1,0 +1,85 @@
+-- The counter blocks of GCTR, and a list that is encrypted up to some place.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.stack_aesgcm.specs.Defs use
+    J0, big_endian, counter_block, inc32, keystream, of_big_endian, xor_first, xor_from
+from Rattle.stack_aesgcm.specs.Lemmas.Lists use get_or-of
+from native.List use drop, drop_left, get_elem?, get_or, length, set, take, take_left
+from native.Nat use mod-eq_of_lt
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+counter-back : (n : ℕ) → n < 2 ^ 32 → of_big_endian (big_endian 4 n) ≡ n
+counter-back n low = omega
+
+pub inc32-next : (iv : List ℕ) (m : ℕ) → length iv ≡ 12 → m + 1 < 2 ^ 32
+  → inc32 (iv ++ big_endian 4 m) ≡ iv ++ big_endian 4 (m + 1)
+unfolding inc32
+inc32-next iv m size low =
+  let tail : List ℕ = big_endian 4 m in
+  let front : take 12 (iv ++ tail) ≡ iv = ap (λ n. take n (iv ++ tail)) (sym size) ∙ take_left iv tail in
+  let back : drop 12 (iv ++ tail) ≡ tail = ap (λ n. drop n (iv ++ tail)) (sym size) ∙ drop_left iv tail in
+  let number : of_big_endian (drop 12 (iv ++ tail)) ≡ m = ap of_big_endian back ∙ counter-back m omega in
+  ap₂ (λ a b. a ++ b) front (ap (λ k. big_endian 4 ((k + 1) % 2 ^ 32)) number ∙ ap (big_endian 4) (mod-eq_of_lt low))
+
+-- The block that is n after the one with `first` has the counter first + n.
+pub counter-at : (iv : List ℕ) (first n : ℕ) → length iv ≡ 12 → first + n < 2 ^ 32
+  → counter_block (iv ++ big_endian 4 first) n ≡ iv ++ big_endian 4 (first + n)
+unfolding counter_block
+counter-at iv first zero size low = let e : first ≡ first + 0 = omega in ap (λ k. iv ++ big_endian 4 k) e
+counter-at iv first (suc n) size low =
+  let low' : first + n < 2 ^ 32 = omega in
+  let low'' : first + n + 1 < 2 ^ 32 = omega in
+  let e : first + n + 1 ≡ first + suc n = omega in
+  ap inc32 (counter-at iv first n size low') ∙ inc32-next iv (first + n) size low''
+    ∙ ap (λ k. iv ++ big_endian 4 k) e
+
+pub J0-counter : (iv : List ℕ) → iv ++ big_endian 4 1 ≡ J0 iv
+J0-counter iv = refl
+
+pub text-counter : (iv : List ℕ) → length iv ≡ 12 → iv ++ big_endian 4 2 ≡ inc32 (J0 iv)
+text-counter iv size = sym (ap inc32 (sym (J0-counter iv)) ∙ inc32-next iv 1 size omega)
+
+-- A byte read from the current block is the keystream's byte.
+pub keystream-at : (CIPH : List ℕ → List ℕ) (ICB : List ℕ) (i : ℕ) (pad : List ℕ) (v : ℕ)
+  → pad ≡ CIPH (counter_block ICB (i / 16)) → get_elem? pad (i % 16) ≡ some v → v ≡ keystream CIPH ICB i
+unfolding keystream
+keystream-at CIPH ICB i pad v is found = sym (get_or-of pad (i % 16) found) ∙ ap (λ l. get_or l (i % 16) 0) is
+
+-- Xoring one more number moves the finished part on by one.
+xor_first-step : (stream : ℕ → ℕ) (i n : ℕ) (xs : List ℕ)
+  → set (xor_first stream i n xs) n (bit_xor (get_or (xor_first stream i n xs) n 0) (stream (i + n)))
+    ≡ xor_first stream i (suc n) xs
+unfolding xor_first
+xor_first-step stream i zero [] = refl
+xor_first-step stream i zero (x ∷ xs) = let e : i + 0 ≡ i = omega in ap (λ k. bit_xor x (stream k) ∷ xs) e
+xor_first-step stream i (suc n) [] = refl
+xor_first-step stream i (suc n) (x ∷ xs) =
+  let e : i + suc n ≡ suc i + n = omega in
+  let rest : List ℕ = xor_first stream (suc i) n xs in
+  ap (λ k. bit_xor x (stream i) ∷ set rest n (bit_xor (get_or rest n 0) (stream k))) e
+    ∙ ap (λ t. bit_xor x (stream i) ∷ t) (xor_first-step stream (suc i) n xs)
+
+-- When every number is done, the finished list is the whole xor.
+pub xor_first-all : (stream : ℕ → ℕ) (i : ℕ) (xs : List ℕ) → xor_first stream i (length xs) xs ≡ xor_from stream i xs
+unfolding xor_first
+xor_first-all stream i [] = refl
+xor_first-all stream i (x ∷ xs) = ap (λ t. bit_xor x (stream i) ∷ t) (xor_first-all stream (suc i) xs)
+
+pub xor_first-none : (stream : ℕ → ℕ) (i : ℕ) (xs : List ℕ) → xor_first stream i 0 xs ≡ xs
+unfolding xor_first
+xor_first-none stream i xs = refl
+
+-- One turn of the loop, with the places written as a program writes them.
+pub xor_first-next : (stream : ℕ → ℕ) (n : ℕ) (xs ys : List ℕ) (v w : ℕ)
+  → ys ≡ xor_first stream 0 n xs → get_elem? ys n ≡ some v → w ≡ stream n
+  → set ys n (bit_xor v w) ≡ xor_first stream 0 (n + 1) xs
+xor_first-next stream n xs ys v w held found key =
+  let place : n ≡ 0 + n = omega in
+  let next : suc n ≡ n + 1 = omega in
+  let now : v ≡ get_or (xor_first stream 0 n xs) n 0 = sym (get_or-of ys n found) ∙ ap (λ l. get_or l n 0) held in
+  ap (λ l. set l n (bit_xor v w)) held
+    ∙ ap (λ a. set (xor_first stream 0 n xs) n (bit_xor a w)) now
+    ∙ ap (λ b. set (xor_first stream 0 n xs) n (bit_xor (get_or (xor_first stream 0 n xs) n 0) b)) (key ∙ ap stream place)
+    ∙ xor_first-step stream 0 n xs ∙ ap (λ k. xor_first stream 0 k xs) next

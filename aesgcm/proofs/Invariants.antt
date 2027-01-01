@@ -1,0 +1,90 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.stack_aesgcm.crate.given use absorb-given, cipher-given, expand_128-given, expand_256-given, gctr-given,
+    invert_bytes-given, load_block-given, multiply_blocks-given, multiply_bytes-given
+use Rattle.stack_aesgcm.specs.Defs as specs
+from Rattle.stack_shamir.specs.Defs use mul_bits
+from Rattle.stack_shamir.specs.Lemmas.Field use inv_steps
+from native.List use get_or, length, replicate, take
+from std.List use ◌++◌
+from std.Path use ◌≡◌
+
+-- In each lane, what the remaining steps add to the sum completes the product.
+abbrev pub multiply_bytes {𝓁} : multiply_bytes-given {𝓁, _}
+multiply_bytes = record {
+  loop-i = λ now. (now.i ≤ 8)
+    × ((k : ℕ) → k < 16
+        → bit_xor (get_or now.sum k 0) (mul_bits (8 - now.i) (get_or now.x k 0) (get_or now.y k 0))
+          ≡ mul_bits 8 (get_or now.a k 0) (get_or now.b k 0));
+  loop-i-measure = λ now. 8 - now.i;
+}
+
+abbrev pub invert_bytes {𝓁} : invert_bytes-given {𝓁, _}
+invert_bytes = record {
+  loop-i = λ now. (now.i ≤ 7)
+    × ((k : ℕ) → k < 16
+        → inv_steps (7 - now.i) (get_or now.x k 0) (get_or now.r k 0) ≡ inv_steps 7 (get_or now.a k 0) 1);
+  loop-i-measure = λ now. 7 - now.i;
+}
+
+-- The rounds that are left take the state to where all of them take the first state.
+abbrev pub cipher {𝓁} : cipher-given {𝓁, _}
+cipher = record {
+  loop-round = λ now. (1 ≤ now.round) × (now.round ≤ now.rounds)
+    × (specs.Rounds (now.rounds - now.round) now.w.now now.round now.s
+        ≡ specs.Rounds (now.rounds - 1) now.w.now 1 (specs.xor now.input.now (specs.round_key now.w.now 0)));
+  loop-round-measure = λ now. now.rounds - now.round;
+}
+
+-- The words that are left, written after the first i, give the whole schedule. The constant is that of the next turn
+-- that needs one.
+abbrev pub expand_128 {𝓁} : expand_128-given {𝓁, _}
+expand_128 = record {
+  loop-i = λ now. (4 ≤ now.i) × (now.i ≤ 44) × (now.rcon ≡ specs.pow 2 ((now.i + 3) / 4 - 1))
+    × (specs.extend (44 - now.i) 4 now.i (take (4 * now.i) now.w) ≡ specs.KeyExpansion 4 10 now.key.now);
+  loop-i-measure = λ now. 44 - now.i;
+}
+
+abbrev pub expand_256 {𝓁} : expand_256-given {𝓁, _}
+expand_256 = record {
+  loop-i = λ now. (8 ≤ now.i) × (now.i ≤ 60) × (now.rcon ≡ specs.pow 2 ((now.i + 7) / 8 - 1))
+    × (specs.extend (60 - now.i) 8 now.i (take (4 * now.i) now.w) ≡ specs.KeyExpansion 8 14 now.key.now);
+  loop-i-measure = λ now. 60 - now.i;
+}
+
+-- The first pos bytes are done. Inside a block, `pad` is that block of the keystream.
+abbrev pub gctr {𝓁} : gctr-given {𝓁, _}
+gctr = record {
+  loop-pos = λ now.
+    let ICB = now.nonce.now ++ specs.big_endian 4 now.first in
+    (now.pos ≤ length now.args.data.old)
+    × (now.data.old ≡ specs.xor_first (specs.keystream (specs.keyed now.rounds now.w.now) ICB) 0 now.pos now.args.data.old)
+    × (0 < now.pos % 16
+        → now.pad ≡ specs.Cipher (specs.counter_block ICB (now.pos / 16)) now.rounds now.w.now);
+  loop-pos-measure = λ now. length now.data - now.pos;
+}
+
+abbrev pub multiply_blocks {𝓁} : multiply_blocks-given {𝓁, _}
+multiply_blocks = record {
+  loop-i = λ now. (now.i ≤ 128)
+    × (specs.product_steps (128 - now.i) now.i now.x now.z now.v ≡ specs.product now.x now.y);
+  loop-i-measure = λ now. 128 - now.i;
+}
+
+-- The first i bytes are copied, and the others are still zero.
+abbrev pub load_block {𝓁} : load_block-given {𝓁, _}
+load_block = record {
+  loop-i = λ now. (now.i ≤ now.count) × (now.block ≡ take now.i now.data.now ++ replicate (16 - now.i) 0);
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+-- Taking in what is left from here ends where taking in all of it from the start does.
+abbrev pub absorb {𝓁} : absorb-given {𝓁, _}
+absorb = record {
+  blocks = λ now.
+    specs.hash_blocks (length (specs.pad now.rest.now) / 16) now.h now.y (specs.pad now.rest.now)
+      ≡ specs.hash_blocks (length (specs.pad now.data.now) / 16) now.h now.start (specs.pad now.data.now);
+  blocks-measure = λ now. length now.rest;
+}
