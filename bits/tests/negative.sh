@@ -9,7 +9,7 @@ status=0
 output=$(bazel --ignore_all_rc_files run --jobs=1 --color=no --noshow_progress \
     "--override_module=rattle=$module" //bits/tests/wrong:wrong.dev 2>&1) || status=$?
 if ! grep -Fq 'error: `align_up_always` has goals' <<<"$output" ||
-   ! grep -Eq '^ *goal returns(-[a-z0-9_]+)*-clause-near,' <<<"$output" ||
+   ! grep -Eq '^ *goal returns(-[A-Za-z0-9_]+)*-clause-near,' <<<"$output" ||
    [[ $(grep -c '^ *goal ' <<<"$output") -ne 1 ]]; then
     printf '%s\n' "$output" >&2
     echo "Expected only align_up_always's near postcondition to remain open. Bazel status $status." >&2

@@ -1,0 +1,352 @@
+//! Reads Ed25519 public keys from JSON Web Keys and JSON Web Key Sets (RFC 7517), where they have the key
+//! type OKP of RFC 8037. The definitions are in `specs/Defs.antt`.
+//!
+//! This library fetches nothing. A key set is only as trustworthy as the connection that it came over.
+
+use stack_json::{Elements, Lookup, Value, parse};
+use stack_sha256::Sha256;
+
+ghost { from native.List use take };
+ghost { from Rattle.stack_json.specs.Defs use ElementsLeft, ObjectText, Says };
+ghost { from Rattle.stack_jws.specs.Defs use SomeBytes, encode };
+ghost { from text.TextBytes use bytes };
+
+/// Why there is no key. `specs.BecauseFind` and `specs.BecauseRead` say what each of them means.
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub enum Refusal {
+    /// The set is not a JSON object with one `keys` that is an array. Or the single key is not a JSON
+    /// object.
+    Malformed,
+    /// No key of the set has this key id and is of type OKP with the curve Ed25519.
+    NoKey,
+    /// Two or more keys of the set have this key id and are of this type.
+    TwoKeys,
+    /// The single key is not of type OKP with the curve Ed25519.
+    OtherType,
+    /// There is a `d`. That is where a private key stands, so take this as an alarm: if it is one, whoever
+    /// could read the document can sign with it.
+    Private,
+    /// There is a `use`, and it is not `sig`.
+    Use,
+    /// There is a `key_ops`, and it is not a list with `verify` in it.
+    Operations,
+    /// There is an `alg`, and it is not `EdDSA` or `Ed25519`.
+    Algorithm,
+    /// `x` is missing, occurs twice, or is not the base64url text of 32 bytes.
+    PublicKey,
+}
+
+// ---- Members of an object
+
+/// Whether the value is a string that says `wanted`.
+#[total]
+fn is_text(value: Value<'_>, wanted: &[u8]) -> bool
+    ensures value { specs.Tells result (Says value.text.now wanted.now) }
+{
+    let Some(text) = value.string() else { return false; };
+    text.is(wanted)
+}
+
+/// Whether one member and no other has the name, and its value is a string that says `wanted`.
+#[total]
+fn says(object: Value<'_>, name: &[u8], wanted: &[u8]) -> bool
+    ensures value {
+        (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → specs.Tells result (specs.Found name.now (λ value. Says value wanted.now) members)
+    }
+    ensures object { result ≡ true → (members : List (List ℕ)) × ObjectText 127 members object.text.now }
+{
+    let Lookup::One(value) = object.get(name) else { return false; };
+    is_text(value, wanted)
+}
+
+/// Whether no member has the name.
+#[total]
+fn absent(object: Value<'_>, name: &[u8]) -> bool
+    ensures value {
+        (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → specs.Tells result (specs.Absent name.now members)
+    }
+{
+    match object.get(name) {
+        Lookup::Missing => true,
+        _ => false,
+    }
+}
+
+/// Whether no member has the name, or only one and its value is a string that says `wanted`.
+#[total]
+fn says_or_absent(object: Value<'_>, name: &[u8], wanted: &[u8]) -> bool
+    ensures value {
+        (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → specs.Tells result (specs.Optional name.now (λ value. Says value wanted.now) members)
+    }
+{
+    match object.get(name) {
+        Lookup::Missing => true,
+        Lookup::One(value) => is_text(value, wanted),
+        _ => false,
+    }
+}
+
+/// Whether one of the elements to come is a string that says `wanted`.
+#[total]
+fn some_says(start: Elements<'_>, wanted: &[u8]) -> bool
+    ensures value {
+        (elements : List (List ℕ)) → ElementsLeft elements start.rest.now
+            → specs.Tells result (specs.Any (λ one. Says one wanted.now) elements)
+    }
+{
+    let mut elements = start;
+    while let Some(element) = elements.next() {
+        if is_text(element, wanted) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the value is an array with a string that says `wanted`.
+#[total]
+fn lists(value: Value<'_>, wanted: &[u8]) -> bool
+    ensures value { specs.Tells result (specs.Listed wanted.now value.text.now) }
+{
+    let Some(elements) = value.elements() else { return false; };
+    some_says(elements, wanted)
+}
+
+// ---- One key
+
+/// Whether the object has the type OKP and the curve Ed25519.
+#[total]
+fn of_type(object: Value<'_>) -> bool
+    ensures value {
+        (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → specs.Tells result (specs.OfType members)
+    }
+{
+    if !says(object, b"kty", b"OKP") {
+        return false;
+    }
+    says(object, b"crv", b"Ed25519")
+}
+
+/// Whether `key_ops` allows to verify, or is not there.
+#[total]
+fn operations_right(object: Value<'_>) -> bool
+    ensures value {
+        (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → specs.Tells result (specs.OperationsRight members)
+    }
+{
+    match object.get(b"key_ops") {
+        Lookup::Missing => true,
+        Lookup::One(value) => lists(value, b"verify"),
+        _ => false,
+    }
+}
+
+/// Whether `alg` is one of the two names of the algorithm, or is not there.
+#[total]
+fn algorithm_right(object: Value<'_>) -> bool
+    ensures value {
+        (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → specs.Tells result (specs.AlgorithmRight members)
+    }
+{
+    if says_or_absent(object, b"alg", b"EdDSA") {
+        return true;
+    }
+    says_or_absent(object, b"alg", b"Ed25519")
+}
+
+/// The 32 bytes that a string stands for in base64url.
+#[total]
+fn point(value: Value<'_>) -> Option<[u8; 32]>
+    ensures found { (key : _) → result ≡ Some key → specs.IsPoint key value.text.now }
+    ensures refused { result ≡ None → (key : List ℕ) → specs.IsPoint key value.text.now → ⊥ }
+{
+    let Some(text) = value.string() else { return None; };
+    let mut said = [0u8; 43];
+    let Some(size) = text.read(&mut said) else { return None; };
+    let mut key = [0u8; 32];
+    let Some(count) = stack_jws::decode(said.split_at(size).0, &mut key) else { return None; };
+    if count != 32 {
+        return None;
+    }
+    Some(key)
+}
+
+/// The key in `x`.
+#[total]
+fn public_key(object: Value<'_>) -> Option<[u8; 32]>
+    ensures found {
+        (key : _) → result ≡ Some key → (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → specs.Found (bytes "x") (specs.IsPoint key) members
+    }
+    ensures refused {
+        result ≡ None → (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → (key : List ℕ) → specs.Found (bytes "x") (specs.IsPoint key) members → ⊥
+    }
+{
+    let Lookup::One(value) = object.get(b"x") else { return None; };
+    point(value)
+}
+
+/// The key in an object of the right type, if it is usable.
+#[total]
+fn usable(object: Value<'_>) -> Result<[u8; 32], Refusal>
+    ensures right {
+        (key : _) → result ≡ Ok key → (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → specs.Usable key members
+    }
+    ensures wrong {
+        (why : types.Refusal) → result ≡ Err why → (members : List (List ℕ))
+            → ObjectText 127 members object.text.now → specs.Fault why members
+    }
+{
+    if !absent(object, b"d") {
+        return Err(Refusal::Private);
+    }
+    if !says_or_absent(object, b"use", b"sig") {
+        return Err(Refusal::Use);
+    }
+    if !operations_right(object) {
+        return Err(Refusal::Operations);
+    }
+    if !algorithm_right(object) {
+        return Err(Refusal::Algorithm);
+    }
+    match public_key(object) {
+        Some(key) => Ok(key),
+        None => Err(Refusal::PublicKey),
+    }
+}
+
+/// `read_ed25519` without the clause `complete`, which follows from the other two.
+#[total]
+fn read(document: &[u8]) -> Result<[u8; 32], Refusal>
+    ensures right { (key : _) → result ≡ Ok key → specs.ReadsKey document.now key }
+    ensures wrong { (why : types.Refusal) → result ≡ Err why → specs.BecauseRead why document.now }
+{
+    let Some(object) = parse(document) else { return Err(Refusal::Malformed); };
+    if object.members().is_none() {
+        return Err(Refusal::Malformed);
+    }
+    if !of_type(object) {
+        return Err(Refusal::OtherType);
+    }
+    usable(object)
+}
+
+/// Read a document that is one JSON Web Key, such as the public key in RFC 8037 appendix A.2. A `kid` in it
+/// has no effect.
+#[total]
+pub fn read_ed25519(document: &[u8]) -> Result<[u8; 32], Refusal>
+    ensures right { (key : _) → result ≡ Ok key → specs.ReadsKey document.now key }
+    ensures complete { (key : List ℕ) → specs.ReadsKey document.now key → result ≡ Ok key }
+    ensures wrong { (why : types.Refusal) → result ≡ Err why → specs.BecauseRead why document.now }
+{
+    read(document)
+}
+
+// ---- A set of keys
+
+/// Whether an element is an object of the right type with this key id.
+#[total]
+fn matches(element: Value<'_>, kid: &[u8]) -> bool
+    ensures value { specs.Tells result (specs.Candidate kid.now element.text.now) }
+{
+    if !says(element, b"kid", kid) {
+        return false;
+    }
+    of_type(element)
+}
+
+/// The one candidate among the elements to come. It reads them all.
+#[total]
+fn choose<'a>(start: Elements<'a>, kid: &[u8]) -> Result<Value<'a>, Refusal>
+    ensures one {
+        (it : _) → result ≡ Ok it → (elements : List (List ℕ)) → ElementsLeft elements start.rest.now
+            → specs.Chosen kid.now elements [ it.text.now ]
+    }
+    ensures wrong {
+        (why : types.Refusal) → result ≡ Err why → (elements : List (List ℕ))
+            → ElementsLeft elements start.rest.now → specs.Missed why kid.now elements
+    }
+{
+    let mut elements = start;
+    let mut found: Option<Value<'a>> = None;
+    let mut repeated = false;
+    while let Some(element) = elements.next() {
+        if matches(element, kid) {
+            if let Some(_) = found {
+                repeated = true;
+            }
+            found = Some(element);
+        }
+    }
+    match found {
+        None => Err(Refusal::NoKey),
+        Some(it) => if repeated { Err(Refusal::TwoKeys) } else { Ok(it) },
+    }
+}
+
+/// The elements of `keys` in a key set.
+#[total]
+fn keys(set: &[u8]) -> Option<Elements<'_>>
+    ensures found {
+        (it : _) → result ≡ Some it
+            → (elements : List (List ℕ)) × specs.KeysOf set.now elements × ElementsLeft elements it.rest.now
+    }
+    ensures refused { result ≡ None → (elements : List (List ℕ)) → specs.KeysOf set.now elements → ⊥ }
+{
+    let Some(object) = parse(set) else { return None; };
+    let Lookup::One(value) = object.get(b"keys") else { return None; };
+    value.elements()
+}
+
+/// `find_ed25519` without the clause `complete`, which follows from the other two.
+#[total]
+fn find(set: &[u8], kid: &[u8]) -> Result<[u8; 32], Refusal>
+    ensures right { (key : _) → result ≡ Ok key → specs.KeyFor set.now kid.now key }
+    ensures wrong { (why : types.Refusal) → result ≡ Err why → specs.BecauseFind why set.now kid.now }
+{
+    let Some(elements) = keys(set) else { return Err(Refusal::Malformed); };
+    match choose(elements, kid) {
+        Ok(one) => usable(one),
+        Err(why) => Err(why),
+    }
+}
+
+/// Find the Ed25519 public key with this key id in a JSON Web Key Set, the document that a login server
+/// publishes at its `jwks_uri`. Keys of other types, and elements that are no keys at all, are passed over.
+///
+/// `kid` may come from a token that nobody has checked yet, as `stack_jwt::key_id` gives it. It is only
+/// compared with the key ids in the set.
+#[total]
+pub fn find_ed25519(set: &[u8], kid: &[u8]) -> Result<[u8; 32], Refusal>
+    ensures right { (key : _) → result ≡ Ok key → specs.KeyFor set.now kid.now key }
+    ensures complete { (key : List ℕ) → specs.KeyFor set.now kid.now key → result ≡ Ok key }
+    ensures wrong { (why : types.Refusal) → result ≡ Err why → specs.BecauseFind why set.now kid.now }
+{
+    find(set, kid)
+}
+
+// ---- The thumbprint
+
+/// The SHA-256 thumbprint of an Ed25519 public key, by RFC 7638 and RFC 8037 section 2. Some servers use its
+/// base64url text as the key id.
+#[total]
+pub fn thumbprint(public_key: &[u8; 32]) -> [u8; 32]
+    ensures value { result ≡ specs.thumbprint public_key.now }
+{
+    let mut text = [0u8; 43];
+    let _ = stack_jws::encode(public_key, &mut text);
+    let mut hasher = Sha256::new();
+    hasher.update(b"{\"crv\":\"Ed25519\",\"kty\":\"OKP\",\"x\":\"");
+    hasher.update(&text);
+    hasher.update(b"\"}");
+    hasher.finish()
+}

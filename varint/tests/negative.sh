@@ -9,8 +9,8 @@ output=$(bazel --ignore_all_rc_files run --jobs=1 --color=no --noshow_progress \
     "--override_module=rattle=$module" //varint/tests/wrong:wrong.dev 2>&1) || status=$?
 if ! grep -Fq 'error: `read_u32_loose` has goals' <<<"$output" ||
    ! grep -Eq '^ *goal overflow_mul-result,' <<<"$output" ||
-   ! grep -Eq '^ *goal overflow_add-result(-[a-z0-9_]+)*,' <<<"$output" ||
-   ! grep -Eq '^ *goal returns(-[a-z0-9_]+)*-clause-accept,' <<<"$output" ||
+   ! grep -Eq '^ *goal overflow_add-result(-[A-Za-z0-9_]+)*,' <<<"$output" ||
+   ! grep -Eq '^ *goal returns(-[A-Za-z0-9_]+)*-clause-accept,' <<<"$output" ||
    [[ $(grep -c '^ *goal ' <<<"$output") -ne 3 ]]; then
     printf '%s\n' "$output" >&2
     echo "Expected only read_u32_loose's two overflows and its accept clause to be open. Bazel status $status." >&2

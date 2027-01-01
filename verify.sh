@@ -51,6 +51,7 @@ targets=(
     //json:stack_json
     //phc:stack_phc
     //jwt:stack_jwt
+    //jwk:stack_jwk
     //examples/roundtrip:roundtrip //examples/frame:frame //examples/cursor:cursor
     //examples/stream:stream //examples/compressed_receiver:compressed_receiver
     //examples/sealed:sealed //examples/minisign:minisign_verify //examples/age:age_decrypt
@@ -106,6 +107,7 @@ executables=(
     //json/tests:json_vectors
     //phc/tests:phc_vectors
     //jwt/tests:jwt_vectors
+    //jwk/tests:jwk_vectors
 )
 
 case "${1:-full}" in

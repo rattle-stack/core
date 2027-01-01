@@ -1,0 +1,157 @@
+-- The text that a thumbprint is made of is a usable key with the same bytes. RFC 7638 section 3: "This JSON
+-- object is itself a legal JWK representation of the key."
+
+from Prim.Native.Nat use ℕ, ◌≤◌
+from Rattle.stack_json.specs.Defs use
+    IsMember, Member, ObjectText, Picks, Says, Sayings, StringText, Unescaped, Value
+from Rattle.stack_json.specs.Lemmas.Sayings use says_same
+from Rattle.stack_jwk.specs.Defs use ReadsKey, key_json
+from Rattle.stack_jws.specs.Defs use SomeBytes, all_chars, encode, is_char
+from Rattle.stack_jws.specs.Lemmas.RoundTrip use parts, valid-encode
+from Rattle.stack_jwt.specs.Lemmas.Members use says-string
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, append_assoc, map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- Strings of letters, digits, - and _, which need no escapes
+
+abbrev pub quoted : List ℕ → List ℕ
+quoted text = 34 ∷ (text ++ [ 34 ])
+
+abbrev singles : List ℕ → List (List ℕ × List ℕ)
+singles [] = []
+singles (c ∷ rest) = ([ c ], [ c ]) ∷ singles rest
+
+char-plain : (c : ℕ) → is_char c ≡ true → Unescaped [ c ]
+char-plain c is =
+  let low : 32 ≤ c = grind only is in
+  let high : c ≤ 127 = grind only is in
+  let other : (eqb c 34 || eqb c 92) ≡ false = grind only is in
+  inl (c, refl, low, high, other)
+
+singles-say : (text : List ℕ) → all_chars text ≡ true → Sayings (singles text) (text ++ [ 34 ]) text
+singles-say [] _ = (refl, refl)
+singles-say (c ∷ rest) all =
+  let first : is_char c ≡ true = grind_qf only (all) in
+  let others : all_chars rest ≡ true = grind_qf only (all) in
+  (rest ++ [ 34 ], rest, refl, refl, inl (char-plain c first, refl), singles-say rest others)
+
+pub quoted-says : (text : List ℕ) → all_chars text ≡ true → Says (quoted text) text
+quoted-says text all = (singles text, text ++ [ 34 ], refl, singles-say text all)
+
+pub quoted-string : (text : List ℕ) → all_chars text ≡ true → StringText (quoted text)
+quoted-string text all = says-string (quoted text) text (quoted-says text all)
+
+-- ---- Members of such strings
+
+same-list : List ℕ → List ℕ → Bool
+same-list [] [] = true
+same-list [] (_ ∷ _) = false
+same-list (_ ∷ _) [] = false
+same-list (a ∷ one) (b ∷ other) = eqb a b && same-list one other
+
+same-is : (one other : List ℕ) → same-list one other ≡ true → one ≡ other
+unfolding same-list
+same-is [] [] _ = refl
+same-is [] (_ ∷ _) is = absurd (cc only is)
+same-is (_ ∷ _) [] is = absurd (cc only is)
+same-is (a ∷ one) (b ∷ other) is =
+  let first : a ≡ b = grind only is in
+  let rest : one ≡ other = same-is one other (grind only is) in
+  λ i. first i ∷ rest i
+
+same-itself : (one : List ℕ) → same-list one one ≡ true
+unfolding same-list
+same-itself [] = refl
+same-itself (a ∷ one) = grind only (same-itself one)
+
+-- A name and what its value says.
+abbrev Row : Type 0
+Row = List ℕ × List ℕ
+
+abbrev text-of : Row → List ℕ
+text-of row = quoted row.0 ++ (58 ∷ quoted row.1)
+
+abbrev Plain : List Row → Type 0
+Plain [] = Unit {0}
+Plain (row ∷ rows) = ((all_chars row.0 ≡ true) × (all_chars row.1 ≡ true)) × Plain rows
+
+-- The values whose name is this one.
+abbrev named : (name : List ℕ) → List Row → List (List ℕ)
+named name [] = []
+named name (row ∷ rows) = cond (same-list row.0 name) (quoted row.1 ∷ named name rows) (named name rows)
+
+member-is : (row : Row) → all_chars row.0 ≡ true → all_chars row.1 ≡ true
+  → Member (Value 127) (quoted row.0) (quoted row.1) (text-of row)
+member-is row name value =
+  ([], [], refl, quoted-string row.0 name, tt, tt, inl (inr (inr (inr (inr (quoted-string row.1 value))))))
+
+is-member : (row : Row) → all_chars row.0 ≡ true → all_chars row.1 ≡ true → IsMember (Value 127) (text-of row)
+is-member row name value = (quoted row.0, quoted row.1, member-is row name value)
+
+picks-named : (name : List ℕ) (rows : List Row) → Plain rows → Picks name (map text-of rows) (named name rows)
+picks-named name [] _ = refl
+picks-named name (row ∷ rows) ((plain, value), more) = go (same-list row.0 name) refl (picks-named name rows more)
+  where
+    go : (same : Bool) → same-list row.0 name ≡ same → Picks name (map text-of rows) (named name rows)
+      → Picks name (text-of row ∷ map text-of rows) (cond same (quoted row.1 ∷ named name rows) (named name rows))
+    go true is later =
+      (quoted row.0, quoted row.1, member-is row plain value,
+        inl (named name rows, subst (Says (quoted row.0)) (same-is row.0 name is) (quoted-says row.0 plain), refl, later))
+    go false is later =
+      (quoted row.0, quoted row.1, member-is row plain value,
+        inr ((λ says.
+          let same : row.0 ≡ name = says_same (quoted row.0) row.0 name (quoted-says row.0 plain) says in
+          absurd (cc only (sym is ∙ ap (same-list row.0) (sym same) ∙ same-itself row.0))),
+          later))
+
+picked : (name : List ℕ) (rows : List Row) → Plain rows → {values : List (List ℕ)} → named name rows ≡ values
+  → Picks name (map text-of rows) values
+picked name rows plain same = subst (Picks name (map text-of rows)) same (picks-named name rows plain)
+
+-- ---- The key
+
+abbrev rows-of : (key : List ℕ) → List Row
+rows-of key =
+  (bytes "crv", bytes "Ed25519") ∷ (bytes "kty", bytes "OKP") ∷ (bytes "x", encode key) ∷ []
+
+encode-plain : (key : List ℕ) → SomeBytes 32 key → all_chars (encode key) ≡ true
+encode-plain key (_, fits) = (parts (encode key) (valid-encode key fits)).1
+
+key-object : (key : List ℕ) → SomeBytes 32 key → ObjectText 127 (map text-of (rows-of key)) (key_json key)
+key-object key fits =
+  ([], _, whole, tt,
+    ([], [], _, refl, is-member (bytes "crv", bytes "Ed25519") refl refl, tt, tt,
+      ([], [], _, refl, is-member (bytes "kty", bytes "OKP") refl refl, tt, tt,
+        ([], refl, is-member (bytes "x", encode key) refl (encode-plain key fits), tt))))
+  where
+    whole : key_json key ≡ 123 ∷ (text-of (bytes "crv", bytes "Ed25519")
+      ++ (44 ∷ (text-of (bytes "kty", bytes "OKP") ++ (44 ∷ (text-of (bytes "x", encode key) ++ [ 125 ])))))
+    whole = ap (λ t. bytes "{\"crv\":\"Ed25519\",\"kty\":\"OKP\",\"x\":\"" ++ t) (sym (append_assoc (encode key) [ 34 ] [ 125 ]))
+
+-- So `read_ed25519` gives the key back from this text, by its clause `complete`.
+pub key_json-reads : (key : List ℕ) → SomeBytes 32 key → ReadsKey (key_json key) key
+unfolding same-list
+key_json-reads key fits =
+  let rows : List Row = rows-of key in
+  let plain : Plain rows = ((refl, refl), ((refl, refl), ((refl, encode-plain key fits), tt))) in
+  let object = key-object key fits in
+  (key_json key,
+    ([], [], ends, tt, inr (inr (map text-of rows, object)), tt),
+    (map text-of rows, object,
+      ((quoted (bytes "OKP"), picked (bytes "kty") rows plain refl, quoted-says (bytes "OKP") refl),
+        (quoted (bytes "Ed25519"), picked (bytes "crv") rows plain refl, quoted-says (bytes "Ed25519") refl)),
+      record {
+        public = picked (bytes "d") rows plain refl;
+        purpose = inl (picked (bytes "use") rows plain refl);
+        operations = inl (picked (bytes "key_ops") rows plain refl);
+        algorithm = inl (picked (bytes "alg") rows plain refl);
+        point = (quoted (encode key), picked (bytes "x") rows plain refl,
+          (fits, quoted-says (encode key) (encode-plain key fits)));
+      }))
+  where
+    ends : key_json key ≡ key_json key ++ []
+    ends = sym (append-nil (key_json key))

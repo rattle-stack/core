@@ -1,0 +1,151 @@
+-- A document has one key at most, and so does a set for each key id. No reason for a refusal fits a document
+-- or a set that has a key.
+
+from Prim.Native.Nat use ℕ
+from Rattle.stack_json.specs.Defs use ArrayText, ObjectText
+from Rattle.stack_json.specs.Lemmas.Cursor use group-same
+from Rattle.stack_json.specs.Lemmas.Sayings use says_same
+from Rattle.stack_jwk.specs.Defs use
+    BecauseFind, BecauseRead, Candidate, Chosen, Fault, Flawed, IsPoint, KeyFor, KeyText, KeysOf, OfType,
+    ReadsKey, Spoiled, Usable
+from Rattle.stack_jwk.types use
+    Algorithm, Malformed, NoKey, Operations, OtherType, Private, PublicKey, Refusal, TwoKeys, Use
+from Rattle.stack_jws.specs.Defs use encode
+from Rattle.stack_jws.specs.Lemmas.RoundTrip use encode-injective
+from Rattle.stack_jwt.specs.Defs use Found
+from Rattle.stack_jwt.specs.Lemmas.Members use found-value, members-once, value-once
+from RattleGenerated.Prelude use Err, Ok, Result, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- One key
+
+pub object-once : (text : List ℕ) (one other : List (List ℕ)) → ObjectText 127 one text → ObjectText 127 other text
+  → one ≡ other
+object-once text one other is that = group-same true 127 123 one other text is that
+
+pub array-once : (text : List ℕ) (one other : List (List ℕ)) → ArrayText 127 one text → ArrayText 127 other text
+  → one ≡ other
+array-once text one other is that = group-same false 127 91 one other text is that
+
+pub point-once : (value one other : List ℕ) → IsPoint one value → IsPoint other value → one ≡ other
+point-once value one other ((_, fits), says) ((_, fits'), says') =
+  encode-injective one other fits fits' (says_same value (encode one) (encode other) says says')
+
+pub usable-once : (members : List (List ℕ)) (one other : List ℕ) → Usable one members → Usable other members
+  → one ≡ other
+usable-once members one other is that =
+  let (value, picks, point) = is.point in
+  point-once value one other point (found-value (bytes "x") members (IsPoint other) value picks that.point)
+
+pub key-once : (text one other : List ℕ) → KeyText text one → KeyText text other → one ≡ other
+key-once text one other (members, object, _, is) (members', object', _, is') =
+  usable-once members one other is (subst (Usable other) (object-once text members' members object' object) is')
+
+pub reads-once : (document one other : List ℕ) → ReadsKey document one → ReadsKey document other → one ≡ other
+reads-once document one other (value, is, key) (value', is', key') =
+  key-once value one other key (subst (λ v. KeyText v other) (value-once document value' value is' is) key')
+
+-- What is usable has no fault.
+pub usable-faultless : (why : Refusal) (key : List ℕ) (members : List (List ℕ)) → Usable key members
+  → Fault why members → ⊥
+usable-faultless Malformed key members is fault = fault
+usable-faultless NoKey key members is fault = fault
+usable-faultless TwoKeys key members is fault = fault
+usable-faultless OtherType key members is fault = fault
+usable-faultless Private key members is fault = fault is.public
+usable-faultless Use key members is fault = fault is.purpose
+usable-faultless Operations key members is fault = fault is.operations
+usable-faultless Algorithm key members is fault = fault is.algorithm
+usable-faultless PublicKey key members is fault = fault key is.point
+
+flawed-not : (why : Refusal) (document key : List ℕ) → ReadsKey document key → Flawed why document → ⊥
+flawed-not why document key (value, is, (members, object, _, good)) (members', object', _, fault) =
+  usable-faultless why key members good
+    (subst (Fault why) (members-once document members' members object' (value, is, object)) fault)
+
+pub reads-faultless : (why : Refusal) (document key : List ℕ) → ReadsKey document key → BecauseRead why document → ⊥
+reads-faultless Malformed document key (value, is, (members, object, _, _)) bad = bad members (value, is, object)
+reads-faultless NoKey document key is bad = bad
+reads-faultless TwoKeys document key is bad = bad
+reads-faultless OtherType document key (value, is, (members, object, kind, _)) (members', object', bad) =
+  bad (subst OfType (members-once document members members' (value, is, object) object') kind)
+reads-faultless Private document key is bad = flawed-not Private document key is bad
+reads-faultless Use document key is bad = flawed-not Use document key is bad
+reads-faultless Operations document key is bad = flawed-not Operations document key is bad
+reads-faultless Algorithm document key is bad = flawed-not Algorithm document key is bad
+reads-faultless PublicKey document key is bad = flawed-not PublicKey document key is bad
+
+-- ---- A set of keys
+
+pub keys-once : (set : List ℕ) (one other : List (List ℕ)) → KeysOf set one → KeysOf set other → one ≡ other
+keys-once set one other (members, object, (value, picks, array)) (members', object', found') =
+  let found : Found (bytes "keys") (ArrayText 127 other) members =
+    subst (Found (bytes "keys") (ArrayText 127 other)) (members-once set members' members object' object) found' in
+  array-once value one other array (found-value (bytes "keys") members (ArrayText 127 other) value picks found)
+
+pub chosen-once : (kid : List ℕ) (elements one other : List (List ℕ)) → Chosen kid elements one
+  → Chosen kid elements other → one ≡ other
+chosen-once kid [] one other is that = is ∙ sym that
+chosen-once kid (e ∷ more) one other (inl (rest, _, is, left)) (inl (rest', _, is', left')) =
+  is ∙ ap (λ l. e ∷ l) (chosen-once kid more rest rest' left left') ∙ sym is'
+chosen-once kid (e ∷ more) one other (inl (_, yes', _, _)) (inr (no', _)) = absurd (no' yes')
+chosen-once kid (e ∷ more) one other (inr (no', _)) (inl (_, yes', _, _)) = absurd (no' yes')
+chosen-once kid (e ∷ more) one other (inr (_, left)) (inr (_, left')) = chosen-once kid more one other left left'
+
+-- The one that is chosen is a candidate.
+pub chosen-candidate : (kid : List ℕ) (elements : List (List ℕ)) (one : List ℕ) → Chosen kid elements [ one ]
+  → Candidate kid one
+chosen-candidate kid [] one is = absurd (cc only is)
+chosen-candidate kid (e ∷ more) one (inl (rest, good, is, _)) =
+  let same : e ≡ one = cc only is in subst (Candidate kid) same good
+chosen-candidate kid (e ∷ more) one (inr (_, left)) = chosen-candidate kid more one left
+
+-- The same element, in any two readings of a set.
+pub element-once : (set kid : List ℕ) (elements elements' : List (List ℕ)) (one other : List ℕ)
+  → KeysOf set elements → KeysOf set elements' → Chosen kid elements [ one ] → Chosen kid elements' [ other ]
+  → one ≡ other
+element-once set kid elements elements' one other is is' chosen chosen' =
+  let same = chosen-once kid elements [ one ] [ other ] chosen
+    (subst (λ l. Chosen kid l [ other ]) (keys-once set elements' elements is' is) chosen') in
+  cc only same
+
+-- A set has one key at most for a key id.
+pub find-once : (set kid one other : List ℕ) → KeyFor set kid one → KeyFor set kid other → one ≡ other
+find-once set kid one other (elements, e, is, chosen, key) (elements', e', is', chosen', key') =
+  key-once e one other key
+    (subst (λ t. KeyText t other) (element-once set kid elements' elements e' e is' is chosen' chosen) key')
+
+spoiled-not : (why : Refusal) (set kid key : List ℕ) → KeyFor set kid key → Spoiled why set kid → ⊥
+spoiled-not why set kid key (elements, e, is, chosen, (members, object, _, good)) (elements', e', is', chosen', (members', object', fault)) =
+  let same = element-once set kid elements' elements e' e is' is chosen' chosen in
+  usable-faultless why key members good
+    (subst (Fault why) (object-once e members' members (subst (ObjectText 127 members') same object') object) fault)
+
+pub find-faultless : (why : Refusal) (set kid key : List ℕ) → KeyFor set kid key → BecauseFind why set kid → ⊥
+find-faultless Malformed set kid key (elements, _, is, _, _) bad = bad elements is
+find-faultless NoKey set kid key (elements, e, is, chosen, _) (elements', is', none') =
+  absurd (cc only (chosen-once kid elements [ e ] [] chosen
+    (subst (λ l. Chosen kid l []) (keys-once set elements' elements is' is) none')))
+find-faultless TwoKeys set kid key (elements, e, is, chosen, _) (elements', is', (many, (a, b, more, many_is), chosen')) =
+  absurd (cc only (sym many_is ∙ chosen-once kid elements many [ e ]
+    (subst (λ l. Chosen kid l many) (keys-once set elements' elements is' is) chosen') chosen))
+find-faultless OtherType set kid key is bad = bad
+find-faultless Private set kid key is bad = spoiled-not Private set kid key is bad
+find-faultless Use set kid key is bad = spoiled-not Use set kid key is bad
+find-faultless Operations set kid key is bad = spoiled-not Operations set kid key is bad
+find-faultless Algorithm set kid key is bad = spoiled-not Algorithm set kid key is bad
+find-faultless PublicKey set kid key is bad = spoiled-not PublicKey set kid key is bad
+
+-- ---- From a right answer to the only answer
+
+pub answer-only :
+  (Is : List ℕ → Type 0) (Because : Refusal → Type 0) (result : Result (List ℕ) Refusal)
+  → ((one other : List ℕ) → Is one → Is other → one ≡ other)
+  → ((why : Refusal) (key : List ℕ) → Is key → Because why → ⊥)
+  → ((key : List ℕ) → result ≡ Ok key → Is key) → ((why : Refusal) → result ≡ Err why → Because why)
+  → (key : List ℕ) → Is key → result ≡ Ok key
+answer-only Is Because (Ok found) once never good bad key is = ap Ok (once found key (good found refl) is)
+answer-only Is Because (Err why) once never good bad key is = absurd (never why key is (bad why refl))

@@ -1,0 +1,164 @@
+-- What a usable Ed25519 key in a JSON Web Key or a JSON Web Key Set is: RFC 7517, with the key type OKP of
+-- RFC 8037. A byte is a natural number below 256, and a text is the list of its bytes.
+--
+-- JSON is that of stack_json: `JsonOf`, `ObjectText`, `ArrayText`, `Says` and `Several` come from there. The
+-- members of an object are spoken of as in stack_jwt: `Found name Kind members` means that one member and no
+-- other has the name, and that its value is of this kind. `Absent` means that no member has the name, and
+-- `Optional` is either of the two. Names and strings are compared after their escapes are resolved.
+
+from Prim.Native.Nat use ℕ
+from Rattle.stack_json.specs.Defs use ArrayText, JsonOf, ObjectText, Says, Several
+from Rattle.stack_jwk.types use
+    Algorithm, Malformed, NoKey, Operations, OtherType, Private, PublicKey, Refusal, TwoKeys, Use
+from Rattle.stack_jws.specs.Defs use SomeBytes, encode
+from Rattle.stack_jwt.specs.Defs use Absent, Any, Found, ObjectOf, Optional
+from Rattle.stack_sha256.specs.Defs use sha256
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- One key
+
+-- RFC 8037 section 2: "The parameter "kty" MUST be "OKP"", and "crv" is there and names the curve.
+abbrev pub OfType : (members : List (List ℕ)) → Type 0
+OfType members =
+  Found (bytes "kty") (λ value. Says value (bytes "OKP")) members
+  × Found (bytes "crv") (λ value. Says value (bytes "Ed25519")) members
+
+-- "The parameter "x" MUST be present and contain the public key encoded using the base64url encoding". A key
+-- for Ed25519 has 32 bytes, and `encode` gives the one text for them, which has no padding.
+abbrev pub IsPoint : (key value : List ℕ) → Type 0
+IsPoint key value = SomeBytes 32 key × Says value (encode key)
+
+-- RFC 7517 section 4.2: the use "sig" is for signatures.
+abbrev pub UseRight : (members : List (List ℕ)) → Type 0
+UseRight = Optional (bytes "use") (λ value. Says value (bytes "sig"))
+
+-- The value is an array with this string in it.
+abbrev pub Listed : (wanted value : List ℕ) → Type 0
+Listed wanted value =
+  (elements : List (List ℕ)) × ArrayText 127 elements value × Any (λ one. Says one wanted) elements
+
+-- RFC 7517 section 4.3: "verify" is for verifying a digital signature or MAC.
+abbrev pub OperationsRight : (members : List (List ℕ)) → Type 0
+OperationsRight = Optional (bytes "key_ops") (Listed (bytes "verify"))
+
+-- RFC 8037 section 3.1 has the name "EdDSA" for both of its curves. RFC 9864 section 2.2 adds "Ed25519" for the
+-- same algorithm on this curve, and its section 5 says that a key then has this name as its "alg".
+abbrev pub AlgorithmRight : (members : List (List ℕ)) → Type 0
+AlgorithmRight =
+  Optional (bytes "alg") (λ value. Says value (bytes "EdDSA") ⊎ Says value (bytes "Ed25519"))
+
+-- What an object of the right type has to have besides, to be a public key with these 32 bytes for
+-- checking signatures.
+pub record Usable (key : List ℕ) (members : List (List ℕ)) : Type 0 where
+  -- RFC 8037 section 2 on the private key "d": "This parameter MUST NOT be present for public keys."
+  pub public : Absent (bytes "d") members
+  pub purpose : UseRight members
+  pub operations : OperationsRight members
+  pub algorithm : AlgorithmRight members
+  pub point : Found (bytes "x") (IsPoint key) members
+
+-- The text of a JSON value is an object that is a usable key with these bytes.
+abbrev pub KeyText : (text key : List ℕ) → Type 0
+KeyText text key =
+  (members : List (List ℕ)) × ObjectText 127 members text × OfType members × Usable key members
+
+-- The document is one JSON Web Key, and it is usable and has these bytes.
+abbrev pub ReadsKey : (document key : List ℕ) → Type 0
+ReadsKey document key = (value : List ℕ) × JsonOf 128 value document × KeyText value key
+
+-- ---- A set of keys
+
+-- RFC 7517 section 5: the set is an object with a member "keys", whose value is an array with these elements.
+abbrev pub KeysOf : (set : List ℕ) (elements : List (List ℕ)) → Type 0
+KeysOf set elements =
+  (members : List (List ℕ)) × ObjectOf set members × Found (bytes "keys") (ArrayText 127 elements) members
+
+-- The element is an object with this key id, and its type is OKP with the curve Ed25519.
+abbrev pub Candidate : (kid element : List ℕ) → Type 0
+Candidate kid element =
+  (members : List (List ℕ)) × ObjectText 127 members element
+  × Found (bytes "kid") (λ value. Says value kid) members × OfType members
+
+-- The candidates among the elements are these, in order. All other elements are passed over.
+abbrev pub Chosen : (kid : List ℕ) → (elements chosen : List (List ℕ)) → Type 0
+Chosen kid [] chosen = chosen ≡ []
+Chosen kid (one ∷ more) chosen =
+  ((rest : List (List ℕ)) × Candidate kid one × (chosen ≡ one ∷ rest) × Chosen kid more rest)
+  ⊎ ((Candidate kid one → ⊥) × Chosen kid more chosen)
+
+-- The set has one candidate for this key id and no other, and that one is usable and has these bytes.
+abbrev pub KeyFor : (set kid key : List ℕ) → Type 0
+KeyFor set kid key =
+  (elements : List (List ℕ)) × (one : List ℕ) × KeysOf set elements × Chosen kid elements [ one ] × KeyText one key
+
+-- ---- Why there is no key
+
+-- What is wrong with the members of an object that has the right type.
+abbrev pub Fault : Refusal → (members : List (List ℕ)) → Type 0
+Fault Malformed members = ⊥
+Fault NoKey members = ⊥
+Fault TwoKeys members = ⊥
+Fault OtherType members = ⊥
+Fault Private members = Absent (bytes "d") members → ⊥
+Fault Use members = UseRight members → ⊥
+Fault Operations members = OperationsRight members → ⊥
+Fault Algorithm members = AlgorithmRight members → ⊥
+Fault PublicKey members = (key : List ℕ) → Found (bytes "x") (IsPoint key) members → ⊥
+
+-- The document is an object of the right type, and this is wrong with it.
+abbrev pub Flawed : Refusal → (document : List ℕ) → Type 0
+Flawed why document = (members : List (List ℕ)) × ObjectOf document members × OfType members × Fault why members
+
+abbrev pub BecauseRead : Refusal → (document : List ℕ) → Type 0
+BecauseRead Malformed document = (members : List (List ℕ)) → ObjectOf document members → ⊥
+BecauseRead NoKey document = ⊥
+BecauseRead TwoKeys document = ⊥
+BecauseRead OtherType document = (members : List (List ℕ)) × ObjectOf document members × (OfType members → ⊥)
+BecauseRead Private document = Flawed Private document
+BecauseRead Use document = Flawed Use document
+BecauseRead Operations document = Flawed Operations document
+BecauseRead Algorithm document = Flawed Algorithm document
+BecauseRead PublicKey document = Flawed PublicKey document
+
+-- Why the elements have no single candidate.
+abbrev pub Missed : Refusal → (kid : List ℕ) (elements : List (List ℕ)) → Type 0
+Missed NoKey kid elements = Chosen kid elements []
+Missed TwoKeys kid elements = (chosen : List (List ℕ)) × Several chosen × Chosen kid elements chosen
+Missed Malformed kid elements = ⊥
+Missed OtherType kid elements = ⊥
+Missed Private kid elements = ⊥
+Missed Use kid elements = ⊥
+Missed Operations kid elements = ⊥
+Missed Algorithm kid elements = ⊥
+Missed PublicKey kid elements = ⊥
+
+-- The set has one candidate, and this is wrong with it.
+abbrev pub Spoiled : Refusal → (set kid : List ℕ) → Type 0
+Spoiled why set kid =
+  (elements : List (List ℕ)) × (one : List ℕ) × KeysOf set elements × Chosen kid elements [ one ]
+  × ((members : List (List ℕ)) × ObjectText 127 members one × Fault why members)
+
+abbrev pub BecauseFind : Refusal → (set kid : List ℕ) → Type 0
+BecauseFind Malformed set kid = (elements : List (List ℕ)) → KeysOf set elements → ⊥
+BecauseFind NoKey set kid = (elements : List (List ℕ)) × KeysOf set elements × Missed NoKey kid elements
+BecauseFind TwoKeys set kid = (elements : List (List ℕ)) × KeysOf set elements × Missed TwoKeys kid elements
+BecauseFind OtherType set kid = ⊥
+BecauseFind Private set kid = Spoiled Private set kid
+BecauseFind Use set kid = Spoiled Use set kid
+BecauseFind Operations set kid = Spoiled Operations set kid
+BecauseFind Algorithm set kid = Spoiled Algorithm set kid
+BecauseFind PublicKey set kid = Spoiled PublicKey set kid
+
+-- ---- The thumbprint
+
+-- RFC 7638 section 3, with the members that RFC 8037 section 2 names: "crv", "kty" and "x", in this order and
+-- without white space.
+abbrev pub key_json : (key : List ℕ) → List ℕ
+key_json key = bytes "{\"crv\":\"Ed25519\",\"kty\":\"OKP\",\"x\":\"" ++ (encode key ++ bytes "\"}")
+
+-- With SHA-256 as the hash function.
+abbrev pub thumbprint : (key : List ℕ) → List ℕ
+thumbprint key = sha256 (key_json key)

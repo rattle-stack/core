@@ -8,7 +8,7 @@ status=0
 output=$(bazel --ignore_all_rc_files run --jobs=1 --color=no --noshow_progress \
     "--override_module=rattle=$module" //agepass/tests/wrong:wrong.dev 2>&1) || status=$?
 if ! grep -Fq 'error: `takes_zero` has goals' <<<"$output" ||
-   ! grep -Eq '^ *goal returns(-[a-z0-9_]+)*-clause-first,' <<<"$output" ||
+   ! grep -Eq '^ *goal returns(-[A-Za-z0-9_]+)*-clause-first,' <<<"$output" ||
    [[ $(grep -c '^ *goal ' <<<"$output") -ne 1 ]]; then
     printf '%s\n' "$output" >&2
     echo "Expected only takes_zero's first postcondition to remain open. Bazel status $status." >&2

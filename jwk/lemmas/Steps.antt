@@ -1,0 +1,78 @@
+-- What the single steps of the code give.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.stack_json.types use Lookup, Missing, NotObject, Repeated
+from Rattle.stack_json.types use Value as ValueOf
+from Rattle.stack_json.specs.Lemmas.Cursor use Seen
+from Rattle.stack_jwk.specs.Defs use Candidate, Chosen
+from Rattle.stack_jws.specs.Defs use encode, text_size
+from Rattle.stack_jwt.specs.Defs use Found, Optional
+from Rattle.stack_jwt.specs.Lemmas.Members use Answers, not-both, repeated-absent, repeated-found
+from native.List use length, take, take_of_length-le
+from std.Bool use false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Members
+
+-- A lookup that gave no value.
+pub nothing-found :
+  (name : List ℕ) (members : List (List ℕ)) (Kind : List ℕ → Type 0) (found : Lookup) → Answers name members found
+  → ((found ≡ Missing) ⊎ ((found ≡ Repeated) ⊎ (found ≡ NotObject))) → Found name Kind members → ⊥
+nothing-found name members Kind found answer (inl is) =
+  not-both name members Kind (subst (Answers name members) is answer)
+nothing-found name members Kind found answer (inr (inl is)) =
+  repeated-found name members Kind (subst (Answers name members) is answer)
+nothing-found name members Kind found answer (inr (inr is)) = λ _. subst (Answers name members) is answer
+
+pub not-optional :
+  (name : List ℕ) (members : List (List ℕ)) (Kind : List ℕ → Type 0) (found : Lookup) → Answers name members found
+  → ((found ≡ Repeated) ⊎ (found ≡ NotObject)) → Optional name Kind members → ⊥
+not-optional name members Kind found answer (inl is) (inl none') =
+  repeated-absent name members (subst (Answers name members) is answer) none'
+not-optional name members Kind found answer (inr is) (inl none') = subst (Answers name members) is answer
+not-optional name members Kind found answer other (inr one) =
+  nothing-found name members Kind found answer (inr other) one
+
+-- ---- Candidates
+
+abbrev pub Sofar : (kid : List ℕ) (all seen left : List (List ℕ)) → Type 0
+Sofar kid all seen left = (chosen : List (List ℕ)) → Chosen kid left chosen → Chosen kid all (seen ++ chosen)
+
+pub chosen-hit :
+  (kid : List ℕ) (all seen more : List (List ℕ)) (one : List ℕ) → Candidate kid one → Sofar kid all seen (one ∷ more)
+  → Sofar kid all (seen ++ [ one ]) more
+chosen-hit kid all seen more one good before chosen is =
+  subst (Chosen kid all) (sym (append_assoc seen [ one ] chosen)) (before (one ∷ chosen) (inl (chosen, good, refl, is)))
+
+pub chosen-miss :
+  (kid : List ℕ) (all seen more : List (List ℕ)) (one : List ℕ) → (Candidate kid one → ⊥)
+  → Sofar kid all seen (one ∷ more) → Sofar kid all seen more
+chosen-miss kid all seen more one bad before chosen is = before chosen (inr (bad, is))
+
+pub chosen-end :
+  (kid : List ℕ) (all seen left : List (List ℕ)) → left ≡ [] → Sofar kid all seen left → Chosen kid all seen
+chosen-end kid all seen left end before =
+  subst (Chosen kid all) (append-nil seen) (before [] (subst (λ l. Chosen kid l []) (sym end) refl))
+
+pub none-seen :
+  (found : Option ValueOf) (repeated : _) (seen : List (List ℕ)) → found ≡ none → Seen found repeated seen → seen ≡ []
+none-seen none true seen _ bad = absurd bad
+none-seen none false seen _ is = is
+none-seen (some it) repeated seen is _ = absurd (cc only is)
+
+-- ---- The text of 32 bytes
+
+pub encoded :
+  (key new : List ℕ) (room : ℕ) (result : Option ℕ) → length key ≡ 32 → length new ≡ 43 → room ≡ 43
+  → ((size : ℕ) → result ≡ some size → (size ≡ text_size (length key)) × (size ≤ room) × (take size new ≡ encode key))
+  → (result ≡ none → room < text_size (length key)) → new ≡ encode key
+encoded key new room none size new_size room_is _ refused =
+  let small : room < text_size 32 = subst (λ n. room < text_size n) size (refused refl) in
+  absurd (omega only (small, room_is))
+encoded key new room (some count) size new_size room_is text _ =
+  let (count_is, _, is) = text count refl in
+  let all : count ≡ 43 = count_is ∙ ap text_size size in
+  sym (take_of_length-le new (omega only (all, new_size))) ∙ is

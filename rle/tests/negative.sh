@@ -8,7 +8,7 @@ status=0
 output=$(bazel --ignore_all_rc_files run --jobs=1 --color=no --noshow_progress \
     "--override_module=rattle=$module" //rle/tests/wrong:wrong.dev 2>&1) || status=$?
 if ! grep -Fq 'error: `skip_count` has goals' <<<"$output" ||
-   ! grep -Eq '^ *goal returns(-[a-z0-9_]+)*-clause-retry,' <<<"$output" ||
+   ! grep -Eq '^ *goal returns(-[A-Za-z0-9_]+)*-clause-retry,' <<<"$output" ||
    [[ $(grep -c '^ *goal ' <<<"$output") -ne 1 ]]; then
     printf '%s\n' "$output" >&2
     echo "Expected only skip_count's retry postcondition to remain open. Bazel status $status." >&2

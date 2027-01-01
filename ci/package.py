@@ -39,6 +39,7 @@ TARGETS = {
     "hpke": ["aead", "chacha20", "hkdf", "hmac", "poly1305", "sha256", "x25519"],
     "inverse": ["numbers"],
     "json": [],
+    "jwk": ["json", "jws", "jwt", "sha256"],
     "jws": ["ed25519", "hmac", "sha256"],
     "jwt": ["hmac", "json", "jws"],
     "linear": ["math"],

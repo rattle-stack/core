@@ -1,0 +1,480 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌/◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from Rattle.stack_json.specs.Defs use ArrayText, ObjectText, Says
+from Rattle.stack_json.specs.Lemmas.Cursor use Seen, is_found, seen-hit, these-same
+from Rattle.stack_json.specs.Lemmas.Sayings use says_same
+from Rattle.stack_jwk.crate.needs use
+    absent-returns-goal, choose-loop-elements-preserved-goal, choose-returns-clause-one-goal, choose-returns-clause-wrong-goal,
+    find-returns-clause-right-goal, find-returns-clause-wrong-goal, find_ed25519-returns-clause-complete-goal,
+    keys-returns-clause-refused-goal, keys-returns-else-get-clause-refused-goal, lists-returns-else-elements-goal,
+    matches-returns-goal, matches-returns-then-not-says-goal, operations_right-returns-goal,
+    point-returns-clause-found-goal, point-returns-else-decode-clause-refused-goal,
+    point-returns-else-read-clause-refused-goal, point-returns-then-count-ne32-clause-refused-goal,
+    public_key-returns-clause-refused-goal, public_key-returns-else-get-clause-refused-goal,
+    read-returns-clause-right-goal, read-returns-clause-wrong-goal, read-returns-then-is_none-clause-wrong-goal,
+    read-returns-then-not-of_type-clause-wrong-goal, read_ed25519-returns-clause-complete-goal,
+    says-returns-else-get-goal, says-returns-goal, says_or_absent-returns-goal, some_says-returns-goal,
+    thumbprint-returns-goal
+from Rattle.stack_jwk.specs.Defs use
+    BecauseFind, BecauseRead, Candidate, Chosen, Fault, IsPoint, KeyFor, KeysOf, Listed, Missed, OfType,
+    ReadsKey
+from Rattle.stack_jwk.specs.Lemmas.Keys use
+    answer-only, chosen-candidate, find-faultless, find-once, object-once, reads-faultless, reads-once
+from Rattle.stack_jwk.specs.Lemmas.Steps use
+    Sofar, chosen-end, chosen-hit, chosen-miss, encoded, none-seen, not-optional, nothing-found
+from Rattle.stack_jwk.types use
+    Algorithm, Malformed, NoKey, Operations, OtherType, Private, PublicKey, Refusal, TwoKeys, Use
+from Rattle.stack_jws.specs.Defs use Bytes, encode
+from Rattle.stack_jws.specs.Lemmas.RoundTrip use length-encode
+from Rattle.stack_jwt.specs.Defs use Absent, Any, Found, ObjectOf, Optional, Tells
+from Rattle.stack_jwt.specs.Lemmas.Members use
+    Answers, answers, found-value, not-both, not-so, object-same, one-found, one-optional, repeated-absent, say-not, say-so, so
+from Rattle.stack_sha256.specs.Defs use sha256
+from native.List use length, length-replicate, replicate, take, take_of_length-le
+from std.Bool use Bool, false, true, ◌||◌
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+pub ruleset default_tactic = (with_elements)
+
+-- What `is_none` tells of an option.
+abbrev empty : {A : Type 0} → Option A → Bool
+empty (some _) = false
+empty none = true
+
+some-there : {A : Type 0} (found : Option A) → empty found ≡ false → (it : A) × (found ≡ some it)
+some-there (some it) _ = (it, refl)
+some-there none is = absurd (cc only is)
+
+none-there : {A : Type 0} (found : Option A) → empty found ≡ true → found ≡ none
+none-there (some it) is = absurd (cc only is)
+none-there none _ = refl
+
+-- ---- Members of an object
+
+pub says-returns-else-get {𝓁} : says-returns-else-get-goal {𝓁}
+says-returns-else-get known members object =
+  let name : List ℕ = known.args.name.now in
+  let get = known.get-value in
+  nothing-found name members (λ value. Says value known.args.wanted.now) get.result
+    (answers known.args.object.text.now name get.result get.ensures.one get.ensures.missing get.ensures.repeated
+      get.ensures.not_object members object)
+    (elim known.in_default.is [ inl a ↦ inl a.is | inr (inl b) ↦ inr (inl b.is) | inr (inr c) ↦ inr (inr c.is) ])
+
+pub says-returns {𝓁} : says-returns-goal {𝓁}
+says-returns known members object =
+  let value = known.in-One.field-0 in
+  one-found known.args.name.now members (λ value. Says value known.args.wanted.now) value.text.now known.is_text.result
+    (known.get-value.ensures.one value known.in-One.is members object) known.is_text.ensures.value
+
+pub absent-returns {𝓁} : absent-returns-goal {𝓁}
+absent-returns known members object =
+  let name : List ℕ = known.args.name.now in
+  let get = known.get in
+  let It : Type 0 = Absent name members in
+  let found : Answers name members get.result =
+    answers known.args.object.text.now name get.result get.ensures.one get.ensures.missing get.ensures.repeated
+      get.ensures.not_object members object in
+  elim known.match-get.branch
+    [ inl way ↦ say-so known.match-get.value It way.value-is (subst (Answers name members) way.in-Missing.is found)
+    | inr way ↦ say-not known.match-get.value It way.value-is (λ none'. elim way.in_default.is
+        [ inl one ↦
+            not-both name members (λ _. Unit {0}) none'
+              (one.field-0.text.now, subst (Answers name members) one.is found, tt)
+        | inr (inl twice) ↦ repeated-absent name members (subst (Answers name members) twice.is found) none'
+        | inr (inr other) ↦ subst (Answers name members) other.is found ]) ]
+
+pub says_or_absent-returns {𝓁} : says_or_absent-returns-goal {𝓁}
+says_or_absent-returns known members object =
+  let name : List ℕ = known.args.name.now in
+  let get = known.get in
+  let Kind : List ℕ → Type 0 = λ value. Says value known.args.wanted.now in
+  let It : Type 0 = Optional name Kind members in
+  let answer : Bool = known.match-get.value in
+  let found : Answers name members get.result =
+    answers known.args.object.text.now name get.result get.ensures.one get.ensures.missing get.ensures.repeated
+      get.ensures.not_object members object in
+  elim known.match-get.branch
+    [ inl way ↦ say-so answer It way.value-is (inl (subst (Answers name members) way.in-Missing.is found))
+    | inr (inl way) ↦
+        subst (λ b. Tells b It) (sym way.value-is)
+          (one-optional name members Kind way.in-One.field-0.text.now way.is_text.result
+            (subst (Answers name members) way.in-One.is found) way.is_text.ensures.value)
+    | inr (inr way) ↦ say-not answer It way.value-is (not-optional name members Kind get.result found
+        (elim way.in_default.is [ inl a ↦ inl a.is | inr b ↦ inr b.is ])) ]
+
+pub some_says-returns {𝓁} : some_says-returns-goal {𝓁}
+some_says-returns known all start it =
+  let (left, left_is, _, back) = known.loop-elements.invariant all start in
+  let end : left ≡ [] =
+    these-same false 127 left [] known.loop-elements.elements.rest.now left_is (known.next.ensures.done known.in-None.is).0 in
+  subst (Any (λ one. Says one known.args.wanted.now)) end (back it)
+
+pub lists-returns-else-elements {𝓁} : lists-returns-else-elements-goal {𝓁}
+lists-returns-else-elements known (elements, array, _) = known.elements-elements.ensures.refused known.in-None.is elements array
+
+-- ---- One key
+
+pub operations_right-returns {𝓁} : operations_right-returns-goal {𝓁}
+operations_right-returns known members object =
+  let name : List ℕ = bytes "key_ops" in
+  let get = known.get in
+  let Kind : List ℕ → Type 0 = Listed (bytes "verify") in
+  let It : Type 0 = Optional name Kind members in
+  let answer : Bool = known.match-get.value in
+  let found : Answers name members get.result =
+    answers known.args.object.text.now name get.result get.ensures.one get.ensures.missing get.ensures.repeated
+      get.ensures.not_object members object in
+  elim known.match-get.branch
+    [ inl way ↦ say-so answer It way.value-is (inl (subst (Answers name members) way.in-Missing.is found))
+    | inr (inl way) ↦
+        subst (λ b. Tells b It) (sym way.value-is)
+          (one-optional name members Kind way.in-One.field-0.text.now way.lists.result
+            (subst (Answers name members) way.in-One.is found) way.lists.ensures.value)
+    | inr (inr way) ↦ say-not answer It way.value-is (not-optional name members Kind get.result found
+        (elim way.in_default.is [ inl a ↦ inl a.is | inr b ↦ inr b.is ])) ]
+
+-- A public key has 32 bytes, so its text has 43.
+text-size : (key : List ℕ) → length key ≡ 32 → length (encode key) ≡ 43
+text-size key size = length-encode key ∙ ap (λ n. (4 * n + 2) / 3) size
+
+pub point-returns-else-read-clause-refused {𝓁} : point-returns-else-read-clause-refused-goal {𝓁}
+point-returns-else-read-clause-refused known _ key ((size, _), says) =
+  let text = known.in-Some.field-0 in
+  let same : text.text.now ≡ known.args.value.text.now = (known.string-text.ensures.found text known.in-Some.is).0 in
+  absurd (omega only (length-replicate {A = ℕ} 43 0, text-size key size,
+    known.read-size.ensures.refused known.in-None-read.is (encode key) (subst (λ l. Says l (encode key)) (sym same) says)))
+
+-- If the value is the text of a key, then decoding what it says gives 32 bytes.
+decoded : (value text said key : List ℕ) (room : ℕ) (result : Option ℕ) → text ≡ value → Says text said
+  → IsPoint key value → room ≡ 32
+  → ((list : List ℕ) → Bytes list → said ≡ encode list → length list ≤ room → result ≡ some (length list))
+  → result ≡ some 32
+decoded value text said key room result same says ((size, fits), says') room_is complete =
+  let said_is : said ≡ encode key =
+    says_same value said (encode key) (subst (λ l. Says l said) same says) says' in
+  complete key fits said_is (omega only (size, room_is)) ∙ ap some size
+
+pub point-returns-else-decode-clause-refused {𝓁} : point-returns-else-decode-clause-refused-goal {𝓁}
+point-returns-else-decode-clause-refused known _ key is =
+  let text = known.in-Some.field-0 in
+  let value : List ℕ = known.args.value.text.now in
+  let said : Says text.text.now known.split_at.result.0.now =
+    subst (Says text.text.now) (sym known.split_at.ensures.front)
+      (known.read-size.ensures.found known.in-Some-read.field-0 known.in-Some-read.is).1 in
+  let there = decoded value text.text.now known.split_at.result.0.now key (length (replicate {A = ℕ} 32 0))
+    known.decode-count.result (known.string-text.ensures.found text known.in-Some.is).0 said is
+    (length-replicate {A = ℕ} 32 0) (λ list fits same room. (known.decode-count.ensures.complete list fits same room).0) in
+  absurd (cc only (there, known.in-None-decode.is))
+
+pub point-returns-then-count-ne32-clause-refused {𝓁} : point-returns-then-count-ne32-clause-refused-goal {𝓁}
+point-returns-then-count-ne32-clause-refused known _ key is =
+  let text = known.in-Some.field-0 in
+  let value : List ℕ = known.args.value.text.now in
+  let said : Says text.text.now known.split_at.result.0.now =
+    subst (Says text.text.now) (sym known.split_at.ensures.front)
+      (known.read-size.ensures.found known.in-Some-read.field-0 known.in-Some-read.is).1 in
+  let there = decoded value text.text.now known.split_at.result.0.now key (length (replicate {A = ℕ} 32 0))
+    known.decode-count.result (known.string-text.ensures.found text known.in-Some.is).0 said is
+    (length-replicate {A = ℕ} 32 0) (λ list fits same room. (known.decode-count.ensures.complete list fits same room).0) in
+  known.if-count-ne32.is (cc only (there, known.in-Some-decode.is))
+
+pub point-returns-clause-found {𝓁} : point-returns-clause-found-goal {𝓁}
+point-returns-clause-found known key is =
+  let text = known.in-Some.field-0 in
+  let new : List ℕ = known.borrow-decode.new in
+  let count : ℕ = known.in-Some-decode.field-0 in
+  let same : text.text.now ≡ known.args.value.text.now = (known.string-text.ensures.found text known.in-Some.is).0 in
+  let (_, fits, text_is) = known.decode-count.ensures.accepted count known.in-Some-decode.is in
+  let all : take count new ≡ new =
+    take_of_length-le new (omega only (known.if-count-ne32.is, known.ranges-returned-key.key-length)) in
+  let said : Says text.text.now known.split_at.result.0.now =
+    subst (Says text.text.now) (sym known.split_at.ensures.front)
+      (known.read-size.ensures.found known.in-Some-read.field-0 known.in-Some-read.is).1 in
+  let whole : IsPoint new known.args.value.text.now =
+    ((known.ranges-returned-key.key-length, subst Bytes all fits),
+      subst (λ l. Says l (encode new)) same (subst (Says text.text.now) (text_is ∙ ap encode all) said)) in
+  subst (λ k. IsPoint k known.args.value.text.now) (cc only is) whole
+
+pub public_key-returns-else-get-clause-refused {𝓁} : public_key-returns-else-get-clause-refused-goal {𝓁}
+public_key-returns-else-get-clause-refused known _ members object key =
+  let name : List ℕ = bytes "x" in
+  let get = known.get-value in
+  nothing-found name members (IsPoint key) get.result
+    (answers known.args.object.text.now name get.result get.ensures.one get.ensures.missing get.ensures.repeated
+      get.ensures.not_object members object)
+    (elim known.in_default.is [ inl a ↦ inl a.is | inr (inl b) ↦ inr (inl b.is) | inr (inr c) ↦ inr (inr c.is) ])
+
+pub public_key-returns-clause-refused {𝓁} : public_key-returns-clause-refused-goal {𝓁}
+public_key-returns-clause-refused known none' members object key found =
+  let value = known.in-One.field-0 in
+  known.point.ensures.refused none' key
+    (found-value (bytes "x") members (IsPoint key) value.text.now
+      (known.get-value.ensures.one value known.in-One.is members object) found)
+
+pub read-returns-then-is_none-clause-wrong {𝓁} : read-returns-then-is_none-clause-wrong-goal {𝓁}
+read-returns-then-is_none-clause-wrong known why is =
+  let value = known.in-Some.field-0 in
+  let document : List ℕ = known.args.document.now in
+  let same : Malformed ≡ why = cc only is in
+  subst (λ w. BecauseRead w document) same (λ members object.
+    known.members.ensures.refused
+      (none-there known.members.result (sym known.is_none.ensures.value ∙ known.if-is_none.is)) members
+      (object-same document value.text.now members (known.parse-object.ensures.parsed value known.in-Some.is) object))
+
+pub read-returns-then-not-of_type-clause-wrong {𝓁} : read-returns-then-not-of_type-clause-wrong-goal {𝓁}
+read-returns-then-not-of_type-clause-wrong known why is =
+  let value = known.in-Some.field-0 in
+  let parsed = known.parse-object.ensures.parsed value known.in-Some.is in
+  let (start, there) = some-there known.members.result (sym known.is_none.ensures.value ∙ known.if-is_none.is) in
+  let (members, object) = known.members.ensures.object start there in
+  let same : OtherType ≡ why = cc only is in
+  subst (λ w. BecauseRead w known.args.document.now) same
+    (members, (value.text.now, parsed, object),
+      not-so known.of_type.result (OfType members) known.if-not-of_type.is (known.of_type.ensures.value members object))
+
+pub read-returns-clause-right {𝓁} : read-returns-clause-right-goal {𝓁}
+read-returns-clause-right known key is =
+  let value = known.in-Some.field-0 in
+  let parsed = known.parse-object.ensures.parsed value known.in-Some.is in
+  let (start, there) = some-there known.members.result (sym known.is_none.ensures.value ∙ known.if-is_none.is) in
+  let (members, object) = known.members.ensures.object start there in
+  (value.text.now, parsed, (members, object,
+    so known.of_type.result (OfType members) known.if-not-of_type.is (known.of_type.ensures.value members object),
+    known.usable.ensures.right key is members object))
+
+because-read : (why : Refusal) (document : List ℕ) (members : List (List ℕ)) → ObjectOf document members → OfType members
+  → Fault why members → BecauseRead why document
+because-read Malformed document members object kind fault = absurd fault
+because-read NoKey document members object kind fault = fault
+because-read TwoKeys document members object kind fault = fault
+because-read OtherType document members object kind fault = absurd fault
+because-read Private document members object kind fault = (members, object, kind, fault)
+because-read Use document members object kind fault = (members, object, kind, fault)
+because-read Operations document members object kind fault = (members, object, kind, fault)
+because-read Algorithm document members object kind fault = (members, object, kind, fault)
+because-read PublicKey document members object kind fault = (members, object, kind, fault)
+
+pub read-returns-clause-wrong {𝓁} : read-returns-clause-wrong-goal {𝓁}
+read-returns-clause-wrong known why is =
+  let value = known.in-Some.field-0 in
+  let parsed = known.parse-object.ensures.parsed value known.in-Some.is in
+  let (start, there) = some-there known.members.result (sym known.is_none.ensures.value ∙ known.if-is_none.is) in
+  let (members, object) = known.members.ensures.object start there in
+  because-read why known.args.document.now members (value.text.now, parsed, object)
+    (so known.of_type.result (OfType members) known.if-not-of_type.is (known.of_type.ensures.value members object))
+    (known.usable.ensures.wrong why is members object)
+
+pub read_ed25519-returns-clause-complete {𝓁} : read_ed25519-returns-clause-complete-goal {𝓁}
+read_ed25519-returns-clause-complete known =
+  let document : List ℕ = known.args.document.now in
+  answer-only (ReadsKey document) (λ why. BecauseRead why document) known.read.result (reads-once document)
+    (λ why key. reads-faultless why document key) known.read.ensures.right known.read.ensures.wrong
+
+-- ---- A set of keys
+
+pub matches-returns-then-not-says {𝓁} : matches-returns-then-not-says-goal {𝓁}
+matches-returns-then-not-says known (members, object, found, _) =
+  not-so known.says.result (Found (bytes "kid") (λ value. Says value known.args.kid.now) members) known.if-not-says.is
+    (known.says.ensures.value members object) found
+
+pub matches-returns {𝓁} : matches-returns-goal {𝓁}
+matches-returns known =
+  let kid : List ℕ = known.args.kid.now in
+  let element : List ℕ = known.args.element.text.now in
+  let (members, object) = known.says.ensures.object known.if-not-says.is in
+  let found =
+    so known.says.result (Found (bytes "kid") (λ value. Says value kid) members) known.if-not-says.is
+      (known.says.ensures.value members object) in
+  go known.of_type.result members object found (known.of_type.ensures.value members object)
+  where
+    go : {kid element : List ℕ} (answer : Bool) (members : List (List ℕ)) → ObjectText 127 members element
+      → Found (bytes "kid") (λ value. Says value kid) members → Tells answer (OfType members)
+      → Tells answer (Candidate kid element)
+    go true members object found kind = (members, object, found, kind)
+    go {kid} {element} false members object found kind = λ it.
+      kind (subst OfType (object-once element it.0 members it.1 object) it.3)
+
+pub choose-loop-elements-preserved {𝓁} : choose-loop-elements-preserved-goal {𝓁}
+choose-loop-elements-preserved known all start =
+  let kid : List ℕ = known.args.kid.now in
+  let element = known.in-Some.field-0 in
+  let old = known.loop-elements in
+  let (left, seen, left_is, seen_is, before) = old.invariant all start in
+  let (more, same, next) = known.next.ensures.found element known.in-Some.is left left_is in
+  let before' : Sofar kid all seen (element.text.now ∷ more) = subst (Sofar kid all seen) same before in
+  elim known.if-matches.branch
+    [ inl way ↦
+        let flag : is_found old.found || old.repeated ≡ known.if-matches.repeated =
+          elim way.after-match-found.branch
+            [ inl full ↦
+                ap (λ f. is_found f || old.repeated) full.in-Some-found.is ∙ sym (way.repeated-is ∙ full.repeated-is)
+            | inr empty' ↦
+                ap (λ f. is_found f || old.repeated) empty'.in-None-found.is
+                  ∙ sym (way.repeated-is ∙ empty'.repeated-is) ] in
+        let hit = seen-hit old.found old.repeated seen element seen_is in
+        let good : Candidate kid element.text.now =
+          so known.matches.result (Candidate kid element.text.now) way.if-matches.is known.matches.ensures.value in
+        (more, seen ++ [ element.text.now ], next,
+          subst (λ f. Seen f known.if-matches.repeated (seen ++ [ element.text.now ])) (sym way.found-is)
+            (subst (λ r. Seen (some element) r (seen ++ [ element.text.now ])) flag hit),
+          chosen-hit kid all seen more element.text.now good before')
+    | inr way ↦
+        let bad : Candidate kid element.text.now → ⊥ =
+          not-so known.matches.result (Candidate kid element.text.now) way.if-matches.is known.matches.ensures.value in
+        (more, seen, next,
+          subst (λ f. Seen f known.if-matches.repeated seen) (sym way.found-is)
+            (subst (λ r. Seen old.found r seen) (sym way.repeated-is) seen_is),
+          chosen-miss kid all seen more element.text.now bad before') ]
+
+pub choose-returns-clause-one {𝓁} : choose-returns-clause-one-goal {𝓁}
+choose-returns-clause-one known it is all start =
+  let kid : List ℕ = known.args.kid.now in
+  let old = known.loop-elements in
+  let (left, seen, left_is, seen_is, before) = old.invariant all start in
+  let end : left ≡ [] =
+    these-same false 127 left [] old.elements.rest.now left_is (known.next.ensures.done known.in-None.is).0 in
+  let chosen : Chosen kid all seen = chosen-end kid all seen left end before in
+  elim known.match-found-2.branch
+    [ inl way ↦ absurd (cc only (is, way.value-is))
+    | inr way ↦ elim way.if-repeated.branch
+        [ inl twice ↦ absurd (cc only (is, way.value-is, twice.value-is))
+        | inr once ↦
+            let found = way.in-Some-found-2.field-0 in
+            let same : found ≡ it = cc only (is, way.value-is, once.value-is) in
+            let one : seen ≡ [ found.text.now ] =
+              subst (λ r. Seen (some found) r seen) once.if-repeated.is
+                (subst (λ f. Seen f old.repeated seen) way.in-Some-found-2.is seen_is) in
+            subst (Chosen kid all) (one ∙ ap (λ v. [ v.text.now ]) same) chosen ] ]
+
+pub choose-returns-clause-wrong {𝓁} : choose-returns-clause-wrong-goal {𝓁}
+choose-returns-clause-wrong known why is all start =
+  let kid : List ℕ = known.args.kid.now in
+  let old = known.loop-elements in
+  let (left, seen, left_is, seen_is, before) = old.invariant all start in
+  let end : left ≡ [] =
+    these-same false 127 left [] old.elements.rest.now left_is (known.next.ensures.done known.in-None.is).0 in
+  let chosen : Chosen kid all seen = chosen-end kid all seen left end before in
+  elim known.match-found-2.branch
+    [ inl way ↦
+        let same : NoKey ≡ why = cc only (is, way.value-is) in
+        subst (λ w. Missed w kid all) same
+          (subst (Chosen kid all) (none-seen old.found old.repeated seen way.in-None-found-2.is seen_is) chosen)
+    | inr way ↦ elim way.if-repeated.branch
+        [ inl twice ↦
+            let same : TwoKeys ≡ why = cc only (is, way.value-is, twice.value-is) in
+            subst (λ w. Missed w kid all) same
+              (seen,
+                subst (λ r. Seen (some way.in-Some-found-2.field-0) r seen) twice.if-repeated.is
+                  (subst (λ f. Seen f old.repeated seen) way.in-Some-found-2.is seen_is),
+                chosen)
+        | inr once ↦ absurd (cc only (is, way.value-is, once.value-is)) ] ]
+
+pub keys-returns-else-get-clause-refused {𝓁} : keys-returns-else-get-clause-refused-goal {𝓁}
+keys-returns-else-get-clause-refused known _ elements (members, object, found) =
+  let value = known.in-Some.field-0 in
+  let name : List ℕ = bytes "keys" in
+  let get = known.get-value in
+  let object' : ObjectText 127 members value.text.now =
+    object-same known.args.set.now value.text.now members (known.parse-object.ensures.parsed value known.in-Some.is) object in
+  nothing-found name members (ArrayText 127 elements) get.result
+    (answers value.text.now name get.result get.ensures.one get.ensures.missing get.ensures.repeated
+      get.ensures.not_object members object')
+    (elim known.in_default.is [ inl a ↦ inl a.is | inr (inl b) ↦ inr (inl b.is) | inr (inr c) ↦ inr (inr c.is) ]) found
+
+pub keys-returns-clause-refused {𝓁} : keys-returns-clause-refused-goal {𝓁}
+keys-returns-clause-refused known none' elements (members, object, found) =
+  let whole = known.in-Some.field-0 in
+  let value = known.in-One.field-0 in
+  let object' : ObjectText 127 members whole.text.now =
+    object-same known.args.set.now whole.text.now members (known.parse-object.ensures.parsed whole known.in-Some.is) object in
+  known.elements.ensures.refused none' elements
+    (found-value (bytes "keys") members (ArrayText 127 elements) value.text.now
+      (known.get-value.ensures.one value known.in-One.is members object') found)
+
+pub find-returns-clause-right {𝓁} : find-returns-clause-right-goal {𝓁}
+find-returns-clause-right known key is =
+  let kid : List ℕ = known.args.kid.now in
+  let (elements, set, left) = known.keys-elements.ensures.found known.in-Some.field-0 known.in-Some.is in
+  elim known.match-choose.branch
+    [ inl way ↦
+        let one = way.in-Ok.field-0 in
+        let chosen = known.choose.ensures.one one way.in-Ok.is elements left in
+        let (members, object, _, kind) = chosen-candidate kid elements one.text.now chosen in
+        (elements, one.text.now, set, chosen,
+          (members, object, kind, way.usable.ensures.right key (sym way.value-is ∙ is) members object))
+    | inr way ↦ absurd (cc only (is, way.value-is)) ]
+
+spoiled : (why : Refusal) (set kid : List ℕ) (elements : List (List ℕ)) (one : List ℕ) (members : List (List ℕ))
+  → KeysOf set elements → Chosen kid elements [ one ] → ObjectText 127 members one → Fault why members
+  → BecauseFind why set kid
+spoiled Malformed set kid elements one members is chosen object fault = absurd fault
+spoiled NoKey set kid elements one members is chosen object fault = absurd fault
+spoiled TwoKeys set kid elements one members is chosen object fault = absurd fault
+spoiled OtherType set kid elements one members is chosen object fault = fault
+spoiled Private set kid elements one members is chosen object fault = (elements, one, is, chosen, (members, object, fault))
+spoiled Use set kid elements one members is chosen object fault = (elements, one, is, chosen, (members, object, fault))
+spoiled Operations set kid elements one members is chosen object fault = (elements, one, is, chosen, (members, object, fault))
+spoiled Algorithm set kid elements one members is chosen object fault = (elements, one, is, chosen, (members, object, fault))
+spoiled PublicKey set kid elements one members is chosen object fault = (elements, one, is, chosen, (members, object, fault))
+
+missed : (why : Refusal) (set kid : List ℕ) (elements : List (List ℕ)) → KeysOf set elements → Missed why kid elements
+  → BecauseFind why set kid
+missed Malformed set kid elements is why = absurd why
+missed NoKey set kid elements is why = (elements, is, why)
+missed TwoKeys set kid elements is why = (elements, is, why)
+missed OtherType set kid elements is why = why
+missed Private set kid elements is why = absurd why
+missed Use set kid elements is why = absurd why
+missed Operations set kid elements is why = absurd why
+missed Algorithm set kid elements is why = absurd why
+missed PublicKey set kid elements is why = absurd why
+
+pub find-returns-clause-wrong {𝓁} : find-returns-clause-wrong-goal {𝓁}
+find-returns-clause-wrong known why is =
+  let kid : List ℕ = known.args.kid.now in
+  let set_text : List ℕ = known.args.set.now in
+  let (elements, set, left) = known.keys-elements.ensures.found known.in-Some.field-0 known.in-Some.is in
+  elim known.match-choose.branch
+    [ inl way ↦
+        let one = way.in-Ok.field-0 in
+        let chosen = known.choose.ensures.one one way.in-Ok.is elements left in
+        let (members, object, _, _) = chosen-candidate kid elements one.text.now chosen in
+        spoiled why set_text kid elements one.text.now members set chosen object
+          (way.usable.ensures.wrong why (sym way.value-is ∙ is) members object)
+    | inr way ↦
+        let same : way.in-Err.field-0 ≡ why = cc only (is, way.value-is) in
+        missed why set_text kid elements set
+          (subst (λ w. Missed w kid elements) same
+            (known.choose.ensures.wrong way.in-Err.field-0 way.in-Err.is elements left)) ]
+
+pub find_ed25519-returns-clause-complete {𝓁} : find_ed25519-returns-clause-complete-goal {𝓁}
+find_ed25519-returns-clause-complete known =
+  let set : List ℕ = known.args.set.now in
+  let kid : List ℕ = known.args.kid.now in
+  answer-only (KeyFor set kid) (λ why. BecauseFind why set kid) known.find.result (find-once set kid)
+    (λ why key. find-faultless why set kid key) known.find.ensures.right known.find.ensures.wrong
+
+-- ---- The thumbprint
+
+pub thumbprint-returns {𝓁} : thumbprint-returns-goal {𝓁}
+thumbprint-returns known =
+  let key : List ℕ = known.args.public_key.now in
+  let text : List ℕ = known.borrow-encode.new in
+  let front : List ℕ = bytes "{\"crv\":\"Ed25519\",\"kty\":\"OKP\",\"x\":\"" in
+  let back : List ℕ = bytes "\"}" in
+  let text_is : text ≡ encode key =
+    encoded key text (length (replicate {A = ℕ} 43 0)) known.encode.result known.ranges.public_key-length
+      known.ranges-returned-text.text-length (length-replicate {A = ℕ} 43 0) known.encode.ensures.text
+      known.encode.ensures.refused in
+  let one = known.update.ensures.appended [] known.new-hasher.ensures.empty in
+  let two = known.update-2.ensures.appended front one in
+  let three = known.update-3.ensures.appended (front ++ text) two in
+  known.finish.ensures.value ((front ++ text) ++ back) three
+    ∙ ap sha256 (append_assoc front text back ∙ ap (λ t. front ++ (t ++ back)) text_is)

@@ -56,6 +56,7 @@ A proof is only as good as its contract, so we [attacked our own contracts](docs
 | [SSH signatures](sshsig/) | Check and make the signatures of `ssh-keygen -Y sign`, which git uses for signed commits, for `ssh-ed25519` keys. It accepts exactly the files that its written definition allows. | base64, ed25519, sha256, sha512 |
 | [Signed tokens](jws/) | Make and check tokens in the compact form that JSON Web Tokens use, with HS256 or Ed25519. The function that you call picks the algorithm, never the token, and each content has one accepted text. It does not read the payload. | ed25519, hmac, sha256 |
 | [JSON Web Tokens](jwt/) | Check a token that is signed with HS256 or Ed25519: the signature, the header, and the dates, issuer and audience. It accepts a token exactly if its definition holds, and says why it refuses one. | hmac, json, jws |
+| [JSON Web Keys](jwk/) | Find the Ed25519 public key for a token in the key set that a login server publishes. There has to be exactly one usable key with the key id. It fetches nothing. | json, jws, jwt, sha256 |
 | [age](age/) | Reads and writes the files that age encrypts to an X25519 recipient: the keys, the header and each chunk of the payload. The caller puts the chunks together. | aead, base64, hkdf, hmac, x25519 |
 | [Shamir](shamir/) | Split a secret into shares. Any k of them give it back, and fewer say nothing: for every possible secret, exactly one choice of the random bytes gives the same shares. Both are proved for every k. You bring the random bytes. | None |
 | [Merkle](merkle/) | Check that an entry is in a public log, and that the log only grew (RFC 9162, as in Certificate Transparency). If a false proof were accepted, the theorem hands you two different strings with the same SHA-256. | sha256, tagcmp |
@@ -211,7 +212,7 @@ bazel_dep(name = "rattlestack_core", version = "0.15.0")
 archive_override(
     module_name = "rattlestack_core",
     urls = ["https://github.com/rattle-stack/core/releases/download/v0.15.0/rattlestack-core-0.15.0.zip"],
-    sha256 = "93f97044721cd7cbbe8d570f62d83d1e974426f663f1168eb753fcb6336ddfef",
+    sha256 = "259c78de084e0acdf6ba9e70536e357b522cc8808ba74733bbb9e3ac85ad7c73",
     strip_prefix = "rattlestack-core-0.15.0",
 )
 ```
@@ -248,7 +249,7 @@ List the package in your program's `Rattle.json`:
     "rattlestack": {
       "version": "0.15.0",
       "url": "https://github.com/rattle-stack/core/releases/download/v0.15.0/rattlestack-0.15.0.zip",
-      "sha256": "6310410d7e184e856df0e11a0ecacf378e0b9ffc3634373db24ddd8156511075"
+      "sha256": "1c8343eb4e03d84c6fd1b9fd90668e18aa2df87dba37a3daa1436cf759d863ca"
     }
   }
 }
