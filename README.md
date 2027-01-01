@@ -84,7 +84,7 @@ The cryptography libraries are proved equal to their published standards. The pr
 
 ## Start a project
 
-Download [core.json](https://github.com/rattle-stack/core/releases/download/v0.18.0/core.json) from the [0.18.0 release](https://github.com/rattle-stack/core/releases/tag/v0.18.0). In a Python 3.11+ virtual environment, run these commands in the directory containing the catalog.
+Download [core.json](https://github.com/rattle-stack/core/releases/download/v0.19.0/core.json) from the [0.19.0 release](https://github.com/rattle-stack/core/releases/tag/v0.19.0). In a Python 3.11+ virtual environment, run these commands in the directory containing the catalog.
 
 ```sh
 python3 -m pip install "rattle-init>=0.4,<1"
@@ -215,24 +215,24 @@ Now `src/lib.rt` can import `use stack_bytes::read_be;`. A module checkout conta
 
 ### Pin Core from GitHub
 
-Core is distributed as a [versioned source archive](https://github.com/rattle-stack/core/releases/tag/v0.18.0). Add the pin to the **root application’s** `MODULE.bazel`. Bazel ignores overrides in transitive modules.
+Core is distributed as a [versioned source archive](https://github.com/rattle-stack/core/releases/tag/v0.19.0). Add the pin to the **root application’s** `MODULE.bazel`. Bazel ignores overrides in transitive modules.
 
 ```python
 module(name = "consumer")
 
 bazel_dep(name = "rattle")
-bazel_dep(name = "rattlestack_core", version = "0.18.0")
+bazel_dep(name = "rattlestack_core", version = "0.19.0")
 archive_override(
     module_name = "rattlestack_core",
-    urls = ["https://github.com/rattle-stack/core/releases/download/v0.18.0/rattlestack-core-0.18.0.zip"],
-    sha256 = "c366b25e0ac7de96abf97569ed4b5ef6038af76a37666b2e12fb3e24240849b2",
-    strip_prefix = "rattlestack-core-0.18.0",
+    urls = ["https://github.com/rattle-stack/core/releases/download/v0.19.0/rattlestack-core-0.19.0.zip"],
+    sha256 = "e807d4be2411f330043a1bba6eab0ad5bbec4c3740bbd7d05bdba4743e9677cb",
+    strip_prefix = "rattlestack-core-0.19.0",
 )
 ```
 
-Use `@rattlestack_core//binary:stack_binary` to depend on the readers or `@rattlestack_core//linear:stack_linear` for vectors. The ZIP contains every crate but only selected targets and their dependencies enter the build. The [machine-readable catalog](https://github.com/rattle-stack/core/releases/download/v0.18.0/core.json) records targets, dependencies and source digests. Use the named ZIP rather than the automatic GitHub repository archives. Their contents and checksums differ.
+Use `@rattlestack_core//binary:stack_binary` to depend on the readers or `@rattlestack_core//linear:stack_linear` for vectors. The ZIP contains every crate but only selected targets and their dependencies enter the build. The [machine-readable catalog](https://github.com/rattle-stack/core/releases/download/v0.19.0/core.json) records targets, dependencies and source digests. Use the named ZIP rather than the automatic GitHub repository archives. Their contents and checksums differ.
 
-To compare the release catalog with an existing generated project, download [core.json](https://github.com/rattle-stack/core/releases/download/v0.18.0/core.json) alongside `packets/`. Run these commands from the directory containing both.
+To compare the release catalog with an existing generated project, download [core.json](https://github.com/rattle-stack/core/releases/download/v0.19.0/core.json) alongside `packets/`. Run these commands from the directory containing both.
 
 ```sh
 rattle-add --catalog core.json --print binary
@@ -260,9 +260,9 @@ List the package in your program's `Rattle.json`:
 {
   "packages": {
     "rattlestack": {
-      "version": "0.18.0",
-      "url": "https://github.com/rattle-stack/core/releases/download/v0.18.0/rattlestack-0.18.0.zip",
-      "sha256": "46e32426c28c32caf0d6da6055b095dc00f2816e58281faae9a6a539cafc1eed"
+      "version": "0.19.0",
+      "url": "https://github.com/rattle-stack/core/releases/download/v0.19.0/rattlestack-0.19.0.zip",
+      "sha256": "1229e7b3c69928ff90a62161423fcba41203bc7e5ccfa44e49fc24684cdd018b"
     }
   }
 }
