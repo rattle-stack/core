@@ -1,0 +1,773 @@
+//! The check of ECDSA signatures on P-256, FIPS 186-5 section 6.4.2.
+//!
+//! All inputs are public, and the code branches on them. Nothing in it may be used for signing, where a
+//! secret would show in the time.
+
+use core::marker::Model;
+use stack_sha256::sha256;
+
+/// The low 64 bits.
+#[total]
+fn low(x: u128) -> u64
+    ensures value { result ≡ x % 2 ^ 64 }
+{
+    (x & 0xffff_ffff_ffff_ffff) as u64
+}
+
+/// x + y + carry, as a word and a carry.
+#[total]
+fn add_word(x: u64, y: u64, carry: u64) -> (u64, u64)
+    requires { carry < 2 }
+    ensures value { result.0 + result.1 * 2 ^ 64 ≡ x + y + carry }
+    ensures carry { result.1 < 2 }
+{
+    let sum = (x as u128) + (y as u128) + (carry as u128);
+    (low(sum), (sum >> 64) as u64)
+}
+
+/// x - y - borrow, as a word and a borrow.
+#[total]
+fn sub_word(x: u64, y: u64, borrow: u64) -> (u64, u64)
+    requires { borrow < 2 }
+    ensures value { result.0 + y + borrow ≡ x + result.1 * 2 ^ 64 }
+    ensures borrow { result.1 < 2 }
+{
+    let rest = (x as u128) + 0x1_0000_0000_0000_0000 - (y as u128) - (borrow as u128);
+    (low(rest), 1 - (rest >> 64) as u64)
+}
+
+/// The product of two words, which always fits 128 bits.
+#[total]
+fn wide(x: u64, y: u64) -> u128
+    ensures value { result ≡ x * y }
+    ensures small { result ≤ 340282366920938463426481119284349108225 }
+{
+    (x as u128) * (y as u128)
+}
+
+/// t + x * y + carry, as two words.
+#[total]
+fn mul_word(t: u64, x: u64, y: u64, carry: u64) -> (u64, u64)
+    ensures value { result.0 + result.1 * 2 ^ 64 ≡ t + x * y + carry }
+{
+    let sum = wide(x, y) + (t as u128) + (carry as u128);
+    (low(sum), (sum >> 64) as u64)
+}
+
+/// A number below 2^256 in four words, the lowest first. Contracts see it as that number.
+#[derive(Clone, Copy)]
+struct Num {
+    l0: u64,
+    l1: u64,
+    l2: u64,
+    l3: u64,
+}
+
+impl Model for Num {
+    ghost Value = { ℕ };
+    ghost Num = { λ l0 l1 l2 l3. specs.words l0 l1 l2 l3 };
+}
+
+/// x - y, and 1 if it was necessary to borrow 2^256.
+#[total]
+fn num_sub(x: &Num, y: &Num) -> (Num, u64)
+    ensures value { result.0 + y.now ≡ x.now + result.1 * 2 ^ 256 }
+    ensures borrow { result.1 < 2 }
+    ensures small { result.0 < 2 ^ 256 }
+    ensures sizes { x.now < 2 ^ 256 × y.now < 2 ^ 256 }
+{
+    let (l0, b0) = sub_word(x.l0, y.l0, 0);
+    let (l1, b1) = sub_word(x.l1, y.l1, b0);
+    let (l2, b2) = sub_word(x.l2, y.l2, b1);
+    let (l3, b3) = sub_word(x.l3, y.l3, b2);
+    (Num { l0, l1, l2, l3 }, b3)
+}
+
+/// Whether x < y.
+#[total]
+fn less(x: &Num, y: &Num) -> bool
+    ensures value { result ≡ ltb x.now y.now }
+{
+    let (_, borrow) = num_sub(x, y);
+    borrow == 1
+}
+
+/// Whether x = y.
+#[total]
+fn equal(x: &Num, y: &Num) -> bool
+    ensures value { result ≡ eqb x.now y.now }
+{
+    x.l0 == y.l0 && x.l1 == y.l1 && x.l2 == y.l2 && x.l3 == y.l3
+}
+
+/// A number below 2 * m, reduced modulo m. It is given as x and a word above it.
+#[total]
+fn reduce_once(x: &Num, top: u64, m: &Num) -> Num
+    requires { x.now + top * 2 ^ 256 < 2 * m.now }
+    ensures value { result ≡ (x.now + top * 2 ^ 256) % m.now }
+    ensures below { result < m.now }
+{
+    let (rest, borrow) = num_sub(x, m);
+    if top < borrow { *x } else { rest }
+}
+
+/// x + y modulo m.
+#[total]
+fn add_mod(x: &Num, y: &Num, m: &Num) -> Num
+    requires { x.now < m.now × y.now < m.now }
+    ensures value { result ≡ (x.now + y.now) % m.now }
+    ensures below { result < m.now }
+{
+    let (l0, c0) = add_word(x.l0, y.l0, 0);
+    let (l1, c1) = add_word(x.l1, y.l1, c0);
+    let (l2, c2) = add_word(x.l2, y.l2, c1);
+    let (l3, c3) = add_word(x.l3, y.l3, c2);
+    reduce_once(&Num { l0, l1, l2, l3 }, c3, m)
+}
+
+/// x - y modulo m.
+#[total]
+fn sub_mod(x: &Num, y: &Num, m: &Num) -> Num
+    requires { x.now < m.now × y.now < m.now }
+    ensures value { result ≡ (x.now + (m.now - y.now)) % m.now }
+    ensures below { result < m.now }
+{
+    let (minus_y, _) = num_sub(m, y);
+    let (rest, borrow) = num_sub(x, y);
+    if borrow == 0 { rest } else {
+        let (l0, c0) = add_word(x.l0, minus_y.l0, 0);
+        let (l1, c1) = add_word(x.l1, minus_y.l1, c0);
+        let (l2, c2) = add_word(x.l2, minus_y.l2, c1);
+        let (l3, _) = add_word(x.l3, minus_y.l3, c2);
+        Num { l0, l1, l2, l3 }
+    }
+}
+
+/// One step of a product after Montgomery: t + x * y, plus the multiple of m that makes its lowest
+/// word 0, without that word. The number t is given as four words and a fifth. k * m is -1 modulo 2^64.
+#[total]
+fn round(t: &Num, top: u64, x: &Num, y: u64, m: &Num, k: u64) -> (Num, u64)
+    requires factor { (m.now * k + 1) % 2 ^ 64 ≡ 0 }
+    requires small { t.now + top * 2 ^ 256 < 2 * m.now }
+    requires below { x.now < m.now }
+    ensures value {
+        (result.0 + result.1 * 2 ^ 256) * 2 ^ 64 % m.now ≡ (t.now + top * 2 ^ 256 + x.now * y) % m.now
+    }
+    ensures small { result.0 + result.1 * 2 ^ 256 < 2 * m.now }
+{
+    let (a0, c0) = mul_word(t.l0, x.l0, y, 0);
+    let (a1, c1) = mul_word(t.l1, x.l1, y, c0);
+    let (a2, c2) = mul_word(t.l2, x.l2, y, c1);
+    let (a3, c3) = mul_word(t.l3, x.l3, y, c2);
+    let (a4, a5) = add_word(top, c3, 0);
+    let q = a0.wrapping_mul(k);
+    let (_, d0) = mul_word(a0, m.l0, q, 0);
+    let (r0, d1) = mul_word(a1, m.l1, q, d0);
+    let (r1, d2) = mul_word(a2, m.l2, q, d1);
+    let (r2, d3) = mul_word(a3, m.l3, q, d2);
+    let (r3, d4) = add_word(a4, d3, 0);
+    (Num { l0: r0, l1: r1, l2: r2, l3: r3 }, a5 + d4)
+}
+
+/// x * y / 2^256 modulo m, after Montgomery.
+#[total]
+fn mont(x: &Num, y: &Num, m: &Num, k: u64) -> Num
+    requires factor { (m.now * k + 1) % 2 ^ 64 ≡ 0 }
+    requires below { x.now < m.now }
+    ensures value { result * 2 ^ 256 % m.now ≡ x.now * y.now % m.now }
+    ensures below { result < m.now }
+{
+    let zero = Num { l0: 0, l1: 0, l2: 0, l3: 0 };
+    let (t1, h1) = round(&zero, 0, x, y.l0, m, k);
+    let (t2, h2) = round(&t1, h1, x, y.l1, m, k);
+    let (t3, h3) = round(&t2, h2, x, y.l2, m, k);
+    let (t4, h4) = round(&t3, h3, x, y.l3, m, k);
+    reduce_once(&t4, h4, m)
+}
+
+/// The prime p of the field.
+#[total]
+fn prime() -> Num
+    ensures value { result ≡ specs.p }
+{
+    Num { l0: 0xffff_ffff_ffff_ffff, l1: 0xffff_ffff, l2: 0, l3: 0xffff_ffff_0000_0001 }
+}
+
+/// The order n of the base point.
+#[total]
+fn order() -> Num
+    ensures value { result ≡ specs.n }
+{
+    Num { l0: 0xf3b9_cac2_fc63_2551, l1: 0xbce6_faad_a717_9e84, l2: 0xffff_ffff_ffff_ffff, l3: 0xffff_ffff_0000_0000 }
+}
+
+/// Word j of a number, the lowest first.
+#[total]
+fn word(x: &Num, j: usize) -> u64
+    requires { j < 4 }
+    ensures value { result ≡ x.now / 2 ^ (64 * j) % 2 ^ 64 }
+{
+    if j == 0 { x.l0 } else if j == 1 { x.l1 } else if j == 2 { x.l2 } else { x.l3 }
+}
+
+/// Bit i of a number.
+#[total]
+fn bit(x: &Num, i: usize) -> bool
+    requires { i < 256 }
+    ensures value { result ≡ eqb (x.now / 2 ^ i % 2) 1 }
+{
+    (word(x, i / 64) >> (i % 64)) & 1 == 1
+}
+
+/// x to the power e, for x in the form of `mont`, by squaring and multiplying from the highest bit of
+/// e down. `one` is 2^256 modulo m. `back` stands for the inverse of 2^256 modulo m.
+#[total]
+fn power(x: &Num, e: &Num, one: &Num, m: &Num, k: u64) -> Num
+    requires factor { (m.now * k + 1) % 2 ^ 64 ≡ 0 }
+    requires below { x.now < m.now }
+    requires one { one.now ≡ 2 ^ 256 % m.now }
+    requires exponent { e.now < 2 ^ 256 }
+    ensures value {
+        (back : ℕ) → 2 ^ 256 * back % m.now ≡ 1 → result * back % m.now ≡ (x.now * back % m.now) ^ e.now % m.now
+    }
+    ensures below { result < m.now }
+{
+    let mut r = *one;
+    let mut i = 256usize;
+    while i > 0 {
+        i -= 1;
+        r = mont(&r, &r, m, k);
+        if bit(e, i) {
+            r = mont(&r, x, m, k);
+        }
+    }
+    r
+}
+
+/// A number modulo p, held as that number times 2^256. Contracts see it as the number, below p.
+#[derive(Clone, Copy)]
+struct Fe {
+    v: Num,
+    ghost below: { v < specs.p },
+}
+
+impl Model for Fe {
+    ghost Value = { ℕ };
+    ghost Fe = { λ v. v * specs.back_p % specs.p };
+}
+
+/// x + y.
+#[total]
+fn add(x: &Fe, y: &Fe) -> Fe
+    ensures value { result ≡ specs.fadd x.now y.now }
+{
+    Fe { v: add_mod(&x.v, &y.v, &prime()) }
+}
+
+/// x - y.
+#[total]
+fn sub(x: &Fe, y: &Fe) -> Fe
+    ensures value { result ≡ specs.fsub x.now y.now }
+{
+    Fe { v: sub_mod(&x.v, &y.v, &prime()) }
+}
+
+/// x * y.
+#[total]
+fn mul(x: &Fe, y: &Fe) -> Fe
+    ensures value { result ≡ specs.fmul x.now y.now }
+{
+    Fe { v: mont(&x.v, &y.v, &prime(), 1) }
+}
+
+/// Whether x is 0.
+#[total]
+fn is_zero(x: &Fe) -> bool
+    ensures value { result ≡ eqb x.now 0 }
+    ensures below { x.now < specs.p }
+{
+    x.v.l0 == 0 && x.v.l1 == 0 && x.v.l2 == 0 && x.v.l3 == 0
+}
+
+/// 2^256 modulo p, which stands for 1.
+#[total]
+fn one() -> Fe
+    ensures value { result ≡ 1 }
+{
+    Fe { v: Num { l0: 1, l1: 0xffff_ffff_0000_0000, l2: 0xffff_ffff_ffff_ffff, l3: 0xffff_fffe } }
+}
+
+/// The inverse of x, as x^(p - 2).
+#[total]
+fn invert(x: &Fe) -> Fe
+    ensures value { result ≡ specs.inverse specs.p x.now }
+{
+    let e = Num { l0: 0xffff_ffff_ffff_fffd, l1: 0xffff_ffff, l2: 0, l3: 0xffff_ffff_0000_0001 };
+    Fe { v: power(&x.v, &e, &one().v, &prime(), 1) }
+}
+
+/// A field element from a number below p.
+#[total]
+fn from_num(x: &Num) -> Fe
+    requires { x.now < specs.p }
+    ensures value { result ≡ x.now }
+{
+    // 2^512 modulo p.
+    let square = Num { l0: 3, l1: 0xffff_fffb_ffff_ffff, l2: 0xffff_ffff_ffff_fffe, l3: 0x4_ffff_fffd };
+    Fe { v: mont(x, &square, &prime(), 1) }
+}
+
+/// The number that a field element stands for.
+#[total]
+fn to_num(x: &Fe) -> Num
+    ensures value { result ≡ x.now }
+    ensures below { result < specs.p }
+{
+    mont(&x.v, &Num { l0: 1, l1: 0, l2: 0, l3: 0 }, &prime(), 1)
+}
+
+/// A point as X, Y and Z, with x = X / Z^2 and y = Y / Z^3, and Z = 0 for the point at infinity.
+/// Contracts see it as the point.
+#[derive(Clone, Copy)]
+struct Jacobian {
+    x: Fe,
+    y: Fe,
+    z: Fe,
+}
+
+impl Model for Jacobian {
+    ghost Value = { specs.Point };
+    ghost Jacobian = { λ x y z. specs.from_jacobian x y z };
+}
+
+/// The point at infinity.
+#[total]
+fn nowhere() -> Jacobian
+    ensures value { result ≡ specs.infinity }
+{
+    let one = one();
+    Jacobian { x: one, y: one, z: sub(&one, &one) }
+}
+
+/// A copy, and the fact that the number is below p.
+#[total]
+fn bounded(x: &Fe) -> Fe
+    ensures value { result ≡ x.now }
+    ensures below { x.now < specs.p }
+{
+    Fe { v: x.v }
+}
+
+/// The point with the coordinates x and y.
+#[total]
+fn point(x: &Fe, y: &Fe) -> Jacobian
+    ensures value { result ≡ specs.affine x.now y.now }
+{
+    Jacobian { x: bounded(x), y: bounded(y), z: one() }
+}
+
+/// P + P.
+#[total]
+fn double(p: &Jacobian) -> Jacobian
+    ensures value { result ≡ specs.point_double p.now }
+{
+    let (x, y, z) = (bounded(&p.x), bounded(&p.y), bounded(&p.z));
+    let zz = mul(&z, &z);
+    let minus = sub(&x, &zz);
+    let plus = add(&x, &zz);
+    let t = mul(&minus, &plus);
+    let t2 = add(&t, &t);
+    let m = add(&t2, &t);
+    let yy = mul(&y, &y);
+    let s1 = mul(&x, &yy);
+    let s2 = add(&s1, &s1);
+    let s = add(&s2, &s2);
+    let y4 = mul(&yy, &yy);
+    let c2 = add(&y4, &y4);
+    let c4 = add(&c2, &c2);
+    let c = add(&c4, &c4);
+    let mm = mul(&m, &m);
+    let mm_s = sub(&mm, &s);
+    let x3 = sub(&mm_s, &s);
+    let s_x3 = sub(&s, &x3);
+    let product = mul(&m, &s_x3);
+    let y3 = sub(&product, &c);
+    let yz = mul(&y, &z);
+    let z3 = add(&yz, &yz);
+    Jacobian { x: x3, y: y3, z: z3 }
+}
+
+/// P + Q, where Q has the coordinates x2 and y2.
+#[total]
+fn add_point(p: &Jacobian, x2: &Fe, y2: &Fe) -> Jacobian
+    ensures value { result ≡ specs.point_add p.now (specs.affine x2.now y2.now) }
+{
+    if is_zero(&p.z) {
+        return point(x2, y2);
+    }
+    let (x1, y1) = (bounded(&p.x), bounded(&p.y));
+    let (x2, y2) = (bounded(x2), bounded(y2));
+    let zz = mul(&p.z, &p.z);
+    let zzz = mul(&p.z, &zz);
+    let u2 = mul(&x2, &zz);
+    let s2 = mul(&y2, &zzz);
+    let h = sub(&u2, &x1);
+    let r = sub(&s2, &y1);
+    if is_zero(&h) {
+        if is_zero(&r) {
+            return double(p);
+        }
+        return nowhere();
+    }
+    let hh = mul(&h, &h);
+    let hhh = mul(&h, &hh);
+    let v = mul(&x1, &hh);
+    let rr = mul(&r, &r);
+    let rr_v = sub(&rr, &v);
+    let sum = add(&hhh, &v);
+    let x3 = sub(&rr_v, &sum);
+    let v_x3 = sub(&v, &x3);
+    let product = mul(&r, &v_x3);
+    let y_hhh = mul(&y1, &hhh);
+    let y3 = sub(&product, &y_hhh);
+    let z3 = mul(&p.z, &h);
+    Jacobian { x: x3, y: y3, z: z3 }
+}
+
+/// [k]P for the point P with the coordinates x and y.
+#[total]
+fn point_mul(k: &Num, x: &Fe, y: &Fe) -> Jacobian
+    requires { k.now < 2 ^ 256 }
+    ensures value { result ≡ specs.point_mul 256 k.now (specs.affine x.now y.now) }
+{
+    let mut q = nowhere();
+    let mut i = 256usize;
+    while i > 0 {
+        i -= 1;
+        q = double(&q);
+        if bit(k, i) {
+            q = add_point(&q, x, y);
+        }
+    }
+    q
+}
+
+/// The coordinates of a point, or nothing for the point at infinity.
+#[total]
+fn coordinates(p: &Jacobian) -> Option<(Fe, Fe)>
+    ensures none { result ≡ None → p.now ≡ specs.infinity }
+    ensures some { (at : ℕ × ℕ) → result ≡ Some at → p.now ≡ specs.affine at.0 at.1 }
+{
+    if is_zero(&p.z) {
+        return None;
+    }
+    let i = invert(&p.z);
+    let ii = mul(&i, &i);
+    let iii = mul(&i, &ii);
+    Some((mul(&p.x, &ii), mul(&p.y, &iii)))
+}
+
+/// Eight bytes from `at` on as a number, the highest first.
+#[total]
+fn read_word(bytes: &[u8], at: usize) -> u64
+    requires { at + 8 ≤ length bytes.now }
+    ensures value { result ≡ specs.number (take 8 (drop at bytes.now)) }
+{
+    (bytes[at] as u64) * 0x100_0000_0000_0000
+        + (bytes[at + 1] as u64) * 0x1_0000_0000_0000
+        + (bytes[at + 2] as u64) * 0x100_0000_0000
+        + (bytes[at + 3] as u64) * 0x1_0000_0000
+        + (bytes[at + 4] as u64) * 0x100_0000
+        + (bytes[at + 5] as u64) * 0x1_0000
+        + (bytes[at + 6] as u64) * 0x100
+        + (bytes[at + 7] as u64)
+}
+
+/// 32 bytes from `at` on as a number, the highest first.
+#[total]
+fn read_number(bytes: &[u8], at: usize) -> Num
+    requires { at + 32 ≤ length bytes.now }
+    ensures value { result ≡ specs.number (take 32 (drop at bytes.now)) }
+{
+    let l3 = read_word(bytes, at);
+    let l2 = read_word(bytes, at + 8);
+    let l1 = read_word(bytes, at + 16);
+    let l0 = read_word(bytes, at + 24);
+    Num { l0, l1, l2, l3 }
+}
+
+/// y^2 = x^3 + a x + b.
+#[total]
+fn on_curve(x: &Fe, y: &Fe) -> bool
+    ensures value { result ≡ specs.on_curve x.now y.now }
+{
+    let a = from_num(&Num { l0: 0xfffffffffffffffc, l1: 0xffffffff, l2: 0x0, l3: 0xffffffff00000001 });
+    let b = from_num(&Num { l0: 0x3bce3c3e27d2604b, l1: 0x651d06b0cc53b0f6, l2: 0xb3ebbd55769886bc, l3: 0x5ac635d8aa3a93e7 });
+    let yy = mul(y, y);
+    let xx = mul(x, x);
+    let xxx = mul(x, &xx);
+    let ax = mul(&a, x);
+    let sum = add(&xxx, &ax);
+    let right = add(&sum, &b);
+    is_zero(&sub(&yy, &right))
+}
+
+/// Whether x and y are the coordinates of a valid public key.
+#[total]
+fn is_public_key(x: &Num, y: &Num) -> bool
+    ensures value { result ≡ specs.is_public_key x.now y.now }
+{
+    if !less(x, &prime()) {
+        return false;
+    }
+    if !less(y, &prime()) {
+        return false;
+    }
+    on_curve(&from_num(x), &from_num(y))
+}
+
+/// Whether 1 <= t <= n - 1.
+#[total]
+fn in_range(t: &Num) -> bool
+    ensures value { result ≡ specs.in_range t.now }
+{
+    let zero = Num { l0: 0, l1: 0, l2: 0, l3: 0 };
+    less(&zero, t) && less(t, &order())
+}
+
+/// The inverse of s modulo n, as s^(n - 2), times 2^256.
+#[total]
+fn inverse_form(s: &Num) -> Num
+    requires { s.now < specs.n }
+    ensures value { result * specs.back_n % specs.n ≡ specs.inverse specs.n s.now }
+    ensures below { result < specs.n }
+{
+    // 2^512 and 2^256 modulo n.
+    let square = Num { l0: 0x83244c95be79eea2, l1: 0x4699799c49bd6fa6, l2: 0x2845b2392b6bec59, l3: 0x66e12d94f3d95620 };
+    let one = Num { l0: 0xc46353d039cdaaf, l1: 0x4319055258e8617b, l2: 0x0, l3: 0xffffffff };
+    let e = Num { l0: 0xf3b9cac2fc63254f, l1: 0xbce6faada7179e84, l2: 0xffffffffffffffff, l3: 0xffffffff00000000 };
+    let form = mont(s, &square, &order(), 0xccd1_c8aa_ee00_bc4f);
+    power(&form, &e, &one, &order(), 0xccd1_c8aa_ee00_bc4f)
+}
+
+/// t times w modulo n, for a factor w that is held as w * 2^256.
+#[total]
+fn times_form(t: &Num, w: &Num) -> Num
+    requires { w.now < specs.n }
+    ensures value { result ≡ t.now * (w.now * specs.back_n % specs.n) % specs.n }
+    ensures below { result < specs.n }
+{
+    mont(w, t, &order(), 0xccd1_c8aa_ee00_bc4f)
+}
+
+/// [u]G + [v]Q for the point Q with the coordinates x and y.
+#[total]
+fn sum_point(u: &Num, v: &Num, x: &Fe, y: &Fe) -> Jacobian
+    requires { u.now < specs.n × v.now < specs.n }
+    ensures value {
+        result ≡ specs.point_add (specs.point_mul 256 u.now specs.G) (specs.point_mul 256 v.now (specs.affine x.now y.now))
+    }
+{
+    let g_x = from_num(&Num { l0: 0xf4a13945d898c296, l1: 0x77037d812deb33a0, l2: 0xf8bce6e563a440f2, l3: 0x6b17d1f2e12c4247 });
+    let g_y = from_num(&Num { l0: 0xcbb6406837bf51f5, l1: 0x2bce33576b315ece, l2: 0x8ee7eb4a7c0f9e16, l3: 0x4fe342e2fe1a7f9b });
+    let first = point_mul(u, &g_x, &g_y);
+    let second = point_mul(v, x, y);
+    match coordinates(&second) {
+        None => first,
+        Some((x2, y2)) => add_point(&first, &x2, &y2),
+    }
+}
+
+/// Whether the x-coordinate of a point is r modulo n. The point at infinity has none.
+#[total]
+fn matches(r: &Num, p: &Jacobian) -> bool
+    ensures value { result ≡ specs.matches r.now p.now }
+{
+    match coordinates(p) {
+        None => false,
+        Some((x, _)) => {
+            let v = reduce_once(&to_num(&x), 0, &order());
+            equal(&v, r)
+        }
+    }
+}
+
+/// The check of a signature (r, s) for a number e made from the digest.
+#[total]
+fn check(x: &Num, y: &Num, e: &Num, r: &Num, s: &Num) -> bool
+    ensures value { result ≡ specs.check x.now y.now e.now r.now s.now }
+{
+    if !is_public_key(x, y) {
+        return false;
+    }
+    if !(in_range(r) && in_range(s)) {
+        return false;
+    }
+    let w = inverse_form(s);
+    let u = times_form(e, &w);
+    let v = times_form(r, &w);
+    let sum = sum_point(&u, &v, &from_num(x), &from_num(y));
+    matches(r, &sum)
+}
+
+/// Whether `signature` is a signature, by the owner of `public_key`, of a message whose SHA-256 digest
+/// is `digest`. The key is x || y and the signature is r || s, each number in 32 bytes, the highest
+/// first. An invalid public key gives `false`.
+#[total]
+pub fn verify_digest(public_key: &[u8; 64], digest: &[u8; 32], signature: &[u8; 64]) -> bool
+    ensures value { result ≡ specs.verify_digest public_key.now digest.now signature.now }
+{
+    let x = read_number(public_key, 0);
+    let y = read_number(public_key, 32);
+    let e = read_number(digest, 0);
+    let r = read_number(signature, 0);
+    let s = read_number(signature, 32);
+    check(&x, &y, &e, &r, &s)
+}
+
+/// Whether `signature` is a signature of `message` by the owner of `public_key`: ECDSA on P-256 with
+/// SHA-256, FIPS 186-5 section 6.4.2. The forms are those of `verify_digest`, which are the forms of
+/// ES256 in RFC 7518 section 3.4. The time depends on all inputs.
+///
+/// If (r, s) is a signature, then (r, n - s) is one too, as the standard has it. Both are accepted.
+#[total]
+pub fn verify(public_key: &[u8; 64], message: &[u8], signature: &[u8; 64]) -> bool
+    ensures value { result ≡ specs.verify public_key.now message.now signature.now }
+{
+    let digest = sha256(message);
+    verify_digest(public_key, &digest, signature)
+}
+
+/// The public key x || y in the uncompressed form of SEC 1 section 2.3.4: the byte 4, x and y. The
+/// result is `None` for any other form or length, and if the key is not valid: a coordinate that is not
+/// below p, or a point that is not on the curve.
+#[total]
+pub fn decode_uncompressed(bytes: &[u8]) -> Option<[u8; 64]>
+    ensures value { result ≡ specs.decode_uncompressed bytes.now }
+{
+    if bytes.len() != 65 {
+        return None;
+    }
+    if bytes[0] != 4 {
+        return None;
+    }
+    let mut key = [0u8; 64];
+    let mut i = 0usize;
+    while i < 64 {
+        key[i] = bytes[i + 1];
+        i += 1;
+    }
+    let x = read_number(&key, 0);
+    let y = read_number(&key, 32);
+    if is_public_key(&x, &y) { Some(key) } else { None }
+}
+
+/// The number of bytes of the INTEGER at `at`, or 0 if there is none that is in the shortest form, is not
+/// negative and is below 2^256.
+#[total]
+fn integer_size(bytes: &[u8], at: usize) -> usize
+    requires { at ≤ length bytes.now }
+    ensures found { result ≢ 0 → specs.Found bytes.now at result }
+    ensures none { result ≡ 0 → (c rest : List ℕ) → specs.Good c → drop at bytes.now ≢ 2 ∷ length c ∷ (c ++ rest) }
+{
+    let left = bytes.len() - at;
+    if left < 3 {
+        return 0;
+    }
+    if bytes[at] != 2 {
+        return 0;
+    }
+    let size = bytes[at + 1] as usize;
+    if size > 33 {
+        return 0;
+    }
+    if size > left - 2 {
+        return 0;
+    }
+    if size == 0 {
+        return 0;
+    }
+    let first = bytes[at + 2];
+    if first >= 128 {
+        return 0;
+    }
+    if first != 0 {
+        if size == 33 {
+            return 0;
+        }
+        return size;
+    }
+    if size == 1 {
+        return size;
+    }
+    // A zero byte must be needed for the sign.
+    if bytes[at + 3] < 128 {
+        return 0;
+    }
+    size
+}
+
+/// The bytes of an INTEGER as 32 bytes: zeros go before them, and the first of 33 is left out.
+#[total]
+fn fit(bytes: &[u8], start: usize, size: usize) -> [u8; 32]
+    requires { start + size ≤ length bytes.now }
+    ensures value { result ≡ specs.fit (take size (drop start bytes.now)) }
+{
+    let mut out = [0u8; 32];
+    let mut i = 0usize;
+    while i < 32 {
+        let value = if i + size < 32 { 0 } else { bytes[start + (i + size - 32)] };
+        out[i] = value;
+        i += 1;
+    }
+    out
+}
+
+/// r || s.
+#[total]
+fn join(r: &[u8; 32], s: &[u8; 32]) -> [u8; 64]
+    ensures value { result ≡ r.now ++ s.now }
+{
+    let mut out = [0u8; 64];
+    let mut i = 0usize;
+    while i < 64 {
+        let value = if i < 32 { r[i] } else { s[i - 32] };
+        out[i] = value;
+        i += 1;
+    }
+    out
+}
+
+/// The signature r || s from its DER form, which X.509 certificates and WebAuthn use: RFC 3279 section
+/// 2.2.3. Each signature has one DER form. Any other input gives `None`: a length that is not the shortest,
+/// an INTEGER with a zero byte that it does not need, a negative INTEGER, one of 2^256 or more, and any byte
+/// before, between or after. The range of r and s is left to `verify`.
+#[total]
+pub fn decode_der(bytes: &[u8]) -> Option<[u8; 64]>
+    ensures some { (signature : List ℕ) → result ≡ Some signature → bytes.now ≡ specs.der signature }
+    ensures none { result ≡ None → (signature : List ℕ) → length signature ≡ 64 → bytes.now ≢ specs.der signature }
+{
+    if bytes.len() < 2 {
+        return None;
+    }
+    if bytes[0] != 48 {
+        return None;
+    }
+    if bytes[1] as usize != bytes.len() - 2 {
+        return None;
+    }
+    let first = integer_size(bytes, 2);
+    if first == 0 {
+        return None;
+    }
+    let second = integer_size(bytes, 4 + first);
+    if second == 0 {
+        return None;
+    }
+    if 6 + first + second != bytes.len() {
+        return None;
+    }
+    let r = fit(bytes, 4, first);
+    let s = fit(bytes, 6 + first, second);
+    Some(join(&r, &s))
+}

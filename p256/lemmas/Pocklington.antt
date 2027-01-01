@@ -1,0 +1,151 @@
+-- A test that proves a number prime, after Pocklington. If c has the order F modulo every divisor of N,
+-- then each divisor above 1 has F different remainders, so it is at least F. If N is below F * F, N has
+-- no two such divisors.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∣◌, ◌≤◌
+from Rattle.stack_numbers.specs.Lemmas.Bezout use bezout
+from Rattle.stack_p256.specs.Lemmas.Fermat use IsPrime
+from Rattle.stack_p256.specs.Lemmas.Pigeonhole use pigeonhole
+from native.Decide use dec_dvd
+from native.Gcd use Coprime, Coprime-iff_gcd-eq-one, dvd_of_Coprime
+from native.Nat use
+    add-mod, div-mul_cancel, dvd-mul_right, dvd_of_mod-eq-zero, dvd_refl, eq-zero-or-pos, le_of_dvd,
+    mod-eq-zero_of_dvd, mod-eq_of_lt, mod-lt, mod-mod_of_dvd, mod-mul-mod, mul-dvd-mul, mul-le-mul, mul-mod,
+    mul-mod-mod, one-le-pow, pow-add, pow-suc, pow-zero, pos_of_dvd_of_pos, zero-mod
+from native.Bool use eqb
+from std.Bool use false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A power of something that leaves 1.
+pub one-power : (x m r : ℕ) → x ^ m % r ≡ 1 % r → (k : ℕ) → x ^ (m * k) % r ≡ 1 % r
+one-power x m r one zero = ap (λ z. x ^ z % r) omega ∙ ap (λ z. z % r) (pow-zero x)
+one-power x m r one (suc k) =
+  let e : m * suc k ≡ m * k + m = omega in
+  let whole : 1 * 1 ≡ 1 = omega in
+  ap (λ z. x ^ z % r) e ∙ ap (λ z. z % r) (pow-add x (m * k) m) ∙ mul-mod (x ^ (m * k)) (x ^ m) r
+    ∙ ap (λ z. z * (x ^ m % r) % r) (one-power x m r one k) ∙ ap (λ z. 1 % r * z % r) one
+    ∙ sym (mul-mod 1 1 r) ∙ ap (λ z. z % r) whole
+
+-- If x^D leaves 1 and x^(q * e) leaves 1 for a prime q that does not divide D, then x^e leaves 1.
+pub pow-pow : (x a b : ℕ) → (x ^ a) ^ b ≡ x ^ (a * b)
+pow-pow x a zero = pow-zero (x ^ a) ∙ sym (pow-zero x) ∙ ap (λ z. x ^ z) omega
+pow-pow x a (suc b) =
+  let e : a * b + a ≡ a * suc b = omega in
+  pow-suc (x ^ a) b ∙ ap (λ z. z * x ^ a) (pow-pow x a b) ∙ sym (pow-add x (a * b) a) ∙ ap (λ z. x ^ z) e
+
+smaller : (x r D q e : ℕ) → 0 < D → Coprime D q → x ^ D % r ≡ 1 % r → x ^ (q * e) % r ≡ 1 % r →
+    x ^ e % r ≡ 1 % r
+smaller x r D q e positive coprime one all =
+  let found = bezout D q positive in
+  let u : ℕ = found.0 in
+  let v : ℕ = found.1 in
+  let pair : D * u ≡ q * v + 1 = found.2 ∙ ap (λ z. q * v + z) ((Coprime-iff_gcd-eq-one D q).0 coprime) in
+  let same : D * (u * e) ≡ q * e * v + e = omega (ap (λ z. z * e) pair) in
+  let whole : 1 * x ^ e ≡ x ^ e = omega in
+  sym (sym (one-power x D r one (u * e)) ∙ ap (λ z. x ^ z % r) same
+    ∙ ap (λ z. z % r) (pow-add x (q * e * v) e) ∙ sym (mod-mul-mod (x ^ (q * e * v)) (x ^ e) r)
+    ∙ ap (λ z. z * x ^ e % r) (one-power x (q * e) r all v) ∙ mod-mul-mod 1 (x ^ e) r
+    ∙ ap (λ z. z % r) whole)
+
+-- A prime that does not divide D is coprime to it.
+coprime-or-divides : (D q : ℕ) → IsPrime q → (Coprime D q) ⊎ (q ∣ D)
+coprime-or-divides D q prime = go (dec_dvd q D)
+  where
+    go : Dec (q ∣ D) → (Coprime D q) ⊎ (q ∣ D)
+    go (yes divides) = inr divides
+    go (no apart) = inl (λ k left right.
+      elim (prime.1 k right) [ inl one ↦ one | inr whole ↦ absurd (apart (subst (λ z. z ∣ D) whole left)) ])
+
+-- x has the order F modulo r if no smaller power of it leaves 1.
+abbrev pub HasOrder : (x F r : ℕ) → Type 0
+HasOrder x F r = (x ^ F % r ≡ 1 % r) × ((D : ℕ) → 0 < D → D < F → x ^ D % r ≡ 1 % r → ⊥)
+
+-- The witness w shows that y is not 1 modulo r: (y - 1) * w leaves 1.
+pub not-one : (y w N r : ℕ) → 1 < r → r ∣ N → y * w % N ≡ (w + 1) % N → y % r ≡ 1 % r → ⊥
+not-one y w N r large divides witness one =
+  let below : y * w % r ≡ (w + 1) % r =
+    sym (mod-mod_of_dvd r (y * w) divides) ∙ ap (λ z. z % r) witness ∙ mod-mod_of_dvd r (w + 1) divides in
+  let simple : 1 * w ≡ w = omega in
+  let same : w % r ≡ (w + 1) % r =
+    sym (sym (mod-mul-mod y w r) ∙ ap (λ z. z * w % r) one ∙ mod-mul-mod 1 w r ∙ ap (λ z. z % r) simple) ∙ below in
+  apart w (w % r) same refl
+  where
+    apart : (w k : ℕ) → w % r ≡ (w + 1) % r → w % r ≡ k → ⊥
+    apart w k same is =
+      let small : k < r = subst (λ z. z < r) is (mod-lt w omega) in
+      let next : (k + 1) % r ≡ k =
+        ap (λ z. (z + 1) % r) (sym is) ∙ ap (λ z. (w % r + z) % r) (sym (mod-eq_of_lt large))
+          ∙ sym (add-mod w 1 r) ∙ sym same ∙ is in
+      elim (split k small) [
+          inl under ↦ absurd (omega (sym (mod-eq_of_lt under) ∙ next))
+        | inr top ↦ absurd (omega (sym (ap (λ z. z % r) top ∙ mod-eq-zero_of_dvd r (dvd_refl r)) ∙ next, top, large))
+        ]
+      where
+        split : (k : ℕ) → k < r → (k + 1 < r) ⊎ (k + 1 ≡ r)
+        split k h = omega
+
+-- The order is a prime q.
+pub order-prime : (x q r : ℕ) → IsPrime q → x ^ q % r ≡ 1 % r → (x % r ≡ 1 % r → ⊥) → HasOrder x q r
+order-prime x q r prime all apart = (all, λ D positive small one. go D positive small one (coprime-or-divides D q prime))
+  where
+    go : (D : ℕ) → 0 < D → D < q → x ^ D % r ≡ 1 % r → ((Coprime D q) ⊎ (q ∣ D)) → ⊥
+    go D positive small one (inr divides) = absurd (omega (le_of_dvd positive divides))
+    go D positive small one (inl coprime) =
+      let e : q ≡ q * 1 = omega in
+      let same : x ^ 1 ≡ x = omega in
+      apart (ap (λ z. z % r) (sym same)
+        ∙ smaller x r D q 1 positive coprime one (ap (λ z. x ^ z % r) (sym e) ∙ all))
+
+-- The order is a product of two primes.
+pub order-product : (x q s r : ℕ) → IsPrime q → IsPrime s → Coprime q s → x ^ (q * s) % r ≡ 1 % r →
+    (x ^ s % r ≡ 1 % r → ⊥) → (x ^ q % r ≡ 1 % r → ⊥) → HasOrder x (q * s) r
+order-product x q s r first second apart all not-s not-q =
+  (all, λ D positive small one. go D positive small one (coprime-or-divides D q first) (coprime-or-divides D s second))
+  where
+    both : (D : ℕ) → q ∣ D → s ∣ D → q * s ∣ D
+    both D left right =
+      let part : q ∣ D / s =
+        dvd_of_Coprime s q (D / s) (λ k a b. apart k b a)
+          (subst (λ z. q ∣ z) (sym (div-mul_cancel s right) ∙ omega) left) in
+      subst (λ z. q * s ∣ z) (div-mul_cancel s right) (mul-dvd-mul q s part (dvd_refl s))
+    go : (D : ℕ) → 0 < D → D < q * s → x ^ D % r ≡ 1 % r →
+      ((Coprime D q) ⊎ (q ∣ D)) → ((Coprime D s) ⊎ (s ∣ D)) → ⊥
+    go D positive small one (inl coprime) other = not-s (smaller x r D q s positive coprime one all)
+    go D positive small one (inr divides) (inl coprime) =
+      let e : q * s ≡ s * q = omega in
+      not-q (smaller x r D s q positive coprime one (ap (λ z. x ^ z % r) (sym e) ∙ all))
+    go D positive small one (inr left) (inr right) = absurd (omega (le_of_dvd positive (both D left right)))
+
+-- Then the powers below F are all different, so F is at most r.
+pub order-small : (x F r : ℕ) → 0 < r → HasOrder x F r → F ≤ r
+order-small x F r positive order =
+  pigeonhole F r (λ i. x ^ i % r) (λ i h. mod-lt (x ^ i) positive)
+    (λ i j less small same.
+      let e : j + (F - i) ≡ F + (j - i) = omega in
+      let e' : i + (F - i) ≡ F = omega in
+      let shift : x ^ i * x ^ (F - i) % r ≡ x ^ j * x ^ (F - i) % r =
+        sym (mod-mul-mod (x ^ i) (x ^ (F - i)) r) ∙ ap (λ z. z * x ^ (F - i) % r) same
+          ∙ mod-mul-mod (x ^ j) (x ^ (F - i)) r in
+      let simple : 1 * x ^ (j - i) ≡ x ^ (j - i) = omega in
+      order.1 (j - i) omega omega
+        (sym (ap (λ z. z % r) (pow-add x F (j - i)) ∙ sym (mod-mul-mod (x ^ F) (x ^ (j - i)) r)
+            ∙ ap (λ z. z * x ^ (j - i) % r) order.0 ∙ mod-mul-mod 1 (x ^ (j - i)) r ∙ ap (λ z. z % r) simple)
+          ∙ ap (λ z. x ^ z % r) (sym e) ∙ ap (λ z. z % r) (pow-add x j (F - i)) ∙ sym shift
+          ∙ ap (λ z. z % r) (sym (pow-add x i (F - i))) ∙ ap (λ z. x ^ z % r) e' ∙ order.0))
+
+pub prime-by-order : (x F N : ℕ) → 1 < N → N < F * F → ((r : ℕ) → 1 < r → r ∣ N → HasOrder x F r) → IsPrime N
+prime-by-order x F N large small order = (large, λ d divides. go d (N / d) divides (div-mul_cancel d divides))
+  where
+    go : (d e : ℕ) → d ∣ N → e * d ≡ N → (d ≡ 1) ⊎ (d ≡ N)
+    go zero e divides is = absurd (omega)
+    go (suc zero) e divides is = inl refl
+    go (suc (suc d)) zero divides is = absurd (omega)
+    go (suc (suc d)) (suc zero) divides is = inr (omega)
+    go (suc (suc d)) (suc (suc e)) divides is =
+      let D : ℕ = suc (suc d) in
+      let E : ℕ = suc (suc e) in
+      let other : E ∣ N = subst (λ z. E ∣ z) is (dvd-mul_right E D) in
+      let one : F ≤ D = order-small x F D omega (order D omega divides) in
+      let two : F ≤ E = order-small x F E omega (order E omega other) in
+      absurd (omega (mul-le-mul two one))

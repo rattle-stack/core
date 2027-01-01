@@ -50,6 +50,7 @@ TARGETS = {
     "mldsa": ["sha3"],
     "numbers": [],
     "otp": ["hmac", "sha256"],
+    "p256": ["numbers", "sha256"],
     "phc": ["argon2", "blake2b", "tagcmp"],
     "poly1305": [],
     "queue": [],

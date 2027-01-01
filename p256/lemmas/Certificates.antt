@@ -1,0 +1,88 @@
+-- What the checker has to compute to know that a number is prime.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌∣◌, ◌≤◌
+from Rattle.stack_p256.specs.Lemmas.Fermat use IsPrime
+from Rattle.stack_p256.specs.Lemmas.Pocklington use not-one, order-prime, order-product, prime-by-order
+from Rattle.stack_p256.specs.Lemmas.Powers use fast, fast-is
+from native.Bool use eqb
+from native.Gcd use Coprime
+from native.Nat use
+    div-mul_cancel, dvd-mul_right, dvd_trans, le_of_dvd, mod-eq-zero_of_dvd, mod-eq_of_lt, mod-mod_of_dvd,
+    mul-le-mul
+from std.Bool use Bool, false, not, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- None of 2, 3, .., k + 1 divides N.
+unfoldable pub none-divides : (k N : ℕ) → Bool
+none-divides zero N = true
+none-divides (suc k) N = not (eqb (N % suc (suc k)) 0) && none-divides k N
+
+none-divides-is : (k N d : ℕ) → none-divides k N ≡ true → 1 < d → d < k + 2 → d ∣ N → ⊥
+unfolding none-divides
+none-divides-is zero N d test large small divides = absurd omega
+none-divides-is (suc k) N d test large small divides = split omega
+    (λ less. none-divides-is k N d (grind only (test)) large less divides)
+  where
+    split : ((d < k + 2) ⊎ (d ≡ suc (suc k))) → (d < k + 2 → ⊥) → ⊥
+    split (inl less) below = below less
+    split (inr same) below =
+      let zero-left : N % suc (suc k) ≡ 0 = subst (λ z. N % z ≡ 0) same (mod-eq-zero_of_dvd d divides) in
+      grind only (test, zero-left)
+
+-- Trial division, for a small N.
+pub by-division : (k N : ℕ) → 1 < N → N < (k + 2) * (k + 2) → none-divides k N ≡ true → IsPrime N
+by-division k N large small test = (large, λ d divides. go d (N / d) divides (div-mul_cancel d divides))
+  where
+    go : (d e : ℕ) → d ∣ N → e * d ≡ N → (d ≡ 1) ⊎ (d ≡ N)
+    go zero e divides is = absurd omega
+    go (suc zero) e divides is = inl refl
+    go (suc (suc d)) zero divides is = absurd omega
+    go (suc (suc d)) (suc zero) divides is = inr omega
+    go (suc (suc d)) (suc (suc e)) divides is = split omega
+      where
+        split : ((suc (suc d) < k + 2) ⊎ ((suc (suc e) < k + 2) ⊎ ((k + 2 ≤ suc (suc d)) × (k + 2 ≤ suc (suc e))))) →
+          (suc (suc d) ≡ 1) ⊎ (suc (suc d) ≡ N)
+        split (inl less) = absurd (none-divides-is k N (suc (suc d)) test omega less divides)
+        split (inr (inl less)) =
+          absurd (none-divides-is k N (suc (suc e)) test omega less
+            (subst (λ z. suc (suc e) ∣ z) is (dvd-mul_right (suc (suc e)) (suc (suc d)))))
+        split (inr (inr both)) = absurd (omega (mul-le-mul both.1 both.0))
+
+-- What leaves 1 modulo N leaves 1 modulo each divisor of N.
+down : (y N r : ℕ) → 1 < N → r ∣ N → y % N ≡ 1 → y % r ≡ 1 % r
+down y N r large divides one = sym (mod-mod_of_dvd r y divides) ∙ ap (λ z. z % r) one
+
+-- N is prime if c has the prime order q modulo N, and N is below q * q.
+-- The witness w says that c - 1 has an inverse.
+pub by-prime : (N q c w fuel : ℕ) → IsPrime q → 1 < N → N < q * q → q < 2 ^ fuel → fast N fuel c q ≡ 1 →
+    c * w % N ≡ (w + 1) % N → IsPrime N
+by-prime N q c w fuel prime large small enough all witness =
+  prime-by-order c q N large small
+    (λ r above divides. order-prime c q r prime
+      (down (c ^ q) N r large divides (sym (fast-is N fuel c q enough) ∙ all))
+      (not-one c w N r above divides witness))
+
+-- N is prime if c has the order q * s modulo N for two primes, and N is below its square.
+pub by-two-primes : (N q s c v w fuel : ℕ) → IsPrime q → IsPrime s → s < q → 1 < N → N < q * s * (q * s) →
+    q * s < 2 ^ fuel → q < 2 ^ fuel → s < 2 ^ fuel → fast N fuel c (q * s) ≡ 1 →
+    fast N fuel c s * v % N ≡ (v + 1) % N → fast N fuel c q * w % N ≡ (w + 1) % N → IsPrime N
+by-two-primes N q s c v w fuel first second apart large small enough enough-q enough-s all witness-s witness-q =
+  prime-by-order c (q * s) N large small
+    (λ r above divides. order-product c q s r first second coprime
+      (down (c ^ (q * s)) N r large divides (sym (fast-is N fuel c (q * s) enough) ∙ all))
+      (λ one. not-one (fast N fuel c s) v N r above divides witness-s
+        (ap (λ z. z % r) (fast-is N fuel c s enough-s) ∙ mod-mod_of_dvd r (c ^ s) divides ∙ one))
+      (λ one. not-one (fast N fuel c q) w N r above divides witness-q
+        (ap (λ z. z % r) (fast-is N fuel c q enough-q) ∙ mod-mod_of_dvd r (c ^ q) divides ∙ one)))
+  where
+    coprime : Coprime q s
+    coprime k left right = pick (second.1 k right)
+      where
+        pick : ((k ≡ 1) ⊎ (k ≡ s)) → k ≡ 1
+        pick (inl one) = one
+        pick (inr same) = pick-two (first.1 k left)
+          where
+            pick-two : ((k ≡ 1) ⊎ (k ≡ q)) → k ≡ 1
+            pick-two (inl one) = one
+            pick-two (inr whole) = absurd (omega (sym same ∙ whole, apart))

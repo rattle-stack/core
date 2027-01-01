@@ -53,6 +53,7 @@ targets=(
     //jwt:stack_jwt
     //jwk:stack_jwk
     //mldsa:stack_mldsa
+    //p256:stack_p256
     //examples/roundtrip:roundtrip //examples/frame:frame //examples/cursor:cursor
     //examples/stream:stream //examples/compressed_receiver:compressed_receiver
     //examples/sealed:sealed //examples/minisign:minisign_verify //examples/age:age_decrypt
@@ -110,6 +111,7 @@ executables=(
     //jwt/tests:jwt_vectors
     //jwk/tests:jwk_vectors
     //mldsa/tests:mldsa_vectors
+    //p256/tests:p256_vectors
 )
 
 case "${1:-full}" in

@@ -1,0 +1,60 @@
+-- Numbers that the code holds times 2^256 modulo p or n.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.stack_p256.specs.Defs use
+    Point, affine, back_n, back_p, fadd, fmul, fsub, infinity, inverse, n, p, point_add, point_double,
+    point_mul
+from Rattle.stack_p256.specs.Lemmas.Congruence use Same, add-at, mul-at, same-at, same-rest
+from Rattle.stack_p256.specs.Lemmas.Montgomery use half-is, product-form
+from native.Bool use eqb
+from native.Nat use mod-eq_of_lt, mod-lt
+from std.Bool use cond
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub form-add : (r x y : ℕ) → r ≡ (x + y) % p → r * back_p % p ≡ fadd (x * back_p % p) (y * back_p % p)
+unfolding fadd
+form-add r x y h =
+  mul-at p r (x + y) back_p back_p (same-at p _ _ h ∙ same-rest (x + y) p) refl
+    ∙ same-at p ((x + y) * back_p) (x * back_p + y * back_p) omega
+    ∙ sym (add-at p _ _ _ _ (same-rest (x * back_p) p) (same-rest (y * back_p) p))
+
+pub form-sub : (r x y : ℕ) → y < p → r ≡ (x + (p - y)) % p → r * back_p % p ≡ fsub (x * back_p % p) (y * back_p % p)
+unfolding fsub
+form-sub r x y small h = omega
+
+pub form-mul : (r x y : ℕ) → r * 2 ^ 256 % p ≡ x * y % p → r * back_p % p ≡ fmul (x * back_p % p) (y * back_p % p)
+unfolding fmul
+form-mul r x y h = product-form r x y p back_p h refl
+
+pub form-below : (v : ℕ) → v * back_p % p < p
+form-below v = mod-lt (v * back_p) omega
+
+-- A product with a number w that is held as w * 2^256.
+pub form-times : (r t w : ℕ) → r < n → r * 2 ^ 256 % n ≡ w * t % n → r ≡ t * (w * back_n % n) % n
+form-times r t w small h =
+  sym (mod-eq_of_lt small) ∙ same-at n r (r * 1) omega ∙ sym (mul-at n r r (2 ^ 256 * back_n) 1 refl refl)
+    ∙ same-at n (r * (2 ^ 256 * back_n)) (r * 2 ^ 256 * back_n) omega
+    ∙ mul-at n _ _ back_n back_n h refl ∙ same-at n (w * t * back_n) (t * (w * back_n)) omega
+    ∙ sym (mul-at n t t _ _ refl (same-rest (w * back_n) n))
+
+-- Multiplying by 2^512 modulo n gives this form.
+pub form-in : (s square : ℕ) → s < n → square * back_n % n ≡ 2 ^ 256 % n → s * back_n % n * (square * back_n % n) % n ≡ s
+form-in s square small h =
+  mul-at n _ (s * back_n) _ (2 ^ 256) (same-rest (s * back_n) n) (ap (λ k. k % n) h ∙ same-rest (2 ^ 256) n)
+    ∙ same-at n (s * back_n * 2 ^ 256) (s * (2 ^ 256 * back_n)) omega
+    ∙ mul-at n s s (2 ^ 256 * back_n) 1 refl refl ∙ same-at n (s * 1) s omega ∙ mod-eq_of_lt small
+
+-- O is neutral on the right too.
+pub add-nothing : (P : Point) → point_add P infinity ≡ P
+unfolding point_add
+add-nothing infinity = refl
+add-nothing (affine x y) = refl
+
+-- One turn of the multiplication.
+pub turn-point : (k i i' bits : ℕ) (P R : Point) → i ≡ i' + 1 → R ≡ point_double (point_mul bits (k / 2 ^ i) P) →
+    cond (eqb (k / 2 ^ i' % 2) 1) (point_add R P) R ≡ point_mul (suc bits) (k / 2 ^ i') P
+unfolding point_mul
+turn-point k i i' bits P R up h =
+  let e : R ≡ point_double (point_mul bits (k / 2 ^ i' / 2) P) =
+    h ∙ ap (λ z. point_double (point_mul bits z P)) (sym (half-is k i' i up)) in
+  ap (λ Z. cond (eqb (k / 2 ^ i' % 2) 1) (point_add Z P) Z) e

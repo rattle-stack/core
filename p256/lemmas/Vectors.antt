@@ -1,0 +1,149 @@
+-- The signature of "sample" with SHA-256 in RFC 6979 appendix A.2.5, checked by evaluating the definitions.
+-- It shows that `verify` in Defs accepts an official signature.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.stack_p256.specs.Defs use
+    G, Point, a, affine, b, chord, check, fadd, fdiv, fmul, fsub, in_range, infinity, inverse, is_public_key, matches, n,
+    number, number_from, on_curve, p, point_add, point_double, point_mul, sum_point, tangent, third_point, verify,
+    verify_digest
+from Rattle.stack_p256.specs.Lemmas.Powers use fast, fast-is, odd-factor
+from Rattle.stack_sha256.specs.Defs use
+    Ch, H0, K, Maj, T1, T2, add_words, compress, hash_padded, next_word, round, sha256, with_next, word_at, Σ0, Σ1, σ0, σ1
+from native.Bool use eqb, ltb
+from native.List use drop, replicate, take
+from std.Bool use Bool, cond, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub message_1 : List ℕ
+message_1 = 115 ∷ 97 ∷ 109 ∷ 112 ∷ 108 ∷ 101 ∷ []
+
+-- The public key, Ux and then Uy.
+abbrev pub key_1 : List ℕ
+key_1 =
+    96 ∷ 254 ∷ 212 ∷ 186 ∷ 37 ∷ 90 ∷ 157 ∷ 49 ∷ 201 ∷ 97 ∷ 235 ∷ 116 ∷ 198 ∷ 53 ∷ 109 ∷ 104
+    ∷ 192 ∷ 73 ∷ 184 ∷ 146 ∷ 59 ∷ 97 ∷ 250 ∷ 108 ∷ 230 ∷ 105 ∷ 98 ∷ 46 ∷ 96 ∷ 242 ∷ 159 ∷ 182
+    ∷ 121 ∷ 3 ∷ 254 ∷ 16 ∷ 8 ∷ 184 ∷ 188 ∷ 153 ∷ 164 ∷ 26 ∷ 233 ∷ 233 ∷ 86 ∷ 40 ∷ 188 ∷ 100
+    ∷ 242 ∷ 241 ∷ 178 ∷ 12 ∷ 45 ∷ 126 ∷ 159 ∷ 81 ∷ 119 ∷ 163 ∷ 194 ∷ 148 ∷ 212 ∷ 70 ∷ 34 ∷ 153 ∷ []
+
+-- r and then s.
+abbrev pub signature_1 : List ℕ
+signature_1 =
+    239 ∷ 212 ∷ 139 ∷ 42 ∷ 172 ∷ 182 ∷ 168 ∷ 253 ∷ 17 ∷ 64 ∷ 221 ∷ 156 ∷ 212 ∷ 94 ∷ 129 ∷ 214
+    ∷ 157 ∷ 44 ∷ 135 ∷ 123 ∷ 86 ∷ 170 ∷ 249 ∷ 145 ∷ 195 ∷ 77 ∷ 14 ∷ 168 ∷ 78 ∷ 175 ∷ 55 ∷ 22
+    ∷ 247 ∷ 203 ∷ 28 ∷ 148 ∷ 45 ∷ 101 ∷ 124 ∷ 65 ∷ 212 ∷ 54 ∷ 199 ∷ 161 ∷ 182 ∷ 226 ∷ 159 ∷ 101
+    ∷ 243 ∷ 233 ∷ 0 ∷ 219 ∷ 185 ∷ 175 ∷ 244 ∷ 6 ∷ 77 ∷ 196 ∷ 171 ∷ 47 ∷ 132 ∷ 58 ∷ 205 ∷ 168 ∷ []
+
+abbrev pub digest_1 : List ℕ
+digest_1 =
+    175 ∷ 43 ∷ 219 ∷ 225 ∷ 170 ∷ 155 ∷ 110 ∷ 193 ∷ 226 ∷ 173 ∷ 225 ∷ 214 ∷ 148 ∷ 244 ∷ 31 ∷ 199
+    ∷ 26 ∷ 131 ∷ 29 ∷ 2 ∷ 104 ∷ 233 ∷ 137 ∷ 21 ∷ 98 ∷ 17 ∷ 61 ∷ 138 ∷ 98 ∷ 173 ∷ 209 ∷ 191 ∷ []
+
+-- The point operations with inverses by repeated squaring, which the checker can compute.
+unfoldable quick : (m x : ℕ) → ℕ
+quick m x = fast m 256 x (m - 2)
+
+quick-p : (x : ℕ) → quick p x ≡ inverse p x
+unfolding quick inverse
+quick-p x = let small : p - 2 < 2 ^ 256 = omega in fast-is p 256 x (p - 2) small
+
+quick-n : (x : ℕ) → quick n x ≡ inverse n x
+unfolding quick inverse
+quick-n x = let small : n - 2 < 2 ^ 256 = omega in fast-is n 256 x (n - 2) small
+
+unfoldable quick-double : Point → Point
+quick-double infinity = infinity
+quick-double (affine x y) =
+  cond (eqb y 0) infinity (third_point (fmul (fadd (fmul 3 (fmul x x)) a) (quick p (fmul 2 y))) x y x)
+
+unfoldable quick-add : Point → Point → Point
+quick-add infinity Q = Q
+quick-add (affine x1 y1) infinity = affine x1 y1
+quick-add (affine x1 y1) (affine x2 y2) =
+  cond (eqb x1 x2) (cond (eqb y1 y2) (quick-double (affine x1 y1)) infinity)
+    (third_point (fmul (fsub y2 y1) (quick p (fsub x2 x1))) x1 y1 x2)
+
+unfoldable quick-mul : (bits k : ℕ) → Point → Point
+quick-mul zero k P = infinity
+quick-mul (suc bits) k P =
+  let R : Point = quick-double (quick-mul bits (k / 2) P) in
+  cond (eqb (k % 2) 1) (quick-add R P) R
+
+quick-double-is : (P : Point) → quick-double P ≡ point_double P
+unfolding quick-double point_double tangent fdiv
+quick-double-is infinity = refl
+quick-double-is (affine x y) =
+  ap (λ i. cond (eqb y 0) infinity (third_point (fmul (fadd (fmul 3 (fmul x x)) a) i) x y x)) (quick-p (fmul 2 y))
+
+quick-add-is : (P Q : Point) → quick-add P Q ≡ point_add P Q
+unfolding quick-add point_add chord fdiv
+quick-add-is infinity Q = refl
+quick-add-is (affine x1 y1) infinity = refl
+quick-add-is (affine x1 y1) (affine x2 y2) =
+  ap (λ D. cond (eqb x1 x2) (cond (eqb y1 y2) D infinity)
+        (third_point (fmul (fsub y2 y1) (quick p (fsub x2 x1))) x1 y1 x2)) (quick-double-is (affine x1 y1))
+    ∙ ap (λ i. cond (eqb x1 x2) (cond (eqb y1 y2) (point_double (affine x1 y1)) infinity)
+        (third_point (fmul (fsub y2 y1) i) x1 y1 x2)) (quick-p (fsub x2 x1))
+
+quick-mul-is : (bits k : ℕ) (P : Point) → quick-mul bits k P ≡ point_mul bits k P
+unfolding quick-mul point_mul
+quick-mul-is zero k P = refl
+quick-mul-is (suc bits) k P =
+  let R : quick-double (quick-mul bits (k / 2) P) ≡ point_double (point_mul bits (k / 2) P) =
+    quick-double-is (quick-mul bits (k / 2) P) ∙ ap point_double (quick-mul-is bits (k / 2) P) in
+  ap (λ S. cond (eqb (k % 2) 1) (quick-add S P) S) R
+    ∙ ap (λ S. cond (eqb (k % 2) 1) S (point_double (point_mul bits (k / 2) P)))
+        (quick-add-is (point_double (point_mul bits (k / 2) P)) P)
+
+unfoldable quick-sum : (e r s : ℕ) → Point → Point
+quick-sum e r s Q =
+  let w : ℕ = quick n s in
+  quick-add (quick-mul 256 (e * w % n) G) (quick-mul 256 (r * w % n) Q)
+
+quick-sum-is : (e r s : ℕ) (Q : Point) → quick-sum e r s Q ≡ sum_point e r s Q
+unfolding quick-sum sum_point
+quick-sum-is e r s Q =
+  ap (λ w. quick-add (quick-mul 256 (e * w % n) G) (quick-mul 256 (r * w % n) Q)) (quick-n s)
+    ∙ quick-add-is (quick-mul 256 (e * inverse n s % n) G) (quick-mul 256 (r * inverse n s % n) Q)
+    ∙ ap (λ P. point_add P (quick-mul 256 (r * inverse n s % n) Q)) (quick-mul-is 256 (e * inverse n s % n) G)
+    ∙ ap (point_add (point_mul 256 (e * inverse n s % n) G)) (quick-mul-is 256 (r * inverse n s % n) Q)
+
+abbrev x_1 : ℕ
+x_1 = 43872280807156713839160376167191808430140484563252114113014272064716834774966
+
+abbrev y_1 : ℕ
+y_1 = 54736908695619294235531183715189990111299271757105154178488727263331972686489
+
+abbrev r_1 : ℕ
+r_1 = 108478302882382504386260635397250479524259298414270181541635698882548524332822
+
+abbrev s_1 : ℕ
+s_1 = 112080140797967428609887221250561337109878063180226093183577605221974133099944
+
+abbrev e_1 : ℕ
+e_1 = 79232240492262066599341792208678897019497196617930543451364792016062498329023
+
+digest-1-is : sha256 message_1 ≡ digest_1
+unfolding Ch H0 K Maj T1 T2 add_words compress hash_padded next_word round sha256 with_next word_at Σ0 Σ1 σ0 σ1 replicate
+digest-1-is = refl
+
+evaluated : (is_public_key x_1 y_1 && (in_range r_1 && in_range s_1) && matches r_1 (quick-sum e_1 r_1 s_1 (affine x_1 y_1))) ≡ true
+unfolding
+    is_public_key on_curve b in_range matches quick-sum quick-mul quick-add quick-double quick fast odd-factor third_point G fadd
+    fsub fmul
+evaluated = refl
+
+check-1 : check x_1 y_1 e_1 r_1 s_1 ≡ true
+unfolding check
+check-1 =
+  ap (λ P. is_public_key x_1 y_1 && (in_range r_1 && in_range s_1) && matches r_1 P)
+      (sym (quick-sum-is e_1 r_1 s_1 (affine x_1 y_1)))
+    ∙ evaluated
+
+numbers : verify_digest key_1 digest_1 signature_1 ≡ check x_1 y_1 e_1 r_1 s_1
+unfolding verify_digest number number_from
+numbers = refl
+
+pub verify-1 : verify key_1 message_1 signature_1 ≡ true
+unfolding verify
+verify-1 = ap (λ d. verify_digest key_1 d signature_1) digest-1-is ∙ numbers ∙ check-1

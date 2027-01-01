@@ -1,0 +1,166 @@
+-- Bytes: the numbers that the code reads from them.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.stack_p256.specs.Defs use decode_uncompressed, number, number_from, valid_key, words
+from native.Bool use eqb
+from native.List use drop, drop-drop, get_elem?, length, length-drop, length-take_of_le, replicate, set, take, take-add, take_of_length-le
+from std.Bool use cond, false, true
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use none, some, some-injective
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The next element of a part of a list.
+pub next : (xs : List ℕ) (i i' : ℕ) (v n : ℕ) → i' ≡ i + 1 → get_elem? xs i ≡ some v →
+    take (suc n) (drop i xs) ≡ v ∷ take n (drop i' xs)
+next xs i i' v n e at =
+  ap (take (suc n)) (drop_next xs i at) ∙ ap (λ k. v ∷ take n (drop k xs)) (sym e)
+
+-- Eight bytes, one by one.
+pub eight : (xs : List ℕ) (i i1 i2 i3 i4 i5 i6 i7 a b c d e f g h : ℕ) →
+    i1 ≡ i + 1 → i2 ≡ i + 2 → i3 ≡ i + 3 → i4 ≡ i + 4 → i5 ≡ i + 5 → i6 ≡ i + 6 → i7 ≡ i + 7 →
+    get_elem? xs i ≡ some a → get_elem? xs i1 ≡ some b → get_elem? xs i2 ≡ some c → get_elem? xs i3 ≡ some d →
+    get_elem? xs i4 ≡ some e → get_elem? xs i5 ≡ some f → get_elem? xs i6 ≡ some g → get_elem? xs i7 ≡ some h →
+    take 8 (drop i xs) ≡ a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ h ∷ []
+eight xs i i1 i2 i3 i4 i5 i6 i7 a b c d e f g h p1 p2 p3 p4 p5 p6 p7 ha hb hc hd he hf hg hh =
+  next xs i i1 a 7 p1 ha
+    ∙ ap (λ l. a ∷ l) (next xs i1 i2 b 6 omega hb
+    ∙ ap (λ l. b ∷ l) (next xs i2 i3 c 5 omega hc
+    ∙ ap (λ l. c ∷ l) (next xs i3 i4 d 4 omega hd
+    ∙ ap (λ l. d ∷ l) (next xs i4 i5 e 3 omega he
+    ∙ ap (λ l. e ∷ l) (next xs i5 i6 f 2 omega hf
+    ∙ ap (λ l. f ∷ l) (next xs i6 i7 g 1 omega hg
+    ∙ ap (λ l. g ∷ l) (next xs i7 (i7 + 1) h 0 refl hh)))))))
+
+pub number-8 : (a b c d e f g h : ℕ) → number (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ h ∷ [])
+    ≡ a * 72057594037927936 + b * 281474976710656 + c * 1099511627776 + d * 4294967296 + e * 16777216 + f * 65536
+      + g * 256 + h
+unfolding number number_from
+number-8 a b c d e f g h = omega
+
+-- 256^count, in a form that an induction can follow.
+abbrev places : ℕ → ℕ
+places zero = 1
+places (suc count) = 256 * places count
+
+-- What was read before counts 256 times for each byte more.
+shift : (so_far : ℕ) (xs : List ℕ) → number_from so_far xs ≡ so_far * places (length xs) + number_from 0 xs
+unfolding number_from
+shift so_far [] = omega
+shift so_far (x ∷ xs) =
+  let L : ℕ = places (length xs) in
+  let whole : (256 * so_far + x) * L ≡ so_far * (256 * L) + x * L = omega in
+  let first : (256 * 0 + x) * L ≡ x * L = omega in
+  omega only (shift (256 * so_far + x) xs, shift (256 * 0 + x) xs, whole, first)
+
+from-append : (so_far : ℕ) (xs ys : List ℕ) → number_from so_far (xs ++ ys) ≡ number_from (number_from so_far xs) ys
+unfolding number_from
+from-append so_far [] ys = refl
+from-append so_far (x ∷ xs) ys = from-append (256 * so_far + x) xs ys
+
+pub number-append : (xs ys : List ℕ) → number (xs ++ ys) ≡ number xs * places (length ys) + number ys
+unfolding number
+number-append xs ys = from-append 0 xs ys ∙ shift (number_from 0 xs) ys
+
+pub part-size : (xs : List ℕ) (at count : ℕ) → at + count ≤ length xs → length (take count (drop at xs)) ≡ count
+part-size xs at count h = length-take_of_le count (drop at xs) (omega (length-drop at xs))
+
+-- A part of a list in two pieces.
+pieces : (xs : List ℕ) (at m k : ℕ) → take (m + k) (drop at xs) ≡ take m (drop at xs) ++ take k (drop (at + m) xs)
+pieces xs at m k = take-add m k (drop at xs) ∙ ap (λ l. take m (drop at xs) ++ take k l) (drop-drop m at xs)
+
+pub four-words : (xs : List ℕ) (at a1 a2 a3 w3 w2 w1 w0 : ℕ) → at + 32 ≤ length xs →
+    a1 ≡ at + 8 → a2 ≡ at + 16 → a3 ≡ at + 24 →
+    w3 ≡ number (take 8 (drop at xs)) → w2 ≡ number (take 8 (drop a1 xs)) → w1 ≡ number (take 8 (drop a2 xs)) →
+    w0 ≡ number (take 8 (drop a3 xs)) → words w0 w1 w2 w3 ≡ number (take 32 (drop at xs))
+four-words xs at a1 a2 a3 w3 w2 w1 w0 fits p1 p2 p3 h3 h2 h1 h0 =
+  let part : ℕ → List ℕ = λ i. take 8 (drop i xs) in
+  let size : (i : ℕ) → i ≤ at + 24 → length (part i) ≡ 8 = λ i h. part-size xs i 8 omega in
+  let one : number (take 16 (drop at xs)) ≡ number (part at) * 2 ^ 64 + number (part a1) =
+    ap number (pieces xs at 8 8) ∙ number-append (part at) (part (at + 8))
+      ∙ ap (λ k. number (part at) * places k + number (part (at + 8))) (size (at + 8) omega)
+      ∙ ap (λ k. number (part at) * 2 ^ 64 + number (part k)) (sym p1) in
+  let two : number (take 24 (drop at xs)) ≡ number (take 16 (drop at xs)) * 2 ^ 64 + number (part a2) =
+    ap number (pieces xs at 16 8) ∙ number-append (take 16 (drop at xs)) (part (at + 16))
+      ∙ ap (λ k. number (take 16 (drop at xs)) * places k + number (part (at + 16))) (size (at + 16) omega)
+      ∙ ap (λ k. number (take 16 (drop at xs)) * 2 ^ 64 + number (part k)) (sym p2) in
+  let three : number (take 32 (drop at xs)) ≡ number (take 24 (drop at xs)) * 2 ^ 64 + number (part a3) =
+    ap number (pieces xs at 24 8) ∙ number-append (take 24 (drop at xs)) (part (at + 24))
+      ∙ ap (λ k. number (take 24 (drop at xs)) * places k + number (part (at + 24))) (size (at + 24) omega)
+      ∙ ap (λ k. number (take 24 (drop at xs)) * 2 ^ 64 + number (part k)) (sym p3) in
+  omega only (one, two, three, h3, h2, h1, h0)
+
+-- 32 bytes at the start and at the end of 64.
+pub last-32 : (xs : List ℕ) → length xs ≡ 64 → take 32 (drop 32 xs) ≡ drop 32 xs
+last-32 xs size =
+  let few : length (drop 32 xs) ≤ 32 = omega (length-drop 32 xs) in take_of_length-le (drop 32 xs) few
+
+-- A buffer of count places whose first i are filled. Filling one more.
+fill-step : (count i : ℕ) (xs : List ℕ) (v : ℕ) → i < count → get_elem? xs i ≡ some v →
+    set (take i xs ++ replicate (count - i) 0) i v ≡ take (suc i) xs ++ replicate (count - suc i) 0
+unfolding replicate
+fill-step zero i xs v h found = absurd omega
+fill-step (suc count) i [] v h found = absurd grind
+fill-step (suc count) zero (x ∷ xs) v h found =
+  let same : x ≡ v = some-injective x v found in
+  let e : suc count - 0 ≡ suc count = omega in
+  let e' : suc count - 1 ≡ count = omega in
+  ap (λ k. set (replicate k 0) 0 v) e ∙ ap (λ y. y ∷ replicate count 0) (sym same)
+    ∙ ap (λ k. x ∷ replicate k 0) (sym e')
+fill-step (suc count) (suc i) (x ∷ xs) v h found =
+  let h' : i < count = omega in
+  let e : suc count - suc i ≡ count - i = omega in
+  let e' : suc count - suc (suc i) ≡ count - suc i = omega in
+  ap (λ k. x ∷ set (take i xs ++ replicate k 0) i v) e ∙ ap (λ l. x ∷ l) (fill-step count i xs v h' found)
+    ∙ ap (λ k. x ∷ (take (suc i) xs ++ replicate k 0)) (sym e')
+
+pub fill : (count i i' : ℕ) (xs held : List ℕ) (v : ℕ) → i < count → i' ≡ i + 1 → get_elem? xs i ≡ some v →
+    held ≡ take i xs ++ replicate (count - i) 0 → set held i v ≡ take i' xs ++ replicate (count - i') 0
+fill count i i' xs held v h next found is =
+  let e : suc i ≡ i' = omega in
+  ap (λ l. set l i v) is ∙ fill-step count i xs v h found ∙ ap (λ k. take k xs ++ replicate (count - k) 0) e
+
+-- When all places are filled, the buffer is the front of the list.
+pub whole-buffer : (count i : ℕ) (xs held : List ℕ) → i ≡ count → held ≡ take i xs ++ replicate (count - i) 0 →
+    held ≡ take count xs
+unfolding replicate
+whole-buffer count i xs held all is =
+  let none : count - count ≡ 0 = omega in
+  is ∙ ap (λ k. take k xs ++ replicate (count - k) 0) all ∙ ap (λ k. take count xs ++ replicate k 0) none
+    ∙ append-nil (take count xs)
+
+pub after-first : (xs : List ℕ) (i v : ℕ) → get_elem? xs (i + 1) ≡ some v → get_elem? (drop 1 xs) i ≡ some v
+after-first [] i v at = absurd grind
+after-first (x ∷ xs) i v at =
+  let e : suc i ≡ i + 1 = omega in ap (λ k. get_elem? (x ∷ xs) k) e ∙ at
+
+-- The cases of `decode_uncompressed`.
+pub other-length : (xs : List ℕ) → length xs ≢ 65 → none ≡ decode_uncompressed xs
+unfolding decode_uncompressed
+other-length [] h = refl
+other-length (x ∷ rest) h =
+  let size : length rest ≢ 64 = λ e. h (ap suc e) in
+  let test : eqb (length rest) 64 ≡ false = grind only (size) in
+  grind_qf only (test)
+
+pub other-form : (xs : List ℕ) (v : ℕ) → get_elem? xs 0 ≡ some v → v ≢ 4 → none ≡ decode_uncompressed xs
+unfolding decode_uncompressed
+other-form [] v at h = absurd grind
+other-form (x ∷ rest) v at h =
+  let same : x ≡ v = some-injective x v at in
+  let other : x ≢ 4 = λ e. h (sym same ∙ e) in
+  let test : eqb x 4 ≡ false = grind only (other) in
+  rw test refl
+
+pub decoded : (xs key : List ℕ) (v : ℕ) → length xs ≡ 65 → get_elem? xs 0 ≡ some v → v ≡ 4 →
+    key ≡ take 64 (drop 1 xs) → cond (valid_key key) (some key) none ≡ decode_uncompressed xs
+unfolding decode_uncompressed
+decoded [] key v size at form is = absurd grind
+decoded (x ∷ rest) key v size at form is =
+  let four : x ≡ 4 = some-injective x v at ∙ form in
+  let size' : length rest ≡ 64 = omega only (size) in
+  let few : length rest ≤ 64 = omega only (size') in
+  let test : eqb x 4 ≡ true = grind only (four) in
+  let test' : eqb (length rest) 64 ≡ true = grind only (size') in
+  ap (λ l. cond (valid_key l) (some l) none) (is ∙ take_of_length-le rest few) ∙ sym (rw (test, test') refl)

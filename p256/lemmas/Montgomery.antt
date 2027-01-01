@@ -1,0 +1,154 @@
+-- Products modulo m after Montgomery, for any odd m, and the words of a number.
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_p256.specs.Defs use words
+from Rattle.stack_p256.specs.Lemmas.Congruence use Same, add-at, mul-at, same-at, same-rest
+from native.Bits use bit_and-two-pow-sub-one
+from native.Bool use eqb
+from native.Nat use
+    add-mul-mod_self_left, add-mul-div_left, add-mul-mod_self_right, div-div-eq-div-mul, mod-add-mod, mod-eq-sub-mod, mod-eq_of_lt,
+    mul-le-mul, pow-add, pow-suc, pow-zero
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The mask of the code keeps the low 64 bits.
+pub mask-64 : (x : ℕ) → bit_and x 18446744073709551615 ≡ x % 2 ^ 64
+mask-64 x = bit_and-two-pow-sub-one 64 x
+
+pub mask-1 : (x : ℕ) → bit_and x 1 ≡ x % 2
+mask-1 x = bit_and-two-pow-sub-one 1 x
+
+-- One subtraction is enough below 2 * m.
+pub once : (T m r : ℕ) → T < 2 * m → ((r + m ≡ T) ⊎ ((r ≡ T) × (T < m))) → r ≡ T % m
+once T m r h (inl much) =
+  let e : r ≡ T - m = omega in
+  let some : m ≤ T = omega in
+  let small : T - m < m = omega in
+  e ∙ sym (mod-eq-sub-mod some ∙ mod-eq_of_lt small)
+once T m r h (inr little) = little.0 ∙ sym (mod-eq_of_lt little.1)
+
+-- The factor q makes the lowest word 0. M is the modulus and m0 its lowest word.
+pub lowest : (a m0 rest k q : ℕ) → ((m0 + rest * 2 ^ 64) * k + 1) % 2 ^ 64 ≡ 0 → q ≡ a * k % 2 ^ 64 →
+    (a + m0 * q) % 2 ^ 64 ≡ 0
+lowest a m0 rest k q factor e =
+  let w : ℕ = 2 ^ 64 in
+  let first : Same w (m0 * k + 1) 0 =
+    sym (add-mul-mod_self_right (m0 * k + 1) (rest * k) w)
+      ∙ same-at w _ ((m0 + rest * 2 ^ 64) * k + 1) omega ∙ factor in
+  add-at w a a (m0 * q) (m0 * (a * k)) refl (mul-at w m0 m0 q (a * k) refl (same-at w _ _ e ∙ same-rest (a * k) w))
+    ∙ same-at w (a + m0 * (a * k)) (a * (m0 * k + 1)) omega ∙ mul-at w a a _ 0 refl first ∙ same-at w (a * 0) 0 omega
+
+-- R is the result of a step: U = T + x * y and the multiple of m, without the lowest word.
+pub step-value : (R U m q : ℕ) → R * 2 ^ 64 ≡ U + m * q → R * 2 ^ 64 % m ≡ U % m
+step-value R U m q e = same-at m _ _ e ∙ add-mul-mod_self_left U m q
+
+pub step-small : (R T x y m q : ℕ) → R * 2 ^ 64 ≡ T + x * y + m * q → T < 2 * m → x < m → y < 2 ^ 64 →
+    q < 2 ^ 64 → R < 2 * m
+step-small R T x y m q e hT hx hy hq =
+  let hx' : x ≤ m - 1 = omega in
+  let hy' : y ≤ 2 ^ 64 - 1 = omega in
+  let hq' : q ≤ 2 ^ 64 - 1 = omega in
+  let hm : m ≤ m = omega in
+  let one : x * y ≤ (m - 1) * (2 ^ 64 - 1) = mul-le-mul hx' hy' in
+  let two : m * q ≤ m * (2 ^ 64 - 1) = mul-le-mul hm hq' in
+  omega only (e, hT, hx, one, two)
+
+-- Four steps are a division by 2^256.
+pub four-steps : (x y0 y1 y2 y3 m T1 T2 T3 T4 r : ℕ) →
+    T1 * 2 ^ 64 % m ≡ (0 + x * y0) % m → T2 * 2 ^ 64 % m ≡ (T1 + x * y1) % m → T3 * 2 ^ 64 % m ≡ (T2 + x * y2) % m →
+    T4 * 2 ^ 64 % m ≡ (T3 + x * y3) % m → r ≡ T4 % m → r * 2 ^ 256 % m ≡ x * words y0 y1 y2 y3 % m
+four-steps x y0 y1 y2 y3 m T1 T2 T3 T4 r h1 h2 h3 h4 e =
+  let w : ℕ = 2 ^ 64 in
+  let two : Same m (T2 * 2 ^ 128) (x * y0 + x * y1 * 2 ^ 64) =
+    same-at m (T2 * 2 ^ 128) (T2 * 2 ^ 64 * 2 ^ 64) omega ∙ mul-at m _ _ (2 ^ 64) (2 ^ 64) h2 refl
+      ∙ same-at m ((T1 + x * y1) * 2 ^ 64) (T1 * 2 ^ 64 + x * y1 * 2 ^ 64) omega
+      ∙ add-at m _ _ (x * y1 * 2 ^ 64) (x * y1 * 2 ^ 64) h1 refl
+      ∙ same-at m (0 + x * y0 + x * y1 * 2 ^ 64) (x * y0 + x * y1 * 2 ^ 64) omega in
+  let three : Same m (T3 * 2 ^ 192) (x * y0 + x * y1 * 2 ^ 64 + x * y2 * 2 ^ 128) =
+    same-at m (T3 * 2 ^ 192) (T3 * 2 ^ 64 * 2 ^ 128) omega ∙ mul-at m _ _ (2 ^ 128) (2 ^ 128) h3 refl
+      ∙ same-at m ((T2 + x * y2) * 2 ^ 128) (T2 * 2 ^ 128 + x * y2 * 2 ^ 128) omega
+      ∙ add-at m _ _ (x * y2 * 2 ^ 128) (x * y2 * 2 ^ 128) two refl in
+  mul-at m r T4 (2 ^ 256) (2 ^ 256) (same-at m _ _ e ∙ same-rest T4 m) refl
+    ∙ same-at m (T4 * 2 ^ 256) (T4 * 2 ^ 64 * 2 ^ 192) omega ∙ mul-at m _ _ (2 ^ 192) (2 ^ 192) h4 refl
+    ∙ same-at m ((T3 + x * y3) * 2 ^ 192) (T3 * 2 ^ 192 + x * y3 * 2 ^ 192) omega
+    ∙ add-at m _ _ (x * y3 * 2 ^ 192) (x * y3 * 2 ^ 192) three refl
+    ∙ same-at m _ (x * words y0 y1 y2 y3) omega
+
+-- The product of two numbers in this form is their product in this form.
+pub product-form : (r x y m back : ℕ) → r * 2 ^ 256 % m ≡ x * y % m → 2 ^ 256 * back % m ≡ 1 % m →
+    r * back % m ≡ x * back % m * (y * back % m) % m
+product-form r x y m back h unit =
+  let R : ℕ = 2 ^ 256 in
+  same-at m (r * back) (r * back * 1) omega
+    ∙ sym (mul-at m (r * back) (r * back) (R * back) 1 refl unit)
+    ∙ same-at m (r * back * (R * back)) (r * R * (back * back)) omega
+    ∙ mul-at m (r * R) (x * y) (back * back) (back * back) h refl
+    ∙ same-at m (x * y * (back * back)) (x * back * (y * back)) omega
+    ∙ sym (mul-at m _ _ _ _ (same-rest (x * back) m) (same-rest (y * back) m))
+
+-- One turn of the loop for powers. X is the base, and r stands for X^E.
+pub turn-square : (X E s : ℕ) (m : ℕ) → s ≡ X ^ E % m → s * s % m ≡ X ^ (2 * E) % m
+turn-square X E s m h =
+  let e : E + E ≡ 2 * E = omega in
+  mul-at m s (X ^ E) s (X ^ E) (same-at m _ _ h ∙ same-rest (X ^ E) m) (same-at m _ _ h ∙ same-rest (X ^ E) m)
+    ∙ same-at m _ _ (sym (pow-add X E E) ∙ ap (λ k. X ^ k) e)
+
+pub turn-once : (X E s : ℕ) (m : ℕ) → s ≡ X ^ E % m → s * X % m ≡ X ^ (E + 1) % m
+turn-once X E s m h =
+  let e : suc E ≡ E + 1 = omega in
+  mul-at m s (X ^ E) X X (same-at m _ _ h ∙ same-rest (X ^ E) m) refl
+    ∙ same-at m _ _ (sym (pow-suc X E) ∙ ap (λ k. X ^ k) e)
+
+-- The bits from i on are those from i + 1 on, and bit i.
+pub next-bit : (n i i' : ℕ) → i' ≡ i + 1 → n / 2 ^ i ≡ 2 * (n / 2 ^ i') + n / 2 ^ i % 2
+next-bit n i i' e =
+  let half : n / 2 ^ i / 2 ≡ n / 2 ^ i' =
+    div-div-eq-div-mul n (2 ^ i) 2 ∙ ap (λ k. n / k) (sym (pow-add 2 i 1)) ∙ ap (λ k. n / 2 ^ k) (sym e) in
+  let split : n / 2 ^ i ≡ 2 * (n / 2 ^ i / 2) + n / 2 ^ i % 2 = omega in
+  split ∙ ap (λ k. 2 * k + n / 2 ^ i % 2) half
+
+pub half-is : (n i i' : ℕ) → i' ≡ i + 1 → n / 2 ^ i / 2 ≡ n / 2 ^ i'
+half-is n i i' e =
+  div-div-eq-div-mul n (2 ^ i) 2 ∙ ap (λ k. n / k) (sym (pow-add 2 i 1)) ∙ ap (λ k. n / 2 ^ k) (sym e)
+
+pub next-odd : (n i i' : ℕ) → i' ≡ i + 1 → (b : Bool) → b ≡ eqb (n / 2 ^ i % 2) 1 → b ≡ true →
+    n / 2 ^ i ≡ 2 * (n / 2 ^ i') + 1
+next-odd n i i' e b test is =
+  let one : n / 2 ^ i % 2 ≡ 1 = grind only (sym test ∙ is) in
+  next-bit n i i' e ∙ ap (λ k. 2 * (n / 2 ^ i') + k) one
+
+pub next-even : (n i i' : ℕ) → i' ≡ i + 1 → (b : Bool) → b ≡ eqb (n / 2 ^ i % 2) 1 → b ≡ false →
+    n / 2 ^ i ≡ 2 * (n / 2 ^ i')
+next-even n i i' e b test is =
+  let other : n / 2 ^ i % 2 ≢ 1 = grind only (sym test ∙ is) in
+  let none : n / 2 ^ i % 2 ≡ 0 = omega in
+  omega only (next-bit n i i' e, none)
+
+-- A bit of a number is a bit of one of its words.
+low-bit : (A r d : ℕ) → r + suc d ≡ 64 → A % 2 ^ 64 / 2 ^ r % 2 ≡ A / 2 ^ r % 2
+low-bit A r d e =
+  let L : ℕ = A % 2 ^ 64 in
+  let Q : ℕ = A / 2 ^ 64 in
+  let positive : 0 < 2 ^ r = omega in
+  let power : 2 ^ 64 ≡ 2 ^ r * (2 * 2 ^ d) =
+    ap (λ k. 2 ^ k) (sym e) ∙ pow-add 2 r (suc d) ∙ ap (λ k. 2 ^ r * k) (pow-suc 2 d ∙ omega) in
+  let whole : A ≡ L + 2 ^ 64 * Q = omega in
+  let moved : A ≡ L + 2 ^ r * (2 * (2 ^ d * Q)) = whole ∙ ap (λ k. L + k * Q) power ∙ omega in
+  let divided : A / 2 ^ r ≡ L / 2 ^ r + 2 * (2 ^ d * Q) =
+    ap (λ k. k / 2 ^ r) moved ∙ add-mul-div_left L (2 * (2 ^ d * Q)) positive in
+  sym (ap (λ k. k % 2) divided ∙ add-mul-mod_self_left (L / 2 ^ r) 2 (2 ^ d * Q))
+
+pub word-bit : (x i w : ℕ) → w ≡ x / 2 ^ (64 * (i / 64)) % 2 ^ 64 → bit_and (w / 2 ^ (i % 64)) 1 ≡ x / 2 ^ i % 2
+word-bit x i w h =
+  let j : ℕ = i / 64 in
+  let r : ℕ = i % 64 in
+  let few : r + suc (63 - r) ≡ 64 = omega in
+  let place : 64 * j + r ≡ i = omega in
+  mask-1 (w / 2 ^ r) ∙ ap (λ k. k / 2 ^ r % 2) h ∙ low-bit (x / 2 ^ (64 * j)) r (63 - r) few
+    ∙ ap (λ k. k % 2) (div-div-eq-div-mul x (2 ^ (64 * j)) (2 ^ r)
+        ∙ ap (λ k. x / k) (sym (pow-add 2 (64 * j) r)) ∙ ap (λ k. x / 2 ^ k) place)
+
+-- A number that leaves 1 shows that the modulus is not 1.
+pub one-is-one : (x m : ℕ) → x % m ≡ 1 → 1 % m ≡ 1
+one-is-one x m h = ap (λ z. z % m) (sym h) ∙ same-rest x m ∙ h

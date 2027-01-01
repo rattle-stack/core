@@ -1,0 +1,372 @@
+-- The DER form of a signature: reading an INTEGER back gives its 32 bytes, and only the shortest form of an
+-- INTEGER is taken.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.stack_p256.specs.Defs use Found, Good, content, der, fit, integer, strip, with_sign
+from Rattle.stack_p256.specs.Lemmas.Bytes use next, part-size
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from native.Bool use eqb, leb
+from native.Decide use ℕ_discrete
+from native.List use
+    drop, drop-append, drop-append_of_le, drop-drop, drop-length, drop-replicate, drop_left, drop_of_length-le, get_elem?,
+    length, length-append, length-drop, length-replicate, replicate, take, take-append-drop, take_left
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A bit of both ways.
+either : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+either true = inl refl
+either false = inr refl
+
+strip-zero : (x y : ℕ) (rest : List ℕ) → x ≡ 0 → strip (x ∷ y ∷ rest) ≡ strip (y ∷ rest)
+unfolding strip
+strip-zero x y rest h =
+  let test : eqb x 0 ≡ true = grind only (h) in ap (λ b. cond b (strip (y ∷ rest)) (x ∷ y ∷ rest)) test
+
+strip-other : (x : ℕ) (rest : List ℕ) → x ≢ 0 → strip (x ∷ rest) ≡ x ∷ rest
+unfolding strip
+strip-other x [] h = refl
+strip-other x (y ∷ rest) h =
+  let test : eqb x 0 ≡ false = grind only (h) in ap (λ b. cond b (strip (y ∷ rest)) (x ∷ y ∷ rest)) test
+
+-- A number is some zeros and its stripped form.
+Split : List ℕ → Type 0
+Split v =
+  (k : ℕ) × (x : ℕ) × (rest : List ℕ) × (strip v ≡ x ∷ rest) × (v ≡ replicate k 0 ++ (x ∷ rest))
+    × ((x ≢ 0) ⊎ (rest ≡ []))
+
+split : (v : List ℕ) → 0 < length v → Split v
+unfolding Split strip replicate
+split [] h = absurd omega
+split (x ∷ []) h = (0, x, [], refl, refl, inr refl)
+split (x ∷ y ∷ rest) h = decide (ℕ_discrete x 0) (split (y ∷ rest) omega)
+  where
+    decide : Dec (x ≡ 0) → Split (y ∷ rest) → Split (x ∷ y ∷ rest)
+    decide (no other) found = (0, x, y ∷ rest, strip-other x (y ∷ rest) other, refl, inl other)
+    decide (yes e) found =
+      (suc found.0, found.1, found.2, strip-zero x y rest e ∙ found.3,
+        ap (λ z. z ∷ y ∷ rest) e ∙ ap (λ l. 0 ∷ l) found.4, found.5)
+
+slide : (k : ℕ) (l : List ℕ) → replicate k 0 ++ (0 ∷ l) ≡ 0 ∷ (replicate k 0 ++ l)
+unfolding replicate
+slide zero l = refl
+slide (suc k) l = ap (λ m. 0 ∷ m) (slide k l)
+
+padded : (k : ℕ) (c : List ℕ) → k + length c ≡ 32 → fit c ≡ replicate k 0 ++ c
+unfolding fit
+padded k c h =
+  let few : length c ≤ length (replicate 32 0) = omega (length-replicate {A = ℕ} 32 0) in
+  let left : 32 - length c ≡ k = omega in
+  drop-append_of_le (length c) (replicate 32 0) c few
+    ∙ ap (λ l. l ++ c) (drop-replicate (length c) 32 0 ∙ ap (λ m. replicate m 0) left)
+
+-- With 33 bytes the first one is left out.
+beyond : (x : ℕ) (c : List ℕ) → length c ≡ 32 → fit (x ∷ c) ≡ c
+unfolding fit
+beyond x c h =
+  let size : length (x ∷ c) ≡ 33 = ap suc h in
+  let all : length (replicate 32 0) ≤ 33 = omega (length-replicate {A = ℕ} 32 0) in
+  let one : 33 - length {A = ℕ} (replicate 32 0) ≡ 1 = omega (length-replicate {A = ℕ} 32 0) in
+  ap (λ m. drop m (replicate 32 0 ++ (x ∷ c))) size ∙ drop-append 33 (replicate 32 0) (x ∷ c)
+    ∙ ap (λ l. l ++ drop (33 - length {A = ℕ} (replicate 32 0)) (x ∷ c)) (drop_of_length-le (replicate 32 0) all)
+    ∙ ap (λ m. drop m (x ∷ c)) one
+
+signed : (x : ℕ) (rest : List ℕ) → 128 ≤ x → with_sign (x ∷ rest) ≡ 0 ∷ x ∷ rest
+unfolding with_sign
+signed x rest h =
+  let test : leb 128 x ≡ true = grind only (h) in ap (λ b. cond b (0 ∷ x ∷ rest) (x ∷ rest)) test
+
+unsigned : (x : ℕ) (rest : List ℕ) → x < 128 → with_sign (x ∷ rest) ≡ x ∷ rest
+unfolding with_sign
+unsigned x rest h =
+  let test : leb 128 x ≡ false = grind only (h) in ap (λ b. cond b (0 ∷ x ∷ rest) (x ∷ rest)) test
+
+zeros-size : (k : ℕ) (l : List ℕ) → length (replicate k 0 ++ l) ≡ k + length l
+zeros-size k l = length-append (replicate k 0) l ∙ ap (λ m. m + length l) (length-replicate {A = ℕ} k 0)
+
+order : (x : ℕ) → (x < 128) ⊎ (128 ≤ x)
+order x = decide (either (leb 128 x))
+  where
+    decide : (leb 128 x ≡ true) ⊎ (leb 128 x ≡ false) → (x < 128) ⊎ (128 ≤ x)
+    decide (inl h) = inr grind
+    decide (inr h) = inl grind
+
+-- The INTEGER of 32 bytes is good, and reading it gives the 32 bytes.
+pub written : (v : List ℕ) → length v ≡ 32 → Good (content v) × (fit (content v) ≡ v)
+unfolding content Good replicate Split
+written v size =
+  let found = split v omega in
+  let k = found.0 in
+  let x = found.1 in
+  let rest = found.2 in
+  let is : strip v ≡ x ∷ rest = found.3 in
+  let parts : v ≡ replicate k 0 ++ (x ∷ rest) = found.4 in
+  let total : k + suc (length rest) ≡ 32 = sym (zeros-size k (x ∷ rest)) ∙ ap length (sym parts) ∙ size in
+  elim (order x) [
+      inl low ↦
+        let c : content v ≡ x ∷ rest = ap with_sign is ∙ unsigned x rest low in
+        (coe-good c
+          (low, omega only (total), λ e. absurd (omega only (total, e)),
+            λ y more e nought. elim found.5 [
+                inl other ↦ absurd (other nought)
+              | inr empty ↦ absurd (omega only (ap length (sym empty ∙ e)))
+              ]),
+          ap fit c ∙ padded k (x ∷ rest) total ∙ sym parts)
+    | inr high ↦
+        let c : content v ≡ 0 ∷ x ∷ rest = ap with_sign is ∙ signed x rest high in
+        (coe-good c
+          (omega, omega only (total), λ e. refl, λ y more e nought. omega only (high, heads x y rest more e)),
+          ap fit c ∙ last k total ∙ sym parts)
+    ]
+  where
+    coe-good : {c d : List ℕ} → c ≡ d → Good d → Good c
+    coe-good e good = subst Good (sym e) good
+    heads : (x y : ℕ) (r more : List ℕ) → x ∷ r ≡ y ∷ more → x ≡ y
+    heads x y r more e = some-injective x y (ap (λ l. get_elem? l 0) e)
+    last : {x : ℕ} {rest : List ℕ} → (k : ℕ) → k + suc (length rest) ≡ 32 → fit (0 ∷ x ∷ rest) ≡ replicate k 0 ++ (x ∷ rest)
+    last {x = x} {rest = rest} zero total = beyond 0 (x ∷ rest) (omega only (total))
+    last {x = x} {rest = rest} (suc k) total =
+      padded k (0 ∷ x ∷ rest) (omega only (total)) ∙ slide k (x ∷ rest)
+
+strip-zeros : (k x : ℕ) (rest : List ℕ) → (x ≢ 0) ⊎ (rest ≡ []) → strip (replicate k 0 ++ (x ∷ rest)) ≡ x ∷ rest
+unfolding replicate strip
+strip-zeros zero x rest (inl other) = strip-other x rest other
+strip-zeros zero x rest (inr empty) = ap (λ r. strip (x ∷ r)) empty ∙ single x ∙ ap (λ r. x ∷ r) (sym empty)
+  where
+    single : (x : ℕ) → strip (x ∷ []) ≡ x ∷ []
+    single x = refl
+strip-zeros (suc zero) x rest h = strip-zero 0 x rest refl ∙ strip-zeros zero x rest h
+strip-zeros (suc (suc k)) x rest h =
+  strip-zero 0 0 (replicate k 0 ++ (x ∷ rest)) refl ∙ strip-zeros (suc k) x rest h
+
+fit-size : (c : List ℕ) → length c ≤ 33 → length (fit c) ≡ 32
+unfolding fit
+fit-size c h =
+  omega only (length-drop (length c) (replicate 32 0 ++ c), zeros-size 32 c)
+
+-- A good INTEGER is the one that its 32 bytes have.
+pub kept : (c : List ℕ) → Good c → content (fit c) ≡ c
+unfolding Good content replicate
+kept [] good = absurd good
+kept (x ∷ []) good =
+  ap content-of (padded 31 (x ∷ []) refl) ∙ ap with_sign (strip-zeros 31 x [] (inr refl)) ∙ unsigned x [] good.0
+  where
+    content-of : List ℕ → List ℕ
+    content-of l = with_sign (strip l)
+kept (x ∷ y ∷ r) good = decide (ℕ_discrete x 0) (ℕ_discrete (length (y ∷ r)) 32)
+  where
+    content-of : List ℕ → List ℕ
+    content-of l = with_sign (strip l)
+    high : x ≡ 0 → 128 ≤ y
+    high e = good.3 y r refl e
+    other : x ≡ 0 → y ≢ 0
+    other e nought = absurd (omega only (high e, nought))
+    back : x ≡ 0 → with_sign (y ∷ r) ≡ x ∷ y ∷ r
+    back e = signed y r (high e) ∙ ap (λ z. z ∷ y ∷ r) (sym e)
+    more-zeros : (k y : ℕ) (r : List ℕ) → y ≢ 0 → strip (0 ∷ (replicate k 0 ++ (y ∷ r))) ≡ y ∷ r
+    more-zeros k y r h = strip-zeros (suc k) y r (inl h)
+    decide : Dec (x ≡ 0) → Dec (length (y ∷ r) ≡ 32) → content (fit (x ∷ y ∷ r)) ≡ x ∷ y ∷ r
+    decide (no apart) (yes full) = absurd (apart (good.2 full))
+    decide (yes e) (yes full) =
+      ap content-of (beyond x (y ∷ r) full) ∙ ap with_sign (strip-other y r (other e)) ∙ back e
+    decide (yes e) (no less) =
+      let k : ℕ = 30 - length r in
+      let total : k + length (x ∷ y ∷ r) ≡ 32 = omega only (good.1, less) in
+      ap content-of (padded k (x ∷ y ∷ r) total ∙ ap (λ z. replicate k 0 ++ (z ∷ y ∷ r)) e ∙ slide k (y ∷ r))
+        ∙ ap with_sign (more-zeros k y r (other e)) ∙ back e
+    decide (no apart) (no less) =
+      let k : ℕ = 30 - length r in
+      let total : k + length (x ∷ y ∷ r) ≡ 32 = omega only (good.1, less) in
+      ap content-of (padded k (x ∷ y ∷ r) total) ∙ ap with_sign (strip-zeros k x (y ∷ r) (inl apart))
+        ∙ unsigned x (y ∷ r) good.0
+
+-- Elements of parts of lists.
+elem-front : (xs ys : List ℕ) (i : ℕ) → i < length xs → get_elem? (xs ++ ys) i ≡ get_elem? xs i
+elem-front [] ys i h = absurd omega
+elem-front (x ∷ xs) ys zero h = refl
+elem-front (x ∷ xs) ys (suc i) h = elem-front xs ys i omega
+
+elem-back : (xs ys : List ℕ) (i : ℕ) → get_elem? (xs ++ ys) (length xs + i) ≡ get_elem? ys i
+elem-back [] ys i = ap (get_elem? ys) omega
+elem-back (x ∷ xs) ys i =
+  let e : suc (length xs) + i ≡ suc (length xs + i) = omega in
+  ap (get_elem? (x ∷ (xs ++ ys))) e ∙ elem-back xs ys i
+
+elem-drop : (n : ℕ) (xs : List ℕ) (i : ℕ) → get_elem? (drop n xs) i ≡ get_elem? xs (n + i)
+elem-drop zero xs i = ap (get_elem? xs) omega
+elem-drop (suc n) [] i = let e : suc n + i ≡ suc (n + i) = omega in ap (get_elem? []) e
+elem-drop (suc n) (x ∷ xs) i =
+  let e : suc (n + i) ≡ suc n + i = omega in elem-drop n xs i ∙ ap (get_elem? (x ∷ xs)) e
+
+elem-take : (n : ℕ) (xs : List ℕ) (i : ℕ) → i < n → get_elem? (take n xs) i ≡ get_elem? xs i
+elem-take zero xs i h = absurd omega
+elem-take (suc n) [] i h = refl
+elem-take (suc n) (x ∷ xs) zero h = refl
+elem-take (suc n) (x ∷ xs) (suc i) h = elem-take n xs i omega
+
+elem-zero : (n i : ℕ) → i < n → get_elem? {A = ℕ} (replicate n 0) i ≡ some 0
+unfolding replicate
+elem-zero zero i h = absurd omega
+elem-zero (suc n) zero h = refl
+elem-zero (suc n) (suc i) h = elem-zero n i omega
+
+-- The bytes of `fit`, as the code finds them.
+pub fit-low : (bytes : List ℕ) (start size i : ℕ) → start + size ≤ length bytes → i + size < 32 →
+    get_elem? (fit (take size (drop start bytes))) i ≡ some 0
+unfolding fit
+fit-low bytes start size i fits low =
+  let c : List ℕ = take size (drop start bytes) in
+  let long : length c ≡ size = part-size bytes start size fits in
+  let inside : length c + i < 32 = omega only (long, low) in
+  let inside' : length c + i < length (replicate 32 0) = omega only (inside, length-replicate {A = ℕ} 32 0) in
+  elem-drop (length c) (replicate 32 0 ++ c) i ∙ elem-front (replicate 32 0) c (length c + i) inside'
+    ∙ elem-zero 32 (length c + i) inside
+
+pub fit-high : (bytes : List ℕ) (start size i j : ℕ) → start + size ≤ length bytes → i < 32 → 32 + j ≡ i + size →
+    get_elem? (fit (take size (drop start bytes))) i ≡ get_elem? bytes (start + j)
+unfolding fit
+fit-high bytes start size i j fits small e =
+  let c : List ℕ = take size (drop start bytes) in
+  let long : length c ≡ size = part-size bytes start size fits in
+  let place : length c + i ≡ length (replicate 32 0) + j = omega only (long, e, length-replicate {A = ℕ} 32 0) in
+  let inside : j < size = omega only (small, e) in
+  elem-drop (length c) (replicate 32 0 ++ c) i ∙ ap (get_elem? (replicate 32 0 ++ c)) place
+    ∙ elem-back (replicate 32 0) c j ∙ elem-take size (drop start bytes) j inside ∙ elem-drop start bytes j
+
+pub join-low : (xs ys : List ℕ) (i : ℕ) → length xs ≡ 32 → i < 32 → get_elem? (xs ++ ys) i ≡ get_elem? xs i
+join-low xs ys i size h = elem-front xs ys i (omega only (size, h))
+
+pub join-high : (xs ys : List ℕ) (i j : ℕ) → length xs ≡ 32 → 32 + j ≡ i → get_elem? (xs ++ ys) i ≡ get_elem? ys j
+join-high xs ys i j size e =
+  let place : i ≡ length xs + j = omega only (size, e) in ap (get_elem? (xs ++ ys)) place ∙ elem-back xs ys j
+
+-- What is at a place where a good INTEGER starts.
+pub facts : (bytes : List ℕ) (at : ℕ) (c rest : List ℕ) → Good c → drop at bytes ≡ 2 ∷ length c ∷ (c ++ rest) →
+    (x : ℕ) × (get_elem? bytes at ≡ some 2) × (get_elem? bytes (at + 1) ≡ some (length c)) × (get_elem? bytes (at + 2) ≡ some x)
+      × (2 + length c ≤ length bytes - at) × (1 ≤ length c) × (length c ≤ 33) × (x < 128) × (length c ≡ 33 → x ≡ 0)
+      × ((y : ℕ) → get_elem? bytes (at + 3) ≡ some y → 1 < length c → x ≡ 0 → 128 ≤ y)
+unfolding Good
+facts bytes at [] rest good e = absurd good
+facts bytes at (x ∷ r) rest good e =
+  let place : (i : ℕ) → get_elem? bytes (at + i) ≡ get_elem? (2 ∷ length (x ∷ r) ∷ ((x ∷ r) ++ rest)) i =
+    λ i. sym (elem-drop at bytes i) ∙ ap (λ l. get_elem? l i) e in
+  let long : length bytes - at ≡ 2 + length ((x ∷ r) ++ rest) = sym (length-drop at bytes) ∙ ap length e ∙ omega in
+  let total : length ((x ∷ r) ++ rest) ≡ length (x ∷ r) + length rest = length-append (x ∷ r) rest in
+  let start : at ≡ at + 0 = omega in
+  (x, ap (get_elem? bytes) start ∙ place 0, place 1, place 2, omega only (long, total), omega, omega only (good.1), good.0,
+    λ full. good.2 (omega only (full)), second r good (place 3))
+  where
+    second : (r : List ℕ) → Good (x ∷ r) → get_elem? bytes (at + 3) ≡ get_elem? (r ++ rest) 0 →
+        (y : ℕ) → get_elem? bytes (at + 3) ≡ some y → 1 < length (x ∷ r) → x ≡ 0 → 128 ≤ y
+    second [] good' at3 y found more nought = absurd (omega only (more))
+    second (z ∷ r') good' at3 y found more nought =
+      let same : z ≡ y = some-injective z y (sym at3 ∙ found) in
+      omega only (good'.3 z r' refl nought, same)
+
+-- The other direction: from what the code reads to a good INTEGER.
+pub good-of : (bytes : List ℕ) (at2 at3 size x : ℕ) → at3 ≡ at2 + 1 → 1 ≤ size → size ≤ 33 → at2 + size ≤ length bytes →
+    get_elem? bytes at2 ≡ some x → x < 128 → (size ≡ 33 → x ≡ 0) →
+    ((y : ℕ) → 1 < size → get_elem? bytes at3 ≡ some y → x ≡ 0 → 128 ≤ y) → Good (take size (drop at2 bytes))
+unfolding Good
+good-of bytes at2 at3 zero x e one few fits found low full more = absurd omega
+good-of bytes at2 at3 (suc m) x e one few fits found low full more =
+  let c : take (suc m) (drop at2 bytes) ≡ x ∷ take m (drop at3 bytes) = next bytes at2 at3 x m e found in
+  let long : length (take m (drop at3 bytes)) ≡ m = part-size bytes at3 m (omega only (e, fits)) in
+  let inside : (i : ℕ) → i < m → get_elem? (take m (drop at3 bytes)) i ≡ get_elem? bytes (at3 + i) =
+    λ i h. elem-take m (drop at3 bytes) i h ∙ elem-drop at3 bytes i in
+  let goal : Good (x ∷ take m (drop at3 bytes)) =
+    (low, omega only (long, few), λ h. full (omega only (long, h)),
+      λ y rest is nought.
+        let some-more : 0 < m = omega only (long, ap length is) in
+        let start : at3 ≡ at3 + 0 = omega in
+        more y (omega only (some-more))
+          (ap (get_elem? bytes) start ∙ sym (inside 0 some-more) ∙ ap (λ l. get_elem? l 0) is) nought) in
+  subst Good (sym c) goal
+
+-- A signature's two INTEGERs, by their places.
+pub layout : (signature bytes : List ℕ) → length signature ≡ 64 → bytes ≡ der signature →
+    (c : List ℕ) × (d : List ℕ) × Good c × Good d × (get_elem? bytes 0 ≡ some 48)
+      × (get_elem? bytes 1 ≡ some (length bytes - 2)) × (length bytes ≡ 6 + length c + length d)
+      × (drop 2 bytes ≡ 2 ∷ length c ∷ (c ++ (2 ∷ length d ∷ d)))
+      × (drop (4 + length c) bytes ≡ 2 ∷ length d ∷ (d ++ []))
+unfolding der integer
+layout signature bytes size e =
+  let r : List ℕ = take 32 signature in
+  let s : List ℕ = drop 32 signature in
+  let c : List ℕ = content r in
+  let d : List ℕ = content s in
+  let first = written r (part-size signature 0 32 (omega only (size))) in
+  let second = written s (omega only (length-drop 32 signature, size)) in
+  let inner : length (c ++ (2 ∷ length d ∷ d)) ≡ length c + (2 + length d) = length-append c (2 ∷ length d ∷ d) ∙ omega in
+  let long : length bytes ≡ 4 + length (c ++ (2 ∷ length d ∷ d)) = ap length e ∙ omega in
+  let count : 2 + length (c ++ (2 ∷ length d ∷ d)) ≡ length bytes - 2 = omega only (long) in
+  let step : 4 + length c ≡ suc (suc (suc (suc (length c)))) = omega in
+  (c, d, first.0, second.0, ap (λ l. get_elem? l 0) e, ap (λ l. get_elem? l 1) e ∙ ap some (omega ∙ count),
+    omega only (long, inner), ap (drop 2) e,
+    ap (drop (4 + length c)) e ∙ ap (λ m. drop m (der signature)) step ∙ drop_left c (2 ∷ length d ∷ d)
+      ∙ ap (λ l. 2 ∷ length d ∷ l) (sym (append-nil d)))
+
+-- The bytes from a place on, when an INTEGER was found there.
+found-is : (bytes : List ℕ) (at size : ℕ) → Found bytes at size →
+    drop at bytes ≡ 2 ∷ size ∷ (take size (drop (at + 2) bytes) ++ drop (at + 2 + size) bytes)
+found-is bytes at size found =
+  let c : List ℕ = drop (at + 2) bytes in
+  let e : suc (at + 1) ≡ at + 2 = omega in
+  whole at 2 found.0
+    ∙ ap (λ l. 2 ∷ l) (whole (at + 1) size found.1)
+    ∙ ap (λ k. 2 ∷ size ∷ drop k bytes) (omega)
+    ∙ ap (λ l. 2 ∷ size ∷ l) (sym (take-append-drop size c))
+    ∙ ap (λ l. 2 ∷ size ∷ (take size c ++ l)) (drop-drop size (at + 2) bytes)
+  where
+    whole : (i v : ℕ) → get_elem? bytes i ≡ some v → drop i bytes ≡ v ∷ drop (i + 1) bytes
+    whole i v h = drop_next bytes i h
+
+-- When both INTEGERs are found and nothing is left, the input is the DER form of what is read.
+pub assembled : (bytes r s : List ℕ) (first second : ℕ) → get_elem? bytes 0 ≡ some 48 → get_elem? bytes 1 ≡ some (length bytes - 2) →
+    Found bytes 2 first → Found bytes (4 + first) second → 6 + first + second ≡ length bytes →
+    length r ≡ 32 → r ≡ fit (take first (drop 4 bytes)) → s ≡ fit (take second (drop (6 + first) bytes)) →
+    bytes ≡ der (r ++ s)
+unfolding der integer
+assembled bytes r s first second tag count one two all size-r is-r is-s =
+  let c : List ℕ = take first (drop 4 bytes) in
+  let d : List ℕ = take second (drop (6 + first) bytes) in
+  let place : 4 + first + 2 ≡ 6 + first = omega in
+  let end : 4 + first + 2 + second ≡ length bytes = omega only (all) in
+  let good-d : Good d = subst (λ k. Good (take second (drop k bytes))) place two.3 in
+  let long-c : length c ≡ first = part-size bytes 4 first (omega only (one.2)) in
+  let long-d : length d ≡ second = part-size bytes (6 + first) second (omega only (all)) in
+  let r-is : content r ≡ c = ap content is-r ∙ kept c one.3 in
+  let s-is : content s ≡ d = ap content is-s ∙ kept d good-d in
+  let tail : drop (4 + first) bytes ≡ 2 ∷ second ∷ d =
+    found-is bytes (4 + first) second two
+      ∙ ap (λ k. 2 ∷ second ∷ (take second (drop k bytes) ++ drop (4 + first + 2 + second) bytes)) place
+      ∙ ap (λ k. 2 ∷ second ∷ (d ++ drop k bytes)) end
+      ∙ ap (λ l. 2 ∷ second ∷ (d ++ l)) (drop-length bytes) ∙ ap (λ l. 2 ∷ second ∷ l) (append-nil d) in
+  let body : List ℕ = (2 ∷ length c ∷ c) ++ (2 ∷ length d ∷ d) in
+  let rest : drop 2 bytes ≡ body =
+    found-is bytes 2 first one ∙ ap (λ l. 2 ∷ first ∷ (c ++ l)) tail
+      ∙ ap (λ k. 2 ∷ k ∷ (c ++ (2 ∷ second ∷ d))) (sym long-c)
+      ∙ ap (λ k. 2 ∷ length c ∷ (c ++ (2 ∷ k ∷ d))) (sym long-d) in
+  let counted : length bytes - 2 ≡ length body = sym (length-drop 2 bytes) ∙ ap length rest in
+  let front : take 32 (r ++ s) ≡ r = ap (λ k. take k (r ++ s)) (sym size-r) ∙ take_left r s in
+  let back : drop 32 (r ++ s) ≡ s = ap (λ k. drop k (r ++ s)) (sym size-r) ∙ drop_left r s in
+  let form : List ℕ → List ℕ → List ℕ =
+    λ u v. let body : List ℕ = (2 ∷ length u ∷ u) ++ (2 ∷ length v ∷ v) in 48 ∷ length body ∷ body in
+  drop_next bytes 0 tag ∙ ap (λ l. 48 ∷ l) (drop_next bytes 1 count)
+    ∙ ap (λ k. 48 ∷ k ∷ drop 2 bytes) counted ∙ ap (λ l. 48 ∷ length body ∷ l) rest
+    ∙ ap (λ u. form u d) (sym r-is) ∙ ap (form (content r)) (sym s-is)
+    ∙ ap (λ u. form (content u) (content s)) (sym front) ∙ ap (λ u. form (content (take 32 (r ++ s))) (content u)) (sym back)
+
+-- The DER form has at most 72 bytes, so each length in it is one byte below 128.
+pub der-size : (signature : List ℕ) → length signature ≡ 64 → length (der signature) ≤ 72
+unfolding Good
+der-size signature size =
+  let parts = layout signature (der signature) size refl in
+  omega only (parts.6, good-size parts.0 parts.2, good-size parts.1 parts.3)
+  where
+    good-size : (c : List ℕ) → Good c → length c ≤ 33
+    good-size [] good = absurd good
+    good-size (x ∷ rest) good = omega only (good.1)

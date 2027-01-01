@@ -1,0 +1,430 @@
+-- The formulas that the code uses for points without a division, and that they give the sums of Defs.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌
+from Rattle.stack_p256.specs.Defs use
+    Point, a, affine, chord, fadd, fdiv, fmul, from_jacobian, fsub, infinity, inverse, p, point_add,
+    point_double, tangent, third_point
+from Rattle.stack_p256.specs.Lemmas.Congruence use Same, add-at, mul-at, same, same-add, same-at, same-cancel, same-mul, same-rest
+from Rattle.stack_p256.specs.Lemmas.Field use
+    fadd-below, fadd-same, fdiv-same, fmul-below, fmul-same, fsub-below, fsub-same, fsub-self, fsub-zero, inverse-p, same-is
+from native.Bool use eqb
+from native.Nat use add-mul-mod_self_right
+from std.Bool use Bool, cond, false, true
+from std.Logic use ◌≢◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The square and the cube of a product that leaves 1.
+unit-two : (Z i : ℕ) → Same p (Z * i) 1 → Same p (Z * i * (Z * i)) 1
+unit-two Z i unit = mul-at p (Z * i) 1 (Z * i) 1 unit unit
+
+unit-three : (Z i : ℕ) → Same p (Z * i) 1 → Same p (Z * i * (Z * i * (Z * i))) 1
+unit-three Z i unit = mul-at p (Z * i) 1 (Z * i * (Z * i)) 1 unit (unit-two Z i unit)
+
+-- If Z * i leaves 1, then X = x * Z^2 and x = X * i^2 say the same.
+there : (X x Z i : ℕ) → Same p (Z * i) 1 → Same p X (x * (Z * Z)) → Same p (X * (i * i)) x
+there X x Z i unit h =
+  mul-at p X (x * (Z * Z)) (i * i) (i * i) h refl
+    ∙ same-at p (x * (Z * Z) * (i * i)) (x * (Z * i * (Z * i))) omega
+    ∙ mul-at p x x (Z * i * (Z * i)) 1 refl (unit-two Z i unit) ∙ same omega
+
+back : (X x Z i : ℕ) → Same p (Z * i) 1 → Same p (X * (i * i)) x → Same p X (x * (Z * Z))
+back X x Z i unit h =
+  sym (sym (mul-at p (X * (i * i)) x (Z * Z) (Z * Z) h refl)
+    ∙ same-at p (X * (i * i) * (Z * Z)) (X * (Z * i * (Z * i))) omega
+    ∙ mul-at p X X (Z * i * (Z * i)) 1 refl (unit-two Z i unit) ∙ same omega)
+
+-- The last steps are the same for both formulas. W is the new Z, and s is the slope.
+finish-x : (s x1 x2 x3 W R A B X3 : ℕ) → Same p R (s * W) → Same p A (x1 * (W * W)) → Same p B (x2 * (W * W)) →
+    Same p (X3 + B + A) (R * R) → Same p (x3 + x2 + x1) (s * s) → Same p X3 (x3 * (W * W))
+finish-x s x1 x2 x3 W R A B X3 hR hA hB hX hx =
+  same-cancel p X3 (x3 * (W * W)) (x2 * (W * W) + x1 * (W * W))
+    (sym (add-at p X3 X3 (B + A) (x2 * (W * W) + x1 * (W * W)) refl (same-add hB hA))
+      ∙ same-at p (X3 + (B + A)) (X3 + B + A) omega ∙ hX ∙ same-mul hR hR
+      ∙ same-at p (s * W * (s * W)) (s * s * (W * W)) omega
+      ∙ sym (mul-at p (x3 + x2 + x1) (s * s) (W * W) (W * W) hx refl) ∙ same omega)
+
+finish-y : (s x1 y1 x3 y3 W R A C X3 Y3 : ℕ) → Same p R (s * W) → Same p A (x1 * (W * W)) →
+    Same p C (y1 * (W * (W * W))) → Same p X3 (x3 * (W * W)) →
+    Same p (Y3 + C + R * X3) (R * A) → Same p (y3 + y1 + s * x3) (s * x1) → Same p Y3 (y3 * (W * (W * W)))
+finish-y s x1 y1 x3 y3 W R A C X3 Y3 hR hA hC hX hY hy =
+  let T : ℕ = W * (W * W) in
+  let D : ℕ = y1 * T + s * W * (x3 * (W * W)) in
+  same-cancel p Y3 (y3 * T) D
+    (sym (add-at p Y3 Y3 (C + R * X3) D refl (same-add hC (same-mul hR hX)))
+      ∙ same-at p (Y3 + (C + R * X3)) (Y3 + C + R * X3) omega ∙ hY ∙ same-mul hR hA
+      ∙ same-at p (s * W * (x1 * (W * W))) (s * x1 * T) omega
+      ∙ sym (mul-at p (y3 + y1 + s * x3) (s * x1) T T hy refl) ∙ same omega)
+
+-- A difference of two, and a product with a difference, without the subtraction.
+minus-two : (x y z : ℕ) → Same p (fsub (fsub x y) z + z + y) x
+minus-two x y z =
+  add-at p (fsub (fsub x y) z + z) (fsub x y) y y (fsub-same (fsub x y) z) refl ∙ fsub-same x y
+
+times-minus : (r x y z : ℕ) → Same p (fsub (fmul r (fsub x y)) z + z + r * y) (r * x)
+times-minus r x y z =
+  let d : ℕ = fsub x y in
+  add-at p (fsub (fmul r d) z + z) (r * d) (r * y) (r * y) (fsub-same (fmul r d) z ∙ fmul-same r d) refl
+    ∙ same-at p (r * d + r * y) (r * (d + y)) omega ∙ mul-at p r r (d + y) x refl (fsub-same x y)
+
+-- What X, Y and Z stand for, from x and y.
+pub represents : (X Y Z x y : ℕ) → 0 < Z → Z < p → x < p → y < p → Same p X (x * (Z * Z)) →
+    Same p Y (y * (Z * (Z * Z))) → from_jacobian X Y Z ≡ affine x y
+unfolding from_jacobian
+represents X Y Z x y positive small hx hy eX eY =
+  let i : ℕ = inverse p Z in
+  let unit : Same p (Z * i) 1 = inverse-p Z positive small in
+  let not_zero : eqb Z 0 ≡ false = grind only (positive) in
+  let first : fmul X (fmul i i) ≡ x =
+    same-is (fmul X (fmul i i)) x (fmul-below X (fmul i i)) hx
+      (fmul-same X (fmul i i) ∙ mul-at p X X (fmul i i) (i * i) refl (fmul-same i i) ∙ there X x Z i unit eX) in
+  let cube : Same p (fmul i (fmul i i)) (i * (i * i)) =
+    fmul-same i (fmul i i) ∙ mul-at p i i (fmul i i) (i * i) refl (fmul-same i i) in
+  let second : fmul Y (fmul i (fmul i i)) ≡ y =
+    same-is (fmul Y (fmul i (fmul i i))) y (fmul-below Y (fmul i (fmul i i))) hy
+      (fmul-same Y (fmul i (fmul i i)) ∙ mul-at p Y (y * (Z * (Z * Z))) _ _ eY cube
+        ∙ same-at p (y * (Z * (Z * Z)) * (i * (i * i))) (y * (Z * i * (Z * i * (Z * i)))) omega
+        ∙ mul-at p y y (Z * i * (Z * i * (Z * i))) 1 refl (unit-three Z i unit)
+        ∙ same omega) in
+  rw (not_zero, first, second) refl
+
+-- The steps that both formulas end with give the third point of a line.
+finish : (s x1 y1 x2 W R A B C : ℕ) → 0 < W → W < p → Same p R (s * W) → Same p A (x1 * (W * W)) →
+    Same p B (x2 * (W * W)) → Same p C (y1 * (W * (W * W))) →
+    from_jacobian (fsub (fsub (fmul R R) A) B) (fsub (fmul R (fsub A (fsub (fsub (fmul R R) A) B))) C) W
+      ≡ third_point s x1 y1 x2
+unfolding third_point
+finish s x1 y1 x2 W R A B C positive small hR hA hB hC =
+  let X3 : ℕ = fsub (fsub (fmul R R) A) B in
+  let Y3 : ℕ = fsub (fmul R (fsub A X3)) C in
+  let x3 : ℕ = fsub (fsub (fmul s s) x1) x2 in
+  let y3 : ℕ = fsub (fmul s (fsub x1 x3)) y1 in
+  let eX : Same p X3 (x3 * (W * W)) =
+    finish-x s x1 x2 x3 W R A B X3 hR hA hB (minus-two (fmul R R) A B ∙ fmul-same R R)
+      (minus-two (fmul s s) x1 x2 ∙ fmul-same s s) in
+  let eY : Same p Y3 (y3 * (W * (W * W))) =
+    finish-y s x1 y1 x3 y3 W R A C X3 Y3 hR hA hC eX (times-minus R A X3 C) (times-minus s x1 x3 y1) in
+  represents X3 Y3 W x3 y3 positive small (fsub-below (fsub (fmul s s) x1) x2)
+    (fsub-below (fmul s (fsub x1 x3)) y1) eX eY
+
+-- The coordinates of a point whose Z is not 0.
+abbrev pub x_of : (X Z : ℕ) → ℕ
+x_of X Z = fmul X (fmul (inverse p Z) (inverse p Z))
+
+abbrev pub y_of : (Y Z : ℕ) → ℕ
+y_of Y Z = fmul Y (fmul (inverse p Z) (fmul (inverse p Z) (inverse p Z)))
+
+pub not-infinity : (X Y Z : ℕ) → 0 < Z → from_jacobian X Y Z ≡ affine (x_of X Z) (y_of Y Z)
+unfolding from_jacobian
+not-infinity X Y Z positive =
+  let not_zero : eqb Z 0 ≡ false = grind only (positive) in
+  rw not_zero refl
+
+pub at-infinity : (X Y Z : ℕ) → Z ≡ 0 → from_jacobian X Y Z ≡ infinity
+unfolding from_jacobian
+at-infinity X Y Z none =
+  let zero-z : eqb Z 0 ≡ true = grind only (none) in
+  rw zero-z refl
+
+square-of : (i : ℕ) → Same p (fmul i i) (i * i)
+square-of i = fmul-same i i
+
+cube-of : (i : ℕ) → Same p (fmul i (fmul i i)) (i * (i * i))
+cube-of i = fmul-same i (fmul i i) ∙ mul-at p i i (fmul i i) (i * i) refl (square-of i)
+
+X-is : (X Z : ℕ) → 0 < Z → Z < p → Same p X (x_of X Z * (Z * Z))
+X-is X Z positive small =
+  let i : ℕ = inverse p Z in
+  back X (x_of X Z) Z i (inverse-p Z positive small)
+    (sym (fmul-same X (fmul i i) ∙ mul-at p X X (fmul i i) (i * i) refl (square-of i)))
+
+Y-is : (Y Z : ℕ) → 0 < Z → Z < p → Same p Y (y_of Y Z * (Z * (Z * Z)))
+Y-is Y Z positive small =
+  let i : ℕ = inverse p Z in
+  sym (mul-at p (y_of Y Z) (Y * (i * (i * i))) (Z * (Z * Z)) (Z * (Z * Z))
+        (fmul-same Y (fmul i (fmul i i)) ∙ mul-at p Y Y (fmul i (fmul i i)) (i * (i * i)) refl (cube-of i)) refl
+    ∙ same-at p (Y * (i * (i * i)) * (Z * (Z * Z))) (Y * (Z * i * (Z * i * (Z * i)))) omega
+    ∙ mul-at p Y Y (Z * i * (Z * i * (Z * i))) 1 refl (unit-three Z i (inverse-p Z positive small)) ∙ same omega)
+
+-- A product modulo p is 0 only if a factor is.
+pub product-not-zero : (z h : ℕ) → 0 < z → z < p → 0 < h → h < p → 0 < fmul z h
+product-not-zero z h positive small some below = decide (fmul z h) refl
+  where
+    decide : (k : ℕ) → fmul z h ≡ k → 0 < fmul z h
+    decide (suc k) e = omega
+    decide zero e =
+      let i : ℕ = inverse p z in
+      let gone : Same p h 0 =
+        sym (same-at p (h * 1) h omega) ∙ sym (mul-at p h h (z * i) 1 refl (inverse-p z positive small))
+          ∙ same-at p (h * (z * i)) (z * h * i) omega
+          ∙ mul-at p (z * h) 0 i i (sym (fmul-same z h) ∙ same-at p _ _ e) refl ∙ same-at p (0 * i) 0 omega in
+      absurd (omega (same-is h 0 below omega gone))
+
+-- y is 0 only if Y is.
+y-not-zero : (Y Z : ℕ) → 0 < Y → Y < p → 0 < Z → Z < p → 0 < y_of Y Z
+y-not-zero Y Z some below positive small = decide (y_of Y Z) refl
+  where
+    decide : (k : ℕ) → y_of Y Z ≡ k → 0 < y_of Y Z
+    decide (suc k) e = omega
+    decide zero e =
+      let gone : Same p Y 0 =
+        Y-is Y Z positive small ∙ same-at p _ 0 (ap (λ k. k * (Z * (Z * Z))) e ∙ omega) in
+      absurd (omega (same-is Y 0 below omega gone))
+
+twice-not-zero : (x x2 : ℕ) → x < p → 0 < x → x2 ≡ fadd x x → 0 < x2
+unfolding fadd
+twice-not-zero x x2 small positive e = omega
+
+-- Two doublings in a row.
+four : (x x2 x4 v : ℕ) → x2 ≡ fadd x x → x4 ≡ fadd x2 x2 → Same p x v → Same p x4 (4 * v)
+four x x2 x4 v e2 e4 h =
+  same-at p _ _ e4 ∙ fadd-same x2 x2 ∙ same-at p (x2 + x2) (2 * x2) omega
+    ∙ mul-at p 2 2 x2 (x + x) refl (same-at p _ _ e2 ∙ fadd-same x x) ∙ same-at p (2 * (x + x)) (4 * x) omega
+    ∙ mul-at p 4 4 x v refl h
+
+slope-is : (x y : ℕ) → 0 < fmul 2 y → Same p (tangent x y * fmul 2 y) (3 * (x * x) + a)
+unfolding tangent
+slope-is x y positive =
+  fdiv-same (fadd (fmul 3 (fmul x x)) a) (fmul 2 y) positive (fmul-below 2 y)
+    ∙ fadd-same (fmul 3 (fmul x x)) a
+    ∙ add-at p _ (3 * (x * x)) a a (fmul-same 3 (fmul x x) ∙ mul-at p 3 3 _ _ refl (fmul-same x x)) refl
+
+-- a + 3 is p, so it goes.
+whole-p : (x V : ℕ) → Same p ((3 * (x * x) + a) * (V * V) + 3 * (V * (x * V + V))) (3 * (x * V * (x * V + V)))
+whole-p x V =
+  same-at p _ (3 * (x * V * (x * V + V)) + V * V * p) omega
+    ∙ add-mul-mod_self_right (3 * (x * V * (x * V + V))) (V * V) p
+
+-- Doubling.
+pub double-is : (X Y Z ZZ T T2 M YY S1 S2 S Y4 C2 C4 C X3 Y3 YZ Z3 : ℕ) → X < p → Y < p → Z < p →
+    ZZ ≡ fmul Z Z → T ≡ fmul (fsub X ZZ) (fadd X ZZ) → T2 ≡ fadd T T → M ≡ fadd T2 T → YY ≡ fmul Y Y →
+    S1 ≡ fmul X YY → S2 ≡ fadd S1 S1 → S ≡ fadd S2 S2 →
+    Y4 ≡ fmul YY YY → C2 ≡ fadd Y4 Y4 → C4 ≡ fadd C2 C2 → C ≡ fadd C4 C4 →
+    X3 ≡ fsub (fsub (fmul M M) S) S → Y3 ≡ fsub (fmul M (fsub S X3)) C → YZ ≡ fmul Y Z → Z3 ≡ fadd YZ YZ →
+    from_jacobian X3 Y3 Z3 ≡ point_double (from_jacobian X Y Z)
+unfolding point_double
+double-is X Y Z ZZ T T2 M YY S1 S2 S Y4 C2 C4 C X3 Y3 YZ Z3 bX bY bZ eZZ eT eT2 eM eYY eS1 eS2 eS eY4 eC2 eC4 eC
+    eX3 eY3 eYZ eZ3 = decide Z Y refl refl
+  where
+    nothing : Same p (Y * Z) 0 → Z3 ≡ 0
+    nothing none =
+      let first : YZ ≡ 0 = same-is YZ 0 (subst-below eYZ) omega (same-at p _ _ eYZ ∙ fmul-same Y Z ∙ none) in
+      eZ3 ∙ ap (λ z. fadd z z) first ∙ zero-sum
+      where
+        subst-below : YZ ≡ fmul Y Z → YZ < p
+        subst-below e = omega (fmul-below Y Z, e)
+        zero-sum : fadd 0 0 ≡ 0
+        zero-sum = same-is (fadd 0 0) 0 (fadd-below 0 0) omega (fadd-same 0 0)
+    tangent-case : 0 < Z → 0 < Y → from_jacobian X3 Y3 Z3 ≡ point_double (from_jacobian X Y Z)
+    tangent-case hZ hY =
+      let x : ℕ = x_of X Z in
+      let y : ℕ = y_of Y Z in
+      let s : ℕ = tangent x y in
+      let y-positive : 0 < y = y-not-zero Y Z hY bY hZ bZ in
+      let den : Same p (fmul 2 y) (2 * y) = fmul-same 2 y in
+      let den-positive : 0 < fmul 2 y = product-not-zero 2 y omega omega y-positive (fmul-below Y _) in
+      let eX : Same p X (x * (Z * Z)) = X-is X Z hZ bZ in
+      let eY : Same p Y (y * (Z * (Z * Z))) = Y-is Y Z hZ bZ in
+      let W : Same p Z3 (2 * (Y * Z)) =
+        same-at p _ _ eZ3 ∙ fadd-same YZ YZ ∙ same-at p (YZ + YZ) (2 * YZ) omega
+          ∙ mul-at p 2 2 YZ (Y * Z) refl (same-at p _ _ eYZ ∙ fmul-same Y Z) in
+      let hYY : Same p YY (Y * Y) = same-at p _ _ eYY ∙ fmul-same Y Y in
+      let hZZ : Same p ZZ (Z * Z) = same-at p _ _ eZZ ∙ fmul-same Z Z in
+      let hS : Same p S (4 * (X * (Y * Y))) =
+        four S1 S2 S (X * (Y * Y)) eS2 eS
+          (same-at p _ _ eS1 ∙ fmul-same X YY ∙ mul-at p X X YY (Y * Y) refl hYY) in
+      let hA : Same p S (x * (Z3 * Z3)) =
+        hS ∙ mul-at p 4 4 (X * (Y * Y)) (x * (Z * Z) * (Y * Y)) refl (mul-at p X (x * (Z * Z)) (Y * Y) (Y * Y) eX refl)
+          ∙ same-at p (4 * (x * (Z * Z) * (Y * Y))) (x * (2 * (Y * Z) * (2 * (Y * Z)))) omega
+          ∙ sym (mul-at p x x (Z3 * Z3) (2 * (Y * Z) * (2 * (Y * Z))) refl (mul-at p _ _ _ _ W W)) in
+      let hY4 : Same p Y4 (Y * Y * (Y * Y)) = same-at p _ _ eY4 ∙ fmul-same YY YY ∙ mul-at p _ _ _ _ hYY hYY in
+      let hC : Same p C (y * (Z3 * (Z3 * Z3))) =
+        same-at p _ _ eC ∙ fadd-same C4 C4 ∙ same-at p (C4 + C4) (2 * C4) omega
+          ∙ mul-at p 2 2 C4 (4 * (Y * Y * (Y * Y))) refl (four Y4 C2 C4 (Y * Y * (Y * Y)) eC2 eC4 hY4)
+          ∙ same-at p (2 * (4 * (Y * Y * (Y * Y)))) (Y * (8 * (Y * (Y * Y)))) omega
+          ∙ mul-at p Y (y * (Z * (Z * Z))) (8 * (Y * (Y * Y))) (8 * (Y * (Y * Y))) eY refl
+          ∙ same-at p (y * (Z * (Z * Z)) * (8 * (Y * (Y * Y)))) (y * (2 * (Y * Z) * (2 * (Y * Z) * (2 * (Y * Z))))) omega
+          ∙ sym (mul-at p y y (Z3 * (Z3 * Z3)) (2 * (Y * Z) * (2 * (Y * Z) * (2 * (Y * Z)))) refl
+              (mul-at p _ _ _ _ W (mul-at p _ _ _ _ W W))) in
+      let hT : Same p (T + Z * Z * (X + Z * Z)) (X * (X + Z * Z)) =
+        add-at p T (fsub X ZZ * (X + Z * Z)) _ _
+            (same-at p _ _ eT ∙ fmul-same (fsub X ZZ) (fadd X ZZ)
+              ∙ mul-at p _ _ _ _ refl (fadd-same X ZZ ∙ add-at p X X ZZ (Z * Z) refl hZZ))
+            (sym (mul-at p ZZ (Z * Z) (X + Z * Z) (X + Z * Z) hZZ refl))
+          ∙ same-at p (fsub X ZZ * (X + Z * Z) + ZZ * (X + Z * Z)) ((fsub X ZZ + ZZ) * (X + Z * Z)) omega
+          ∙ mul-at p _ _ _ _ (fsub-same X ZZ) refl in
+      let hM : Same p M (3 * T) =
+        same-at p _ _ eM ∙ fadd-same T2 T
+          ∙ add-at p T2 (T + T) T T (same-at p _ _ eT2 ∙ fadd-same T T) refl ∙ same-at p (T + T + T) (3 * T) omega in
+      let slope : Same p (s * (2 * y)) (3 * (x * x) + a) =
+        sym (mul-at p s s (fmul 2 y) (2 * y) refl den) ∙ slope-is x y den-positive in
+      let F : ℕ = Z * Z * (Z * Z) in
+      let hsW : Same p (s * Z3) ((3 * (x * x) + a) * F) =
+        mul-at p s s Z3 (2 * (Y * Z)) refl W
+          ∙ mul-at p s s (2 * (Y * Z)) (2 * (y * (Z * (Z * Z)) * Z)) refl
+              (mul-at p 2 2 (Y * Z) (y * (Z * (Z * Z)) * Z) refl (mul-at p _ _ Z Z eY refl))
+          ∙ same-at p (s * (2 * (y * (Z * (Z * Z)) * Z))) (s * (2 * y) * F) omega
+          ∙ mul-at p _ _ F F slope refl in
+      let hXX : Same p (X * (X + Z * Z)) (x * (Z * Z) * (x * (Z * Z) + Z * Z)) =
+        mul-at p _ _ _ _ eX (add-at p _ _ (Z * Z) (Z * Z) eX refl) in
+      let hR : Same p M (s * Z3) =
+        same-cancel p M (s * Z3) (3 * (Z * Z * (X + Z * Z)))
+          (add-at p M (3 * T) _ _ hM refl ∙ same-at p (3 * T + 3 * (Z * Z * (X + Z * Z))) (3 * (T + Z * Z * (X + Z * Z))) omega
+            ∙ mul-at p 3 3 _ _ refl (hT ∙ hXX)
+            ∙ sym (add-at p (s * Z3) ((3 * (x * x) + a) * F) (3 * (Z * Z * (X + Z * Z))) (3 * (Z * Z * (x * (Z * Z) + Z * Z)))
+                  hsW (mul-at p 3 3 _ _ refl (mul-at p (Z * Z) (Z * Z) _ _ refl (add-at p _ _ (Z * Z) (Z * Z) eX refl)))
+                ∙ whole-p x (Z * Z))) in
+      let same-x3 = ap (λ k. fsub (fmul M (fsub S k)) C) eX3 in
+      let not-zero : eqb y 0 ≡ false = grind only (y-positive) in
+      let some-z : 0 < Z3 =
+        twice-not-zero YZ Z3 (omega (fmul-below Y Z, eYZ)) (omega (product-not-zero Y Z hY bY hZ bZ, eYZ)) eZ3 in
+      let small-z : Z3 < p = omega (fadd-below YZ YZ, eZ3) in
+      ap (λ k. from_jacobian k Y3 Z3) eX3 ∙ ap (λ k. from_jacobian _ k Z3) (eY3 ∙ same-x3)
+        ∙ finish s x y x Z3 M S S C some-z small-z hR hA hA hC
+        ∙ sym (ap point_double (not-infinity X Y Z hZ) ∙ rw not-zero refl)
+    decide : (z y : ℕ) → Z ≡ z → Y ≡ y → from_jacobian X3 Y3 Z3 ≡ point_double (from_jacobian X Y Z)
+    decide zero y eZ eY =
+      at-infinity X3 Y3 Z3 (nothing (same-at p (Y * Z) 0 (ap (λ k. Y * k) eZ ∙ omega)))
+        ∙ sym (ap point_double (at-infinity X Y Z eZ))
+    decide (suc z) zero eZ eY =
+      let none : y_of Y Z ≡ 0 =
+        same-is (y_of Y Z) 0 (fmul-below Y _) omega (fmul-same Y _ ∙ same-at p _ 0 (ap (λ k. k * _) eY ∙ omega)) in
+      let test : eqb (y_of Y Z) 0 ≡ true = grind only (none) in
+      at-infinity X3 Y3 Z3 (nothing (same-at p (Y * Z) 0 (ap (λ k. k * Z) eY ∙ omega)))
+        ∙ sym (ap point_double (not-infinity X Y Z omega) ∙ rw test refl)
+    decide (suc z) (suc y) eZ eY = tangent-case omega omega
+
+-- Adding a point that is given by its coordinates x2 and y2.
+pub one-is : (x y : ℕ) → x < p → y < p → from_jacobian x y 1 ≡ affine x y
+one-is x y hx hy = represents x y 1 x y omega omega hx hy (same-at p x (x * (1 * 1)) omega) (same-at p y (y * (1 * (1 * 1))) omega)
+
+-- The difference of two numbers that both carry the factor t.
+scaled : (u2 u1 v2 v1 t : ℕ) → Same p u2 (v2 * t) → Same p u1 (v1 * t) → Same p (fsub u2 u1) (fsub v2 v1 * t)
+scaled u2 u1 v2 v1 t h2 h1 =
+  same-cancel p (fsub u2 u1) (fsub v2 v1 * t) (v1 * t)
+    (add-at p _ _ (v1 * t) u1 refl (sym h1) ∙ fsub-same u2 u1 ∙ h2
+      ∙ sym (same-at p (fsub v2 v1 * t + v1 * t) ((fsub v2 v1 + v1) * t) omega
+          ∙ mul-at p _ _ t t (fsub-same v2 v1) refl))
+
+-- The two points have the same x if H is 0, and then the same y if R is 0.
+same-x : (X x2 Z t : ℕ) → X < p → x2 < p → 0 < Z → Z < p → t ≡ fmul Z Z → fsub (fmul x2 t) X ≡ 0 → x_of X Z ≡ x2
+same-x X x2 Z t hX hx hZ bZ et none =
+  let i : ℕ = inverse p Z in
+  let e : fmul x2 t ≡ X = fsub-zero (fmul x2 t) X (fmul-below x2 t) hX none in
+  let eX : Same p X (x2 * (Z * Z)) =
+    same-at p _ _ (sym e) ∙ fmul-same x2 t ∙ mul-at p x2 x2 t (Z * Z) refl (same-at p _ _ et ∙ fmul-same Z Z) in
+  same-is (x_of X Z) x2 (fmul-below X _) hx
+    (fmul-same X (fmul i i) ∙ mul-at p X X (fmul i i) (i * i) refl (square-of i) ∙ there X x2 Z i (inverse-p Z hZ bZ) eX)
+
+same-y : (Y y2 Z t : ℕ) → Y < p → y2 < p → 0 < Z → Z < p → Same p t (Z * (Z * Z)) → fsub (fmul y2 t) Y ≡ 0 →
+    y_of Y Z ≡ y2
+same-y Y y2 Z t hY hy hZ bZ et none =
+  let i : ℕ = inverse p Z in
+  let e : fmul y2 t ≡ Y = fsub-zero (fmul y2 t) Y (fmul-below y2 t) hY none in
+  let eY : Same p Y (y2 * (Z * (Z * Z))) =
+    same-at p _ _ (sym e) ∙ fmul-same y2 t ∙ mul-at p y2 y2 t (Z * (Z * Z)) refl et in
+  same-is (y_of Y Z) y2 (fmul-below Y _) hy
+    (fmul-same Y (fmul i (fmul i i)) ∙ mul-at p _ _ _ _ eY (cube-of i)
+      ∙ same-at p (y2 * (Z * (Z * Z)) * (i * (i * i))) (y2 * (Z * i * (Z * i * (Z * i)))) omega
+      ∙ mul-at p y2 y2 (Z * i * (Z * i * (Z * i))) 1 refl (unit-three Z i (inverse-p Z hZ bZ)) ∙ same-at p (y2 * 1) y2 omega)
+
+-- The other way: different H means different x.
+other-x : (X x2 Z t : ℕ) → X < p → 0 < Z → Z < p → t ≡ fmul Z Z → x_of X Z ≡ x2 → fsub (fmul x2 t) X ≡ 0
+other-x X x2 Z t hX hZ bZ et e =
+  fsub-self (fmul x2 t) X
+    (same-is (fmul x2 t) X (fmul-below x2 t) hX
+      (fmul-same x2 t ∙ mul-at p x2 (x_of X Z) t (Z * Z) (same-at p _ _ (sym e)) (same-at p _ _ et ∙ fmul-same Z Z)
+        ∙ sym (X-is X Z hZ bZ)))
+
+other-y : (Y y2 Z t : ℕ) → Y < p → 0 < Z → Z < p → Same p t (Z * (Z * Z)) → y_of Y Z ≡ y2 → fsub (fmul y2 t) Y ≡ 0
+other-y Y y2 Z t hY hZ bZ et e =
+  fsub-self (fmul y2 t) Y
+    (same-is (fmul y2 t) Y (fmul-below y2 t) hY
+      (fmul-same y2 t ∙ mul-at p y2 (y_of Y Z) t (Z * (Z * Z)) (same-at p _ _ (sym e)) et
+        ∙ sym (Y-is Y Z hZ bZ)))
+
+cube-at : (Z t t3 : ℕ) → t ≡ fmul Z Z → t3 ≡ fmul Z t → Same p t3 (Z * (Z * Z))
+cube-at Z t t3 et et3 =
+  same-at p _ _ et3 ∙ fmul-same Z t ∙ mul-at p Z Z t (Z * Z) refl (same-at p _ _ et ∙ fmul-same Z Z)
+
+-- H is 0 and R is 0: the sum is the double.
+pub add-equal : (X Y Z x2 y2 t t3 H R : ℕ) → X < p → Y < p → x2 < p → y2 < p → 0 < Z → Z < p →
+    t ≡ fmul Z Z → t3 ≡ fmul Z t → H ≡ fsub (fmul x2 t) X → R ≡ fsub (fmul y2 t3) Y → H ≡ 0 → R ≡ 0 →
+    point_double (from_jacobian X Y Z) ≡ point_add (from_jacobian X Y Z) (affine x2 y2)
+unfolding point_add
+add-equal X Y Z x2 y2 t t3 H R hX hY hx hy hZ bZ et et3 eH eR noH noR =
+  let ex : x_of X Z ≡ x2 = same-x X x2 Z t hX hx hZ bZ et (sym eH ∙ noH) in
+  let ey : y_of Y Z ≡ y2 = same-y Y y2 Z t3 hY hy hZ bZ (cube-at Z t t3 et et3) (sym eR ∙ noR) in
+  let test-x : eqb (x_of X Z) x2 ≡ true = grind only (ex) in
+  let test-y : eqb (y_of Y Z) y2 ≡ true = grind only (ey) in
+  ap point_double (not-infinity X Y Z hZ)
+    ∙ sym (ap (λ P. point_add P (affine x2 y2)) (not-infinity X Y Z hZ) ∙ rw (test-x, test-y) refl)
+
+-- H is 0 and R is not: the points are opposite.
+pub add-opposite : (X Y Z x2 y2 t t3 H R : ℕ) → X < p → Y < p → x2 < p → 0 < Z → Z < p →
+    t ≡ fmul Z Z → t3 ≡ fmul Z t → H ≡ fsub (fmul x2 t) X → R ≡ fsub (fmul y2 t3) Y → H ≡ 0 → R ≢ 0 →
+    infinity ≡ point_add (from_jacobian X Y Z) (affine x2 y2)
+unfolding point_add
+add-opposite X Y Z x2 y2 t t3 H R hX hY hx hZ bZ et et3 eH eR noH someR =
+  let ex : x_of X Z ≡ x2 = same-x X x2 Z t hX hx hZ bZ et (sym eH ∙ noH) in
+  let ey : y_of Y Z ≢ y2 = λ e. someR (eR ∙ other-y Y y2 Z t3 hY hZ bZ (cube-at Z t t3 et et3) e) in
+  let test-x : eqb (x_of X Z) x2 ≡ true = grind only (ex) in
+  let test-y : eqb (y_of Y Z) y2 ≡ false = grind only (ey) in
+  sym (ap (λ P. point_add P (affine x2 y2)) (not-infinity X Y Z hZ) ∙ rw (test-x, test-y) refl)
+
+-- H is not 0: the line through two different points.
+pub add-apart : (X Y Z x2 y2 t t3 H R HH HHH V X3 Y3 Z3 : ℕ) → X < p → Y < p → x2 < p → 0 < Z → Z < p →
+    t ≡ fmul Z Z → t3 ≡ fmul Z t → H ≡ fsub (fmul x2 t) X → R ≡ fsub (fmul y2 t3) Y → H ≢ 0 →
+    HH ≡ fmul H H → HHH ≡ fmul H HH → V ≡ fmul X HH → X3 ≡ fsub (fsub (fmul R R) V) (fadd HHH V) →
+    Y3 ≡ fsub (fmul R (fsub V X3)) (fmul Y HHH) → Z3 ≡ fmul Z H →
+    from_jacobian X3 Y3 Z3 ≡ point_add (from_jacobian X Y Z) (affine x2 y2)
+unfolding point_add chord
+add-apart X Y Z x2 y2 t t3 H R HH HHH V X3 Y3 Z3 hX hY hx hZ bZ et et3 eH eR someH eHH eHHH eV eX3 eY3 eZ3 =
+  let x1 : ℕ = x_of X Z in
+  let y1 : ℕ = y_of Y Z in
+  let num : ℕ = fsub y2 y1 in
+  let den : ℕ = fsub x2 x1 in
+  let s : ℕ = fdiv num den in
+  let ex : x1 ≢ x2 = λ e. someH (eH ∙ other-x X x2 Z t hX hZ bZ et e) in
+  let test-x : eqb x1 x2 ≡ false = grind only (ex) in
+  let bH : H < p = omega (fsub-below (fmul x2 t) X, eH) in
+  let eX : Same p X (x1 * (Z * Z)) = X-is X Z hZ bZ in
+  let eY : Same p Y (y1 * (Z * (Z * Z))) = Y-is Y Z hZ bZ in
+  let den-positive : 0 < den = not-zero den (λ e. ex (sym (fsub-zero x2 x1 hx (fmul-below X _) e))) in
+  let hH : Same p H (den * (Z * Z)) =
+    same-at p _ _ eH ∙ scaled (fmul x2 t) X x2 x1 (Z * Z)
+      (fmul-same x2 t ∙ mul-at p x2 x2 t (Z * Z) refl (same-at p _ _ et ∙ fmul-same Z Z)) eX in
+  let hN : Same p R (num * (Z * (Z * Z))) =
+    same-at p _ _ eR ∙ scaled (fmul y2 t3) Y y2 y1 (Z * (Z * Z))
+      (fmul-same y2 t3 ∙ mul-at p y2 y2 t3 (Z * (Z * Z)) refl (cube-at Z t t3 et et3)) eY in
+  let W : Same p Z3 (Z * H) = same-at p _ _ eZ3 ∙ fmul-same Z H in
+  let hR : Same p R (s * Z3) =
+    hN ∙ sym (mul-at p s s Z3 (Z * (den * (Z * Z))) refl (W ∙ mul-at p Z Z H _ refl hH)
+        ∙ same-at p (s * (Z * (den * (Z * Z)))) (s * den * (Z * (Z * Z))) omega
+        ∙ mul-at p _ _ (Z * (Z * Z)) (Z * (Z * Z)) (fdiv-same num den den-positive (fsub-below x2 x1)) refl) in
+  let hHH : Same p HH (H * H) = same-at p _ _ eHH ∙ fmul-same H H in
+  let hHHH : Same p HHH (H * (H * H)) = same-at p _ _ eHHH ∙ fmul-same H HH ∙ mul-at p H H HH (H * H) refl hHH in
+  let WW : Same p (Z3 * Z3) (Z * H * (Z * H)) = mul-at p _ _ _ _ W W in
+  let hV : Same p V (X * (H * H)) = same-at p _ _ eV ∙ fmul-same X HH ∙ mul-at p X X HH (H * H) refl hHH in
+  let hA : Same p V (x1 * (Z3 * Z3)) =
+    hV ∙ mul-at p X (x1 * (Z * Z)) (H * H) (H * H) eX refl
+      ∙ same-at p (x1 * (Z * Z) * (H * H)) (x1 * (Z * H * (Z * H))) omega ∙ sym (mul-at p x1 x1 _ _ refl WW) in
+  let HX : Same p (H + X) (x2 * (Z * Z)) =
+    add-at p H (fsub (fmul x2 t) X) X X (same-at p _ _ eH) refl ∙ fsub-same (fmul x2 t) X ∙ fmul-same x2 t
+      ∙ mul-at p x2 x2 t (Z * Z) refl (same-at p _ _ et ∙ fmul-same Z Z) in
+  let hB : Same p (fadd HHH V) (x2 * (Z3 * Z3)) =
+    fadd-same HHH V ∙ add-at p HHH (H * (H * H)) V (X * (H * H)) hHHH hV
+      ∙ same-at p (H * (H * H) + X * (H * H)) ((H + X) * (H * H)) omega ∙ mul-at p _ _ (H * H) (H * H) HX refl
+      ∙ same-at p (x2 * (Z * Z) * (H * H)) (x2 * (Z * H * (Z * H))) omega ∙ sym (mul-at p x2 x2 _ _ refl WW) in
+  let hC : Same p (fmul Y HHH) (y1 * (Z3 * (Z3 * Z3))) =
+    fmul-same Y HHH ∙ mul-at p _ _ _ _ eY hHHH
+      ∙ same-at p (y1 * (Z * (Z * Z)) * (H * (H * H))) (y1 * (Z * H * (Z * H * (Z * H)))) omega
+      ∙ sym (mul-at p y1 y1 _ _ refl (mul-at p _ _ _ _ W WW)) in
+  let some-z : 0 < Z3 = omega (product-not-zero Z H hZ bZ (not-zero H someH) bH, eZ3) in
+  let small-z : Z3 < p = omega (fmul-below Z H, eZ3) in
+  ap (λ k. from_jacobian k Y3 Z3) eX3
+    ∙ ap (λ k. from_jacobian _ k Z3) (eY3 ∙ ap (λ k. fsub (fmul R (fsub V k)) (fmul Y HHH)) eX3)
+    ∙ finish s x1 y1 x2 Z3 R V (fadd HHH V) (fmul Y HHH) some-z small-z hR hA hB hC
+    ∙ sym (ap (λ P. point_add P (affine x2 y2)) (not-infinity X Y Z hZ) ∙ rw test-x refl)
+  where
+    not-zero : (k : ℕ) → k ≢ 0 → 0 < k
+    not-zero k h = omega

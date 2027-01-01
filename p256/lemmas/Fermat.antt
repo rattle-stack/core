@@ -1,0 +1,136 @@
+-- Fermat's little theorem, by the binomial theorem: for a prime p, x^p and x leave the same remainder.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌∣◌, ◌≤◌
+from Rattle.stack_numbers.specs.Lemmas.Inverse use cancel_coprime
+from native.Gcd use Coprime, dvd_of_Coprime
+from native.Nat use
+    add-mod, dvd-mul_right, le_of_dvd, mod-eq-zero_of_dvd, mod-eq_of_lt, mod-lt, mod-mul-mod, mul-mod,
+    mul-mod-mod, pow-suc, pow-zero
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A prime is above 1, and nothing but 1 and itself divides it.
+abbrev pub IsPrime : ℕ → Type 0
+IsPrime p = (1 < p) × ((d : ℕ) → d ∣ p → (d ≡ 1) ⊎ (d ≡ p))
+
+-- A prime is coprime to every number that it does not divide.
+pub coprime-below : (p k : ℕ) → IsPrime p → 0 < k → k < p → Coprime k p
+coprime-below p k prime positive small d left right = pick (prime.1 d right)
+  where
+    pick : ((d ≡ 1) ⊎ (d ≡ p)) → d ≡ 1
+    pick (inl one) = one
+    pick (inr whole) = absurd (omega (le_of_dvd positive left))
+
+-- Binomial coefficients, by Pascal's triangle.
+unfoldable pub choose : ℕ → ℕ → ℕ
+choose zero zero = 1
+choose zero (suc k) = 0
+choose (suc n) zero = 1
+choose (suc n) (suc k) = choose n k + choose n (suc k)
+
+choose-none : (n k : ℕ) → n < k → choose n k ≡ 0
+unfolding choose
+choose-none zero zero h = absurd omega
+choose-none zero (suc k) h = refl
+choose-none (suc n) zero h = absurd omega
+choose-none (suc n) (suc k) h = omega (choose-none n k omega, choose-none n (suc k) omega)
+
+choose-first : (n : ℕ) → choose n 0 ≡ 1
+unfolding choose
+choose-first zero = refl
+choose-first (suc n) = refl
+
+choose-all : (n : ℕ) → choose n n ≡ 1
+unfolding choose
+choose-all zero = refl
+choose-all (suc n) = omega (choose-all n, choose-none n (suc n) omega)
+
+absorb : (n k : ℕ) → suc k * choose (suc n) (suc k) ≡ suc n * choose n k
+unfolding choose
+absorb zero zero = refl
+absorb zero (suc k) = omega
+absorb (suc n) zero = omega (absorb n zero, ap (λ z. suc n * z) (choose-first n), choose-first n)
+absorb (suc n) (suc k) = omega (absorb n k, absorb n (suc k))
+
+-- The first m terms of the expansion of (x + 1)^n.
+unfoldable pub terms : (n x m : ℕ) → ℕ
+terms n x zero = 0
+terms n x (suc m) = terms n x m + choose n m * x ^ m
+
+terms-next : (n x m : ℕ) → terms (suc n) x (suc m) ≡ terms n x (suc m) + x * terms n x m
+unfolding terms choose
+terms-next n x zero = omega (choose-first n)
+terms-next n x (suc m) =
+  let P : ℕ = x ^ m in
+  let P' : ℕ = x ^ suc m in
+  let power : P' ≡ P * x = pow-suc x m in
+  let a : ℕ = choose n m in
+  let split : a * P' ≡ a * (P * x) = ap (λ z. a * z) power in
+  omega (terms-next n x m, split)
+
+binomial : (n x : ℕ) → suc x ^ n ≡ terms n x (suc n)
+unfolding terms choose
+binomial zero x = pow-zero (suc x) ∙ omega (pow-zero x)
+binomial (suc n) x =
+  let T : ℕ = terms n x (suc n) in
+  let last : choose n (suc n) * x ^ suc n ≡ 0 = ap (λ z. z * x ^ suc n) (choose-none n (suc n) omega) ∙ omega in
+  let next : terms (suc n) x (suc (suc n)) ≡ terms n x (suc (suc n)) + x * T = terms-next n x (suc n) in
+  let more : terms n x (suc (suc n)) ≡ T + choose n (suc n) * x ^ suc n = refl in
+  let product : suc x ^ n * suc x ≡ T * suc x = ap (λ z. z * suc x) (binomial n x) in
+  pow-suc (suc x) n ∙ product ∙ omega (last, next, more)
+
+-- A prime divides its binomial coefficients, but for the first and the last.
+middle : (q j : ℕ) → IsPrime (suc q) → suc j < suc q → choose (suc q) (suc j) % suc q ≡ 0
+middle q j prime small =
+  mod-eq-zero_of_dvd (suc q)
+    (dvd_of_Coprime (suc j) (suc q) (choose (suc q) (suc j)) (coprime-below (suc q) (suc j) prime omega small)
+      (subst (λ z. suc q ∣ z) (sym (absorb q j)) (dvd-mul_right (suc q) (choose q j))))
+
+only-first : (q x m : ℕ) → IsPrime (suc q) → m < suc q → terms (suc q) x (suc m) % suc q ≡ 1 % suc q
+unfolding terms
+only-first q x zero prime small = ap (λ z. z % suc q) (omega (choose-first (suc q), pow-zero x))
+only-first q x (suc m) prime small =
+  let p : ℕ = suc q in
+  let T : ℕ = terms p x (suc m) in
+  let c : ℕ = choose p (suc m) in
+  let none : c * x ^ suc m % p ≡ 0 =
+    sym (mod-mul-mod c (x ^ suc m) p) ∙ ap (λ z. z * x ^ suc m % p) (middle q m prime small)
+      ∙ ap (λ z. z % p) omega ∙ mod-eq_of_lt omega in
+  add-mod T (c * x ^ suc m) p ∙ ap (λ z. (T % p + z) % p) none
+    ∙ ap (λ z. (z + 0) % p) (only-first q x m prime omega)
+    ∙ ap (λ z. z % p) (omega (mod-eq_of_lt prime.0)) ∙ refl
+
+step : (q x : ℕ) → IsPrime (suc q) → suc x ^ suc q % suc q ≡ (1 + x ^ suc q) % suc q
+unfolding terms
+step q x prime =
+  let p : ℕ = suc q in
+  let T : ℕ = terms p x p in
+  let last : choose p p * x ^ p ≡ x ^ p = ap (λ z. z * x ^ p) (choose-all p) ∙ omega in
+  let sum : suc x ^ p ≡ T + x ^ p = binomial p x ∙ ap (λ z. T + z) last in
+  ap (λ z. z % p) sum ∙ add-mod T (x ^ p) p ∙ ap (λ z. (z + x ^ p % p) % p) (only-first q x q prime omega)
+    ∙ sym (add-mod 1 (x ^ p) p)
+
+pub fermat : (q x : ℕ) → IsPrime (suc q) → x ^ suc q % suc q ≡ x % suc q
+fermat q zero prime = ap (λ z. z % suc q) (pow-suc 0 q ∙ omega)
+fermat q (suc x) prime =
+  step q x prime ∙ add-mod 1 (x ^ suc q) (suc q)
+    ∙ ap (λ z. (1 % suc q + z) % suc q) (fermat q x prime)
+    ∙ sym (add-mod 1 x (suc q)) ∙ ap (λ z. z % suc q) omega
+
+-- So x^(p - 2) is the inverse of x.
+inverse-by-power : (k x : ℕ) → IsPrime (suc (suc k)) → 0 < x → x < suc (suc k) →
+    x * (x ^ k % suc (suc k)) % suc (suc k) ≡ 1
+inverse-by-power k x prime positive small =
+  let p : ℕ = suc (suc k) in
+  let unit : x ^ suc k % p ≡ 1 =
+    cancel_coprime x p (x ^ suc k % p) 1 (coprime-below p x prime positive small)
+      (mod-lt (x ^ suc k) omega) omega
+      (mul-mod-mod x (x ^ suc k) p ∙ ap (λ z. z % p) (omega (pow-suc x (suc k)))
+        ∙ fermat (suc k) x prime ∙ ap (λ z. z % p) omega) in
+  mul-mod-mod x (x ^ k) p ∙ ap (λ z. z % p) (omega (pow-suc x k)) ∙ unit
+
+pub power-inverse : (p x : ℕ) → IsPrime p → 0 < x → x < p → x * (x ^ (p - 2) % p) % p ≡ 1
+power-inverse p x prime positive small =
+  let e : suc (suc (p - 2)) ≡ p = omega (prime.0) in
+  subst (λ z. x * (x ^ (p - 2) % z) % z ≡ 1) e
+    (inverse-by-power (p - 2) x (subst IsPrime (sym e) prime) positive (omega (small, e)))

@@ -1,0 +1,216 @@
+-- ECDSA verification on P-256 with SHA-256. The procedure is FIPS 186-5 section 6.4.2, and the curve is
+-- P-256 of SP 800-186 section 3.2.1.3. A byte is a natural number below 256, and a field element is a
+-- natural number below p. Nothing here says that the points form a group.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_sha256.specs.Defs use sha256
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, length, replicate, take
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- SP 800-186 section 3.2.1.3. The prime p of the field, the order n of the base point G, and the
+-- curve y^2 = x^3 + a x + b with a = -3.
+abbrev pub p : ℕ
+p = 2 ^ 256 - 2 ^ 224 + 2 ^ 192 + 2 ^ 96 - 1
+
+abbrev pub n : ℕ
+n = 115792089210356248762697446949407573529996955224135760342422259061068512044369
+
+abbrev pub a : ℕ
+a = p - 3
+
+unfoldable pub b : ℕ
+b = 41058363725152142129326129780047268409114441015993725554835256314039467401291
+
+-- Arithmetic modulo p. Subtraction of natural numbers stops at 0, so p is added before y is taken
+-- away.
+unfoldable pub fadd : ℕ → ℕ → ℕ
+fadd x y = (x + y) % p
+
+unfoldable pub fsub : ℕ → ℕ → ℕ
+fsub x y = (x + (p - y % p)) % p
+
+unfoldable pub fmul : ℕ → ℕ → ℕ
+fmul x y = x * y % p
+
+-- The inverse of x modulo a prime m, as x^(m - 2). Lemmas.Field proves for p and for n that
+-- x * inverse m x leaves 1 if x is not a multiple of m.
+unfoldable pub inverse : (m x : ℕ) → ℕ
+inverse m x = x ^ (m - 2) % m
+
+unfoldable pub fdiv : ℕ → ℕ → ℕ
+fdiv x y = fmul x (inverse p y)
+
+-- A point of the curve: the point at infinity O, or x and y.
+pub data Point : Type 0 where
+  infinity : Point
+  affine : ℕ → ℕ → Point
+
+unfoldable pub G : Point
+G =
+  affine 48439561293906451759052585252797914202762949526041747995844080717082404635286
+    36134250956749795798585127919587881956611106672985015071877198253568414405109
+
+-- The addition of SP 800-186 appendix A.1.1, for a line of slope s through (x1, y1) and through a
+-- point with the coordinate x2.
+unfoldable pub third_point : (s x1 y1 x2 : ℕ) → Point
+third_point s x1 y1 x2 =
+  let x3 : ℕ = fsub (fsub (fmul s s) x1) x2 in
+  affine x3 (fsub (fmul s (fsub x1 x3)) y1)
+
+-- The slope (3 x^2 + a) / (2 y) of the tangent at a point.
+unfoldable pub tangent : (x y : ℕ) → ℕ
+tangent x y = fdiv (fadd (fmul 3 (fmul x x)) a) (fmul 2 y)
+
+-- The slope (y2 - y1) / (x2 - x1) of the line through two points.
+unfoldable pub chord : (x1 y1 x2 y2 : ℕ) → ℕ
+chord x1 y1 x2 y2 = fdiv (fsub y2 y1) (fsub x2 x1)
+
+-- P + P. The double of a point with y = 0 is O.
+unfoldable pub point_double : Point → Point
+point_double infinity = infinity
+point_double (affine x y) = cond (eqb y 0) infinity (third_point (tangent x y) x y x)
+
+-- P + Q. O is neutral. Two points with the same x are equal, and then this is the double, or they are
+-- opposite, and then the sum is O.
+unfoldable pub point_add : Point → Point → Point
+point_add infinity Q = Q
+point_add (affine x1 y1) infinity = affine x1 y1
+point_add (affine x1 y1) (affine x2 y2) =
+  cond (eqb x1 x2)
+    (cond (eqb y1 y2) (point_double (affine x1 y1)) infinity)
+    (third_point (chord x1 y1 x2 y2) x1 y1 x2)
+
+-- [k]P for k below 2^bits, by doubling and adding from the highest bit down:
+-- [k]P = 2 [k / 2]P, plus P if k is odd.
+unfoldable pub point_mul : (bits k : ℕ) → Point → Point
+point_mul zero k P = infinity
+point_mul (suc bits) k P =
+  let R : Point = point_double (point_mul bits (k / 2) P) in
+  cond (eqb (k % 2) 1) (point_add R P) R
+
+-- FIPS 186-5 appendix B.2.1. The number that bytes stand for, the highest first.
+unfoldable pub number_from : (so_far : ℕ) → List ℕ → ℕ
+number_from so_far [] = so_far
+number_from so_far (x ∷ rest) = number_from (256 * so_far + x) rest
+
+unfoldable pub number : List ℕ → ℕ
+number = number_from 0
+
+-- y^2 = x^3 + a x + b.
+unfoldable pub on_curve : (x y : ℕ) → Bool
+on_curve x y = eqb (fmul y y) (fadd (fadd (fmul x (fmul x x)) (fmul a x)) b)
+
+-- SP 800-186 appendix D.1.1.1. Both coordinates are below p and the point is on the curve. It is not O,
+-- which has no such coordinates. Appendix D.1.1.2 also asks for [n]Q = O. The curve has n points, O
+-- included, so each point passes that step, and it is left out here. This is a fact about the curve that
+-- nothing here proves.
+unfoldable pub is_public_key : (x y : ℕ) → Bool
+is_public_key x y = ltb x p && ltb y p && on_curve x y
+
+-- The public key as x || y, 32 bytes each.
+unfoldable pub valid_key : (public_key : List ℕ) → Bool
+valid_key public_key = is_public_key (number (take 32 public_key)) (number (drop 32 public_key))
+
+-- 1 <= t <= n - 1.
+unfoldable pub in_range : ℕ → Bool
+in_range t = ltb 0 t && ltb t n
+
+-- FIPS 186-5 section 6.4.2, the last steps: the point is not O, and its x-coordinate modulo n is r.
+unfoldable pub matches : (r : ℕ) → Point → Bool
+matches r infinity = false
+matches r (affine x y) = eqb (x % n) r
+
+-- FIPS 186-5 section 6.4.2, the steps in between: s^-1, u = e s^-1, v = r s^-1 and R = [u]G + [v]Q.
+unfoldable pub sum_point : (e r s : ℕ) → Point → Point
+sum_point e r s Q =
+  let w : ℕ = inverse n s in
+  point_add (point_mul 256 (e * w % n) G) (point_mul 256 (r * w % n) Q)
+
+-- The check of a signature (r, s) for a number e made from the digest.
+unfoldable pub check : (x y e r s : ℕ) → Bool
+check x y e r s =
+  is_public_key x y && (in_range r && in_range s) && matches r (sum_point e r s (affine x y))
+
+-- FIPS 186-5 section 6.4.2 for a digest of 32 bytes. n has 256 bits, so e is made from the whole
+-- digest. The signature is r || s and the public key is x || y.
+unfoldable pub verify_digest : (public_key digest signature : List ℕ) → Bool
+verify_digest public_key digest signature =
+  check (number (take 32 public_key)) (number (drop 32 public_key)) (number (take 32 digest))
+    (number (take 32 signature)) (number (drop 32 signature))
+
+-- The same for a message, with SHA-256.
+unfoldable pub verify : (public_key message signature : List ℕ) → Bool
+verify public_key message signature = verify_digest public_key (sha256 message) signature
+
+-- SEC 1 section 2.3.4, the uncompressed form: the byte 4, x and y, for a valid public key only.
+unfoldable pub decode_uncompressed : List ℕ → Option (List ℕ)
+decode_uncompressed [] = none
+decode_uncompressed (form ∷ rest) =
+  cond (eqb form 4 && eqb (length rest) 64 && valid_key rest) (some rest) none
+
+-- The DER form of a signature, the SEQUENCE of two INTEGERs that RFC 3279 section 2.2.3 calls
+-- Ecdsa-Sig-Value, by the rules of X.690. First a number without the zero bytes at its front. One byte is
+-- kept in any case.
+unfoldable pub strip : List ℕ → List ℕ
+strip [] = []
+strip (x ∷ []) = x ∷ []
+strip (x ∷ y ∷ rest) = cond (eqb x 0) (strip (y ∷ rest)) (x ∷ y ∷ rest)
+
+-- X.690 section 8.3. An INTEGER has a sign, so a zero byte goes before a first byte of 128 or more.
+unfoldable pub with_sign : List ℕ → List ℕ
+with_sign [] = []
+with_sign (x ∷ rest) = cond (leb 128 x) (0 ∷ x ∷ rest) (x ∷ rest)
+
+-- The bytes of a number in the shortest form.
+unfoldable pub content : List ℕ → List ℕ
+content bytes = with_sign (strip bytes)
+
+-- The tag 2, the length and the bytes. For 32 bytes the length is at most 33, so it fits in one byte.
+unfoldable pub integer : List ℕ → List ℕ
+integer bytes = 2 ∷ length (content bytes) ∷ content bytes
+
+-- The tag 48, the length, r and s. For 64 bytes the length is at most 70, so it fits in one byte.
+unfoldable pub der : (signature : List ℕ) → List ℕ
+der signature =
+  let body : List ℕ = integer (take 32 signature) ++ integer (drop 32 signature) in
+  48 ∷ length body ∷ body
+
+-- What follows describes how the code holds numbers. It is not part of the standards.
+
+-- The number that four words stand for, the lowest first.
+abbrev pub words : ℕ → ℕ → ℕ → ℕ → ℕ
+words l0 l1 l2 l3 = l0 + l1 * 2 ^ 64 + l2 * 2 ^ 128 + l3 * 2 ^ 192
+
+-- The inverses of 2^256 modulo p and modulo n. The code holds a field element x as x * 2^256 modulo p.
+abbrev pub back_p : ℕ
+back_p = 115792089183396302114378112356516095823261736990586219612555396166510339686400
+
+abbrev pub back_n : ℕ
+back_n = 43790243014242295660885426880012836369732278457577312309071968676491870960761
+
+-- The point that the code holds as X, Y and Z: O if Z is 0, and otherwise x = X / Z^2 and y = Y / Z^3.
+unfoldable pub from_jacobian : (X Y Z : ℕ) → Point
+from_jacobian X Y Z =
+  let i : ℕ = inverse p Z in
+  cond (eqb Z 0) infinity (affine (fmul X (fmul i i)) (fmul Y (fmul i (fmul i i))))
+
+-- The last 32 bytes of 32 zeros and the bytes of an INTEGER.
+unfoldable pub fit : List ℕ → List ℕ
+fit bytes = drop (length bytes) (replicate 32 0 ++ bytes)
+
+-- The bytes of an INTEGER that is not negative, is in the shortest form and is below 2^256.
+unfoldable pub Good : List ℕ → Type 0
+Good [] = ⊥
+Good (x ∷ rest) =
+  (x < 128) × (length rest ≤ 32) × (length rest ≡ 32 → x ≡ 0)
+    × ((y : ℕ) (more : List ℕ) → rest ≡ y ∷ more → x ≡ 0 → 128 ≤ y)
+
+-- At this place there is such an INTEGER with `size` bytes after its tag and its length.
+abbrev pub Found : List ℕ → (place size : ℕ) → Type 0
+Found bytes place size =
+  (get_elem? bytes place ≡ some 2) × (get_elem? bytes (place + 1) ≡ some size) × (place + 2 + size ≤ length bytes)
+    × Good (take size (drop (place + 2) bytes))
