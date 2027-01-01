@@ -1,0 +1,151 @@
+-- The Base64 of an armored text, found without looking for the footer's line: it holds no `-`, and the
+-- footer starts with one.
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_take, drop_next
+from Rattle.stack_base64.specs.Defs use Bytes, char, encode
+from Rattle.stack_base64.specs.Lemmas.RoundTrip use length-encode
+from Rattle.stack_sshsig.specs.Defs use
+    Accepted, Armored, begin, blob, end, is_space, key_blob, number, signature_blob, string, visible
+from Rattle.stack_sshsig.specs.Lemmas.Blobs use blob_bytes, blob_size
+from Rattle.stack_sshsig.specs.Lemmas.Lists use back
+from native.Bool use eqb
+from native.List use drop, drop_of_length-le, get_elem?, length, length-append, length-take, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- What is visible before the first `-`, which is 45.
+abbrev pub gather : List ℕ → List ℕ
+gather [] = []
+gather (c ∷ rest) = cond (eqb c 45) [] (cond (is_space c) (gather rest) (c ∷ gather rest))
+
+abbrev pub Dashless : List ℕ → Type 0
+Dashless [] = Unit {0}
+Dashless (c ∷ rest) = (eqb c 45 ≡ false) × Dashless rest
+
+no_dash : (v : ℕ) → eqb (char v) 45 ≡ false
+no_dash v = grind
+
+pub encode_dashless : (list : List ℕ) → Dashless (encode list)
+encode_dashless [] = tt
+encode_dashless (a ∷ []) = (no_dash (a / 4), (no_dash (a % 4 * 16), (refl, (refl, tt))))
+encode_dashless (a ∷ b ∷ []) =
+  (no_dash (a / 4), (no_dash (a % 4 * 16 + b / 16), (no_dash (b % 16 * 4), (refl, tt))))
+encode_dashless (a ∷ b ∷ c ∷ rest) =
+  (no_dash (a / 4), (no_dash (a % 4 * 16 + b / 16), (no_dash (b % 16 * 4 + c / 64),
+    (no_dash (c % 64), encode_dashless rest))))
+
+-- A dash is not white space, so a body without one among its visible characters has none at all.
+one_more :
+  (c : ℕ) (body after : List ℕ) (b : Bool) → is_space c ≡ b
+  → (Dashless (visible body) → gather (body ++ (10 ∷ 45 ∷ after)) ≡ visible body)
+  → Dashless (visible (c ∷ body)) → gather ((c ∷ body) ++ (10 ∷ 45 ∷ after)) ≡ visible (c ∷ body)
+one_more c body after true is next clean =
+  let none : eqb c 45 ≡ false = grind only is in
+  let rest : Dashless (visible body) = rw is at clean in
+  rw (none, is) (next rest)
+one_more c body after false is next clean =
+  let all : Dashless (c ∷ visible body) = rw is at clean in
+  rw (all.0, is) (ap (λ l. c ∷ l) (next all.1))
+
+gather_body : (body after : List ℕ) → Dashless (visible body) → gather (body ++ (10 ∷ 45 ∷ after)) ≡ visible body
+gather_body [] after _ = refl
+gather_body (c ∷ body) after clean = one_more c body after (is_space c) refl (gather_body body after) clean
+
+pub gathered : (text content : List ℕ) → Armored text content → gather (drop 29 text) ≡ encode content
+gathered text content (first, body, last, whole, line, _, holds) =
+  let tail = body ++ (10 ∷ (end ++ last)) in
+  let clean : Dashless (visible body) = rw holds (encode_dashless content) in
+  let skip : gather (first ++ tail) ≡ gather tail =
+    elim line [ inl is ↦ ap (λ l. gather (l ++ tail)) is | inr is ↦ ap (λ l. gather (l ++ tail)) is ] in
+  ap (λ l. gather (drop 29 l)) whole ∙ ap gather (back 29 begin (first ++ tail) refl) ∙ skip
+    ∙ gather_body body _ clean ∙ holds
+
+-- ---- The name of the hash algorithm in a blob
+
+skip_front : (front rest : List ℕ) (n : ℕ) → get_elem? (front ++ rest) (length front + n) ≡ get_elem? rest n
+skip_front [] rest n = ap (get_elem? rest) omega
+skip_front (x ∷ front) rest n =
+  let next : length (x ∷ front) + n ≡ suc (length front + n) = omega in
+  ap (get_elem? (x ∷ front ++ rest)) next ∙ skip_front front rest n
+
+-- The fourth letter.
+pub letter :
+  (key namespace signature : List ℕ) (a b c d e f : ℕ) → length key ≡ 32
+  → get_elem? (blob key namespace (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ []) signature) (80 + length namespace)
+    ≡ get_elem? (d ∷ []) 0
+letter key namespace signature a b c d e f size =
+  let one = bytes "SSHSIG" ++ (number 1 ++ (number (length (key_blob key)) ++ (string (bytes "ssh-ed25519") ++ number (length key)))) in
+  let last = string (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ []) ++ string (signature_blob signature) in
+  let after = string [] ++ last in
+  let n = length namespace in
+  let all = blob key namespace (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ []) signature in
+  let p : 80 + n ≡ length one + (47 + n) = omega in
+  let q : 47 + n ≡ length key + (15 + n) = omega only size in
+  let r : 15 + n ≡ length (number n) + (n + 11) = omega in
+  ap (get_elem? all) p ∙ skip_front one (key ++ (string namespace ++ after)) (47 + n)
+    ∙ ap (get_elem? (key ++ (string namespace ++ after))) q ∙ skip_front key (string namespace ++ after) (15 + n)
+    ∙ ap (get_elem? (string namespace ++ after)) r ∙ skip_front (number n) (namespace ++ after) (n + 11)
+    ∙ skip_front namespace after 11
+
+-- What a signature that is accepted says of these two.
+pub accepted_base64 :
+  (key namespace algorithm digest file : List ℕ) → (is : Accepted key namespace algorithm digest file)
+  → length key ≡ 32 → length algorithm ≡ 6 → Bytes key → Bytes namespace → Bytes algorithm
+  → (content : List ℕ) × (content ≡ blob key namespace algorithm is.signature)
+    × (gather (drop 29 file) ≡ encode content) × Bytes content × (length content ≡ 170 + length namespace)
+    × (length content ≤ 426)
+accepted_base64 key namespace algorithm digest file is sk sa all_key all_namespace all_algorithm =
+  let size = blob_size key namespace algorithm is.signature sk sa is.size.0 in
+  (blob key namespace algorithm is.signature, refl, 
+    gathered file (blob key namespace algorithm is.signature) is.armored,
+    blob_bytes key namespace algorithm is.signature all_key all_namespace all_algorithm is.size.1,
+    size, omega only (size, is.short))
+
+-- ---- The loop
+
+pub step : (file : List ℕ) (i : ℕ) (c : ℕ) → get_elem? file i ≡ some c → gather (drop i file) ≡ gather (c ∷ drop (i + 1) file)
+step file i c found = ap gather (drop_next file i found)
+
+pub stops : (file : List ℕ) (i : ℕ) (c : ℕ) → get_elem? file i ≡ some c → c ≡ 45 → gather (drop i file) ≡ []
+stops file i c found dash = step file i c found ∙ ap (λ x. gather (x ∷ drop (i + 1) file)) dash
+
+pub runs_out : (file : List ℕ) (i : ℕ) → length file ≤ i → gather (drop i file) ≡ []
+runs_out file i all = ap gather (drop_of_length-le file all)
+
+pub kept : (file : List ℕ) (i : ℕ) (c : ℕ) → get_elem? file i ≡ some c → (c ≡ 45 → ⊥) → is_space c ≡ false
+  → gather (drop i file) ≡ c ∷ gather (drop (i + 1) file)
+kept file i c found dash space =
+  let none : eqb c 45 ≡ false = grind only dash in
+  step file i c found ∙ rw (none, space) refl
+
+pub passed_over : (file : List ℕ) (i : ℕ) (c : ℕ) → get_elem? file i ≡ some c → (c ≡ 45 → ⊥) → is_space c ≡ true
+  → gather (drop i file) ≡ gather (drop (i + 1) file)
+passed_over file i c found dash space =
+  let none : eqb c 45 ≡ false = grind only dash in
+  step file i c found ∙ rw (none, space) refl
+
+-- One more character than a blob can have.
+pub too_many : (packed rest content : List ℕ) (size c : ℕ) → length packed ≡ 568 → 568 ≤ size
+  → take size packed ++ (c ∷ rest) ≡ encode content → length content ≤ 426 → ⊥
+too_many packed rest content size c full large whole short =
+  absurd (omega only (ap length whole, length-append (take size packed) (c ∷ rest), length-take size packed, full, large,
+    length-encode content, short))
+
+-- The byte that the program looks at.
+pub looked_at :
+  (key namespace signature content held : List ℕ) (a b c d e f at v : ℕ) → length key ≡ 32
+  → content ≡ blob key namespace (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ []) signature
+  → take (length content) held ≡ content → at ≡ 80 + length namespace → length content ≡ 170 + length namespace
+  → get_elem? held at ≡ some v → v ≡ d
+looked_at key namespace signature content held a b c d e f at v sk is whole place size found =
+  let inside : at < length content = omega only (place, size) in
+  let same : some v ≡ some d =
+    sym found ∙ sym (at_take held (length content) at inside) ∙ ap (λ l. get_elem? l at) (whole ∙ is)
+      ∙ ap (get_elem? (blob key namespace (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ []) signature)) place
+      ∙ letter key namespace signature a b c d e f sk in
+  cc only same

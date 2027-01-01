@@ -1,0 +1,40 @@
+//! Negative control: a read that fails counts as the end of the input. The prover has to refuse it.
+
+#![never_panics]
+
+use stack_sha512::Sha512;
+use std::io;
+
+ghost { from Rattle.stack_sha512.specs.Defs use sha512 };
+ghost { from Rattle.std.specs.System.Io use bytes_in };
+
+/// The SHA-512 hash of standard input. None if it is too long.
+pub fn takes_a_failed_read() -> Option<[u8; 64]>
+    requires io { [] ≡ io.old }
+    always io { specs.Own specs.Reading io.log }
+    ensures io {
+        elim result [
+          | Some digest ↦ specs.ReadAll io.new × digest ≡ sha512 (bytes_in 0 io.new)
+          | None ↦ specs.Reading io.new
+        ]
+    }
+{
+    let mut hasher = Sha512::new();
+    let mut total: u64 = 0;
+    let mut buffer = [0u8; 65536];
+    loop {
+        let count = match io::read(0, &mut buffer) {
+            Ok(count) => count,
+            // The mistake: what was read so far is not the whole input.
+            Err(_) => return Some(hasher.finish()),
+        };
+        if count == 0 {
+            return Some(hasher.finish());
+        }
+        total = match total.checked_add(count as u64) {
+            Some(sum) => sum,
+            None => return None,
+        };
+        hasher.update(buffer.split_at(count).0);
+    }
+}

@@ -1,0 +1,69 @@
+-- What one more read does to the calls so far.
+
+from Prim.Native.Nat use ℕ, ◌≤◌
+from Rattle.ssh_verify.specs use
+    Exits, GivesUp, ReadAll, ReadFailed, Reading, has_succeeded, message
+from Rattle.std.specs.Lemmas.Io use all_and_one_more, count_is, is_a_read, read_adds_input
+from Rattle.std.specs.System.Io use Exchange, Reads, StartsWith, WritesOn, bytes_in, decode, is_transfer
+from Rattle.std.types use io-Errno
+from RattleGenerated.Prelude use Err, Ok, Result
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleLanguage.Options use all
+from native.List use length, take
+from std.Bool use true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub as_result : ℤ → Result ℕ io-Errno
+as_result = decode Ok λ code. Err (record { field-0 = code })
+
+pub was_count : (answer : ℤ) (count : ℕ) → as_result answer ≡ Ok count → answer ≡ pos count
+was_count (pos own) count is = let same : own ≡ count = cc only is in ap pos same
+was_count (negsuc _) _ is = absurd (cc only is)
+
+pub was_error :
+  (answer : ℤ) (it : io-Errno) → as_result answer ≡ Err it → (code : ℕ) × (answer ≡ negsuc code)
+was_error (pos _) _ is = absurd (cc only is)
+was_error (negsuc code) _ _ = (code, refl)
+
+mod _ {size : ℕ} {io after : List Exchange} (it : Reads 0 size io after) where
+  pub still_reading : Reading io → Reading after
+  still_reading before =
+    ap (all (is_transfer "read" 0)) (sym it.is_next)
+      ∙ all_and_one_more (is_transfer "read" 0) io it.call (is_a_read it) ∙ before
+
+  pub still_succeeding :
+    (count : ℕ) → it.call.result ≡ pos count → all has_succeeded io ≡ true → all has_succeeded after ≡ true
+  still_succeeding count answered before =
+    ap (all has_succeeded) (sym it.is_next)
+      ∙ all_and_one_more has_succeeded io it.call (λ i. has_succeeded (record it.call { result = answered i }))
+      ∙ before
+
+  -- The input so far, with the front of the buffer added.
+  pub input_grew :
+    (count : ℕ) (buffer : List ℕ) → it.call.result ≡ pos count → StartsWith buffer it.call
+    → bytes_in 0 after ≡ bytes_in 0 io ++ take count buffer
+  input_grew count buffer answered starts =
+    read_adds_input it
+      ∙ ap (λ l. bytes_in 0 io ++ l)
+          (sym starts ∙ ap (λ n. take n buffer) (count_is it.call count answered))
+
+  pub read_all :
+    it.call.result ≡ pos 0 → Reading io → all has_succeeded io ≡ true → ReadAll after
+  read_all answered reading succeeded =
+    (still_reading reading, still_succeeding 0 answered succeeded,
+      (io, it.call, it.is_next, is_a_read it, answered))
+
+  pub read_failed : (code : ℕ) → it.call.result ≡ negsuc code → Reading io → ReadFailed after
+  read_failed code failed reading = (still_reading reading, (io, it.call, it.is_next, code, failed))
+
+pub is_empty : (list : List ℕ) → length list ≤ 0 → list ≡ []
+is_empty [] _ = refl
+is_empty (_ ∷ _) none = absurd (omega only none)
+
+pub explained : {arguments : List (List ℕ)} {before calls : List Exchange} {status code : ℕ}
+  → GivesUp arguments before status → (status ≡ 0 → ⊥) → code ≡ status
+  → (left : List ℕ) × WritesOn 2 (message status) before calls left → Exits arguments code calls
+explained {arguments} {before} {calls} {status} {code} why some same said =
+  subst (λ n. Exits arguments n calls) (sym same) (inr (some, (before, said.0, why, said.1)))

@@ -1,0 +1,123 @@
+-- What the program claims of its arguments and its system calls.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.ssh_verify.types use Hasher, Long, Short
+from Rattle.stack_sha256.specs.Stream use Represents as Represents256
+from Rattle.stack_sha512.specs.Stream use Represents as Represents512
+from Rattle.stack_sshsig.specs.Defs use Accepted, IsPublicKey, Verifies
+pub from Rattle.std.specs.System.Io use Own, all_calls
+from Rattle.std.specs.System.Io use Exchange, WritesOn, bytes_in, is_transfer
+from RattleIntegers.Integer use negsuc, pos
+from RattleLanguage.Options use all
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+from text.TextBytes use bytes
+
+-- The arguments are the program's name and these three.
+abbrev pub AreArguments : (arguments : List (List ℕ)) → (line namespace file : List ℕ) → Type 0
+AreArguments arguments line namespace file =
+  (name : List ℕ) × (arguments ≡ name ∷ line ∷ namespace ∷ file ∷ [])
+
+-- The first of the three is the line of this public key.
+abbrev pub Asks : (arguments : List (List ℕ)) → (key namespace file : List ℕ) → Type 0
+Asks arguments key namespace file =
+  (line : List ℕ) × AreArguments arguments line namespace file × IsPublicKey line key
+
+abbrev pub has_succeeded : Exchange → Bool
+has_succeeded call = elim call.result [ pos _ ↦ true | negsuc _ ↦ false ]
+
+-- Every call so far is a read of standard input.
+abbrev pub Reading : List Exchange → Type 0
+Reading calls = all (is_transfer "read" 0) calls ≡ true
+
+-- Every call was a read of standard input, none failed, and the last found the end. So the input is
+-- `bytes_in 0 calls`.
+abbrev pub ReadAll : List Exchange → Type 0
+ReadAll calls =
+  Reading calls × (all has_succeeded calls ≡ true)
+  × ((earlier : List Exchange) × (last : Exchange) × (earlier ++ [ last ] ≡ calls)
+    × (is_transfer "read" 0 last ≡ true) × (last.result ≡ pos 0))
+
+-- Every call was a read of standard input, and the last gave an error.
+abbrev pub ReadFailed : List Exchange → Type 0
+ReadFailed calls =
+  Reading calls
+  × ((earlier : List Exchange) × (last : Exchange) × (earlier ++ [ last ] ≡ calls)
+    × (error : ℕ) × (last.result ≡ negsuc error))
+
+-- The input has 2^64 bytes or more. The program counts them in 64 bits.
+abbrev pub IsTooLong : List Exchange → Type 0
+IsTooLong calls = Reading calls × (2 ^ 64 ≤ length (bytes_in 0 calls))
+
+-- The program has read all its input and made no other call, and the third argument is a signature of that
+-- input by the key in the first, for the namespace in the second.
+abbrev pub Accepts : (arguments : List (List ℕ)) → List Exchange → Type 0
+Accepts arguments calls =
+  (key namespace file : List ℕ)
+  × Asks arguments key namespace file × ReadAll calls × Verifies key namespace (bytes_in 0 calls) file
+
+-- Why the program gives up, by exit code.
+pub data GivesUp (arguments : List (List ℕ)) (calls : List Exchange) : (status : ℕ) → Type 0 where
+  -- All input was read, and the signature is not right for it, this key and this namespace.
+  not_right : (key namespace file : List ℕ)
+      → Asks arguments key namespace file → ReadAll calls
+      → (Verifies key namespace (bytes_in 0 calls) file → ⊥)
+      → GivesUp arguments calls 1
+  -- There are not three arguments. The program has made no call.
+  misused : [] ≡ calls
+      → ((line namespace file : List ℕ) → AreArguments arguments line namespace file → ⊥)
+      → GivesUp arguments calls 2
+  not_read : ReadFailed calls ⊎ IsTooLong calls → GivesUp arguments calls 3
+  -- The first argument is the line of no public key. The program has made no call.
+  no_key : (line namespace file : List ℕ)
+      → [] ≡ calls → AreArguments arguments line namespace file
+      → ((key : List ℕ) → IsPublicKey line key → ⊥)
+      → GivesUp arguments calls 4
+  -- The namespace is empty or too long. The program has made no call.
+  no_namespace : (line namespace file : List ℕ)
+      → [] ≡ calls → AreArguments arguments line namespace file
+      → (length namespace ≡ 0) ⊎ (256 < length namespace)
+      → GivesUp arguments calls 5
+
+-- What goes to standard error, by exit code. Nothing in it comes from an argument or the input.
+abbrev pub message : (status : ℕ) → List ℕ
+message status =
+  cond (eqb status 1) (bytes "The signature is not right for this input, key and namespace.\n")
+    (cond (eqb status 2) (bytes "Usage: ssh_verify PUBLIC_KEY_LINE NAMESPACE SIGNATURE_TEXT < file\n")
+      (cond (eqb status 3) (bytes "The input could not be read.\n")
+        (cond (eqb status 4) (bytes "The first argument is not the line of an ssh-ed25519 public key.\n")
+          (bytes "The namespace has to have 1 to 256 bytes.\n"))))
+
+-- It gave up at `before`, and each call since then was a write of the message to standard error.
+abbrev pub Explains : (arguments : List (List ℕ)) (status : ℕ) → List Exchange → Type 0
+Explains arguments status calls =
+  (before : List Exchange) × (left : List ℕ) × GivesUp arguments before status
+  × WritesOn 2 (message status) before calls left
+
+-- At every moment.
+abbrev pub Allowed : (arguments : List (List ℕ)) → List Exchange → Type 0
+Allowed arguments calls = Reading calls ⊎ ((status : ℕ) × Explains arguments status calls)
+
+-- 0 means that the signature is right. Any other code is explained, by one of the reasons above.
+abbrev pub Exits : (arguments : List (List ℕ)) (status : ℕ) → List Exchange → Type 0
+Exits arguments status calls =
+  ((status ≡ 0) × Accepts arguments calls) ⊎ (((status ≡ 0) → ⊥) × Explains arguments status calls)
+
+-- ---- For the code
+
+-- The hasher is the one for SHA-256 if `short` is true and the one for SHA-512 if not, and it has been
+-- fed exactly the bytes `seen`.
+abbrev pub Fed : (short : Bool) → Hasher → (seen : List ℕ) → Type 0
+Fed short hasher seen =
+  elim hasher
+    [ Long it ↦ (short ≡ false) × Represents512 it seen
+    | Short it ↦ (short ≡ true) × Represents256 it seen ]
+
+-- The text is no signature with this hash algorithm, whatever the message is.
+abbrev pub Without : (algorithm key namespace file : List ℕ) → Type 0
+Without algorithm key namespace file =
+  (digest : List ℕ) → Accepted key namespace algorithm digest file → ⊥

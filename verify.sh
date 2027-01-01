@@ -53,6 +53,7 @@ targets=(
     //examples/age_encrypt:age_encrypt //examples/minisign_sign:minisign_sign
     //examples/age_passphrase_encrypt:age_passphrase_encrypt
     //examples/age_passphrase_decrypt:age_passphrase_decrypt
+    //examples/ssh_verify:ssh_verify
 )
 executables=(
     //ascii/tests:ascii_vectors //math/tests:rsqrt_vectors //binary/tests:binary_vectors //linear/tests:linear_vectors

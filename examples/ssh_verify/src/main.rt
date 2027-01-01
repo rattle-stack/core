@@ -1,0 +1,225 @@
+//! ssh_verify PUBLIC_KEY_LINE NAMESPACE SIGNATURE_TEXT < file
+//!
+//! Exits with 0 if the signature, in the format of `ssh-keygen -Y sign`, is right for the file, the
+//! ssh-ed25519 key and the namespace. Any other exit code comes with a message on standard error. The
+//! contract of `main` says what each one means.
+
+#![never_panics]
+
+use stack_base64::decode;
+use stack_sha256::Sha256;
+use stack_sha512::Sha512;
+use stack_sshsig::{parse_public_key, verify_sha256, verify_sha512};
+use std::env::{self, Args};
+use std::io;
+
+ghost { from Rattle.stack_sshsig.specs.Defs use Verifies, is_space as is_space_spec };
+ghost { from Rattle.std.specs.System.Io use WritesOn, bytes_in };
+ghost { from text.TextBytes use bytes };
+
+const INPUT: u32 = 0;
+const ERRORS: u32 = 2;
+
+/// The three arguments after the program's name.
+fn request(mut arguments: Args) -> Option<(&'static [u8], &'static [u8], &'static [u8])>
+    ensures asked {
+        (line namespace file : _) → result ≡ Some (line, namespace, file)
+            → specs.AreArguments arguments line.now namespace.now file.now
+    }
+    ensures misused {
+        result ≡ None → (line namespace file : List ℕ) → specs.AreArguments arguments line namespace file → ⊥
+    }
+{
+    let Some(_name) = arguments.next_bytes() else { return None; };
+    let Some(line) = arguments.next_bytes() else { return None; };
+    let Some(namespace) = arguments.next_bytes() else { return None; };
+    let Some(file) = arguments.next_bytes() else { return None; };
+    if let Some(_extra) = arguments.next_bytes() {
+        return None;
+    }
+    Some((line, namespace, file))
+}
+
+/// Whether a byte is white space.
+fn is_space(byte: u8) -> bool
+    ensures value { result ≡ is_space_spec byte }
+{
+    (9 <= byte && byte <= 13) || byte == 32
+}
+
+/// Whether the signature file asks for SHA-256 and not SHA-512. This only chooses how to hash the input:
+/// whatever it answers, the file is no right signature with the other algorithm. It reads the Base64 up to
+/// the footer, which is the first `-` after the header's 29 characters, and looks at one byte of the name
+/// of the algorithm, `sha256` or `sha512`.
+fn uses_sha256(key: &[u8; 32], namespace: &[u8], file: &[u8]) -> bool
+    requires { length namespace.now ≤ 256 }
+    ensures yes { result ≡ true → specs.Without (bytes "sha512") key.now namespace.now file.now }
+    ensures no { result ≡ false → specs.Without (bytes "sha256") key.now namespace.now file.now }
+{
+    let mut packed = [0u8; 568];
+    let mut size: usize = 0;
+    let mut i: usize = 29;
+    while i < file.len() {
+        let byte = file[i];
+        if byte == b'-' {
+            break;
+        }
+        if !is_space(byte) {
+            if size >= 568 {
+                return false;
+            }
+            packed[size] = byte;
+            size += 1;
+        }
+        i += 1;
+    }
+    let mut blob = [0u8; 426];
+    let (count, ok) = decode(packed.split_at(size).0, &mut blob);
+    if !ok {
+        return false;
+    }
+    let at = 80 + namespace.len();
+    if at >= count {
+        return false;
+    }
+    blob[at] == b'2'
+}
+
+/// A hash of the input in progress, with the algorithm that the signature file asks for.
+#[derive(Clone, Copy)]
+enum Hasher {
+    Long(Sha512),
+    Short(Sha256),
+}
+
+fn start(short: bool) -> Hasher
+    ensures empty { specs.Fed short result [] }
+{
+    if short { Hasher::Short(Sha256::new()) } else { Hasher::Long(Sha512::new()) }
+}
+
+/// Feed a slice of bytes.
+fn feed(hasher: Hasher, piece: &[u8]) -> Hasher
+    ensures appended {
+        (short : Bool) (seen : List ℕ) → specs.Fed short hasher seen → specs.Fed short result (seen ++ piece.now)
+    }
+{
+    match hasher {
+        Hasher::Long(it) => {
+            let mut more = it;
+            more.update(piece);
+            Hasher::Long(more)
+        }
+        Hasher::Short(it) => {
+            let mut more = it;
+            more.update(piece);
+            Hasher::Short(more)
+        }
+    }
+}
+
+/// Read all of standard input into a hasher. None if a read fails or the input is too long.
+fn hash_input(short: bool) -> Option<Hasher>
+    requires io { [] ≡ io.old }
+    always io { specs.Own specs.Reading io.log }
+    ensures io {
+        elim result [
+          | Some hasher ↦
+              specs.ReadAll io.new × length (bytes_in 0 io.new) < 2 ^ 64 × specs.Fed short hasher (bytes_in 0 io.new)
+          | None ↦ specs.ReadFailed io.new ⊎ specs.IsTooLong io.new
+        ]
+    }
+{
+    let mut hasher = start(short);
+    let mut total: u64 = 0;
+    let mut buffer = [0u8; 65536];
+    loop {
+        let count = match io::read(INPUT, &mut buffer) {
+            Ok(count) => count,
+            Err(_) => return None,
+        };
+        if count == 0 {
+            return Some(hasher);
+        }
+        total = match total.checked_add(count as u64) {
+            Some(sum) => sum,
+            None => return None,
+        };
+        hasher = feed(hasher, buffer.split_at(count).0);
+    }
+}
+
+/// Whether the signature is right for the bytes that the hasher was fed, if the file is no right signature
+/// with the other hash algorithm.
+fn passes(hasher: Hasher, key: &[u8; 32], namespace: &[u8], file: &[u8]) -> bool
+    ensures yes {
+        (short : Bool) (seen : List ℕ) → specs.Fed short hasher seen → length seen < 2 ^ 64
+            → result ≡ true → Verifies key.now namespace.now seen file.now
+    }
+    ensures no {
+        (short : Bool) (seen : List ℕ) → specs.Fed short hasher seen → length seen < 2 ^ 64
+            → (short ≡ true → specs.Without (bytes "sha512") key.now namespace.now file.now)
+            → (short ≡ false → specs.Without (bytes "sha256") key.now namespace.now file.now)
+            → result ≡ false → Verifies key.now namespace.now seen file.now → ⊥
+    }
+{
+    match hasher {
+        Hasher::Long(it) => verify_sha512(key, namespace, &it.finish(), file),
+        Hasher::Short(it) => verify_sha256(key, namespace, &it.finish(), file),
+    }
+}
+
+/// What to say for an exit code.
+fn message(status: u8) -> &'static [u8]
+    ensures value { result.now ≡ specs.message status }
+{
+    match status {
+        1 => b"The signature is not right for this input, key and namespace.\n",
+        2 => b"Usage: ssh_verify PUBLIC_KEY_LINE NAMESPACE SIGNATURE_TEXT < file\n",
+        3 => b"The input could not be read.\n",
+        4 => b"The first argument is not the line of an ssh-ed25519 public key.\n",
+        _ => b"The namespace has to have 1 to 256 bytes.\n",
+    }
+}
+
+/// Write the message of an exit code to standard error, as far as that works, and return the code. A write
+/// may take only some of the bytes.
+fn fail(status: u8) -> u8
+    always io { specs.Own (λ calls. (left : List ℕ) × WritesOn 2 (specs.message status) io.old calls left) io.log }
+    ensures code { result ≡ status }
+    ensures io { (left : List ℕ) × WritesOn 2 (specs.message status) io.old io.new left }
+{
+    let mut left = message(status);
+    while left.len() > 0 {
+        match io::write(ERRORS, left) {
+            Ok(written) => {
+                if written == 0 {
+                    return status;
+                }
+                left = left.split_at(written).1;
+            }
+            Err(_) => return status,
+        }
+    }
+    status
+}
+
+#[never_panics]
+fn main() -> u8
+    always io { specs.Own (specs.Allowed this-call.inputs.arguments) io.log }
+    ensures io { specs.Exits this-call.inputs.arguments result (specs.all_calls io.log) }
+{
+    let Some((line, namespace, file)) = request(env::args()) else { return fail(2); };
+    let Some(key) = parse_public_key(line) else { return fail(4); };
+    if namespace.len() == 0 {
+        return fail(5);
+    }
+    if namespace.len() > 256 {
+        return fail(5);
+    }
+    let Some(hasher) = hash_input(uses_sha256(&key, namespace, file)) else { return fail(3); };
+    if !passes(hasher, &key, namespace, file) {
+        return fail(1);
+    }
+    0
+}

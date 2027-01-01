@@ -1,0 +1,76 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Events
+
+from Prim.Native.Nat use ◌+◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from Rattle.stack_sha512.specs.Defs use sha512
+from Rattle.stack_sha512.specs.Stream use Represents
+from Rattle.std.specs.System.Io use bytes_in
+from Rattle.wrong.crate.needs use
+    takes_a_failed_read-loop-buffer-init-goal, takes_a_failed_read-loop-buffer-preserved-goal,
+    takes_a_failed_read-read-always-goal, takes_a_failed_read-returns-in-None-goal,
+    takes_a_failed_read-returns-then-count-eq0-goal
+from Rattle.wrong.crate.proofs.Events use input_grew, read_all, still_reading, still_succeeding, was_count
+from Rattle.wrong.specs use Reading, has_succeeded
+from RattleIntegers.Integer use pos
+from RattleLanguage.Options use all
+from RattleStatements.Proofs.OwnCalls use own_steps
+from native.List use length, length-append, length-take_of_le
+from std.Bool use true
+from std.List use append-nil, ◌++◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (with_elements)
+
+-- The answers of the real program. They hold here too. The one goal that is left is the mistake.
+pub takes_a_failed_read-loop-buffer-init {𝓁} : takes_a_failed_read-loop-buffer-init-goal {𝓁}
+takes_a_failed_read-loop-buffer-init known =
+  subst
+    (λ calls. Reading calls × (all has_succeeded calls ≡ true) × (0 ≡ length (bytes_in 0 calls))
+      × Represents known.new-hasher.result (bytes_in 0 calls))
+    known.requires.io (refl, refl, refl, known.new-hasher.ensures.empty)
+
+pub takes_a_failed_read-read-always {𝓁} : takes_a_failed_read-read-always-goal {𝓁}
+takes_a_failed_read-read-always known = own_steps λ now it. still_reading it known.loop-buffer.invariant.0
+
+pub takes_a_failed_read-returns-then-count-eq0 {𝓁} : takes_a_failed_read-returns-then-count-eq0-goal {𝓁}
+takes_a_failed_read-returns-then-count-eq0 known =
+  let before = known.loop-buffer.invariant in
+  let done = known.read.ensures.io in
+  let seen = bytes_in 0 known.loop-buffer.io in
+  let answered = was_count done.0.call.result _ (sym done.2 ∙ known.in-Ok.is) ∙ ap pos known.if-count-eq0.is in
+  let same_input : bytes_in 0 known.read.io ≡ seen =
+    input_grew done.0 0 known.borrow-read.new answered done.1 ∙ append-nil seen in
+  record {
+    plain = tt;
+    io = (read_all done.0 answered before.0 before.1,
+      known.finish-then-count-eq0.ensures.value seen before.3 (omega only (before.2, known.ranges-loop-buffer.total))
+        ∙ ap sha512 (sym same_input));
+  }
+
+pub takes_a_failed_read-returns-in-None {𝓁} : takes_a_failed_read-returns-in-None-goal {𝓁}
+takes_a_failed_read-returns-in-None known =
+  record { plain = tt; io = still_reading known.read.ensures.io.0 known.loop-buffer.invariant.0 }
+
+pub takes_a_failed_read-loop-buffer-preserved {𝓁} : takes_a_failed_read-loop-buffer-preserved-goal {𝓁}
+takes_a_failed_read-loop-buffer-preserved known =
+  let before = known.loop-buffer.invariant in
+  let done = known.read.ensures.io in
+  let count = known.in-Ok.field-0 in
+  let seen = bytes_in 0 known.loop-buffer.io in
+  let piece = known.split_at.result.0.now in
+  let answered = was_count done.0.call.result _ (sym done.2 ∙ known.in-Ok.is) in
+  let grew : seen ++ piece ≡ bytes_in 0 known.read.io =
+    ap (λ l. seen ++ l) known.split_at.ensures.front
+      ∙ sym (input_grew done.0 count known.borrow-read.new answered done.1) in
+  let few : count ≤ length known.borrow-read.new =
+    omega only (known.read.ensures.plain.at_most count known.in-Ok.is, known.read.ensures.plain.same_length) in
+  let sum : known.in-Some.field-0 ≡ known.loop-buffer.total + count =
+    grind only (known.checked_add.ensures.value, known.in-Some.is) in
+  let size : known.in-Some.field-0 ≡ length (seen ++ piece) =
+    omega only (sum, before.2, length-append seen piece, ap length known.split_at.ensures.front,
+      length-take_of_le count known.borrow-read.new few) in
+  (still_reading done.0 before.0, still_succeeding done.0 count answered before.1, size ∙ ap length grew,
+    subst (Represents known.borrow-update.new) grew (known.update.ensures.appended seen before.3))
