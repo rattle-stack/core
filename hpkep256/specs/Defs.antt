@@ -1,0 +1,249 @@
+-- HPKE, from RFC 9180, on lists of bytes, for DHKEM(P-256, HKDF-SHA256) and HKDF-SHA256 with one of two AEADs. A byte is
+-- a natural number below 256. The names are the RFC's. What does not depend on the suite is the definition of
+-- stack_hpke: I2OSP, LabeledExtract, LabeledExpand, ComputeNonce and the numbers of the modes. The curve is that of
+-- stack_p256, and the AEADs are those of stack_aesgcm and stack_aead.
+--
+-- Where the RFC raises an error, the result here is `Err` with the reason.
+
+from Rattle.stack_aead.specs.Defs use
+    decrypt as chacha_decrypt, encrypt as chacha_encrypt, max_length, tag as chacha_tag
+from Rattle.stack_aesgcm.specs.Defs use
+    AES-128, decrypt as gcm_decrypt, encrypt as gcm_encrypt, max_aad, max_text, tag as gcm_tag
+from Rattle.stack_hpke.specs.Defs use
+    ComputeNonce, I2OSP, LabeledExpand, LabeledExtract, got, kdf_id, max_seq, mode_base, mode_psk
+from Rattle.stack_hpkep256.types use
+    Aead, Aes128Gcm, ChaCha20Poly1305, Key, Long, Pair, Psk, Refusal, Secret, Spent, Tag
+from Rattle.stack_p256.specs.Defs use in_range, number
+from Rattle.stack_p256dh.specs.Defs use shared_secret
+from Rattle.stack_p256sign.specs.Defs use public_key
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, leb, length, ltb, take, true, ℕ,
+    ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌∷◌
+from Prim.Native.Nat use suc, zero
+from text.TextBytes use bytes
+
+-- Go on with the value, or stop with the reason. This is how the RFC's errors pass through a function.
+abbrev pub then : {A B : Type 0} → Result A Refusal → (A → Result B Refusal) → Result B Refusal
+then (Err why) _ = Err why
+then (Ok value) next = next value
+
+-- A missing value is refused for this reason.
+abbrev pub found : {A : Type 0} → Refusal → Option A → Result A Refusal
+found why None = Err why
+found _ (Some value) = Ok value
+
+-- Section 7: kem_id, aead_id (tables 2 and 5), and the lengths that belong to them. Nn is 12 and Nt is 16 for both AEADs.
+abbrev pub kem_id : ℕ
+kem_id = 0x0010
+
+abbrev pub aead_id : Aead → ℕ
+aead_id Aes128Gcm = 0x0001
+aead_id ChaCha20Poly1305 = 0x0003
+
+abbrev pub Nk : Aead → ℕ
+Nk Aes128Gcm = 16
+Nk ChaCha20Poly1305 = 32
+
+abbrev pub Nn : ℕ
+Nn = 12
+
+abbrev pub Nt : ℕ
+Nt = 16
+
+abbrev pub Nsecret : ℕ
+Nsecret = 32
+
+abbrev pub Nsk : ℕ
+Nsk = 32
+
+abbrev pub Npk : ℕ
+Npk = 65
+
+abbrev pub Nh : ℕ
+Nh = 32
+
+-- Section 4.1. suite_id = concat("KEM", I2OSP(kem_id, 2)), inside the KEM.
+abbrev pub KEM_suite_id : List ℕ
+KEM_suite_id = bytes "KEM" ++ I2OSP kem_id 2
+
+-- Section 5.1. suite_id = concat("HPKE", I2OSP(kem_id, 2), I2OSP(kdf_id, 2), I2OSP(aead_id, 2)).
+abbrev pub HPKE_suite_id : Aead → List ℕ
+HPKE_suite_id aead = bytes "HPKE" ++ I2OSP kem_id 2 ++ I2OSP kdf_id 2 ++ I2OSP (aead_id aead) 2
+
+-- Section 7.1.1. SerializePublicKey: the uncompressed form, which is the byte 4 and then x and y.
+abbrev pub SerializePublicKey : (key : List ℕ) → List ℕ
+SerializePublicKey key = 4 ∷ key
+
+-- Section 7.1.2 and 7.1.4. A secret key is refused if it is 0 or not below the order of the curve. Otherwise this is
+-- SerializePublicKey(pk(skX)).
+abbrev pub pk : (skX : List ℕ) → Result (List ℕ) Refusal
+pk skX = then (found Secret (public_key skX)) (λ key. Ok (SerializePublicKey key))
+
+-- Sections 4.1, 7.1.1 and 7.1.4. DH(skX, DeserializePublicKey(pkY)), the x-coordinate of the product. `shared_secret` of
+-- stack_p256dh makes the partial validation of pkY and refuses the point at infinity as a result. It also takes a key
+-- without the byte 4. This one does not: a public key has Npk bytes. `pk` tests skX before this is used.
+unfoldable pub DH : (skX pkY : List ℕ) → Result (List ℕ) Refusal
+DH skX pkY = cond (eqb (length pkY) Npk) (found Key (shared_secret skX pkY)) (Err Key)
+
+-- Section 7.1.3. One turn of the loop in DeriveKeyPair. The bitmask of P-256 is 0xFF and changes nothing.
+abbrev pub candidate : (dkp_prk : List ℕ) (counter : ℕ) → List ℕ
+candidate dkp_prk counter = LabeledExpand KEM_suite_id dkp_prk (bytes "candidate") (I2OSP counter 1) Nsk
+
+-- The loop from this counter on, with `left` more turns. It goes on while sk is 0 or not below the order.
+unfoldable pub search : (left counter : ℕ) (dkp_prk : List ℕ) → Result (List ℕ × List ℕ) Refusal
+search zero counter dkp_prk = Err Pair
+search (suc left) counter dkp_prk =
+  let sk = candidate dkp_prk counter in
+  cond (in_range (number sk)) (then (pk sk) (λ pkX. Ok (sk, pkX))) (search left (counter + 1) dkp_prk)
+
+-- Section 7.1.3. DeriveKeyPair(ikm): the pair (skX, pkX). The counters are 0 to 255.
+unfoldable pub DeriveKeyPair : (ikm : List ℕ) → Result (List ℕ × List ℕ) Refusal
+DeriveKeyPair ikm = search 256 0 (LabeledExtract KEM_suite_id [] (bytes "dkp_prk") ikm)
+
+-- Section 4.1.
+unfoldable pub ExtractAndExpand : (dh kem_context : List ℕ) → List ℕ
+ExtractAndExpand dh kem_context =
+  let eae_prk = LabeledExtract KEM_suite_id [] (bytes "eae_prk") dh in
+  LabeledExpand KEM_suite_id eae_prk (bytes "shared_secret") kem_context Nsecret
+
+-- Section 4.1. Encap(pkR) gives (shared_secret, enc). The RFC draws skE at random. Here it is the first argument. pkR
+-- is the key in its serialized form, and only one list of bytes stands for a key.
+abbrev pub Encap : (skE pkR : List ℕ) → Result (List ℕ × List ℕ) Refusal
+Encap skE pkR =
+  then (pk skE) (λ enc. then (DH skE pkR) (λ dh. Ok (ExtractAndExpand dh (enc ++ pkR), enc)))
+
+abbrev pub Decap : (enc skR : List ℕ) → Result (List ℕ) Refusal
+Decap enc skR = then (pk skR) (λ pkRm. then (DH skR enc) (λ dh. Ok (ExtractAndExpand dh (enc ++ pkRm))))
+
+-- Section 5.2. What a context holds, and the AEAD that it is for.
+pub record Context : Type 0 where
+  pub aead : Aead
+  pub key : List ℕ
+  pub base_nonce : List ℕ
+  pub seq : ℕ
+  pub exporter_secret : List ℕ
+
+-- Section 5.1. KeySchedule(mode, shared_secret, info, psk, psk_id), after VerifyPSKInputs.
+abbrev pub key_schedule_context : (aead : Aead) (mode : ℕ) (info psk_id : List ℕ) → List ℕ
+key_schedule_context aead mode info psk_id =
+  let psk_id_hash = LabeledExtract (HPKE_suite_id aead) [] (bytes "psk_id_hash") psk_id in
+  let info_hash = LabeledExtract (HPKE_suite_id aead) [] (bytes "info_hash") info in
+  [ mode ] ++ psk_id_hash ++ info_hash
+
+unfoldable pub KeySchedule : (aead : Aead) (mode : ℕ) (shared_secret info psk psk_id : List ℕ) → Context
+KeySchedule aead mode shared_secret info psk psk_id =
+  let context = key_schedule_context aead mode info psk_id in
+  let secret = LabeledExtract (HPKE_suite_id aead) shared_secret (bytes "secret") psk in
+  record {
+    aead = aead;
+    key = LabeledExpand (HPKE_suite_id aead) secret (bytes "key") context (Nk aead);
+    base_nonce = LabeledExpand (HPKE_suite_id aead) secret (bytes "base_nonce") context Nn;
+    seq = 0;
+    exporter_secret = LabeledExpand (HPKE_suite_id aead) secret (bytes "exp") context Nh
+  }
+
+-- Sections 5.1.1 and 5.1.2, for both modes. The sender gets (enc, context).
+abbrev pub SetupS : (aead : Aead) (mode : ℕ) (skE pkR info psk psk_id : List ℕ) → Result (List ℕ × Context) Refusal
+SetupS aead mode skE pkR info psk psk_id =
+  then (Encap skE pkR) (λ made. Ok (made.1, KeySchedule aead mode made.0 info psk psk_id))
+
+abbrev pub SetupR : (aead : Aead) (mode : ℕ) (enc skR info psk psk_id : List ℕ) → Result Context Refusal
+SetupR aead mode enc skR info psk psk_id =
+  then (Decap enc skR) (λ shared. Ok (KeySchedule aead mode shared info psk psk_id))
+
+-- Section 5.1.1.
+abbrev pub SetupBaseS : (aead : Aead) (skE pkR info : List ℕ) → Result (List ℕ × Context) Refusal
+SetupBaseS aead skE pkR info = SetupS aead mode_base skE pkR info [] []
+
+abbrev pub SetupBaseR : (aead : Aead) (enc skR info : List ℕ) → Result Context Refusal
+SetupBaseR aead enc skR info = SetupR aead mode_base enc skR info [] []
+
+-- Section 5.1.2. In PSK mode, VerifyPSKInputs of section 5.1 raises an exception if psk or psk_id is empty.
+abbrev pub SetupPSKS : (aead : Aead) (skE pkR info psk psk_id : List ℕ) → Result (List ℕ × Context) Refusal
+SetupPSKS aead skE pkR info psk psk_id =
+  cond (got psk && got psk_id) (SetupS aead mode_psk skE pkR info psk psk_id) (Err Psk)
+
+abbrev pub SetupPSKR : (aead : Aead) (enc skR info psk psk_id : List ℕ) → Result Context Refusal
+SetupPSKR aead enc skR info psk psk_id =
+  cond (got psk && got psk_id) (SetupR aead mode_psk enc skR info psk psk_id) (Err Psk)
+
+-- The AEADs of section 7.3: RFC 5116 section 5.1 and RFC 8439 section 2.8, with their limits on lengths.
+abbrev pub encrypt : Aead → (key nonce pt : List ℕ) → List ℕ
+encrypt Aes128Gcm key nonce pt = gcm_encrypt (AES-128 key) nonce pt
+encrypt ChaCha20Poly1305 key nonce pt = chacha_encrypt key nonce pt
+
+abbrev pub decrypt : Aead → (key nonce sent : List ℕ) → List ℕ
+decrypt Aes128Gcm key nonce sent = gcm_decrypt (AES-128 key) nonce sent
+decrypt ChaCha20Poly1305 key nonce sent = chacha_decrypt key nonce sent
+
+abbrev pub tag : Aead → (key nonce aad sent : List ℕ) → List ℕ
+tag Aes128Gcm key nonce aad sent = gcm_tag (AES-128 key) nonce aad sent
+tag ChaCha20Poly1305 key nonce aad sent = chacha_tag key nonce aad sent
+
+abbrev pub fits : Aead → (aad_length text_length : ℕ) → Bool
+fits Aes128Gcm aad_length text_length = leb aad_length max_aad && leb text_length max_text
+fits ChaCha20Poly1305 aad_length text_length = leb text_length max_length
+
+-- Whether two lists are equal.
+abbrev pub same : (one other : List ℕ) → Bool
+same [] [] = true
+same [] (_ ∷ _) = false
+same (_ ∷ _) [] = false
+same (a ∷ one) (b ∷ other) = eqb a b && same one other
+
+-- Section 4. Seal(key, nonce, aad, pt): the ciphertext with its tag of Nt bytes at the end.
+unfoldable pub Seal : Aead → (key nonce aad pt : List ℕ) → Result (List ℕ) Refusal
+Seal aead key nonce aad pt =
+  let sent = encrypt aead key nonce pt in
+  cond (fits aead (length aad) (length pt)) (Ok (sent ++ tag aead key nonce aad sent)) (Err Long)
+
+-- Section 4. Open(key, nonce, aad, ct), for a ciphertext `sent` and its tag `mac`.
+unfoldable pub OpenParts : Aead → (key nonce aad sent mac : List ℕ) → Result (List ℕ) Refusal
+OpenParts aead key nonce aad sent mac =
+  cond (fits aead (length aad) (length sent))
+    (cond (same mac (tag aead key nonce aad sent)) (Ok (decrypt aead key nonce sent)) (Err Tag)) (Err Long)
+
+-- The last Nt bytes of ct are the tag. A ct that is shorter has no tag.
+unfoldable pub Open : Aead → (key nonce aad ct : List ℕ) → Result (List ℕ) Refusal
+Open aead key nonce aad ct =
+  cond (leb Nt (length ct))
+    (OpenParts aead key nonce aad (take (length ct - Nt) ct) (drop (length ct - Nt) ct)) (Err Tag)
+
+-- Section 5.2. IncrementSeq, for a sequence number below the limit.
+abbrev pub IncrementSeq : Context → Context
+IncrementSeq c = record c { seq = c.seq + 1 }
+
+-- Section 5.2. ContextS.Seal(aad, pt) and ContextR.Open(aad, ct). The sequence number has 64 bits, as in stack_hpke: a
+-- context whose number is max_seq neither seals nor opens.
+abbrev pub ContextSeal : Context → (aad pt : List ℕ) → Result (List ℕ) Refusal
+ContextSeal c aad pt =
+  cond (ltb c.seq max_seq) (Seal c.aead c.key (ComputeNonce c.base_nonce c.seq) aad pt) (Err Spent)
+
+abbrev pub ContextOpen : Context → (aad ct : List ℕ) → Result (List ℕ) Refusal
+ContextOpen c aad ct =
+  cond (ltb c.seq max_seq) (Open c.aead c.key (ComputeNonce c.base_nonce c.seq) aad ct) (Err Spent)
+
+-- Section 5.3. Context.Export(exporter_context, L). HKDF-Expand gives at most 255 * Nh bytes.
+abbrev pub Export : Context → (exporter_context : List ℕ) (L : ℕ) → Result (List ℕ) Refusal
+Export c exporter_context L =
+  cond (leb L 8160)
+    (Ok (LabeledExpand (HPKE_suite_id c.aead) c.exporter_secret (bytes "sec") exporter_context L)) (Err Long)
+
+-- Section 6.1. Seal<MODE> gives (enc, ct), and Open<MODE> gives pt.
+abbrev pub seal_with : Result (List ℕ × Context) Refusal → (aad pt : List ℕ) → Result (List ℕ × List ℕ) Refusal
+seal_with setup aad pt = then setup (λ made. then (ContextSeal made.1 aad pt) (λ ct. Ok (made.0, ct)))
+
+abbrev pub open_with : Result Context Refusal → (aad ct : List ℕ) → Result (List ℕ) Refusal
+open_with setup aad ct = then setup (λ c. ContextOpen c aad ct)
+
+abbrev pub SealBase : (aead : Aead) (skE pkR info aad pt : List ℕ) → Result (List ℕ × List ℕ) Refusal
+SealBase aead skE pkR info aad pt = seal_with (SetupBaseS aead skE pkR info) aad pt
+
+abbrev pub OpenBase : (aead : Aead) (enc skR info aad ct : List ℕ) → Result (List ℕ) Refusal
+OpenBase aead enc skR info aad ct = open_with (SetupBaseR aead enc skR info) aad ct
+
+abbrev pub SealPSK : (aead : Aead) (skE pkR info aad pt psk psk_id : List ℕ) → Result (List ℕ × List ℕ) Refusal
+SealPSK aead skE pkR info aad pt psk psk_id = seal_with (SetupPSKS aead skE pkR info psk psk_id) aad pt
+
+abbrev pub OpenPSK : (aead : Aead) (enc skR info aad ct psk psk_id : List ℕ) → Result (List ℕ) Refusal
+OpenPSK aead enc skR info aad ct psk psk_id = open_with (SetupPSKR aead enc skR info psk psk_id) aad ct

@@ -1,0 +1,232 @@
+-- The recipient gets the sender's context, and opens what the sender sealed. No condition is left: that both sides get
+-- the same bytes from the curve is a lemma of stack_p256dh.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.stack_aead.specs.Lemmas.RoundTrip use
+    decrypt-encrypt as chacha-decrypt-encrypt, encrypt-length as chacha-encrypt-length
+from Rattle.stack_aesgcm.specs.Defs use AES-128
+from Rattle.stack_aesgcm.specs.Lemmas.RoundTrip use
+    decrypt-encrypt as gcm-decrypt-encrypt, encrypt-length as gcm-encrypt-length
+from Rattle.stack_aesgcm.specs.Defs use GCTR, GHASH, tag as gcm_tag
+from Rattle.stack_hpke.specs.Defs use ComputeNonce, got, max_seq, mode_base, mode_psk
+from Rattle.stack_hpke.specs.Lemmas.RoundTrip use length-tag as chacha-tag-length
+from Rattle.stack_hpkep256.specs.Defs use
+    Context, ContextOpen, ContextSeal, DH, Decap, Encap, ExtractAndExpand, KeySchedule, Npk, Nt, Open, OpenBase,
+    OpenPSK, OpenParts, Seal, SealBase, SealPSK, SetupBaseR, SetupBaseS, SetupPSKR, SetupPSKS, SetupR, SetupS,
+    decrypt, encrypt, fits, found, open_with, pk, same, seal_with, tag, then
+from Rattle.stack_hpkep256.types use Aead, Aes128Gcm, ChaCha20Poly1305, Key, Long, Psk, Refusal, Secret, Spent, Tag
+from Rattle.stack_p256dh.specs.Defs use shared_secret
+from Rattle.stack_p256dh.specs.Lemmas.Agreement use agreement, has-range, key-of
+from Rattle.stack_p256dh.specs.Lemmas.Keys use pair, pair-length
+from Rattle.stack_p256sign.specs.Defs use public_key
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, leb, length, ltb, take, true, ◌&&◌,
+    ◌++◌, ◌∷◌
+from native.List use drop_left, length-append, take_left
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Going through the definitions backwards: what a result says about the steps before it.
+
+pub ok-same : {A : Type 0} {x y : A} → ◌≡◌ {A = Result A Refusal} (Ok x) (Ok y) → x ≡ y
+ok-same is = cc only is
+
+pub err-ok : {A : Type 0} {x : A} {why : Refusal} → ◌≡◌ {A = Result A Refusal} (Err why) (Ok x) → ⊥
+err-ok is = cc only is
+
+pub then-ok : {A B : Type 0} (r : Result A Refusal) (next : A → Result B Refusal) (v : B) → then r next ≡ Ok v
+  → (a : A) × (r ≡ Ok a) × (next a ≡ Ok v)
+then-ok (Err why) next v is = absurd (err-ok is)
+then-ok (Ok a) next v is = (a, refl, is)
+
+pub found-ok : {A : Type 0} (why : Refusal) (o : Option A) (v : A) → found why o ≡ Ok v → o ≡ Some v
+found-ok why None v is = absurd (err-ok is)
+found-ok why (Some a) v is = ap Some (ok-same is)
+
+pub cond-ok : {A : Type 0} (t : Bool) (r : Result A Refusal) (why : Refusal) (v : A) → cond t r (Err why) ≡ Ok v
+  → (t ≡ true) × (r ≡ Ok v)
+cond-ok true r why v is = (refl, is)
+cond-ok false r why v is = absurd (err-ok is)
+
+-- ---- The keys
+
+-- A public key in its serialized form is 4 and the key of stack_p256sign.
+pub pk-ok : (secret key : List ℕ) → pk secret ≡ Ok key
+  → (xy : List ℕ) × (public_key secret ≡ Some xy) × (key ≡ 4 ∷ xy)
+pk-ok secret key is =
+  let step = then-ok (found Secret (public_key secret)) (λ k. Ok (4 ∷ k)) key is in
+  (step.0, found-ok Secret (public_key secret) step.0 step.1, sym (ok-same step.2))
+
+some-same : {x y : List ℕ} → Some x ≡ Some y → x ≡ y
+some-same is = cc only is
+
+-- It has 65 bytes.
+pub pk-length : (secret key : List ℕ) → pk secret ≡ Ok key → length key ≡ 65
+pk-length secret key is =
+  let p = pk-ok secret key is in
+  let k = key-of secret (has-range secret p.0 p.1) in
+  let same-key : p.0 ≡ pair k.0 k.1 = some-same (sym p.1 ∙ k.4) in
+  let size : length p.0 ≡ 64 = ap length same-key ∙ pair-length k.0 k.1 in
+  ap length p.2 ∙ omega only size
+
+pub dh-of : (secret key : List ℕ) → length key ≡ 65 → DH secret key ≡ found Key (shared_secret secret key)
+unfolding DH
+dh-of secret key size =
+  let test : eqb (length key) 65 ≡ true = grind only size in
+  ap (λ t. cond t (found Key (shared_secret secret key)) (Err Key)) test
+
+-- Both sides of the exchange get to the same bytes, and neither is refused.
+pub dh-agrees : (a b key_a key_b : List ℕ) → pk a ≡ Ok key_a → pk b ≡ Ok key_b
+  → (shared : List ℕ) × (DH a key_b ≡ Ok shared) × (DH b key_a ≡ Ok shared)
+dh-agrees a b key_a key_b is-a is-b =
+  let p = pk-ok a key_a is-a in
+  let q = pk-ok b key_b is-b in
+  let all = agreement a b (has-range a p.0 p.1) (has-range b q.0 q.1) in
+  let same-a : 4 ∷ all.0 ≡ key_a = ap (λ k. 4 ∷ k) (some-same (sym all.3 ∙ p.1)) ∙ sym p.2 in
+  let same-b : 4 ∷ all.1 ≡ key_b = ap (λ k. 4 ∷ k) (some-same (sym all.4 ∙ q.1)) ∙ sym q.2 in
+  ( all.2
+  , dh-of a key_b (pk-length b key_b is-b) ∙ ap (λ k. found Key (shared_secret a k)) (sym same-b)
+      ∙ ap (found Key) all.7
+  , dh-of b key_a (pk-length a key_a is-a) ∙ ap (λ k. found Key (shared_secret b k)) (sym same-a)
+      ∙ ap (found Key) all.8 )
+
+-- Section 4.1. Decap gives Encap's shared secret.
+pub decap-encap : (skE skR pkR shared enc : List ℕ) → pk skR ≡ Ok pkR → Encap skE pkR ≡ Ok (shared, enc)
+  → Decap enc skR ≡ Ok shared
+decap-encap skE skR pkR shared enc theirs made =
+  let one = then-ok (pk skE) (λ e. then (DH skE pkR) (λ dh. Ok (ExtractAndExpand dh (e ++ pkR), e))) (shared, enc) made in
+  let two = then-ok (DH skE pkR) (λ dh. Ok (ExtractAndExpand dh (one.0 ++ pkR), one.0)) (shared, enc) one.2 in
+  let pair-is : (ExtractAndExpand two.0 (one.0 ++ pkR), one.0) ≡ (shared, enc) = ok-same two.2 in
+  let shared-is : ExtractAndExpand two.0 (one.0 ++ pkR) ≡ shared = λ i. (pair-is i).0 in
+  let enc-is : one.0 ≡ enc = λ i. (pair-is i).1 in
+  let agree = dh-agrees skE skR one.0 pkR one.1 theirs in
+  let dh-is : agree.0 ≡ two.0 = ok-same (sym agree.1 ∙ two.1) in
+  let theirs-dh : DH skR enc ≡ Ok two.0 = ap (DH skR) (sym enc-is) ∙ agree.2 ∙ ap Ok dh-is in
+  ap (λ r. then r (λ pkRm. then (DH skR enc) (λ dh. Ok (ExtractAndExpand dh (enc ++ pkRm))))) theirs
+    ∙ ap (λ r. then r (λ dh. Ok (ExtractAndExpand dh (enc ++ pkR)))) theirs-dh
+    ∙ ap (λ e. Ok (ExtractAndExpand two.0 (e ++ pkR))) (sym enc-is) ∙ ap Ok shared-is
+
+-- The headline for the setups: the recipient gets the sender's context.
+pub setup-agrees : (aead : Aead) (mode : ℕ) (skE skR pkR info psk psk_id enc : List ℕ) (c : Context) → pk skR ≡ Ok pkR
+  → SetupS aead mode skE pkR info psk psk_id ≡ Ok (enc, c) → SetupR aead mode enc skR info psk psk_id ≡ Ok c
+setup-agrees aead mode skE skR pkR info psk psk_id enc c theirs made =
+  let step = then-ok (Encap skE pkR) (λ m. Ok (m.1, KeySchedule aead mode m.0 info psk psk_id)) (enc, c) made in
+  let pair-is : (step.0.1, KeySchedule aead mode step.0.0 info psk psk_id) ≡ (enc, c) = ok-same step.2 in
+  let enc-is : step.0.1 ≡ enc = λ i. (pair-is i).0 in
+  let c-is : KeySchedule aead mode step.0.0 info psk psk_id ≡ c = λ i. (pair-is i).1 in
+  let shared : Decap enc skR ≡ Ok step.0.0 =
+    ap (λ e. Decap e skR) (sym enc-is) ∙ decap-encap skE skR pkR step.0.0 step.0.1 theirs step.1 in
+  ap (λ r. then r (λ s. Ok (KeySchedule aead mode s info psk psk_id))) shared ∙ ap Ok c-is
+
+pub setup-base-agrees : (aead : Aead) (skE skR pkR info enc : List ℕ) (c : Context) → pk skR ≡ Ok pkR
+  → SetupBaseS aead skE pkR info ≡ Ok (enc, c) → SetupBaseR aead enc skR info ≡ Ok c
+setup-base-agrees aead skE skR pkR info enc c = setup-agrees aead mode_base skE skR pkR info [] [] enc c
+
+pub setup-psk-agrees : (aead : Aead) (skE skR pkR info psk psk_id enc : List ℕ) (c : Context) → pk skR ≡ Ok pkR
+  → SetupPSKS aead skE pkR info psk psk_id ≡ Ok (enc, c) → SetupPSKR aead enc skR info psk psk_id ≡ Ok c
+setup-psk-agrees aead skE skR pkR info psk psk_id enc c theirs made =
+  let step = cond-ok (got psk && got psk_id) (SetupS aead mode_psk skE pkR info psk psk_id) Psk (enc, c) made in
+  ap (λ t. cond t (SetupR aead mode_psk enc skR info psk psk_id) (Err Psk)) step.0
+    ∙ setup-agrees aead mode_psk skE skR pkR info psk psk_id enc c theirs step.1
+
+-- ---- The AEADs
+
+gcm-tag-length : (CIPH : List ℕ → List ℕ) (IV A C : List ℕ) → length (gcm_tag CIPH IV A C) ≡ 16
+unfolding gcm_tag GCTR GHASH
+gcm-tag-length CIPH IV A C = refl
+
+pub tag-length : (aead : Aead) (key nonce aad sent : List ℕ) → length (tag aead key nonce aad sent) ≡ 16
+tag-length Aes128Gcm key nonce aad sent = gcm-tag-length (AES-128 key) nonce aad sent
+tag-length ChaCha20Poly1305 key nonce aad sent = chacha-tag-length key nonce aad sent
+
+pub encrypt-length : (aead : Aead) (key nonce pt : List ℕ) → length (encrypt aead key nonce pt) ≡ length pt
+encrypt-length Aes128Gcm key nonce pt = gcm-encrypt-length (AES-128 key) nonce pt
+encrypt-length ChaCha20Poly1305 key nonce pt = chacha-encrypt-length key nonce pt
+
+pub decrypt-encrypt : (aead : Aead) (key nonce pt : List ℕ) → decrypt aead key nonce (encrypt aead key nonce pt) ≡ pt
+decrypt-encrypt Aes128Gcm key nonce pt = gcm-decrypt-encrypt (AES-128 key) nonce pt
+decrypt-encrypt ChaCha20Poly1305 key nonce pt = chacha-decrypt-encrypt key nonce pt
+
+eqb-self : (n : ℕ) → eqb n n ≡ true
+eqb-self n = grind
+
+pub same-refl : (text : List ℕ) → same text text ≡ true
+same-refl [] = refl
+same-refl (b ∷ rest) = ap (λ t. t && same rest rest) (eqb-self b) ∙ same-refl rest
+
+pub same-eq : (one other : List ℕ) → same one other ≡ true → one ≡ other
+same-eq [] [] is = refl
+same-eq [] (_ ∷ _) is = grind
+same-eq (_ ∷ _) [] is = grind
+same-eq (a ∷ one) (b ∷ other) is =
+  let first : a ≡ b = grind in
+  let rest : same one other ≡ true = grind in
+  cc only (first, same-eq one other rest)
+
+-- A ciphertext with a tag of 16 bytes at its end is taken apart there.
+pub open-parts : (aead : Aead) (key nonce aad sent mac : List ℕ) → length mac ≡ 16
+  → Open aead key nonce aad (sent ++ mac) ≡ OpenParts aead key nonce aad sent mac
+unfolding Open
+open-parts aead key nonce aad sent mac size =
+  let long : leb 16 (length (sent ++ mac)) ≡ true = grind only (size, length-append sent mac) in
+  let at : length (sent ++ mac) - 16 ≡ length sent = omega only (size, length-append sent mac) in
+  ap (λ t.
+      cond t
+        (OpenParts aead key nonce aad (take (length (sent ++ mac) - 16) (sent ++ mac))
+          (drop (length (sent ++ mac) - 16) (sent ++ mac)))
+        (Err Tag)) long
+    ∙ ap (λ n. OpenParts aead key nonce aad (take n (sent ++ mac)) (drop n (sent ++ mac))) at
+    ∙ (λ i. OpenParts aead key nonce aad (take_left sent mac i) (drop_left sent mac i))
+
+pub open-seal : (aead : Aead) (key nonce aad pt ct : List ℕ) → Seal aead key nonce aad pt ≡ Ok ct
+  → Open aead key nonce aad ct ≡ Ok pt
+unfolding Seal OpenParts
+open-seal aead key nonce aad pt ct made =
+  let sent = encrypt aead key nonce pt in
+  let mac = tag aead key nonce aad sent in
+  let step = cond-ok (fits aead (length aad) (length pt)) (Ok (sent ++ mac)) Long ct made in
+  let room : fits aead (length aad) (length sent) ≡ true =
+    ap (fits aead (length aad)) (encrypt-length aead key nonce pt) ∙ step.0 in
+  ap (Open aead key nonce aad) (sym (ok-same step.1))
+    ∙ open-parts aead key nonce aad sent mac (tag-length aead key nonce aad sent)
+    ∙ ap (λ t. cond t (cond (same mac mac) (Ok (decrypt aead key nonce sent)) (Err Tag)) (Err Long)) room
+    ∙ ap (λ t. cond t (Ok (decrypt aead key nonce sent)) (Err Tag)) (same-refl mac)
+    ∙ ap Ok (decrypt-encrypt aead key nonce pt)
+
+-- The headline for a message: what a context seals, an equal context opens, and gives the text.
+pub context-open-seal : (c : Context) (aad pt ct : List ℕ) → ContextSeal c aad pt ≡ Ok ct → ContextOpen c aad ct ≡ Ok pt
+context-open-seal c aad pt ct made =
+  let nonce = ComputeNonce c.base_nonce c.seq in
+  let step = cond-ok (ltb c.seq max_seq) (Seal c.aead c.key nonce aad pt) Spent ct made in
+  ap (λ t. cond t (Open c.aead c.key nonce aad ct) (Err Spent)) step.0
+    ∙ open-seal c.aead c.key nonce aad pt ct step.1
+
+-- ---- The round trip of a single message
+
+shot : (sender : Result (List ℕ × Context) Refusal) (recipient : (enc : List ℕ) → Result Context Refusal)
+  (aad pt enc ct : List ℕ)
+  → ((e : List ℕ) (c : Context) → sender ≡ Ok (e, c) → recipient e ≡ Ok c)
+  → seal_with sender aad pt ≡ Ok (enc, ct) → open_with (recipient enc) aad ct ≡ Ok pt
+shot sender recipient aad pt enc ct agrees made =
+  let one = then-ok sender (λ m. then (ContextSeal m.1 aad pt) (λ t. Ok (m.0, t))) (enc, ct) made in
+  let two = then-ok (ContextSeal one.0.1 aad pt) (λ t. Ok (one.0.0, t)) (enc, ct) one.2 in
+  let pair-is : (one.0.0, two.0) ≡ (enc, ct) = ok-same two.2 in
+  let enc-is : one.0.0 ≡ enc = λ i. (pair-is i).0 in
+  let ct-is : two.0 ≡ ct = λ i. (pair-is i).1 in
+  let setup : recipient enc ≡ Ok one.0.1 = ap recipient (sym enc-is) ∙ agrees one.0.0 one.0.1 one.1 in
+  ap (λ r. then r (λ c. ContextOpen c aad ct)) setup
+    ∙ context-open-seal one.0.1 aad pt ct (two.1 ∙ ap Ok ct-is)
+
+-- The headline. What was sealed to the public key of skR opens with skR, and gives the text. The sender's secret, the
+-- recipient's secret and the other inputs are any lists. The two premises only say what was made: nothing is assumed
+-- about the curve.
+pub base-open-seal : (aead : Aead) (skE skR pkR info aad pt enc ct : List ℕ) → pk skR ≡ Ok pkR
+  → SealBase aead skE pkR info aad pt ≡ Ok (enc, ct) → OpenBase aead enc skR info aad ct ≡ Ok pt
+base-open-seal aead skE skR pkR info aad pt enc ct theirs =
+  shot (SetupBaseS aead skE pkR info) (λ e. SetupBaseR aead e skR info) aad pt enc ct
+    (λ e c. setup-base-agrees aead skE skR pkR info e c theirs)
+
+pub psk-open-seal : (aead : Aead) (skE skR pkR info aad pt psk psk_id enc ct : List ℕ) → pk skR ≡ Ok pkR
+  → SealPSK aead skE pkR info aad pt psk psk_id ≡ Ok (enc, ct) → OpenPSK aead enc skR info aad ct psk psk_id ≡ Ok pt
+psk-open-seal aead skE skR pkR info aad pt psk psk_id enc ct theirs =
+  shot (SetupPSKS aead skE pkR info psk psk_id) (λ e. SetupPSKR aead e skR info psk psk_id) aad pt enc ct
+    (λ e c. setup-psk-agrees aead skE skR pkR info psk psk_id e c theirs)

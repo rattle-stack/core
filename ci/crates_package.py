@@ -69,6 +69,7 @@ ABOUT = {
     "hmac": "HMAC-SHA-256 of RFC 2104, with a check that compares whole tags",
     "hmac512": "HMAC-SHA-512 and HMAC-SHA-384 of RFC 2104, with a check that compares whole tags",
     "hpke": "Hybrid public key encryption in base and PSK mode, proved equal to RFC 9180, for X25519 and ChaCha20-Poly1305",
+    "hpkep256": "Hybrid public key encryption in base and PSK mode, proved equal to RFC 9180, for P-256 with AES-128-GCM or ChaCha20-Poly1305",
     "httpsig": "HTTP Message Signatures of RFC 9421 with Ed25519, for requests from bots and agents",
     "inverse": "Modular inverses for 32- and 64-bit numbers, proved correct, complete and unique",
     "json": "A strict JSON reader that copies nothing: it accepts exactly the texts of RFC 8259, up to 128 levels",

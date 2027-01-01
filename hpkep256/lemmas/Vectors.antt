@@ -1,0 +1,533 @@
+-- RFC 9180, appendices A.3.1, A.3.2 and A.5.1, computed from the definitions by the checker itself. They show that the
+-- definitions in Defs are the RFC's functions at these inputs. The lists have the RFC's names. Only rfc_dh is not printed
+-- there: it is the x-coordinate of the product of skEm and pkRm. The lists that start with again are our own.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.stack_aead.specs.Defs use mac_data, one_time_key, tag as chacha_tag
+from Rattle.stack_aesgcm.specs.Defs use
+    AES-128, Cipher, GCTR, GHASH, LastRound, MixColumns, Round, Rounds, Sbox, ShiftRows, SubBytes, affine as aes_affine,
+    counter_block, extend, hash_blocks, inc32, keystream as gcm_keystream, mix, next_word as next_key, pad, product,
+    product_steps, tag as gcm_tag, temp
+from Rattle.stack_chacha20.specs.Defs use
+    add_words as add_words_32, block as chacha_block, column_round, diagonal_round, double_round, initial,
+    keystream as chacha_keystream, quarter, quarter_at, rotl, rounds, serialise, word
+from Rattle.stack_hmac.specs.Defs use hmac
+from Rattle.stack_hpke.specs.Defs use LabeledExpand, LabeledExtract
+from Rattle.stack_hpkep256.specs.Defs use
+    Context, ContextSeal, DH, DeriveKeyPair, Encap, Export, ExtractAndExpand, KEM_suite_id, KeySchedule, Open, OpenBase,
+    Seal, SealBase, SerializePublicKey, SetupBaseR, SetupBaseS, candidate, found, pk, search, seal_with, then
+from Rattle.stack_hpkep256.specs.Lemmas.RoundTrip use base-open-seal, setup-base-agrees
+from Rattle.stack_hpkep256.types use Aead, Aes128Gcm, ChaCha20Poly1305, Key, Pair, Refusal, Secret
+from Rattle.stack_p256.specs.Defs use
+    G, Point, a, affine, b, decode_uncompressed, fadd, fmul, fsub, in_range, infinity, is_public_key, n, number, number_from,
+    on_curve, p, point_mul, third_point, valid_key
+from Rattle.stack_p256.specs.Lemmas.Powers use fast, odd-factor
+from Rattle.stack_p256ct.specs.Defs use encode, octets
+from Rattle.stack_p256ct.specs.Lemmas.Quick use quick, quick-add, quick-double, quick-mul, quick-mul-is
+from Rattle.stack_p256dh.specs.Defs use decode_key, key_point, shared_secret, with_key, x_bytes
+from Rattle.stack_p256sign.specs.Defs use public_key
+from Rattle.stack_poly1305.specs.Defs use
+    absorb, absorb_blocks, block_value, clamp, pad16, poly1305, r_part, s_part
+from Rattle.stack_sha256.specs.Defs use
+    Ch, H0, K, Maj, T1, T2, add_words, compress, hash_padded, next_word, round, sha256, with_next, word_at, Σ0,
+    Σ1, σ0, σ1
+from Rattle.stack_shamir.specs.Defs use inv, mul, pow
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, length, ltb, take, true, ◌&&◌, ◌++◌, ◌∷◌
+from native.List use replicate
+from std.List use map, zip_with
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+abbrev pub rfc_info : List ℕ
+rfc_info =
+    79 ∷ 100 ∷ 101 ∷ 32 ∷ 111 ∷ 110 ∷ 32 ∷ 97 ∷ 32 ∷ 71 ∷ 114 ∷ 101 ∷ 99 ∷ 105 ∷ 97 ∷ 110
+    ∷ 32 ∷ 85 ∷ 114 ∷ 110 ∷ []
+
+abbrev pub rfc_ikmE : List ℕ
+rfc_ikmE =
+    66 ∷ 112 ∷ 229 ∷ 79 ∷ 253 ∷ 8 ∷ 215 ∷ 157 ∷ 89 ∷ 40 ∷ 2 ∷ 10 ∷ 244 ∷ 104 ∷ 109 ∷ 143
+    ∷ 107 ∷ 125 ∷ 53 ∷ 219 ∷ 228 ∷ 112 ∷ 38 ∷ 95 ∷ 31 ∷ 90 ∷ 162 ∷ 40 ∷ 22 ∷ 206 ∷ 134 ∷ 14 ∷ []
+
+abbrev pub rfc_skEm : List ℕ
+rfc_skEm =
+    73 ∷ 149 ∷ 120 ∷ 142 ∷ 244 ∷ 185 ∷ 214 ∷ 19 ∷ 43 ∷ 36 ∷ 156 ∷ 229 ∷ 154 ∷ 119 ∷ 40 ∷ 20
+    ∷ 147 ∷ 235 ∷ 57 ∷ 175 ∷ 55 ∷ 61 ∷ 35 ∷ 106 ∷ 31 ∷ 228 ∷ 21 ∷ 203 ∷ 12 ∷ 45 ∷ 123 ∷ 235 ∷ []
+
+abbrev pub rfc_pkRm : List ℕ
+rfc_pkRm =
+    4 ∷ 254 ∷ 140 ∷ 25 ∷ 206 ∷ 9 ∷ 5 ∷ 25 ∷ 30 ∷ 188 ∷ 41 ∷ 138 ∷ 146 ∷ 69 ∷ 121 ∷ 37
+    ∷ 49 ∷ 242 ∷ 111 ∷ 12 ∷ 236 ∷ 226 ∷ 70 ∷ 6 ∷ 57 ∷ 232 ∷ 188 ∷ 57 ∷ 203 ∷ 127 ∷ 112 ∷ 106
+    ∷ 130 ∷ 106 ∷ 119 ∷ 155 ∷ 76 ∷ 249 ∷ 105 ∷ 184 ∷ 160 ∷ 229 ∷ 57 ∷ 199 ∷ 246 ∷ 47 ∷ 179 ∷ 211
+    ∷ 10 ∷ 214 ∷ 170 ∷ 143 ∷ 128 ∷ 227 ∷ 15 ∷ 29 ∷ 18 ∷ 138 ∷ 175 ∷ 214 ∷ 138 ∷ 44 ∷ 231 ∷ 46
+    ∷ 160 ∷ []
+
+abbrev pub rfc_skRm : List ℕ
+rfc_skRm =
+    243 ∷ 206 ∷ 127 ∷ 218 ∷ 229 ∷ 126 ∷ 26 ∷ 49 ∷ 13 ∷ 135 ∷ 241 ∷ 235 ∷ 189 ∷ 230 ∷ 243 ∷ 40
+    ∷ 190 ∷ 10 ∷ 153 ∷ 205 ∷ 188 ∷ 173 ∷ 244 ∷ 214 ∷ 88 ∷ 156 ∷ 242 ∷ 157 ∷ 228 ∷ 184 ∷ 255 ∷ 210 ∷ []
+
+abbrev pub rfc_enc : List ℕ
+rfc_enc =
+    4 ∷ 169 ∷ 39 ∷ 25 ∷ 198 ∷ 25 ∷ 93 ∷ 80 ∷ 133 ∷ 16 ∷ 79 ∷ 70 ∷ 154 ∷ 139 ∷ 152 ∷ 20
+    ∷ 213 ∷ 131 ∷ 143 ∷ 247 ∷ 43 ∷ 96 ∷ 80 ∷ 30 ∷ 44 ∷ 68 ∷ 102 ∷ 229 ∷ 230 ∷ 123 ∷ 50 ∷ 90
+    ∷ 201 ∷ 133 ∷ 54 ∷ 215 ∷ 182 ∷ 26 ∷ 26 ∷ 244 ∷ 183 ∷ 142 ∷ 91 ∷ 127 ∷ 149 ∷ 28 ∷ 9 ∷ 0
+    ∷ 190 ∷ 134 ∷ 60 ∷ 64 ∷ 60 ∷ 230 ∷ 92 ∷ 155 ∷ 252 ∷ 185 ∷ 56 ∷ 38 ∷ 87 ∷ 34 ∷ 45 ∷ 24
+    ∷ 196 ∷ []
+
+abbrev pub rfc_shared_secret : List ℕ
+rfc_shared_secret =
+    192 ∷ 210 ∷ 106 ∷ 234 ∷ 181 ∷ 54 ∷ 96 ∷ 154 ∷ 87 ∷ 43 ∷ 7 ∷ 105 ∷ 93 ∷ 147 ∷ 59 ∷ 88
+    ∷ 157 ∷ 207 ∷ 54 ∷ 63 ∷ 249 ∷ 217 ∷ 60 ∷ 147 ∷ 173 ∷ 234 ∷ 83 ∷ 122 ∷ 234 ∷ 187 ∷ 140 ∷ 184 ∷ []
+
+abbrev pub rfc_key : List ℕ
+rfc_key =
+    134 ∷ 140 ∷ 6 ∷ 110 ∷ 245 ∷ 138 ∷ 174 ∷ 109 ∷ 197 ∷ 137 ∷ 182 ∷ 207 ∷ 221 ∷ 24 ∷ 249 ∷ 126 ∷ []
+
+abbrev pub rfc_base_nonce : List ℕ
+rfc_base_nonce =
+    78 ∷ 11 ∷ 197 ∷ 1 ∷ 139 ∷ 235 ∷ 164 ∷ 191 ∷ 0 ∷ 76 ∷ 202 ∷ 89 ∷ []
+
+abbrev pub rfc_exporter_secret : List ℕ
+rfc_exporter_secret =
+    20 ∷ 173 ∷ 148 ∷ 175 ∷ 72 ∷ 74 ∷ 122 ∷ 211 ∷ 239 ∷ 64 ∷ 233 ∷ 243 ∷ 190 ∷ 153 ∷ 236 ∷ 198
+    ∷ 250 ∷ 144 ∷ 54 ∷ 223 ∷ 157 ∷ 73 ∷ 32 ∷ 84 ∷ 132 ∷ 36 ∷ 223 ∷ 18 ∷ 126 ∷ 224 ∷ 217 ∷ 159 ∷ []
+
+abbrev pub rfc_aad_0 : List ℕ
+rfc_aad_0 =
+    67 ∷ 111 ∷ 117 ∷ 110 ∷ 116 ∷ 45 ∷ 48 ∷ []
+
+abbrev pub rfc_ct_0 : List ℕ
+rfc_ct_0 =
+    90 ∷ 213 ∷ 144 ∷ 187 ∷ 139 ∷ 170 ∷ 87 ∷ 127 ∷ 134 ∷ 25 ∷ 219 ∷ 53 ∷ 163 ∷ 99 ∷ 17 ∷ 34
+    ∷ 106 ∷ 137 ∷ 110 ∷ 115 ∷ 66 ∷ 166 ∷ 216 ∷ 54 ∷ 216 ∷ 183 ∷ 188 ∷ 210 ∷ 242 ∷ 11 ∷ 108 ∷ 127
+    ∷ 144 ∷ 118 ∷ 172 ∷ 35 ∷ 46 ∷ 58 ∷ 178 ∷ 82 ∷ 63 ∷ 57 ∷ 81 ∷ 52 ∷ 52 ∷ []
+
+abbrev pub rfc_aad_256 : List ℕ
+rfc_aad_256 =
+    67 ∷ 111 ∷ 117 ∷ 110 ∷ 116 ∷ 45 ∷ 50 ∷ 53 ∷ 54 ∷ []
+
+abbrev pub rfc_ct_256 : List ℕ
+rfc_ct_256 =
+    16 ∷ 241 ∷ 121 ∷ 104 ∷ 106 ∷ 162 ∷ 202 ∷ 236 ∷ 23 ∷ 88 ∷ 200 ∷ 229 ∷ 84 ∷ 81 ∷ 63 ∷ 22
+    ∷ 71 ∷ 43 ∷ 208 ∷ 161 ∷ 30 ∷ 42 ∷ 144 ∷ 125 ∷ 222 ∷ 11 ∷ 33 ∷ 44 ∷ 190 ∷ 135 ∷ 215 ∷ 79
+    ∷ 54 ∷ 127 ∷ 143 ∷ 254 ∷ 94 ∷ 65 ∷ 205 ∷ 62 ∷ 153 ∷ 98 ∷ 166 ∷ 175 ∷ 178 ∷ []
+
+abbrev pub rfc5_info : List ℕ
+rfc5_info =
+    79 ∷ 100 ∷ 101 ∷ 32 ∷ 111 ∷ 110 ∷ 32 ∷ 97 ∷ 32 ∷ 71 ∷ 114 ∷ 101 ∷ 99 ∷ 105 ∷ 97 ∷ 110
+    ∷ 32 ∷ 85 ∷ 114 ∷ 110 ∷ []
+
+abbrev pub rfc5_shared_secret : List ℕ
+rfc5_shared_secret =
+    128 ∷ 101 ∷ 32 ∷ 248 ∷ 46 ∷ 240 ∷ 176 ∷ 60 ∷ 130 ∷ 59 ∷ 127 ∷ 197 ∷ 36 ∷ 182 ∷ 181 ∷ 90
+    ∷ 8 ∷ 143 ∷ 86 ∷ 107 ∷ 151 ∷ 81 ∷ 184 ∷ 149 ∷ 81 ∷ 193 ∷ 112 ∷ 244 ∷ 17 ∷ 59 ∷ 216 ∷ 80 ∷ []
+
+abbrev pub rfc5_key : List ℕ
+rfc5_key =
+    168 ∷ 244 ∷ 84 ∷ 144 ∷ 169 ∷ 42 ∷ 59 ∷ 4 ∷ 209 ∷ 219 ∷ 246 ∷ 207 ∷ 44 ∷ 57 ∷ 57 ∷ 173
+    ∷ 139 ∷ 252 ∷ 155 ∷ 252 ∷ 185 ∷ 124 ∷ 4 ∷ 191 ∷ 254 ∷ 17 ∷ 103 ∷ 48 ∷ 201 ∷ 223 ∷ 227 ∷ 252 ∷ []
+
+abbrev pub rfc5_base_nonce : List ℕ
+rfc5_base_nonce =
+    114 ∷ 107 ∷ 67 ∷ 144 ∷ 237 ∷ 34 ∷ 9 ∷ 128 ∷ 159 ∷ 88 ∷ 198 ∷ 147 ∷ []
+
+abbrev pub rfc5_exporter_secret : List ℕ
+rfc5_exporter_secret =
+    79 ∷ 155 ∷ 217 ∷ 179 ∷ 168 ∷ 219 ∷ 125 ∷ 124 ∷ 58 ∷ 91 ∷ 157 ∷ 68 ∷ 253 ∷ 193 ∷ 246 ∷ 227
+    ∷ 125 ∷ 93 ∷ 119 ∷ 104 ∷ 154 ∷ 222 ∷ 94 ∷ 196 ∷ 74 ∷ 114 ∷ 66 ∷ 1 ∷ 110 ∷ 106 ∷ 162 ∷ 5 ∷ []
+
+abbrev pub rfc5_aad_1 : List ℕ
+rfc5_aad_1 =
+    67 ∷ 111 ∷ 117 ∷ 110 ∷ 116 ∷ 45 ∷ 49 ∷ []
+
+abbrev pub rfc5_ct_1 : List ℕ
+rfc5_ct_1 =
+    241 ∷ 86 ∷ 65 ∷ 153 ∷ 247 ∷ 224 ∷ 225 ∷ 16 ∷ 236 ∷ 156 ∷ 27 ∷ 205 ∷ 222 ∷ 51 ∷ 33 ∷ 119
+    ∷ 252 ∷ 53 ∷ 193 ∷ 173 ∷ 246 ∷ 229 ∷ 127 ∷ 141 ∷ 29 ∷ 242 ∷ 64 ∷ 34 ∷ 34 ∷ 127 ∷ 250 ∷ 135
+    ∷ 22 ∷ 134 ∷ 45 ∷ 189 ∷ 162 ∷ 177 ∷ 220 ∷ 84 ∷ 108 ∷ 157 ∷ 17 ∷ 67 ∷ 116 ∷ []
+
+abbrev pub rfc_psk_info : List ℕ
+rfc_psk_info =
+    79 ∷ 100 ∷ 101 ∷ 32 ∷ 111 ∷ 110 ∷ 32 ∷ 97 ∷ 32 ∷ 71 ∷ 114 ∷ 101 ∷ 99 ∷ 105 ∷ 97 ∷ 110
+    ∷ 32 ∷ 85 ∷ 114 ∷ 110 ∷ []
+
+abbrev pub rfc_psk_shared_secret : List ℕ
+rfc_psk_shared_secret =
+    46 ∷ 120 ∷ 58 ∷ 216 ∷ 106 ∷ 27 ∷ 234 ∷ 224 ∷ 59 ∷ 87 ∷ 73 ∷ 224 ∷ 243 ∷ 245 ∷ 233 ∷ 187
+    ∷ 25 ∷ 203 ∷ 126 ∷ 179 ∷ 130 ∷ 242 ∷ 251 ∷ 45 ∷ 214 ∷ 76 ∷ 153 ∷ 241 ∷ 90 ∷ 224 ∷ 102 ∷ 27 ∷ []
+
+abbrev pub rfc_psk_psk : List ℕ
+rfc_psk_psk =
+    2 ∷ 71 ∷ 253 ∷ 51 ∷ 185 ∷ 19 ∷ 118 ∷ 15 ∷ 161 ∷ 250 ∷ 81 ∷ 225 ∷ 137 ∷ 45 ∷ 159 ∷ 48
+    ∷ 127 ∷ 190 ∷ 101 ∷ 235 ∷ 23 ∷ 30 ∷ 129 ∷ 50 ∷ 194 ∷ 175 ∷ 24 ∷ 85 ∷ 90 ∷ 115 ∷ 139 ∷ 130 ∷ []
+
+abbrev pub rfc_psk_psk_id : List ℕ
+rfc_psk_psk_id =
+    69 ∷ 110 ∷ 110 ∷ 121 ∷ 110 ∷ 32 ∷ 68 ∷ 117 ∷ 114 ∷ 105 ∷ 110 ∷ 32 ∷ 97 ∷ 114 ∷ 97 ∷ 110
+    ∷ 32 ∷ 77 ∷ 111 ∷ 114 ∷ 105 ∷ 97 ∷ []
+
+abbrev pub rfc_psk_key : List ℕ
+rfc_psk_key =
+    85 ∷ 217 ∷ 235 ∷ 157 ∷ 38 ∷ 145 ∷ 29 ∷ 76 ∷ 81 ∷ 74 ∷ 153 ∷ 15 ∷ 168 ∷ 213 ∷ 112 ∷ 72 ∷ []
+
+abbrev pub rfc_psk_base_nonce : List ℕ
+rfc_psk_base_nonce =
+    181 ∷ 149 ∷ 220 ∷ 107 ∷ 45 ∷ 126 ∷ 46 ∷ 210 ∷ 58 ∷ 245 ∷ 41 ∷ 177 ∷ []
+
+abbrev pub rfc_psk_exporter_secret : List ℕ
+rfc_psk_exporter_secret =
+    137 ∷ 90 ∷ 114 ∷ 58 ∷ 30 ∷ 171 ∷ 128 ∷ 152 ∷ 4 ∷ 151 ∷ 58 ∷ 83 ∷ 192 ∷ 238 ∷ 24 ∷ 236
+    ∷ 226 ∷ 155 ∷ 37 ∷ 167 ∷ 85 ∷ 90 ∷ 72 ∷ 8 ∷ 39 ∷ 122 ∷ 210 ∷ 101 ∷ 29 ∷ 102 ∷ 215 ∷ 5 ∷ []
+
+abbrev pub rfc_pt : List ℕ
+rfc_pt =
+    66 ∷ 101 ∷ 97 ∷ 117 ∷ 116 ∷ 121 ∷ 32 ∷ 105 ∷ 115 ∷ 32 ∷ 116 ∷ 114 ∷ 117 ∷ 116 ∷ 104 ∷ 44
+    ∷ 32 ∷ 116 ∷ 114 ∷ 117 ∷ 116 ∷ 104 ∷ 32 ∷ 98 ∷ 101 ∷ 97 ∷ 117 ∷ 116 ∷ 121 ∷ []
+
+abbrev pub rfc_dh : List ℕ
+rfc_dh =
+    19 ∷ 249 ∷ 24 ∷ 82 ∷ 148 ∷ 88 ∷ 210 ∷ 84 ∷ 37 ∷ 49 ∷ 64 ∷ 104 ∷ 136 ∷ 200 ∷ 166 ∷ 212
+    ∷ 234 ∷ 127 ∷ 244 ∷ 115 ∷ 166 ∷ 244 ∷ 219 ∷ 69 ∷ 42 ∷ 195 ∷ 196 ∷ 174 ∷ 29 ∷ 1 ∷ 206 ∷ 161 ∷ []
+
+abbrev pub rfc_exporter_context : List ℕ
+rfc_exporter_context =
+    84 ∷ 101 ∷ 115 ∷ 116 ∷ 67 ∷ 111 ∷ 110 ∷ 116 ∷ 101 ∷ 120 ∷ 116 ∷ []
+
+abbrev pub rfc_exported : List ℕ
+rfc_exported =
+    216 ∷ 241 ∷ 234 ∷ 121 ∷ 66 ∷ 173 ∷ 187 ∷ 167 ∷ 65 ∷ 44 ∷ 109 ∷ 67 ∷ 28 ∷ 98 ∷ 208 ∷ 19
+    ∷ 113 ∷ 234 ∷ 71 ∷ 107 ∷ 130 ∷ 62 ∷ 182 ∷ 151 ∷ 225 ∷ 246 ∷ 230 ∷ 202 ∷ 225 ∷ 218 ∷ 184 ∷ 90 ∷ []
+
+abbrev pub again_ikm : List ℕ
+again_ikm =
+    115 ∷ 116 ∷ 97 ∷ 99 ∷ 107 ∷ 95 ∷ 104 ∷ 112 ∷ 107 ∷ 101 ∷ 112 ∷ 50 ∷ 53 ∷ 54 ∷ 58 ∷ 32
+    ∷ 116 ∷ 114 ∷ 121 ∷ 32 ∷ 97 ∷ 103 ∷ 97 ∷ 105 ∷ 110 ∷ 32 ∷ 81 ∷ 100 ∷ 105 ∷ 87 ∷ 74 ∷ 65 ∷ []
+
+abbrev pub again_first : List ℕ
+again_first =
+    255 ∷ 255 ∷ 255 ∷ 255 ∷ 24 ∷ 4 ∷ 32 ∷ 155 ∷ 122 ∷ 151 ∷ 11 ∷ 50 ∷ 178 ∷ 94 ∷ 13 ∷ 150
+    ∷ 21 ∷ 251 ∷ 1 ∷ 131 ∷ 64 ∷ 153 ∷ 75 ∷ 42 ∷ 148 ∷ 222 ∷ 211 ∷ 128 ∷ 142 ∷ 79 ∷ 151 ∷ 110 ∷ []
+
+abbrev pub again_second : List ℕ
+again_second =
+    218 ∷ 225 ∷ 12 ∷ 184 ∷ 187 ∷ 197 ∷ 237 ∷ 116 ∷ 183 ∷ 130 ∷ 224 ∷ 179 ∷ 6 ∷ 14 ∷ 41 ∷ 78
+    ∷ 209 ∷ 146 ∷ 232 ∷ 20 ∷ 171 ∷ 148 ∷ 218 ∷ 136 ∷ 121 ∷ 163 ∷ 186 ∷ 199 ∷ 158 ∷ 139 ∷ 249 ∷ 239 ∷ []
+
+abbrev pub again_prk : List ℕ
+again_prk =
+    180 ∷ 34 ∷ 214 ∷ 29 ∷ 72 ∷ 165 ∷ 152 ∷ 205 ∷ 100 ∷ 222 ∷ 189 ∷ 128 ∷ 17 ∷ 212 ∷ 24 ∷ 92
+    ∷ 66 ∷ 255 ∷ 224 ∷ 93 ∷ 78 ∷ 140 ∷ 33 ∷ 149 ∷ 175 ∷ 214 ∷ 190 ∷ 255 ∷ 92 ∷ 211 ∷ 14 ∷ 89 ∷ []
+
+abbrev pub again_key : List ℕ
+again_key =
+    4 ∷ 102 ∷ 182 ∷ 123 ∷ 139 ∷ 50 ∷ 145 ∷ 130 ∷ 203 ∷ 189 ∷ 41 ∷ 226 ∷ 84 ∷ 108 ∷ 249 ∷ 140
+    ∷ 248 ∷ 184 ∷ 63 ∷ 173 ∷ 166 ∷ 62 ∷ 92 ∷ 254 ∷ 216 ∷ 82 ∷ 224 ∷ 24 ∷ 140 ∷ 56 ∷ 81 ∷ 20
+    ∷ 103 ∷ 15 ∷ 199 ∷ 72 ∷ 117 ∷ 8 ∷ 106 ∷ 77 ∷ 94 ∷ 106 ∷ 215 ∷ 155 ∷ 217 ∷ 85 ∷ 197 ∷ 186
+    ∷ 40 ∷ 225 ∷ 82 ∷ 54 ∷ 43 ∷ 85 ∷ 167 ∷ 228 ∷ 25 ∷ 156 ∷ 15 ∷ 92 ∷ 66 ∷ 19 ∷ 241 ∷ 47
+    ∷ 2 ∷ []
+
+abbrev pub rfc_context : (seq : ℕ) → Context
+rfc_context seq =
+  record {
+    aead = Aes128Gcm;
+    key = rfc_key;
+    base_nonce = rfc_base_nonce;
+    seq = seq;
+    exporter_secret = rfc_exporter_secret
+  }
+
+abbrev pub rfc5_context : (seq : ℕ) → Context
+rfc5_context seq =
+  record {
+    aead = ChaCha20Poly1305;
+    key = rfc5_key;
+    base_nonce = rfc5_base_nonce;
+    seq = seq;
+    exporter_secret = rfc5_exporter_secret
+  }
+
+-- Section 7.1: the public keys of both sides.
+
+enc-number : number rfc_skEm ≡ 33282930222877114977374245514099323293837544552733357988775380356618504731627
+unfolding number number_from
+enc-number = refl
+
+enc-range : in_range 33282930222877114977374245514099323293837544552733357988775380356618504731627 ≡ true
+unfolding in_range
+enc-range = refl
+
+enc-product : quick-mul 256
+    33282930222877114977374245514099323293837544552733357988775380356618504731627 G
+  ≡ affine 76509956330497681146836528092387010557146973938962720140320822407185604696777
+      60254507387996524408168437606552834271770187535257028887678909316281830021316
+unfolding quick-mul quick-add quick-double quick fast odd-factor third_point fadd fsub fmul G
+enc-product = refl
+
+enc-bytes : then (found Secret (encode (affine 76509956330497681146836528092387010557146973938962720140320822407185604696777
+      60254507387996524408168437606552834271770187535257028887678909316281830021316))) (λ key. Ok (SerializePublicKey key)) ≡ Ok rfc_enc
+unfolding encode octets
+enc-bytes = refl
+
+pub enc-is : pk rfc_skEm ≡ Ok rfc_enc
+unfolding public_key
+enc-is =
+  (λ i. then (found Secret (cond (in_range (enc-number i)) (encode (point_mul 256 (enc-number i) G)) None))
+      (λ key. Ok (SerializePublicKey key)))
+    ∙ ap (λ t. then (found Secret (cond t (encode (point_mul 256 33282930222877114977374245514099323293837544552733357988775380356618504731627 G)) None))
+        (λ key. Ok (SerializePublicKey key))) enc-range
+    ∙ ap (λ P. then (found Secret (encode P)) (λ key. Ok (SerializePublicKey key)))
+        (sym (quick-mul-is 256 33282930222877114977374245514099323293837544552733357988775380356618504731627 G) ∙ enc-product)
+    ∙ enc-bytes
+
+recipient-number : number rfc_skRm ≡ 110276875124300885661006539191586157756308010409419950990710346580089361727442
+unfolding number number_from
+recipient-number = refl
+
+recipient-range : in_range 110276875124300885661006539191586157756308010409419950990710346580089361727442 ≡ true
+unfolding in_range
+recipient-range = refl
+
+recipient-product : quick-mul 256
+    110276875124300885661006539191586157756308010409419950990710346580089361727442 G
+  ≡ affine 115135000227576227522184032085358241637917716355631547630666714206446107519618
+      48156488596440815950285890618705921729345522380317058169338974553550518431392
+unfolding quick-mul quick-add quick-double quick fast odd-factor third_point fadd fsub fmul G
+recipient-product = refl
+
+recipient-bytes : then (found Secret (encode (affine 115135000227576227522184032085358241637917716355631547630666714206446107519618
+      48156488596440815950285890618705921729345522380317058169338974553550518431392))) (λ key. Ok (SerializePublicKey key)) ≡ Ok rfc_pkRm
+unfolding encode octets
+recipient-bytes = refl
+
+pub recipient-is : pk rfc_skRm ≡ Ok rfc_pkRm
+unfolding public_key
+recipient-is =
+  (λ i. then (found Secret (cond (in_range (recipient-number i)) (encode (point_mul 256 (recipient-number i) G)) None))
+      (λ key. Ok (SerializePublicKey key)))
+    ∙ ap (λ t. then (found Secret (cond t (encode (point_mul 256 110276875124300885661006539191586157756308010409419950990710346580089361727442 G)) None))
+        (λ key. Ok (SerializePublicKey key))) recipient-range
+    ∙ ap (λ P. then (found Secret (encode P)) (λ key. Ok (SerializePublicKey key)))
+        (sym (quick-mul-is 256 110276875124300885661006539191586157756308010409419950990710346580089361727442 G) ∙ recipient-product)
+    ∙ recipient-bytes
+
+-- Section 7.1.3. The ephemeral pair comes from ikmE, with the first candidate.
+derive-prk : List ℕ
+derive-prk = LabeledExtract KEM_suite_id [] (bytes "dkp_prk") rfc_ikmE
+
+derive-first : candidate derive-prk 0 ≡ rfc_skEm
+unfolding
+    derive-prk
+    LabeledExtract LabeledExpand
+    hmac Ch H0 K Maj T1 T2 add_words compress hash_padded next_word round sha256 with_next word_at Σ0 Σ1 σ0
+    σ1 replicate
+derive-first = refl
+
+pub derive-is : DeriveKeyPair rfc_ikmE ≡ Ok (rfc_skEm, rfc_enc)
+unfolding DeriveKeyPair search derive-prk
+derive-is =
+  (λ i. cond (in_range (number (derive-first i))) (then (pk (derive-first i)) (λ pkX. Ok (derive-first i, pkX)))
+      (search 255 1 derive-prk))
+    ∙ ap (λ d. cond (in_range d) (then (pk rfc_skEm) (λ pkX. Ok (rfc_skEm, pkX))) (search 255 1 derive-prk)) enc-number
+    ∙ ap (λ t. cond t (then (pk rfc_skEm) (λ pkX. Ok (rfc_skEm, pkX))) (search 255 1 derive-prk)) enc-range
+    ∙ ap (λ r. then r (λ pkX. Ok (rfc_skEm, pkX))) enc-is
+
+-- The loop of section 7.1.3. The first candidate for this input is above the order of the curve, and the second one is
+-- used. Only one input in 2^32 is like that, and the RFC has none.
+again-prk-is : LabeledExtract KEM_suite_id [] (bytes "dkp_prk") again_ikm ≡ again_prk
+unfolding
+    LabeledExtract LabeledExpand
+    hmac Ch H0 K Maj T1 T2 add_words compress hash_padded next_word round sha256 with_next word_at Σ0 Σ1 σ0
+    σ1 replicate
+again-prk-is = refl
+
+again-first-is : candidate again_prk 0 ≡ again_first
+unfolding
+    LabeledExtract LabeledExpand
+    hmac Ch H0 K Maj T1 T2 add_words compress hash_padded next_word round sha256 with_next word_at Σ0 Σ1 σ0
+    σ1 replicate
+again-first-is = refl
+
+again-second-is : candidate again_prk 1 ≡ again_second
+unfolding
+    LabeledExtract LabeledExpand
+    hmac Ch H0 K Maj T1 T2 add_words compress hash_padded next_word round sha256 with_next word_at Σ0 Σ1 σ0
+    σ1 replicate
+again-second-is = refl
+
+again-out : in_range (number again_first) ≡ false
+unfolding in_range number number_from
+again-out = refl
+
+again-number : number again_second ≡ 99001829382088378600452316830484263855591664076947795088783923181959812741615
+unfolding number number_from
+again-number = refl
+
+again-range : in_range 99001829382088378600452316830484263855591664076947795088783923181959812741615 ≡ true
+unfolding in_range
+again-range = refl
+
+again-product : quick-mul 256
+    99001829382088378600452316830484263855591664076947795088783923181959812741615 G
+  ≡ affine 46458329388841553839814447639805411025364299760879221613876190883313588704359
+      7136795375576851815418694062422587604472814514124346083327588139024390369026
+unfolding quick-mul quick-add quick-double quick fast odd-factor third_point fadd fsub fmul G
+again-product = refl
+
+again-bytes : then (found Secret (encode (affine 46458329388841553839814447639805411025364299760879221613876190883313588704359
+      7136795375576851815418694062422587604472814514124346083327588139024390369026))) (λ key. Ok (SerializePublicKey key)) ≡ Ok again_key
+unfolding encode octets
+again-bytes = refl
+
+pub again-is : pk again_second ≡ Ok again_key
+unfolding public_key
+again-is =
+  (λ i. then (found Secret (cond (in_range (again-number i)) (encode (point_mul 256 (again-number i) G)) None))
+      (λ key. Ok (SerializePublicKey key)))
+    ∙ ap (λ t. then (found Secret (cond t (encode (point_mul 256 99001829382088378600452316830484263855591664076947795088783923181959812741615 G)) None))
+        (λ key. Ok (SerializePublicKey key))) again-range
+    ∙ ap (λ P. then (found Secret (encode P)) (λ key. Ok (SerializePublicKey key)))
+        (sym (quick-mul-is 256 99001829382088378600452316830484263855591664076947795088783923181959812741615 G) ∙ again-product)
+    ∙ again-bytes
+
+pub derive-again-is : DeriveKeyPair again_ikm ≡ Ok (again_second, again_key)
+unfolding DeriveKeyPair search
+derive-again-is =
+  ap (search 256 0) again-prk-is
+    ∙ ap (λ s. cond (in_range (number s)) (then (pk s) (λ pkX. Ok (s, pkX))) (search 255 1 again_prk)) again-first-is
+    ∙ ap (λ t. cond t (then (pk again_first) (λ pkX. Ok (again_first, pkX))) (search 255 1 again_prk)) again-out
+    ∙ ap (λ s. cond (in_range (number s)) (then (pk s) (λ pkX. Ok (s, pkX))) (search 254 2 again_prk)) again-second-is
+    ∙ ap (λ d. cond (in_range d) (then (pk again_second) (λ pkX. Ok (again_second, pkX))) (search 254 2 again_prk))
+        again-number
+    ∙ ap (λ t. cond t (then (pk again_second) (λ pkX. Ok (again_second, pkX))) (search 254 2 again_prk)) again-range
+    ∙ ap (λ r. then r (λ pkX. Ok (again_second, pkX))) again-is
+
+-- Section 4.1: DH of the sender.
+abbrev Q : Point
+Q = affine 115135000227576227522184032085358241637917716355631547630666714206446107519618
+  48156488596440815950285890618705921729345522380317058169338974553550518431392
+
+point-is : key_point (drop 1 rfc_pkRm) ≡ Q
+unfolding key_point number number_from
+point-is = refl
+
+decoded : decode_key rfc_pkRm ≡ Some (drop 1 rfc_pkRm)
+unfolding decode_key decode_uncompressed valid_key is_public_key on_curve number number_from fadd fmul b
+decoded = refl
+
+dh-product : quick-mul 256 33282930222877114977374245514099323293837544552733357988775380356618504731627 Q
+  ≡ affine 9034056910462587009428086768599201276758645827831439126041934415566540492449
+      76468765469668705863728867127137727603775474099656658781202608578876903752116
+unfolding quick-mul quick-add quick-double quick fast odd-factor third_point fadd fsub fmul
+dh-product = refl
+
+dh-bytes : x_bytes (affine 9034056910462587009428086768599201276758645827831439126041934415566540492449
+      76468765469668705863728867127137727603775474099656658781202608578876903752116) ≡ Some rfc_dh
+unfolding x_bytes octets
+dh-bytes = refl
+
+pub dh-is : DH rfc_skEm rfc_pkRm ≡ Ok rfc_dh
+unfolding DH shared_secret with_key
+dh-is =
+  ap (found Key)
+    (ap (λ d. cond (in_range d) (with_key d (decode_key rfc_pkRm)) None) enc-number
+      ∙ ap (λ t. cond t (with_key 33282930222877114977374245514099323293837544552733357988775380356618504731627 (decode_key rfc_pkRm)) None) enc-range
+      ∙ ap (with_key 33282930222877114977374245514099323293837544552733357988775380356618504731627) decoded
+      ∙ ap (λ P. x_bytes (point_mul 256 33282930222877114977374245514099323293837544552733357988775380356618504731627 P)) point-is
+      ∙ ap x_bytes (sym (quick-mul-is 256 33282930222877114977374245514099323293837544552733357988775380356618504731627 Q) ∙ dh-product) ∙ dh-bytes)
+
+pub shared-secret-is : ExtractAndExpand rfc_dh (rfc_enc ++ rfc_pkRm) ≡ rfc_shared_secret
+unfolding
+    ExtractAndExpand
+    LabeledExtract LabeledExpand
+    hmac Ch H0 K Maj T1 T2 add_words compress hash_padded next_word round sha256 with_next word_at Σ0 Σ1 σ0
+    σ1 replicate
+shared-secret-is = refl
+
+-- Section 5.1: key, base_nonce and exporter_secret, for both AEADs, and in PSK mode.
+pub schedule-is : KeySchedule Aes128Gcm 0 rfc_shared_secret rfc_info [] [] ≡ rfc_context 0
+unfolding
+    KeySchedule
+    LabeledExtract LabeledExpand
+    hmac Ch H0 K Maj T1 T2 add_words compress hash_padded next_word round sha256 with_next word_at Σ0 Σ1 σ0
+    σ1 replicate
+schedule-is = refl
+
+pub schedule-5-is : KeySchedule ChaCha20Poly1305 0 rfc5_shared_secret rfc5_info [] [] ≡ rfc5_context 0
+unfolding
+    KeySchedule
+    LabeledExtract LabeledExpand
+    hmac Ch H0 K Maj T1 T2 add_words compress hash_padded next_word round sha256 with_next word_at Σ0 Σ1 σ0
+    σ1 replicate
+schedule-5-is = refl
+
+pub schedule-psk-is : KeySchedule Aes128Gcm 1 rfc_psk_shared_secret rfc_psk_info rfc_psk_psk rfc_psk_psk_id
+  ≡ record {
+      aead = Aes128Gcm;
+      key = rfc_psk_key;
+      base_nonce = rfc_psk_base_nonce;
+      seq = 0;
+      exporter_secret = rfc_psk_exporter_secret
+    }
+unfolding
+    KeySchedule
+    LabeledExtract LabeledExpand
+    hmac Ch H0 K Maj T1 T2 add_words compress hash_padded next_word round sha256 with_next word_at Σ0 Σ1 σ0
+    σ1 replicate
+schedule-psk-is = refl
+
+-- Section 5.1.1: the two setups. The recipient's comes from the sender's by the lemma on the round trip.
+pub setup-sender-is : SetupBaseS Aes128Gcm rfc_skEm rfc_pkRm rfc_info ≡ Ok (rfc_enc, rfc_context 0)
+setup-sender-is =
+  let shared : Encap rfc_skEm rfc_pkRm ≡ Ok (rfc_shared_secret, rfc_enc) =
+    ap (λ r. then r (λ enc. then (DH rfc_skEm rfc_pkRm) (λ dh. Ok (ExtractAndExpand dh (enc ++ rfc_pkRm), enc)))) enc-is
+      ∙ ap (λ r. then r (λ dh. Ok (ExtractAndExpand dh (rfc_enc ++ rfc_pkRm), rfc_enc))) dh-is
+      ∙ ap (λ s. Ok (s, rfc_enc)) shared-secret-is in
+  ap (λ r. then r (λ made. Ok (made.1, KeySchedule Aes128Gcm 0 made.0 rfc_info [] []))) shared
+    ∙ ap (λ c. Ok (rfc_enc, c)) schedule-is
+
+pub setup-recipient-is : SetupBaseR Aes128Gcm rfc_enc rfc_skRm rfc_info ≡ Ok (rfc_context 0)
+setup-recipient-is =
+  setup-base-agrees Aes128Gcm rfc_skEm rfc_skRm rfc_pkRm rfc_info rfc_enc (rfc_context 0) recipient-is setup-sender-is
+
+-- Section 5.2: the first message, the one with sequence number 256, and number 1 of the other AEAD.
+pub seal-0-is : ContextSeal (rfc_context 0) rfc_aad_0 rfc_pt ≡ Ok rfc_ct_0
+unfolding
+    Seal
+    AES-128 Cipher LastRound MixColumns Round Rounds Sbox ShiftRows SubBytes aes_affine extend mix next_key temp
+    inv pow mul map zip_with
+    GCTR GHASH counter_block hash_blocks inc32 gcm_keystream pad product product_steps replicate gcm_tag
+seal-0-is = refl
+
+pub seal-256-is : ContextSeal (rfc_context 256) rfc_aad_256 rfc_pt ≡ Ok rfc_ct_256
+unfolding
+    Seal
+    AES-128 Cipher LastRound MixColumns Round Rounds Sbox ShiftRows SubBytes aes_affine extend mix next_key temp
+    inv pow mul map zip_with
+    GCTR GHASH counter_block hash_blocks inc32 gcm_keystream pad product product_steps replicate gcm_tag
+seal-256-is = refl
+
+pub seal-5-1-is : ContextSeal (rfc5_context 1) rfc5_aad_1 rfc_pt ≡ Ok rfc5_ct_1
+unfolding
+    Seal
+    one_time_key mac_data chacha_tag pad16 poly1305 r_part s_part clamp absorb absorb_blocks block_value chacha_block initial
+    word rounds double_round column_round diagonal_round quarter_at quarter rotl add_words_32 serialise chacha_keystream
+    replicate
+seal-5-1-is = refl
+
+-- Section 5.3: the third exported value.
+pub export-is : Export (rfc_context 0) rfc_exporter_context 32 ≡ Ok rfc_exported
+unfolding
+    LabeledExtract LabeledExpand
+    hmac Ch H0 K Maj T1 T2 add_words compress hash_padded next_word round sha256 with_next word_at Σ0 Σ1 σ0
+    σ1 replicate
+export-is = refl
+
+-- Section 6.1: from the keys and the text to the message in one step, and back.
+pub seal-base-is : SealBase Aes128Gcm rfc_skEm rfc_pkRm rfc_info rfc_aad_0 rfc_pt ≡ Ok (rfc_enc, rfc_ct_0)
+seal-base-is =
+  ap (λ s. seal_with s rfc_aad_0 rfc_pt) setup-sender-is ∙ ap (λ r. then r (λ ct. Ok (rfc_enc, ct))) seal-0-is
+
+pub open-base-is : OpenBase Aes128Gcm rfc_enc rfc_skRm rfc_info rfc_aad_0 rfc_ct_0 ≡ Ok rfc_pt
+open-base-is =
+  base-open-seal Aes128Gcm rfc_skEm rfc_skRm rfc_pkRm rfc_info rfc_aad_0 rfc_pt rfc_enc rfc_ct_0 recipient-is seal-base-is

@@ -1,0 +1,134 @@
+-- The steps of the proofs, stated on plain lists and numbers. They are those of stack_hpke, whose KDF is private to it.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next, written_next
+from Rattle.stack_hkdf.specs.Defs use T, block, expand, stream
+from Rattle.stack_hkdf.specs.Lemmas.Blocks use length-stream
+from Rattle.stack_hpke.specs.Defs use I2OSP, xor
+from native.List use get_elem?, length, set, take, take-append, take_of_length-le
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- One more element of a list that is written into a buffer.
+pub appended :
+  (buffer start list : List ℕ) (at i next v : ℕ) → at + i < length buffer → next ≡ i + 1
+  → get_elem? list i ≡ some v → take (at + i) buffer ≡ start ++ take i list
+  → take (at + next) (set buffer (at + i) v) ≡ start ++ take next list
+appended buffer start list at i next v fits is found before =
+  let place : at + next ≡ (at + i) + 1 = omega only is in
+  ap (λ n. take n (set buffer (at + i) v)) place ∙ written_next buffer (at + i) v fits
+    ∙ ap (λ l. l ++ [ v ]) before ∙ append_assoc start (take i list) [ v ]
+    ∙ ap (λ l. start ++ l) (sym (take_next list i found) ∙ ap (λ n. take n list) (sym is))
+
+-- A second part, after a first that is known.
+pub written :
+  (old new start list : List ℕ) (at next : ℕ) → next ≡ at + length list → take at old ≡ start
+  → take (at + length list) new ≡ take at old ++ list → take next new ≡ start ++ list
+written old new start list at next place before is =
+  ap (λ n. take n new) place ∙ is ∙ ap (λ l. l ++ list) before
+
+-- What HMAC is fed, one piece after another, as the definition of a block groups it.
+pub regroup : (p s v u l i c : List ℕ)
+  → p ++ s ++ v ++ u ++ l ++ i ++ c ≡ p ++ (s ++ v ++ u ++ l ++ i) ++ c
+regroup p s v u l i c =
+  ap (λ x. x ++ c)
+    (ap (λ x. x ++ u ++ l ++ i) (append_assoc p s v)
+      ∙ ap (λ x. x ++ l ++ i) (append_assoc p (s ++ v) u)
+      ∙ ap (λ x. x ++ i) (append_assoc p (s ++ v ++ u) l)
+      ∙ append_assoc p (s ++ v ++ u ++ l) i)
+
+-- Both bytes of a length below 2^16.
+pub two_bytes : (n : ℕ) → n < 65536 → n / 256 ∷ n % 256 ∷ [] ≡ I2OSP n 2
+two_bytes n small =
+  let high : n / 256 ≡ n / 256 ^ 1 % 256 = omega only small in
+  let low : n % 256 ≡ n / 256 ^ 0 % 256 = omega in
+  λ i. high i ∷ low i ∷ []
+
+-- As much of a block as there is room for.
+pub used_part :
+  (bytes : List ℕ) (left used : ℕ) → length bytes ≡ 32 → ((left < 32) × (used ≡ left)) ⊎ ((32 ≤ left) × (used ≡ 32))
+  → take used bytes ≡ take left bytes
+used_part bytes left used size (inl few) = ap (λ n. take n bytes) few.1
+used_part bytes left used size (inr all) =
+  let one : length bytes ≤ used = omega only (size, all) in
+  let other : length bytes ≤ left = omega only (size, all) in
+  take_of_length-le bytes one ∙ sym (take_of_length-le bytes other)
+
+-- After that part, the output is written up to the next block or to its end.
+pub used_place :
+  (new : List ℕ) (at len left used : ℕ) → length new ≡ len → left ≡ len - at → at < len
+  → ((left < 32) × (used ≡ left)) ⊎ ((32 ≤ left) × (used ≡ 32))
+  → take (at + 32) new ≡ take (at + used) new
+used_place new at len left used size left_is inside (inl few) =
+  let one : length new ≤ at + 32 = omega only (size, left_is, inside, few) in
+  let other : length new ≤ at + used = omega only (size, left_is, inside, few) in
+  take_of_length-le new one ∙ sym (take_of_length-le new other)
+used_place new at len left used size left_is inside (inr all) =
+  ap (λ n. take (at + n) new) (sym all.1)
+
+-- One more block of the output.
+pub expand_step :
+  (prk info out new bytes : List ℕ) (n k len : ℕ) → k ≡ n + 1
+  → bytes ≡ T prk info k → take (32 * n) out ≡ take len (stream prk info n)
+  → take (32 * n + 32) new ≡ take (32 * n) out ++ take (len - 32 * n) bytes
+  → take (32 * k) new ≡ take len (stream prk info k)
+expand_step prk info out new bytes n k len next is before written_is =
+  let next' : k ≡ suc n = omega only next in
+  let place : 32 * k ≡ 32 * n + 32 = omega only next in
+  let count : len - 32 * n ≡ len - length (stream prk info n) = omega only (length-stream prk info n) in
+  ap (λ m. take m new) place ∙ written_is
+    ∙ ap (λ l. l ++ take (len - 32 * n) bytes) before
+    ∙ ap (λ m. take len (stream prk info n) ++ take m bytes) count
+    ∙ ap (λ b. take len (stream prk info n) ++ take (len - length (stream prk info n)) b)
+        (is ∙ ap (λ m. T prk info m) next')
+    ∙ sym (take-append len (stream prk info n) (T prk info (suc n)))
+    ∙ ap (λ m. take len (stream prk info m)) (sym next')
+
+-- When the output is full, the number of blocks is the RFC's N.
+pub expand_done :
+  (prk info out : List ℕ) (n len : ℕ) → length out ≡ len → len ≤ 32 * n → 32 * n < len + 32
+  → take (32 * n) out ≡ take len (stream prk info n) → out ≡ expand prk info len
+expand_done prk info out n len size full tight before =
+  let blocks : n ≡ (len + 31) / 32 = omega only (full, tight) in
+  let all : length out ≤ 32 * n = omega only (size, full) in
+  sym (take_of_length-le out all) ∙ before ∙ ap (λ m. take len (stream prk info m)) blocks
+
+-- The two ways to make a block: T(1) from the empty string, and T(n + 1) from T(n).
+pub first_block :
+  (prk info bytes : List ℕ) (n c k : ℕ) → n ≡ 0 → c ≡ n + 1 → k ≡ n + 1
+  → bytes ≡ block prk [] info c → bytes ≡ T prk info k
+first_block prk info bytes n c k none counter next is =
+  let one : c ≡ suc zero = omega only (none, counter) in
+  let last : suc zero ≡ k = omega only (none, next) in
+  is ∙ ap (λ m. block prk [] info m) one ∙ ap (λ m. T prk info m) last
+
+pub later_block :
+  (prk info bytes previous : List ℕ) (n c k : ℕ) → previous ≡ T prk info n → c ≡ n + 1 → k ≡ n + 1
+  → bytes ≡ block prk previous info c → bytes ≡ T prk info k
+later_block prk info bytes previous n c k before counter next is =
+  let one : c ≡ suc n = omega only counter in
+  let last : suc n ≡ k = omega only next in
+  is ∙ ap (λ p. block prk p info c) before ∙ ap (λ m. block prk (T prk info n) info m) one
+    ∙ ap (λ m. T prk info m) last
+
+-- One more byte of a nonce.
+xor_more : (a b : List ℕ) (x y : ℕ) → length a ≡ length b → xor (a ++ [ x ]) (b ++ [ y ]) ≡ xor a b ++ [ bit_xor x y ]
+xor_more [] [] x y _ = refl
+xor_more [] (_ ∷ _) x y same = absurd (omega only same)
+xor_more (_ ∷ _) [] x y same = absurd (omega only same)
+xor_more (c ∷ a) (d ∷ b) x y same =
+  let rest : length a ≡ length b = omega only same in
+  ap (λ l. bit_xor c d ∷ l) (xor_more a b x y rest)
+
+pub xor_next :
+  (out a b : List ℕ) (i next x y : ℕ) → next ≡ i + 1 → i < length out
+  → get_elem? a i ≡ some x → get_elem? b i ≡ some y → length (take i a) ≡ length (take i b)
+  → take i out ≡ xor (take i a) (take i b)
+  → take next (set out i (bit_xor x y)) ≡ xor (take next a) (take next b)
+xor_next out a b i next x y is room one other same before =
+  ap (λ n. take n (set out i (bit_xor x y))) is ∙ written_next out i (bit_xor x y) room
+    ∙ ap (λ l. l ++ [ bit_xor x y ]) before ∙ sym (xor_more (take i a) (take i b) x y same)
+    ∙ (λ k. xor (sym (take_next a i one) k) (sym (take_next b i other) k))
+    ∙ ap (λ n. xor (take n a) (take n b)) (sym is)

@@ -1,0 +1,74 @@
+//! The two AEADs of the library, behind one key type. Sections 4 and 7.3 of the RFC.
+
+use crate::Aead;
+
+ghost { from Rattle.stack_hpkep256.types use Tag };
+
+/// A key, and by its kind the AEAD that it is for.
+#[derive(Drop)]
+pub(crate) enum Keyed {
+    AesKey([u8; 16]),
+    ChaChaKey([u8; 32]),
+}
+
+/// The AEAD that the key is for.
+#[total]
+pub(crate) fn suite(key: &Keyed) -> Aead
+    ensures value { result ≡ specs.suite key.now }
+{
+    match key {
+        Keyed::AesKey(_) => Aead::Aes128Gcm,
+        Keyed::ChaChaKey(_) => Aead::ChaCha20Poly1305,
+    }
+}
+
+/// Whether the AEAD takes these lengths: 2^36 - 32 bytes of text and 2^61 - 1 of `aad` for AES-128-GCM, and
+/// 64 * (2^32 - 1) bytes of text for ChaCha20Poly1305.
+#[total]
+pub(crate) fn fits(key: &Keyed, aad: &[u8], data: &[u8]) -> bool
+    ensures value { result ≡ specs.fits (specs.suite key.now) (length aad.now) (length data.now) }
+{
+    let size = data.len() as u64;
+    match key {
+        Keyed::AesKey(_) => aad.len() as u64 <= 0x1fff_ffff_ffff_ffff && size <= 0xf_ffff_ffe0,
+        Keyed::ChaChaKey(_) => size <= 0x3f_ffff_ffc0,
+    }
+}
+
+/// Seal(key, nonce, aad, pt), section 4: encrypt `data` in place, and return the tag.
+#[total]
+pub(crate) fn seal(key: &Keyed, nonce: &[u8; 12], aad: &[u8], data: &mut [u8]) -> [u8; 16]
+    requires { specs.fits (specs.suite key.now) (length aad.now) (length data.old) ≡ true }
+    ensures value {
+        specs.Seal (specs.suite key.now) (specs.key_bytes key.now) nonce.now aad.now data.old ≡ Ok (data.new ++ result)
+    }
+    ensures size { length data.new ≡ length data.old }
+{
+    match key {
+        Keyed::AesKey(key) => stack_aesgcm::seal_128(key, nonce, aad, data).0,
+        Keyed::ChaChaKey(key) => stack_aead::seal(key, nonce, aad, data).0,
+    }
+}
+
+/// Open(key, nonce, aad, ct), section 4: if the tag is right, decrypt `data` in place. Otherwise `data` is unchanged.
+#[total]
+pub(crate) fn open(key: &Keyed, nonce: &[u8; 12], aad: &[u8], data: &mut [u8], tag: &[u8; 16]) -> bool
+    requires { specs.fits (specs.suite key.now) (length aad.now) (length data.old) ≡ true }
+    ensures opened {
+        result ≡ true
+            → specs.Open (specs.suite key.now) (specs.key_bytes key.now) nonce.now aad.now (data.old ++ tag.now)
+                ≡ Ok data.new
+    }
+    ensures refused {
+        result ≡ false
+            → (specs.Open (specs.suite key.now) (specs.key_bytes key.now) nonce.now aad.now (data.old ++ tag.now)
+                    ≡ Err Tag)
+                × (data.new ≡ data.old)
+    }
+    ensures size { length data.new ≡ length data.old }
+{
+    match key {
+        Keyed::AesKey(key) => stack_aesgcm::open_128(key, nonce, aad, data, tag),
+        Keyed::ChaChaKey(key) => stack_aead::open(key, nonce, aad, data, tag),
+    }
+}

@@ -1,0 +1,462 @@
+-- What the definitions say for every input, and not only at the points of Vectors. A mistake that is in a definition and in
+-- the code together breaks one of these.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_aead.specs.Defs use encrypt as chacha_encrypt, tag as chacha_tag
+from Rattle.stack_aead.specs.Lemmas.RoundTrip use decrypt-encrypt as chacha-twice, encrypt-length as chacha-length
+from Rattle.stack_aesgcm.specs.Defs use AES-128, encrypt as gcm_encrypt, tag as gcm_tag
+from Rattle.stack_aesgcm.specs.Lemmas.RoundTrip use decrypt-encrypt as gcm-twice, encrypt-length as gcm-length
+from Rattle.stack_hpke.specs.Defs use
+    ComputeNonce, I2OSP, LabeledExpand, LabeledExtract, VerifyPSKInputs, got, max_seq, mode_base, mode_psk, xor
+from Rattle.stack_hpkep256.specs.Defs use
+    Context, ContextOpen, ContextSeal, DH, Decap, DeriveKeyPair, Encap, Export, ExtractAndExpand, HPKE_suite_id,
+    KEM_suite_id, KeySchedule, Nk, Open, OpenBase, OpenPSK, OpenParts, Seal, SealBase, SealPSK, SetupBaseR, SetupBaseS,
+    SetupPSKR, SetupPSKS, SetupR, SetupS, candidate, decrypt, encrypt, fits, found, pk, same, search, tag, then
+from Rattle.stack_hpkep256.specs.Lemmas.RoundTrip use
+    base-open-seal, cond-ok, dh-agrees, dh-of, err-ok, ok-same, pk-ok, psk-open-seal, same-eq, then-ok
+from Rattle.stack_hpkep256.types use
+    Aead, Aes128Gcm, ChaCha20Poly1305, Key, Long, Pair, Psk, Refusal, Secret, Spent, Tag
+from Rattle.stack_p256.specs.Defs use G, affine, decode_uncompressed, in_range, infinity, number, point_mul, valid_key
+from Rattle.stack_p256ct.specs.Defs use octets
+from Rattle.stack_p256dh.specs.Defs use decode_key, key_point, shared_secret, with_key, x_bytes
+from Rattle.stack_p256dh.specs.Lemmas.Agreement use has-range, key-of
+from Rattle.stack_p256dh.specs.Lemmas.Borders use no-key
+from Rattle.stack_p256dh.specs.Lemmas.Every use infinity-refused, other-form
+from Rattle.stack_p256dh.specs.Lemmas.Keys use pair
+from Rattle.stack_p256sign.specs.Defs use public_key
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, inl, inr, leb, length, ltb, take, true,
+    ◌&&◌, ◌++◌, ◌∷◌, ◌⊎◌
+from native.Bits use bit_xor_cancel_left
+from native.List use length-append, length-drop, take-append-drop
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- The keys
+
+-- Every secret from 1 to n - 1 has the public key 4 || x || y of its point, and every other one is refused.
+pub pk-each : (secret : List ℕ) → in_range (number secret) ≡ true
+  → (x y : ℕ) × (point_mul 256 (number secret) G ≡ affine x y) × (pk secret ≡ Ok (4 ∷ (octets 32 x ++ octets 32 y)))
+pk-each secret range =
+  let k = key-of secret range in
+  (k.0, k.1, k.3, ap (λ o. then (found Secret o) (λ key. Ok (4 ∷ key))) k.4)
+
+pub pk-refused : (secret : List ℕ) → in_range (number secret) ≡ false → pk secret ≡ Err Secret
+unfolding public_key
+pk-refused secret out = rw out refl
+
+-- A key has 65 bytes, the first is 4, and the point is on the curve with both coordinates below p. Nothing else is taken.
+pub dh-length : (secret key : List ℕ) → eqb (length key) 65 ≡ false → DH secret key ≡ Err Key
+unfolding DH
+dh-length secret key other = rw other refl
+
+pub dh-form : (secret rest : List ℕ) (form : ℕ) → length rest ≡ 64 → eqb form 4 ≡ false → DH secret (form ∷ rest) ≡ Err Key
+dh-form secret rest form size other =
+  dh-of secret (form ∷ rest) (omega only size) ∙ ap (found Key) (other-form secret rest form size other)
+
+pub dh-curve : (secret rest : List ℕ) → length rest ≡ 64 → valid_key rest ≡ false → DH secret (4 ∷ rest) ≡ Err Key
+dh-curve secret rest size off =
+  let longer : eqb (suc (length rest)) 64 ≡ false = grind only size in
+  let right : eqb (length rest) 64 ≡ true = grind only size in
+  dh-of secret (4 ∷ rest) (omega only size)
+    ∙ ap (found Key)
+        (no-key secret (4 ∷ rest) (unfold decode_key decode_uncompressed in rw (longer, right, off) refl))
+
+-- The result is the x-coordinate of the product, all 32 bytes, also if it is zero.
+pub dh-each : (secret rest : List ℕ) (x y : ℕ) → length rest ≡ 64 → in_range (number secret) ≡ true
+  → valid_key rest ≡ true → point_mul 256 (number secret) (key_point rest) ≡ affine x y
+  → DH secret (4 ∷ rest) ≡ Ok (octets 32 x)
+unfolding shared_secret with_key x_bytes
+dh-each secret rest x y size range valid product =
+  let longer : eqb (suc (length rest)) 64 ≡ false = grind only size in
+  let right : eqb (length rest) 64 ≡ true = grind only size in
+  let decoded : decode_key (4 ∷ rest) ≡ Some rest =
+    unfold decode_key decode_uncompressed in rw (longer, right, valid) refl in
+  dh-of secret (4 ∷ rest) (omega only size)
+    ∙ ap (λ t. found Key (cond t (with_key (number secret) (decode_key (4 ∷ rest))) None)) range
+    ∙ ap (λ k. found Key (with_key (number secret) k)) decoded ∙ ap (λ P. found Key (x_bytes P)) product
+
+pub dh-infinity : (secret rest : List ℕ) → length rest ≡ 64 → valid_key rest ≡ true
+  → point_mul 256 (number secret) (key_point rest) ≡ infinity → DH secret (4 ∷ rest) ≡ Err Key
+dh-infinity secret rest size valid product =
+  let longer : eqb (suc (length rest)) 64 ≡ false = grind only size in
+  let right : eqb (length rest) 64 ≡ true = grind only size in
+  let decoded : decode_key (4 ∷ rest) ≡ Some rest =
+    unfold decode_key decode_uncompressed in rw (longer, right, valid) refl in
+  dh-of secret (4 ∷ rest) (omega only size) ∙ ap (found Key) (infinity-refused secret (4 ∷ rest) rest decoded product)
+
+-- ---- DeriveKeyPair
+
+abbrev pub Out : (prk : List ℕ) (from until : ℕ) → Type 0
+Out prk from until = (j : ℕ) → from ≤ j → j < until → in_range (number (candidate prk j)) ≡ false
+
+-- What the loop finds: the first candidate in range, with its public key.
+pub search-says : (left c : ℕ) (prk sk key : List ℕ) → search left c prk ≡ Ok (sk, key)
+  → (d : ℕ) × (c ≤ d) × (d < c + left) × (sk ≡ candidate prk d) × (in_range (number sk) ≡ true) × (pk sk ≡ Ok key)
+      × Out prk c d
+unfolding search
+search-says zero c prk sk key is = absurd (err-ok is)
+search-says (suc left) c prk sk key is =
+  pick (in_range (number (candidate prk c))) refl is (search-says left (c + 1) prk sk key)
+  where
+    Found : Type 0
+    Found =
+      (d : ℕ) × (c ≤ d) × (d < c + suc left) × (sk ≡ candidate prk d) × (in_range (number sk) ≡ true) × (pk sk ≡ Ok key)
+        × Out prk c d
+    Later : Type 0
+    Later =
+      (d : ℕ) × (c + 1 ≤ d) × (d < c + 1 + left) × (sk ≡ candidate prk d) × (in_range (number sk) ≡ true)
+        × (pk sk ≡ Ok key) × Out prk (c + 1) d
+    pick : (t : Bool) → in_range (number (candidate prk c)) ≡ t
+      → cond t (then (pk (candidate prk c)) (λ pkX. Ok (candidate prk c, pkX))) (search left (c + 1) prk) ≡ Ok (sk, key)
+      → (search left (c + 1) prk ≡ Ok (sk, key) → Later) → Found
+    pick true range now _ =
+      let step = then-ok (pk (candidate prk c)) (λ pkX. Ok (candidate prk c, pkX)) (sk, key) now in
+      let both : (candidate prk c, step.0) ≡ (sk, key) = ok-same step.2 in
+      let sk-is : candidate prk c ≡ sk = λ i. (both i).0 in
+      let key-is : step.0 ≡ key = λ i. (both i).1 in
+      ( c, omega, omega, sym sk-is, subst (λ s. in_range (number s) ≡ true) sk-is range
+      , ap pk (sym sk-is) ∙ step.1 ∙ ap Ok key-is, λ j low high. absurd (omega only (low, high)) )
+    pick false out now later =
+      let rest = later now in
+      ( rest.0, omega only rest.1, omega only rest.2, rest.3, rest.4, rest.5
+      , λ j low high.
+          let cases : (j ≡ c) ⊎ (c + 1 ≤ j) = omega only low in
+          elim cases
+            [ inl here ↦ ap (λ n. in_range (number (candidate prk n))) here ∙ out
+            | inr behind ↦ rest.6 j behind high ] )
+
+-- And it gives up only if none of its candidates is in range.
+pub search-gives-up : (left c : ℕ) (prk : List ℕ) (why : Refusal) → search left c prk ≡ Err why
+  → (why ≡ Pair) × Out prk c (c + left)
+unfolding search
+search-gives-up zero c prk why is = (cc only is, λ j low high. absurd (omega only (low, high)))
+search-gives-up (suc left) c prk why is =
+  pick (in_range (number (candidate prk c))) refl is (search-gives-up left (c + 1) prk why)
+  where
+    pick : (t : Bool) → in_range (number (candidate prk c)) ≡ t
+      → cond t (then (pk (candidate prk c)) (λ pkX. Ok (candidate prk c, pkX))) (search left (c + 1) prk) ≡ Err why
+      → (search left (c + 1) prk ≡ Err why → (why ≡ Pair) × Out prk (c + 1) (c + 1 + left))
+      → (why ≡ Pair) × Out prk c (c + suc left)
+    pick true range now _ =
+      let k = pk-each (candidate prk c) range in
+      absurd (err-ok (sym now ∙ ap (λ r. then r (λ pkX. Ok (candidate prk c, pkX))) k.3))
+    pick false out now later =
+      let rest = later now in
+      ( rest.0
+      , λ j low high.
+          let cases : (j ≡ c) ⊎ (c + 1 ≤ j) = omega only low in
+          elim cases
+            [ inl here ↦ ap (λ n. in_range (number (candidate prk n))) here ∙ out
+            | inr behind ↦ rest.1 j behind (omega only high) ] )
+
+-- Section 7.1.3 for every ikm: the secret is the first of the 256 candidates that is in range.
+pub derive-says : (ikm sk key : List ℕ) → DeriveKeyPair ikm ≡ Ok (sk, key)
+  → let prk = LabeledExtract KEM_suite_id [] (bytes "dkp_prk") ikm in
+    (d : ℕ) × (d < 256) × (sk ≡ LabeledExpand KEM_suite_id prk (bytes "candidate") (d ∷ []) 32)
+      × (in_range (number sk) ≡ true) × (pk sk ≡ Ok key) × Out prk 0 d
+unfolding DeriveKeyPair
+derive-says ikm sk key is =
+  let prk = LabeledExtract KEM_suite_id [] (bytes "dkp_prk") ikm in
+  let all = search-says 256 0 prk sk key is in
+  let small : all.0 < 256 = omega only all.2 in
+  let byte : all.0 / 256 ^ 0 % 256 ≡ all.0 = omega only small in
+  ( all.0, small, all.3 ∙ ap (λ b. LabeledExpand KEM_suite_id prk (bytes "candidate") (b ∷ []) 32) byte
+  , all.4, all.5, all.6 )
+
+pub derive-gives-up : (ikm : List ℕ) (why : Refusal) → DeriveKeyPair ikm ≡ Err why
+  → (why ≡ Pair) × Out (LabeledExtract KEM_suite_id [] (bytes "dkp_prk") ikm) 0 256
+unfolding DeriveKeyPair
+derive-gives-up ikm why is = search-gives-up 256 0 (LabeledExtract KEM_suite_id [] (bytes "dkp_prk") ikm) why is
+
+-- ---- The AEADs
+
+pub fits-gcm : (aad text : ℕ) → aad ≤ 2 ^ 61 - 1 → text ≤ 2 ^ 36 - 32 → fits Aes128Gcm aad text ≡ true
+fits-gcm aad text a t = grind
+
+pub fits-chacha : (aad text : ℕ) → text ≤ 64 * (2 ^ 32 - 1) → fits ChaCha20Poly1305 aad text ≡ true
+fits-chacha aad text t = grind
+
+pub fits-gcm-says : (aad text : ℕ) → fits Aes128Gcm aad text ≡ true → (aad ≤ 2 ^ 61 - 1) × (text ≤ 2 ^ 36 - 32)
+fits-gcm-says aad text is = (grind, grind)
+
+pub fits-chacha-says : (aad text : ℕ) → fits ChaCha20Poly1305 aad text ≡ true → text ≤ 64 * (2 ^ 32 - 1)
+fits-chacha-says aad text is = grind
+
+-- Every text that fits is sealed.
+pub seal-each : (aead : Aead) (key nonce aad pt : List ℕ) → fits aead (length aad) (length pt) ≡ true
+  → Seal aead key nonce aad pt ≡ Ok (encrypt aead key nonce pt ++ tag aead key nonce aad (encrypt aead key nonce pt))
+unfolding Seal
+seal-each aead key nonce aad pt room = rw room refl
+
+pub seal-long : (aead : Aead) (key nonce aad pt : List ℕ) → fits aead (length aad) (length pt) ≡ false
+  → Seal aead key nonce aad pt ≡ Err Long
+unfolding Seal
+seal-long aead key nonce aad pt long = rw long refl
+
+encrypt-decrypt : (aead : Aead) (key nonce sent : List ℕ) → encrypt aead key nonce (decrypt aead key nonce sent) ≡ sent
+encrypt-decrypt Aes128Gcm key nonce sent = gcm-twice (AES-128 key) nonce sent
+encrypt-decrypt ChaCha20Poly1305 key nonce sent = chacha-twice key nonce sent
+
+decrypt-length : (aead : Aead) (key nonce sent : List ℕ) → length (decrypt aead key nonce sent) ≡ length sent
+decrypt-length Aes128Gcm key nonce sent = gcm-length (AES-128 key) nonce sent
+decrypt-length ChaCha20Poly1305 key nonce sent = chacha-length key nonce sent
+
+-- What opens to a text is exactly what `Seal` makes of that text. So no other ciphertext opens to it, and no byte of the
+-- tag can be changed.
+pub open-only : (aead : Aead) (key nonce aad ct pt : List ℕ) → Open aead key nonce aad ct ≡ Ok pt
+  → Seal aead key nonce aad pt ≡ Ok ct
+unfolding Open OpenParts
+open-only aead key nonce aad ct pt is =
+  let n = length ct - 16 in
+  let sent = take n ct in
+  let mac = drop n ct in
+  let right = tag aead key nonce aad sent in
+  let one = cond-ok (leb 16 (length ct)) (OpenParts aead key nonce aad sent mac) Tag pt is in
+  let two = cond-ok (fits aead (length aad) (length sent))
+    (cond (same mac right) (Ok (decrypt aead key nonce sent)) (Err Tag)) Long pt one.1 in
+  let three = cond-ok (same mac right) (Ok (decrypt aead key nonce sent)) Tag pt two.1 in
+  let pt-is : decrypt aead key nonce sent ≡ pt = ok-same three.1 in
+  let room : fits aead (length aad) (length pt) ≡ true =
+    ap (fits aead (length aad)) (ap length (sym pt-is) ∙ decrypt-length aead key nonce sent) ∙ two.0 in
+  let sent-is : encrypt aead key nonce pt ≡ sent =
+    ap (encrypt aead key nonce) (sym pt-is) ∙ encrypt-decrypt aead key nonce sent in
+  seal-each aead key nonce aad pt room ∙ ap (λ s. Ok (s ++ tag aead key nonce aad s)) sent-is
+    ∙ ap (λ m. Ok (sent ++ m)) (sym (same-eq mac right three.0)) ∙ ap Ok (take-append-drop n ct)
+
+-- ---- The contexts
+
+pub context-seal-each : (c : Context) (aad pt : List ℕ) → c.seq < 2 ^ 64 - 1
+  → ContextSeal c aad pt ≡ Seal c.aead c.key (ComputeNonce c.base_nonce c.seq) aad pt
+context-seal-each c aad pt below =
+  let test : ltb c.seq max_seq ≡ true = grind only below in
+  ap (λ t. cond t (Seal c.aead c.key (ComputeNonce c.base_nonce c.seq) aad pt) (Err Spent)) test
+
+pub context-open-each : (c : Context) (aad ct : List ℕ) → c.seq < 2 ^ 64 - 1
+  → ContextOpen c aad ct ≡ Open c.aead c.key (ComputeNonce c.base_nonce c.seq) aad ct
+context-open-each c aad ct below =
+  let test : ltb c.seq max_seq ≡ true = grind only below in
+  ap (λ t. cond t (Open c.aead c.key (ComputeNonce c.base_nonce c.seq) aad ct) (Err Spent)) test
+
+pub context-spent : (c : Context) (aad pt ct : List ℕ) → 2 ^ 64 - 1 ≤ c.seq
+  → (ContextSeal c aad pt ≡ Err Spent) × (ContextOpen c aad ct ≡ Err Spent)
+context-spent c aad pt ct full =
+  let test : ltb c.seq max_seq ≡ false = grind only full in
+  ( ap (λ t. cond t (Seal c.aead c.key (ComputeNonce c.base_nonce c.seq) aad pt) (Err Spent)) test
+  , ap (λ t. cond t (Open c.aead c.key (ComputeNonce c.base_nonce c.seq) aad ct) (Err Spent)) test )
+
+-- What a recipient's context opens is what the same context would seal.
+pub context-open-only : (c : Context) (aad ct pt : List ℕ) → ContextOpen c aad ct ≡ Ok pt → ContextSeal c aad pt ≡ Ok ct
+context-open-only c aad ct pt is =
+  let nonce = ComputeNonce c.base_nonce c.seq in
+  let step = cond-ok (ltb c.seq max_seq) (Open c.aead c.key nonce aad ct) Spent pt is in
+  ap (λ t. cond t (Seal c.aead c.key nonce aad pt) (Err Spent)) step.0
+    ∙ open-only c.aead c.key nonce aad ct pt step.1
+
+xor-same : (a b c : List ℕ) → length b ≡ length a → length c ≡ length a → xor a b ≡ xor a c → b ≡ c
+xor-same [] [] [] _ _ _ = refl
+xor-same [] (_ ∷ _) c size _ _ = absurd (omega only size)
+xor-same [] [] (_ ∷ _) _ size _ = absurd (omega only size)
+xor-same (x ∷ a) [] c size _ _ = absurd (omega only size)
+xor-same (x ∷ a) (y ∷ b) [] _ size _ = absurd (omega only size)
+xor-same (x ∷ a) (y ∷ b) (z ∷ c) one two is =
+  let head : bit_xor x y ≡ bit_xor x z = cc only is in
+  let rest : xor a b ≡ xor a c = cc only is in
+  let first : y ≡ z = sym (bit_xor_cancel_left x y) ∙ ap (bit_xor x) head ∙ bit_xor_cancel_left x z in
+  let less : length b ≡ length a = omega only one in
+  let less' : length c ≡ length a = omega only two in
+  cc only (first, xor-same a b c less less' rest)
+
+-- Two messages of one context never have the same nonce: two sequence numbers of 64 bits with the same nonce are equal.
+pub nonces-apart : (base_nonce : List ℕ) (i j : ℕ) → length base_nonce ≡ 12 → i < 2 ^ 64 → j < 2 ^ 64
+  → ComputeNonce base_nonce i ≡ ComputeNonce base_nonce j → i ≡ j
+nonces-apart base_nonce i j size small small' is =
+  let same-bytes : I2OSP i 12 ≡ I2OSP j 12 = xor-same base_nonce (I2OSP i 12) (I2OSP j 12) (sym size) (sym size) is in
+  let b0 : i / 256 ^ 0 % 256 ≡ j / 256 ^ 0 % 256 = cc only same-bytes in
+  let b1 : i / 256 ^ 1 % 256 ≡ j / 256 ^ 1 % 256 = cc only same-bytes in
+  let b2 : i / 256 ^ 2 % 256 ≡ j / 256 ^ 2 % 256 = cc only same-bytes in
+  let b3 : i / 256 ^ 3 % 256 ≡ j / 256 ^ 3 % 256 = cc only same-bytes in
+  let b4 : i / 256 ^ 4 % 256 ≡ j / 256 ^ 4 % 256 = cc only same-bytes in
+  let b5 : i / 256 ^ 5 % 256 ≡ j / 256 ^ 5 % 256 = cc only same-bytes in
+  let b6 : i / 256 ^ 6 % 256 ≡ j / 256 ^ 6 % 256 = cc only same-bytes in
+  let b7 : i / 256 ^ 7 % 256 ≡ j / 256 ^ 7 % 256 = cc only same-bytes in
+  omega only (b0, b1, b2, b3, b4, b5, b6, b7, small, small')
+
+pub export-each : (c : Context) (exporter_context : List ℕ) (L : ℕ) → L ≤ 255 * 32
+  → Export c exporter_context L
+    ≡ Ok (LabeledExpand (HPKE_suite_id c.aead) c.exporter_secret (bytes "sec") exporter_context L)
+export-each c exporter_context L few =
+  let test : leb L 8160 ≡ true = grind only few in
+  ap (λ t. cond t (Ok (LabeledExpand (HPKE_suite_id c.aead) c.exporter_secret (bytes "sec") exporter_context L)) (Err Long))
+    test
+
+pub export-long : (c : Context) (exporter_context : List ℕ) (L : ℕ) → 255 * 32 < L
+  → Export c exporter_context L ≡ Err Long
+export-long c exporter_context L more =
+  let test : leb L 8160 ≡ false = grind only more in
+  ap (λ t. cond t (Ok (LabeledExpand (HPKE_suite_id c.aead) c.exporter_secret (bytes "sec") exporter_context L)) (Err Long))
+    test
+
+-- ---- PSK mode
+
+-- With both inputs there, the setup is the one of mode 1. Without one of them, it is refused before anything else.
+pub psk-given : (aead : Aead) (skE pkR enc skR info psk psk_id : List ℕ) (a b : ℕ)
+  → (SetupPSKS aead skE pkR info (a ∷ psk) (b ∷ psk_id) ≡ SetupS aead 1 skE pkR info (a ∷ psk) (b ∷ psk_id))
+      × (SetupPSKR aead enc skR info (a ∷ psk) (b ∷ psk_id) ≡ SetupR aead 1 enc skR info (a ∷ psk) (b ∷ psk_id))
+psk-given aead skE pkR enc skR info psk psk_id a b = (refl, refl)
+
+pub psk-missing : (aead : Aead) (skE pkR enc skR info psk : List ℕ)
+  → (SetupPSKS aead skE pkR info [] psk ≡ Err Psk) × (SetupPSKS aead skE pkR info psk [] ≡ Err Psk)
+      × (SetupPSKR aead enc skR info [] psk ≡ Err Psk) × (SetupPSKR aead enc skR info psk [] ≡ Err Psk)
+psk-missing aead skE pkR enc skR info [] = (refl, refl, refl, refl)
+psk-missing aead skE pkR enc skR info (a ∷ psk) = (refl, refl, refl, refl)
+
+-- So VerifyPSKInputs of stack_hpke holds for both modes where a setup is made.
+pub psk-verified : (aead : Aead) (skE pkR info psk psk_id : List ℕ) (made : List ℕ × Context)
+  → SetupPSKS aead skE pkR info psk psk_id ≡ Ok made → VerifyPSKInputs mode_psk psk psk_id
+psk-verified aead skE pkR info [] psk_id made is = absurd (err-ok is)
+psk-verified aead skE pkR info (a ∷ psk) [] made is = absurd (err-ok is)
+psk-verified aead skE pkR info (a ∷ psk) (b ∷ psk_id) made is =
+  (refl, λ _. refl, λ no. absurd (cc only no))
+
+-- ---- The steps, written out
+
+-- These say again what the definitions are, with the numbers and labels of the RFC in place of names, for every input. The
+-- vectors have one input each, and would not see a step that is different for an empty info, a short PSK or a zero.
+
+pub suite-ids : (KEM_suite_id ≡ 75 ∷ 69 ∷ 77 ∷ 0 ∷ 16 ∷ [])
+  × (HPKE_suite_id Aes128Gcm ≡ 72 ∷ 80 ∷ 75 ∷ 69 ∷ 0 ∷ 16 ∷ 0 ∷ 1 ∷ 0 ∷ 1 ∷ [])
+  × (HPKE_suite_id ChaCha20Poly1305 ≡ 72 ∷ 80 ∷ 75 ∷ 69 ∷ 0 ∷ 16 ∷ 0 ∷ 1 ∷ 0 ∷ 3 ∷ [])
+suite-ids = (refl, refl, refl)
+
+pub aeads-each : (key nonce aad text : List ℕ)
+  → (encrypt Aes128Gcm key nonce text ≡ gcm_encrypt (AES-128 key) nonce text)
+      × (tag Aes128Gcm key nonce aad text ≡ gcm_tag (AES-128 key) nonce aad text)
+      × (encrypt ChaCha20Poly1305 key nonce text ≡ chacha_encrypt key nonce text)
+      × (tag ChaCha20Poly1305 key nonce aad text ≡ chacha_tag key nonce aad text)
+aeads-each key nonce aad text = (refl, refl, refl, refl)
+
+-- Section 4.1.
+pub shared-each : (dh kem_context : List ℕ)
+  → ExtractAndExpand dh kem_context
+    ≡ LabeledExpand KEM_suite_id (LabeledExtract KEM_suite_id [] (bytes "eae_prk") dh) (bytes "shared_secret") kem_context
+        32
+unfolding ExtractAndExpand
+shared-each dh kem_context = refl
+
+pub encap-each : (skE pkR enc dh : List ℕ) → pk skE ≡ Ok enc → DH skE pkR ≡ Ok dh
+  → Encap skE pkR ≡ Ok (ExtractAndExpand dh (enc ++ pkR), enc)
+encap-each skE pkR enc dh own product =
+  let rest : List ℕ → Result (List ℕ × List ℕ) Refusal =
+    λ e. then (DH skE pkR) (λ d. Ok (ExtractAndExpand d (e ++ pkR), e)) in
+  let last : List ℕ → Result (List ℕ × List ℕ) Refusal = λ d. Ok (ExtractAndExpand d (enc ++ pkR), enc) in
+  ap (λ r. then r rest) own ∙ ap (λ r. then r last) product
+
+pub decap-each : (enc skR pkR dh : List ℕ) → pk skR ≡ Ok pkR → DH skR enc ≡ Ok dh
+  → Decap enc skR ≡ Ok (ExtractAndExpand dh (enc ++ pkR))
+decap-each enc skR pkR dh own product =
+  let rest : List ℕ → Result (List ℕ) Refusal = λ p. then (DH skR enc) (λ d. Ok (ExtractAndExpand d (enc ++ p))) in
+  let last : List ℕ → Result (List ℕ) Refusal = λ d. Ok (ExtractAndExpand d (enc ++ pkR)) in
+  ap (λ r. then r rest) own ∙ ap (λ r. then r last) product
+
+-- Section 5.1.
+pub schedule-each : (aead : Aead) (mode : ℕ) (shared info psk psk_id : List ℕ)
+  → let suite = HPKE_suite_id aead in
+    let context =
+      mode ∷ (LabeledExtract suite [] (bytes "psk_id_hash") psk_id ++ LabeledExtract suite [] (bytes "info_hash") info) in
+    let secret = LabeledExtract suite shared (bytes "secret") psk in
+    let made = KeySchedule aead mode shared info psk psk_id in
+    (made.aead ≡ aead) × (made.key ≡ LabeledExpand suite secret (bytes "key") context (Nk aead))
+      × (made.base_nonce ≡ LabeledExpand suite secret (bytes "base_nonce") context 12) × (made.seq ≡ 0)
+      × (made.exporter_secret ≡ LabeledExpand suite secret (bytes "exp") context 32)
+unfolding KeySchedule
+schedule-each aead mode shared info psk psk_id = (refl, refl, refl, refl, refl)
+
+pub key-sizes : (Nk Aes128Gcm ≡ 16) × (Nk ChaCha20Poly1305 ≡ 32)
+key-sizes = (refl, refl)
+
+-- Sections 5.1.1 and 5.1.2.
+pub setups-each : (aead : Aead) (skE pkR enc skR info psk psk_id shared sent : List ℕ) (mode : ℕ)
+  → Encap skE pkR ≡ Ok (shared, sent) → Decap enc skR ≡ Ok shared
+  → (SetupBaseS aead skE pkR info ≡ Ok (sent, KeySchedule aead 0 shared info [] []))
+      × (SetupBaseR aead enc skR info ≡ Ok (KeySchedule aead 0 shared info [] []))
+      × (SetupS aead mode skE pkR info psk psk_id ≡ Ok (sent, KeySchedule aead mode shared info psk psk_id))
+      × (SetupR aead mode enc skR info psk psk_id ≡ Ok (KeySchedule aead mode shared info psk psk_id))
+setups-each aead skE pkR enc skR info psk psk_id shared sent mode one other =
+  let s : (m : ℕ) (k i : List ℕ) → List ℕ × List ℕ → Result (List ℕ × Context) Refusal =
+    λ m k i made. Ok (made.1, KeySchedule aead m made.0 info k i) in
+  let r : (m : ℕ) (k i : List ℕ) → List ℕ → Result Context Refusal = λ m k i made. Ok (KeySchedule aead m made info k i) in
+  ( ap (λ x. then x (s 0 [] [])) one, ap (λ x. then x (r 0 [] [])) other
+  , ap (λ x. then x (s mode psk psk_id)) one, ap (λ x. then x (r mode psk psk_id)) other )
+
+-- Section 6.1: the setup, and then the message with number 0.
+pub shots-each : (aead : Aead) (skE pkR enc skR info aad pt ct psk psk_id : List ℕ)
+  → (SealBase aead skE pkR info aad pt
+        ≡ then (SetupBaseS aead skE pkR info) (λ made. then (ContextSeal made.1 aad pt) (λ ct. Ok (made.0, ct))))
+      × (OpenBase aead enc skR info aad ct ≡ then (SetupBaseR aead enc skR info) (λ c. ContextOpen c aad ct))
+      × (SealPSK aead skE pkR info aad pt psk psk_id
+          ≡ then (SetupPSKS aead skE pkR info psk psk_id)
+              (λ made. then (ContextSeal made.1 aad pt) (λ ct. Ok (made.0, ct))))
+      × (OpenPSK aead enc skR info aad ct psk psk_id
+          ≡ then (SetupPSKR aead enc skR info psk psk_id) (λ c. ContextOpen c aad ct))
+shots-each aead skE pkR enc skR info aad pt ct psk psk_id = (refl, refl, refl, refl)
+
+-- ---- Two honest sides
+
+-- Any two secrets in range give a setup.
+pub setup-each : (aead : Aead) (mode : ℕ) (skE skR info psk psk_id : List ℕ) → in_range (number skE) ≡ true
+  → in_range (number skR) ≡ true
+  → (pkR enc : List ℕ) × (c : Context) × (pk skR ≡ Ok pkR) × (pk skE ≡ Ok enc)
+      × (SetupS aead mode skE pkR info psk psk_id ≡ Ok (enc, c)) × (c.seq ≡ 0) × (c.aead ≡ aead)
+unfolding KeySchedule
+setup-each aead mode skE skR info psk psk_id range range' =
+  let e = pk-each skE range in
+  let r = pk-each skR range' in
+  let enc : List ℕ = 4 ∷ (octets 32 e.0 ++ octets 32 e.1) in
+  let pkR : List ℕ = 4 ∷ (octets 32 r.0 ++ octets 32 r.1) in
+  let dh = dh-agrees skE skR enc pkR e.3 r.3 in
+  let shared = ExtractAndExpand dh.0 (enc ++ pkR) in
+  let made : Encap skE pkR ≡ Ok (shared, enc) =
+    ap (λ k. then k (λ enc. then (DH skE pkR) (λ d. Ok (ExtractAndExpand d (enc ++ pkR), enc)))) e.3
+      ∙ ap (λ k. then k (λ d. Ok (ExtractAndExpand d (enc ++ pkR), enc))) dh.1 in
+  ( pkR, enc, KeySchedule aead mode shared info psk psk_id, r.3, e.3
+  , ap (λ k. then k (λ made. Ok (made.1, KeySchedule aead mode made.0 info psk psk_id))) made
+  , refl, refl )
+
+delivered : (c : Context) (aead : Aead) (aad pt : List ℕ) → c.seq ≡ 0 → c.aead ≡ aead
+  → fits aead (length aad) (length pt) ≡ true → (ct : List ℕ) × (ContextSeal c aad pt ≡ Ok ct)
+delivered c aead aad pt new is room =
+  let below : c.seq < 2 ^ 64 - 1 = omega only new in
+  let nonce = ComputeNonce c.base_nonce c.seq in
+  let sent = encrypt c.aead c.key nonce pt in
+  ( sent ++ tag c.aead c.key nonce aad sent
+  , context-seal-each c aad pt below
+      ∙ seal-each c.aead c.key nonce aad pt (ap (λ a. fits a (length aad) (length pt)) is ∙ room))
+
+-- The sender and the recipient have any two secrets in range, and the text fits. Then the recipient has a public key, the
+-- text is sealed to it, and it opens to the text. No refusal is possible.
+pub base-delivers : (aead : Aead) (skE skR info aad pt : List ℕ) → in_range (number skE) ≡ true
+  → in_range (number skR) ≡ true → fits aead (length aad) (length pt) ≡ true
+  → (pkR enc ct : List ℕ) × (pk skR ≡ Ok pkR) × (SealBase aead skE pkR info aad pt ≡ Ok (enc, ct))
+      × (OpenBase aead enc skR info aad ct ≡ Ok pt)
+base-delivers aead skE skR info aad pt range range' room =
+  let s = setup-each aead mode_base skE skR info [] [] range range' in
+  let m = delivered s.2 aead aad pt s.6 s.7 room in
+  let sealed : SealBase aead skE s.0 info aad pt ≡ Ok (s.1, m.0) =
+    ap (λ r. then r (λ made. then (ContextSeal made.1 aad pt) (λ ct. Ok (made.0, ct)))) s.5
+      ∙ ap (λ r. then r (λ ct. Ok (s.1, ct))) m.1 in
+  (s.0, s.1, m.0, s.3, sealed, base-open-seal aead skE skR s.0 info aad pt s.1 m.0 s.3 sealed)
+
+pub psk-delivers : (aead : Aead) (skE skR info aad pt psk psk_id : List ℕ) → in_range (number skE) ≡ true
+  → in_range (number skR) ≡ true → fits aead (length aad) (length pt) ≡ true → got psk ≡ true → got psk_id ≡ true
+  → (pkR enc ct : List ℕ) × (pk skR ≡ Ok pkR) × (SealPSK aead skE pkR info aad pt psk psk_id ≡ Ok (enc, ct))
+      × (OpenPSK aead enc skR info aad ct psk psk_id ≡ Ok pt)
+psk-delivers aead skE skR info aad pt psk psk_id range range' room have have' =
+  let s = setup-each aead mode_psk skE skR info psk psk_id range range' in
+  let m = delivered s.2 aead aad pt s.6 s.7 room in
+  let setup : SetupPSKS aead skE s.0 info psk psk_id ≡ Ok (s.1, s.2) =
+    (λ i. cond (have i && have' i) (SetupS aead mode_psk skE s.0 info psk psk_id) (Err Psk)) ∙ s.5 in
+  let sealed : SealPSK aead skE s.0 info aad pt psk psk_id ≡ Ok (s.1, m.0) =
+    ap (λ r. then r (λ made. then (ContextSeal made.1 aad pt) (λ ct. Ok (made.0, ct)))) setup
+      ∙ ap (λ r. then r (λ ct. Ok (s.1, ct))) m.1 in
+  (s.0, s.1, m.0, s.3, sealed, psk-open-seal aead skE skR s.0 info aad pt psk psk_id s.1 m.0 s.3 sealed)

@@ -1,0 +1,45 @@
+//! Seal secret bytes with a secret ephemeral key and a secret PSK, and open with a secret key. Export a secret, and derive a
+//! key pair from a secret. `timing/trace.py` replaces the marker.
+//!
+//! Two bits of the keys are fixed, so that they are in the range 1 to n - 1. The library says at once that another one is no
+//! secret key, and that is not a secret. The check of the other side's public key branches on its bytes, which are
+//! public. So that key is always the same here. The recipient then has a message that was not sealed for it, and refuses the tag.
+#![total]
+
+use stack_hpkep256::{Aead, Refusal, derive_key_pair, open_base, seal_base, setup_psk_r, setup_psk_s};
+
+const SECRET: [u8; 32] = *b"RATTLESTACK-TIMING-SECRET-BYTES!";
+
+/// pkRm of RFC 9180, appendix A.3.1.
+const THEIRS: [u8; 65] = [
+    0x04, 0xfe, 0x8c, 0x19, 0xce, 0x09, 0x05, 0x19, 0x1e, 0xbc, 0x29, 0x8a, 0x92, 0x45, 0x79, 0x25,
+    0x31, 0xf2, 0x6f, 0x0c, 0xec, 0xe2, 0x46, 0x06, 0x39, 0xe8, 0xbc, 0x39, 0xcb, 0x7f, 0x70, 0x6a,
+    0x82, 0x6a, 0x77, 0x9b, 0x4c, 0xf9, 0x69, 0xb8, 0xa0, 0xe5, 0x39, 0xc7, 0xf6, 0x2f, 0xb3, 0xd3,
+    0x0a, 0xd6, 0xaa, 0x8f, 0x80, 0xe3, 0x0f, 0x1d, 0x12, 0x8a, 0xaf, 0xd6, 0x8a, 0x2c, 0xe7, 0x2e,
+    0xa0,
+];
+
+fn main() -> u8 {
+    let secret = SECRET;
+    let mut own = SECRET;
+    own[0] = own[0] & 127;
+    own[31] = own[31] | 1;
+    let Ok((made, public)) = derive_key_pair(&secret) else { return 1; };
+    let mut data = secret;
+    let Ok((enc, tag)) = seal_base(Aead::Aes128Gcm, &own, &THEIRS, b"info", b"aad", &mut data) else { return 2; };
+    if open_base(Aead::Aes128Gcm, &THEIRS, &own, b"info", b"aad", &mut data, &tag) != Err(Refusal::Tag) {
+        return 3;
+    }
+    let Ok((_, mut sender)) = setup_psk_s(Aead::ChaCha20Poly1305, &own, &THEIRS, b"info", &secret, b"name") else {
+        return 4;
+    };
+    let mut text = secret;
+    let Ok(tag) = sender.seal(b"aad", &mut text) else { return 5; };
+    let Ok(mut recipient) = setup_psk_r(Aead::ChaCha20Poly1305, &THEIRS, &own, b"info", &secret, b"name") else { return 6; };
+    if recipient.open(b"aad", &mut text, &tag) != Err(Refusal::Tag) {
+        return 7;
+    }
+    let mut shared = [0u8; 40];
+    let Ok(_) = recipient.export(b"label", &mut shared) else { return 8; };
+    made[0] ^ public[1] ^ enc[1] ^ data[0] ^ text[31] ^ shared[39]
+}

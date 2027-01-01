@@ -1,0 +1,51 @@
+//! HPKE (RFC 9180), hybrid public key encryption, with DHKEM(P-256, HKDF-SHA256) and HKDF-SHA256, and with AES-128-GCM
+//! or ChaCha20Poly1305, in base mode and PSK mode. The functions are proved equal to the definitions in
+//! `specs/Defs.antt`.
+//!
+//! The library makes no random bytes. Every setup on the sender's side takes the secret `ephemeral`. It has to be 32
+//! fresh random bytes each time, never used before or after. Using one twice for the same recipient and `info` gives the
+//! same key and nonces twice, which gives the texts away. With AES-128-GCM it also lets others make messages.
+//!
+//! No branch, index, shift amount or division depends on a secret key that is in range, a shared secret, a PSK or a text.
+//! Only lengths, the sequence number and the answer to whether something is refused decide what runs. That is how the
+//! code is written. The proofs do not cover timing.
+#![total]
+
+mod cipher;
+mod context;
+mod kdf;
+mod kem;
+mod single;
+
+/// The AEAD of the suite, section 7.3.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Aead {
+    /// AES-128-GCM, 0x0001.
+    Aes128Gcm,
+    /// ChaCha20Poly1305, 0x0003.
+    ChaCha20Poly1305,
+}
+
+/// Why a function of this library refuses.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Refusal {
+    /// The caller's own secret key, or `ephemeral`, is 0 or not below the order of the curve.
+    Secret,
+    /// The public key of the other side, or `enc`, is not a point of the curve in the uncompressed form of 65 bytes. The
+    /// definition also gives this if the product is the point at infinity.
+    Key,
+    /// `psk` or `psk_id` is empty.
+    Psk,
+    /// The text or `aad` is longer than the AEAD takes, or more than 8160 bytes are to be exported.
+    Long,
+    /// The context has no sequence number left.
+    Spent,
+    /// The tag is not right: the message was changed, or is for another key, `info`, `aad` or sequence number.
+    Tag,
+    /// 256 candidates for a key pair in a row are not in range. Nobody knows an input for which that happens.
+    Pair,
+}
+
+pub use context::{RecipientContext, SenderContext, setup_base_r, setup_base_s, setup_psk_r, setup_psk_s};
+pub use kem::{derive_key_pair, public_key};
+pub use single::{open_base, open_psk, seal_base, seal_psk};

@@ -1,0 +1,131 @@
+//! The single-shot functions, section 6.1 of the RFC.
+
+use crate::{Aead, Refusal};
+use crate::context::{setup_base_r, setup_base_s, setup_psk_r, setup_psk_s};
+
+/// SealBase, section 6.1: one message with its own setup. Encrypt `data` in place, and return `enc` and the tag. The
+/// RFC's ct is `data` and then the tag.
+///
+/// `ephemeral` has to be 32 fresh random bytes for every call. The refusals are those of `setup_base_s`, and `Long`.
+/// `data` is then still the plaintext, so do not send it.
+#[total]
+pub fn seal_base(
+    aead: Aead, ephemeral: &[u8; 32], recipient: &[u8], info: &[u8], aad: &[u8], data: &mut [u8],
+) -> Result<([u8; 65], [u8; 16]), Refusal>
+    ensures value {
+        (enc tag : List ℕ) → result ≡ Ok (enc, tag)
+            → specs.SealBase aead ephemeral.now recipient.now info.now aad.now data.old ≡ Ok (enc, data.new ++ tag)
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → (specs.SealBase aead ephemeral.now recipient.now info.now aad.now data.old ≡ Err why)
+                × (data.new ≡ data.old)
+    }
+    ensures size { length data.new ≡ length data.old }
+{
+    let (enc, mut context) = match setup_base_s(aead, ephemeral, recipient, info) {
+        Err(why) => return Err(why),
+        Ok(made) => made,
+    };
+    match context.seal(aad, data) {
+        Err(why) => Err(why),
+        Ok(tag) => Ok((enc, tag)),
+    }
+}
+
+/// OpenBase, section 6.1: one message with its own setup. The RFC's ct is `data` and then `tag`. If the tag is right,
+/// decrypt `data` in place. Otherwise `data` is as it was.
+///
+/// `round_trip` says that what `seal_base` made for the public key of `secret` opens, and gives the text.
+#[total]
+pub fn open_base(
+    aead: Aead, enc: &[u8], secret: &[u8; 32], info: &[u8], aad: &[u8], data: &mut [u8], tag: &[u8; 16],
+) -> Result<(), Refusal>
+    ensures opened {
+        result ≡ Ok tt
+            → specs.OpenBase aead enc.now secret.now info.now aad.now (data.old ++ tag.now) ≡ Ok data.new
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → (specs.OpenBase aead enc.now secret.now info.now aad.now (data.old ++ tag.now) ≡ Err why)
+                × (data.new ≡ data.old)
+    }
+    ensures round_trip {
+        (ephemeral recipient text : List ℕ) → specs.pk secret.now ≡ Ok recipient
+            → specs.SealBase aead ephemeral recipient info.now aad.now text ≡ Ok (enc.now, data.old ++ tag.now)
+            → (result ≡ Ok tt) × (data.new ≡ text)
+    }
+    ensures size { length data.new ≡ length data.old }
+{
+    let mut context = match setup_base_r(aead, enc, secret, info) {
+        Err(why) => return Err(why),
+        Ok(made) => made,
+    };
+    context.open(aad, data, tag)
+}
+
+/// SealPSK, section 6.1: one message with its own setup. Encrypt `data` in place, and return `enc` and the tag. The
+/// RFC's ct is `data` and then the tag.
+///
+/// `ephemeral` has to be 32 fresh random bytes for every call. The refusals are those of `setup_psk_s`, and `Long`.
+/// `data` is then still the plaintext, so do not send it.
+#[total]
+pub fn seal_psk(
+    aead: Aead, ephemeral: &[u8; 32], recipient: &[u8], info: &[u8], aad: &[u8], data: &mut [u8], psk: &[u8],
+    psk_id: &[u8],
+) -> Result<([u8; 65], [u8; 16]), Refusal>
+    ensures value {
+        (enc tag : List ℕ) → result ≡ Ok (enc, tag)
+            → specs.SealPSK aead ephemeral.now recipient.now info.now aad.now data.old psk.now psk_id.now
+                ≡ Ok (enc, data.new ++ tag)
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → (specs.SealPSK aead ephemeral.now recipient.now info.now aad.now data.old psk.now psk_id.now ≡ Err why)
+                × (data.new ≡ data.old)
+    }
+    ensures size { length data.new ≡ length data.old }
+{
+    let (enc, mut context) = match setup_psk_s(aead, ephemeral, recipient, info, psk, psk_id) {
+        Err(why) => return Err(why),
+        Ok(made) => made,
+    };
+    match context.seal(aad, data) {
+        Err(why) => Err(why),
+        Ok(tag) => Ok((enc, tag)),
+    }
+}
+
+/// OpenPSK, section 6.1: one message with its own setup. The RFC's ct is `data` and then `tag`. If the tag is right,
+/// decrypt `data` in place. Otherwise `data` is as it was.
+///
+/// `round_trip` says that what `seal_psk` made for the public key of `secret` opens, and gives the text.
+#[total]
+pub fn open_psk(
+    aead: Aead, enc: &[u8], secret: &[u8; 32], info: &[u8], aad: &[u8], data: &mut [u8], tag: &[u8; 16], psk: &[u8],
+    psk_id: &[u8],
+) -> Result<(), Refusal>
+    ensures opened {
+        result ≡ Ok tt
+            → specs.OpenPSK aead enc.now secret.now info.now aad.now (data.old ++ tag.now) psk.now psk_id.now
+                ≡ Ok data.new
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → (specs.OpenPSK aead enc.now secret.now info.now aad.now (data.old ++ tag.now) psk.now psk_id.now ≡ Err why)
+                × (data.new ≡ data.old)
+    }
+    ensures round_trip {
+        (ephemeral recipient text : List ℕ) → specs.pk secret.now ≡ Ok recipient
+            → specs.SealPSK aead ephemeral recipient info.now aad.now text psk.now psk_id.now
+                ≡ Ok (enc.now, data.old ++ tag.now)
+            → (result ≡ Ok tt) × (data.new ≡ text)
+    }
+    ensures size { length data.new ≡ length data.old }
+{
+    let mut context = match setup_psk_r(aead, enc, secret, info, psk, psk_id) {
+        Err(why) => return Err(why),
+        Ok(made) => made,
+    };
+    context.open(aad, data, tag)
+}

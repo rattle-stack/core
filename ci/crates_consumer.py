@@ -89,6 +89,7 @@ TESTS = [
     ("p256sign/tests", "p256sign_vectors", "p256sign"),
     ("p256dh/tests", "p256dh_vectors", "p256dh"),
     ("webpush/tests", "webpush_vectors", "webpush"),
+    ("hpkep256/tests", "hpkep256_vectors", "hpkep256"),
 ]
 FOLDERS = ("src", "specs", "lemmas", "proofs")
 MODULE = """bazel_dep(name = "rattle")

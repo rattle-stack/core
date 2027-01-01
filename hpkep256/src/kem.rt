@@ -1,0 +1,101 @@
+//! DHKEM(P-256, HKDF-SHA256), sections 4.1 and 7.1 of the RFC.
+
+use stack_p256dh::shared_secret;
+
+use crate::Refusal;
+use crate::kdf::{append, labeled_expand_32, labeled_extract};
+
+ghost { from text.TextBytes use bytes };
+
+/// The suite_id inside the KEM, section 4.1: "KEM" and then kem_id in two bytes.
+#[total]
+fn kem_suite_id() -> [u8; 5]
+    ensures value { result ≡ specs.KEM_suite_id }
+{
+    [0x4b, 0x45, 0x4d, 0x00, 0x10]
+}
+
+/// The public key of a secret key, in the form that HPKE sends: the byte 4, and then x and y. The secret is a number in 32
+/// bytes, the highest first. `Secret` if it is 0 or not below the order of the curve. That happens to about one in 2^32
+/// random secrets: then take 32 new bytes.
+#[total]
+pub fn public_key(secret: &[u8; 32]) -> Result<[u8; 65], Refusal>
+    ensures value { result ≡ specs.pk secret.now }
+{
+    let Some(key) = stack_p256sign::public_key(secret) else {
+        return Err(Refusal::Secret);
+    };
+    let mut out = [4u8; 65];
+    append(&mut out, 1, &key);
+    Ok(out)
+}
+
+/// DeriveKeyPair(ikm), section 7.1.3: a secret key and its public key. `ikm` should be at least 32 bytes with at least
+/// 32 bytes of entropy, and should not be used for anything else. The same `ikm` always gives the same pair.
+///
+/// This goes on to the next candidate if one is 0 or not below the order, which shows in the time.
+#[total]
+pub fn derive_key_pair(ikm: &[u8]) -> Result<([u8; 32], [u8; 65]), Refusal>
+    ensures value { result ≡ specs.DeriveKeyPair ikm.now }
+{
+    let suite = kem_suite_id();
+    let dkp_prk = labeled_extract(&suite, &[], b"dkp_prk", ikm);
+    let mut counter: u32 = 0;
+    while counter < 256 {
+        let secret = labeled_expand_32(&suite, &dkp_prk, b"candidate", &[counter as u8]);
+        if let Ok(public) = public_key(&secret) {
+            return Ok((secret, public));
+        }
+        counter += 1;
+    }
+    Err(Refusal::Pair)
+}
+
+/// DH(skX, pkY) for a public key in its serialized form, with the checks of section 7.1.4.
+#[total]
+fn dh(secret: &[u8; 32], their_key: &[u8]) -> Result<[u8; 32], Refusal>
+    ensures value { result ≡ specs.DH secret.now their_key.now }
+{
+    if their_key.len() != 65 {
+        return Err(Refusal::Key);
+    }
+    match shared_secret(secret, their_key) {
+        None => Err(Refusal::Key),
+        Some(shared) => Ok(shared),
+    }
+}
+
+/// ExtractAndExpand(dh, kem_context), section 4.1, where kem_context is `enc` and then `public`.
+#[total]
+fn extract_and_expand(dh: &[u8; 32], enc: &[u8], public: &[u8]) -> [u8; 32]
+    requires { length enc.now ≡ 65 × length public.now ≡ 65 }
+    ensures value { result ≡ specs.ExtractAndExpand dh.now (enc.now ++ public.now) }
+{
+    let suite = kem_suite_id();
+    let mut kem_context = [0u8; 130];
+    append(&mut kem_context, 0, enc);
+    append(&mut kem_context, 65, public);
+    let eae_prk = labeled_extract(&suite, &[], b"eae_prk", dh);
+    labeled_expand_32(&suite, &eae_prk, b"shared_secret", &kem_context)
+}
+
+/// Encap(pkR), section 4.1: the shared secret, and enc.
+#[total]
+pub(crate) fn encap(ephemeral: &[u8; 32], recipient: &[u8]) -> Result<([u8; 32], [u8; 65]), Refusal>
+    ensures value { result ≡ specs.Encap ephemeral.now recipient.now }
+{
+    let enc = match public_key(ephemeral) { Err(why) => return Err(why), Ok(key) => key };
+    let secret = match dh(ephemeral, recipient) { Err(why) => return Err(why), Ok(value) => value };
+    let shared = extract_and_expand(&secret, &enc, recipient);
+    Ok((shared, enc))
+}
+
+/// Decap(enc, skR), section 4.1.
+#[total]
+pub(crate) fn decap(enc: &[u8], secret: &[u8; 32]) -> Result<[u8; 32], Refusal>
+    ensures value { result ≡ specs.Decap enc.now secret.now }
+{
+    let public = match public_key(secret) { Err(why) => return Err(why), Ok(key) => key };
+    let product = match dh(secret, enc) { Err(why) => return Err(why), Ok(value) => value };
+    Ok(extract_and_expand(&product, enc, &public))
+}

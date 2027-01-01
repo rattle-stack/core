@@ -1,0 +1,110 @@
+-- What the parts of the code make, stated on the definitions: a sealed text, an opened one, and one turn of the search
+-- for a key pair.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_aesgcm.specs.Defs use max_aad, max_text
+from Rattle.stack_hpke.specs.Defs use I2OSP, LabeledExpand, LabeledExtract
+from Rattle.stack_hpkep256.specs.Defs use
+    DH, KEM_suite_id, Open, OpenParts, Seal, candidate, decrypt, encrypt, fits, found, pk, same, search, tag, then
+from Rattle.stack_hpkep256.specs.Lemmas.RoundTrip use open-parts, pk-ok, same-eq, same-refl
+from Rattle.stack_hpkep256.types use Aead, Aes128Gcm, ChaCha20Poly1305, Key, Long, Pair, Refusal, Secret, Tag
+from Rattle.stack_p256.specs.Defs use in_range, number
+from Rattle.stack_p256dh.specs.Lemmas.Agreement use has-range, key-of
+from Rattle.stack_p256sign.specs.Defs use public_key
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, false, leb, length, true, ◌&&◌, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+pub sealed_is : (aead : Aead) (key nonce aad pt new mac : List ℕ) → fits aead (length aad) (length pt) ≡ true
+  → new ≡ encrypt aead key nonce pt → mac ≡ tag aead key nonce aad (encrypt aead key nonce pt)
+  → Seal aead key nonce aad pt ≡ Ok (new ++ mac)
+unfolding Seal
+sealed_is aead key nonce aad pt new mac room new-is mac-is =
+  let sent = encrypt aead key nonce pt in
+  ap (λ t. cond t (Ok (sent ++ tag aead key nonce aad sent)) (Err Long)) room
+    ∙ (λ i. Ok (sym new-is i ++ sym mac-is i))
+
+pub opened_is : (aead : Aead) (key nonce aad sent mac new : List ℕ) → length mac ≡ 16
+  → fits aead (length aad) (length sent) ≡ true → mac ≡ tag aead key nonce aad sent
+  → new ≡ decrypt aead key nonce sent → Open aead key nonce aad (sent ++ mac) ≡ Ok new
+unfolding OpenParts
+opened_is aead key nonce aad sent mac new size room mac-is new-is =
+  let right = tag aead key nonce aad sent in
+  open-parts aead key nonce aad sent mac size
+    ∙ ap (λ t. cond t (cond (same mac right) (Ok (decrypt aead key nonce sent)) (Err Tag)) (Err Long)) room
+    ∙ ap (λ t. cond t (Ok (decrypt aead key nonce sent)) (Err Tag)) (ap (λ m. same m right) mac-is ∙ same-refl right)
+    ∙ ap Ok (sym new-is)
+
+differ : (one other : List ℕ) → (one ≡ other → ⊥) → same one other ≡ false
+differ one other apart = pick (same one other) refl
+  where
+    pick : (t : Bool) → same one other ≡ t → same one other ≡ false
+    pick true is = absurd (apart (same-eq one other is))
+    pick false is = is
+
+pub closed_is : (aead : Aead) (key nonce aad sent mac : List ℕ) → length mac ≡ 16
+  → fits aead (length aad) (length sent) ≡ true → (mac ≡ tag aead key nonce aad sent → ⊥)
+  → Open aead key nonce aad (sent ++ mac) ≡ Err Tag
+unfolding OpenParts
+closed_is aead key nonce aad sent mac size room apart =
+  let right = tag aead key nonce aad sent in
+  open-parts aead key nonce aad sent mac size
+    ∙ ap (λ t. cond t (cond (same mac right) (Ok (decrypt aead key nonce sent)) (Err Tag)) (Err Long)) room
+    ∙ ap (λ t. cond t (Ok (decrypt aead key nonce sent)) (Err Tag)) (differ mac right apart)
+
+pub too_long_seal : (aead : Aead) (key nonce aad pt : List ℕ) → fits aead (length aad) (length pt) ≡ false
+  → Seal aead key nonce aad pt ≡ Err Long
+unfolding Seal
+too_long_seal aead key nonce aad pt long =
+  ap (λ t. cond t (Ok (encrypt aead key nonce pt ++ tag aead key nonce aad (encrypt aead key nonce pt))) (Err Long)) long
+
+pub too_long_open : (aead : Aead) (key nonce aad sent mac : List ℕ) → length mac ≡ 16
+  → fits aead (length aad) (length sent) ≡ false → Open aead key nonce aad (sent ++ mac) ≡ Err Long
+unfolding OpenParts
+too_long_open aead key nonce aad sent mac size long =
+  open-parts aead key nonce aad sent mac size
+    ∙ ap (λ t.
+        cond t (cond (same mac (tag aead key nonce aad sent)) (Ok (decrypt aead key nonce sent)) (Err Tag)) (Err Long))
+        long
+
+-- What `fits` says for AES-128-GCM.
+pub gcm_room : (aad_length text_length : ℕ) → fits Aes128Gcm aad_length text_length ≡ true
+  → (aad_length ≤ max_aad) × (text_length ≤ max_text)
+gcm_room aad_length text_length room = (grind, grind)
+
+-- ---- DeriveKeyPair
+
+-- A secret without a public key is out of range.
+pub out_of_range : (secret : List ℕ) (why : Refusal) → pk secret ≡ Err why → in_range (number secret) ≡ false
+out_of_range secret why refused = pick (in_range (number secret)) refl
+  where
+    pick : (t : Bool) → in_range (number secret) ≡ t → in_range (number secret) ≡ false
+    pick false is = is
+    pick true is =
+      let k = key-of secret is in
+      let given = ap (λ o. then (found Secret o) (λ key. Ok (4 ∷ key))) k.4 in
+      absurd (cc only (given, refused))
+
+pub counter_byte : (c : ℕ) → c < 256 → c ∷ [] ≡ I2OSP c 1
+counter_byte c small = let same-byte : c ≡ c / 256 ^ 0 % 256 = omega in ap (λ b. b ∷ []) same-byte
+
+pub search_hit : (left c : ℕ) (prk key : List ℕ) → pk (candidate prk c) ≡ Ok key
+  → search (suc left) c prk ≡ Ok (candidate prk c, key)
+unfolding search
+search_hit left c prk key is =
+  let p = pk-ok (candidate prk c) key is in
+  ap (λ t. cond t (then (pk (candidate prk c)) (λ pkX. Ok (candidate prk c, pkX))) (search left (c + 1) prk))
+      (has-range (candidate prk c) p.0 p.1)
+    ∙ ap (λ r. then r (λ pkX. Ok (candidate prk c, pkX))) is
+
+pub search_miss : (left c : ℕ) (prk : List ℕ) (why : Refusal) → pk (candidate prk c) ≡ Err why
+  → search (suc left) c prk ≡ search left (c + 1) prk
+unfolding search
+search_miss left c prk why is =
+  ap (λ t. cond t (then (pk (candidate prk c)) (λ pkX. Ok (candidate prk c, pkX))) (search left (c + 1) prk))
+    (out_of_range (candidate prk c) why is)
+
+pub search_end : (c : ℕ) (prk : List ℕ) → search zero c prk ≡ Err Pair
+unfolding search
+search_end c prk = refl

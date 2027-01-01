@@ -1,0 +1,548 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Parts
+pub mod Steps
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.stack_hkdf.specs.Defs use T, expand
+from Rattle.stack_hmac.specs.Defs use hmac
+from Rattle.stack_hpke.specs.Defs use I2OSP, LabeledExpand, LabeledExtract
+from Rattle.stack_hpkep256.crate.needs use
+    cipher-open-returns-clause-opened-goal, cipher-open-returns-clause-refused-goal, cipher-seal-returns-goal,
+    context-compute_nonce-loop-i-preserved-goal,
+    context-impl-RecipientContext-open-returns-then-not-fits-clause-refused-goal,
+    context-impl-SenderContext-seal-returns-then-not-fits-clause-refused-goal, context-key_schedule-returns-goal,
+    context-schedule_context-returns-goal,
+    kdf-append-loop-i-init-goal, kdf-append-loop-i-preserved-goal, kdf-append-returns-goal,
+    kdf-labeled_expand-loop-count-preserved-goal, kdf-labeled_expand-returns-clause-filled-goal,
+    kdf-labeled_extract-returns-goal, kdf-next_block-returns-goal, kem-decap-extract_and_expand-requires-goal,
+    kem-derive_key_pair-loop-counter-preserved-goal, kem-derive_key_pair-returns-goal,
+    kem-derive_key_pair-returns-in-Ok-goal, kem-dh-returns-goal, kem-dh-returns-then-len-ne65-goal,
+    kem-encap-extract_and_expand-shared-requires-goal, kem-extract_and_expand-returns-goal, kem-public_key-returns-goal,
+    single-open_base-returns-clause-round_trip-goal, single-open_base-returns-in-Err-clause-round_trip-goal,
+    single-open_psk-returns-clause-round_trip-goal, single-open_psk-returns-in-Err-clause-round_trip-goal
+from Rattle.stack_hpkep256.crate.proofs.Parts use
+    closed_is, counter_byte, gcm_room, opened_is, out_of_range, sealed_is, search_end, search_hit, search_miss,
+    too_long_open, too_long_seal
+from Rattle.stack_hpkep256.crate.proofs.Steps use
+    appended, expand_done, expand_step, first_block, later_block, regroup, two_bytes, used_part,
+    used_place, written, xor_next
+from Rattle.stack_hpke.specs.Defs use ComputeNonce, max_seq
+from Rattle.stack_hpkep256.specs.Defs use
+    ContextOpen, ContextSeal, DH, DeriveKeyPair, ExtractAndExpand, HPKE_suite_id, KEM_suite_id, KeySchedule, Nk, Npk,
+    Open, OpenBase, OpenPSK, Seal, SealBase, SealPSK, candidate, fits, found, key_schedule_context, pk, search, then
+from Rattle.stack_hpkep256.specs.Lemmas.RoundTrip use base-open-seal, err-ok, ok-same, psk-open-seal
+from Rattle.stack_hpkep256.specs.States use context, key_bytes, suite
+from Rattle.stack_hpkep256.types use
+    Aead, Aes128Gcm, ChaCha20Poly1305, Key, Long, Refusal, Secret, Spent, Tag, cipher-Keyed as Keyed
+from Rattle.stack_p256.specs.Defs use in_range, number
+from Rattle.stack_p256dh.specs.Defs use shared_secret
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some, cond, eqb, leb, ltb, ⊤
+from native.List use length, length-replicate, length-set, length-take_of_le, replicate, set, take, take_of_length-le
+from std.Bool use Bool, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+pub ruleset default_tactic = (auto)
+
+pub kdf-append-loop-i-init {𝓁} : kdf-append-loop-i-init-goal {𝓁}
+kdf-append-loop-i-init known =
+  let at = known.args.at in
+  let old = known.args.buffer.old in
+  let place : at + 0 ≡ at = omega in
+  (omega, refl, ap (λ n. take n old) place ∙ sym (append-nil (take at old)))
+
+pub kdf-append-loop-i-preserved {𝓁} : kdf-append-loop-i-preserved-goal {𝓁}
+kdf-append-loop-i-preserved known =
+  let i = known.loop-i.i in
+  let list = known.args.list.now in
+  let at = known.args.at in
+  let inside : i < length list = omega only (known.loop-i-test.is, known.len.ensures.value) in
+  let fits : at + i < length known.loop-i.buffer =
+    omega only (inside, known.requires, known.loop-i.invariant.1) in
+  ( omega only (inside, known.i.is)
+  , length-set known.loop-i.buffer (at + i) known.element-list.value ∙ known.loop-i.invariant.1
+  , appended known.loop-i.buffer (take at known.args.buffer.old) list at i known.i.result
+      known.element-list.value fits known.i.is known.element-list.is known.loop-i.invariant.2
+  )
+
+pub kdf-append-returns {𝓁} : kdf-append-returns-goal {𝓁}
+kdf-append-returns known =
+  let i = known.loop-i.i in
+  let list = known.args.list.now in
+  let at = known.args.at in
+  let all : i ≡ length list =
+    omega only (known.loop-i-test.is, known.len.ensures.value, known.loop-i.invariant.0) in
+  let full : length list ≤ i = omega only all in
+  ap (take (at + length list)) known.end-buffer
+    ∙ ap (λ n. take (at + n) known.loop-i.buffer) (sym all) ∙ known.loop-i.invariant.2
+    ∙ ap (λ l. take at known.args.buffer.old ++ l) (take_of_length-le list full)
+
+pub kdf-labeled_extract-returns {𝓁} : kdf-labeled_extract-returns-goal {𝓁}
+unfolding LabeledExtract
+kdf-labeled_extract-returns known =
+  let key = known.args.salt.now in
+  let version = bytes "HPKE-v1" in
+  let suite = known.args.suite_id.now in
+  let label = known.args.label.now in
+  let ikm = known.args.ikm.now in
+  let one = known.update.ensures.appended key [] known.new-mac.ensures.keyed in
+  let two = known.update-2.ensures.appended key version one in
+  let three = known.update-3.ensures.appended key (version ++ suite) two in
+  let all = known.update-4.ensures.appended key ((version ++ suite) ++ label) three in
+  known.finish.ensures.value key (version ++ suite ++ label ++ ikm) all
+
+pub kdf-next_block-returns {𝓁} : kdf-next_block-returns-goal {𝓁}
+kdf-next_block-returns known key keyed =
+  let previous = known.args.previous.now in
+  let size = known.args.size.now in
+  let version = bytes "HPKE-v1" in
+  let suite = known.args.suite_id.now in
+  let label = known.args.label.now in
+  let info = known.args.info.now in
+  let a = known.update.ensures.appended key [] keyed in
+  let b = known.update-2.ensures.appended key previous a in
+  let c = known.update-3.ensures.appended key (previous ++ size) b in
+  let d = known.update-4.ensures.appended key ((previous ++ size) ++ version) c in
+  let e = known.update-5.ensures.appended key (((previous ++ size) ++ version) ++ suite) d in
+  let f = known.update-6.ensures.appended key ((((previous ++ size) ++ version) ++ suite) ++ label) e in
+  let g = known.update-7.ensures.appended key (((((previous ++ size) ++ version) ++ suite) ++ label) ++ info) f in
+  known.finish.ensures.value key
+      ((((((previous ++ size) ++ version) ++ suite) ++ label) ++ info) ++ [ known.args.counter ]) g
+    ∙ ap (hmac key) (regroup previous size version suite label info [ known.args.counter ])
+
+pub kdf-labeled_expand-loop-count-preserved {𝓁} : kdf-labeled_expand-loop-count-preserved-goal {𝓁}
+kdf-labeled_expand-loop-count-preserved known =
+  let prk = known.args.prk.now in
+  let len = known.len-len.result in
+  let info : List ℕ =
+    (len / 256 ∷ len % 256 ∷ []) ++ bytes "HPKE-v1" ++ known.args.suite_id.now ++ known.args.label.now
+      ++ known.args.info.now in
+  let out = known.loop-count.out in
+  let n = known.loop-count.count in
+  let k = known.count.result in
+  let new = known.borrow-append.new in
+  let made_bytes = known.if-count-eq0.block in
+  let left = known.left.result in
+  let used = known.if-left-lt32.used in
+  let list = known.split_at.result.0.now in
+  let kept = known.loop-count.invariant in
+  let inside : 32 * n < len = known.loop-count-test.is in
+  let keyed = known.new-keyed.ensures.keyed in
+  let whole : length made_bytes ≡ 32 = known.ranges-if-count-eq0.block-length in
+  let made : made_bytes ≡ T prk info k =
+    elim known.if-count-eq0.branch
+      [ inl way ↦
+          first_block prk info made_bytes n known.counter.result k way.if-count-eq0.is known.counter.is known.count.is
+            (way.block-is ∙ way.next_block-block.ensures.value prk keyed)
+      | inr way ↦
+          let some_before : 1 ≤ n = grind only (way.if-count-eq0.is) in
+          later_block prk info made_bytes known.loop-count.block n known.counter.result k
+            (kept.2.0 some_before) known.counter.is known.count.is
+            (way.block-is ∙ way.next_block-block-else-count-eq0.ensures.value prk keyed)
+      ] in
+  let cut : ((left < 32) × (used ≡ left)) ⊎ ((32 ≤ left) × (used ≡ 32)) =
+    elim known.if-left-lt32.branch
+      [ inl way ↦ inl (way.if-left-lt32.is, way.used-is) | inr way ↦ inr (way.if-left-lt32.is, way.used-is) ] in
+  let few : used ≤ length made_bytes =
+    elim cut [ inl few ↦ omega only (few, whole) | inr all ↦ omega only (all, whole) ] in
+  let front : list ≡ take used made_bytes = known.split_at.ensures.front in
+  let size : length list ≡ used = ap length front ∙ length-take_of_le used made_bytes few in
+  let long : length new ≡ len = known.append.ensures.size ∙ kept.0 in
+  let step : take (32 * n + 32) new ≡ take (32 * n) out ++ take (len - 32 * n) made_bytes =
+    used_place new (32 * n) len left used long known.left.is inside cut
+      ∙ ap (λ m. take (32 * n + m) new) (sym size) ∙ known.append.ensures.value
+      ∙ ap (λ l. take (32 * n) out ++ l)
+          (front ∙ used_part made_bytes left used whole cut ∙ ap (λ m. take m made_bytes) known.left.is) in
+  ( long
+  , omega only (known.count.is, inside)
+  , ((λ _. made), expand_step prk info out new made_bytes n k len known.count.is made kept.2.1 step)
+  )
+
+pub kdf-labeled_expand-returns-clause-filled {𝓁} : kdf-labeled_expand-returns-clause-filled-goal {𝓁}
+unfolding LabeledExpand
+kdf-labeled_expand-returns-clause-filled known _ =
+  let prk = known.args.prk.now in
+  let len = known.len-len.result in
+  let rest = bytes "HPKE-v1" ++ known.args.suite_id.now ++ known.args.label.now ++ known.args.info.now in
+  let out = known.loop-count.out in
+  let kept = known.loop-count.invariant in
+  let small : len < 65536 = omega only known.if-len.is in
+  known.end-out
+    ∙ expand_done prk ((len / 256 ∷ len % 256 ∷ []) ++ rest) out known.loop-count.count len kept.0
+        known.loop-count-test.is kept.1 kept.2.1
+    ∙ ap (λ b. expand prk (b ++ rest) len) (two_bytes len small)
+    ∙ ap (λ n. expand prk (I2OSP n 2 ++ rest) n) known.len-len.ensures.value
+
+pub context-compute_nonce-loop-i-preserved {𝓁} : context-compute_nonce-loop-i-preserved-goal {𝓁}
+context-compute_nonce-loop-i-preserved known =
+  let i = known.loop-i.i in
+  let a = known.args.base_nonce.now in
+  let b = known.sequence_bytes-seq_bytes.result in
+  let inside = known.loop-i-test.is in
+  let room : i < length known.loop-i.nonce = omega only (inside, known.ranges-loop-i.nonce-length) in
+  let in_a : i ≤ length a = omega only (inside, known.ranges.base_nonce-length) in
+  let in_b : i ≤ length b = omega only (inside, known.sequence_bytes-seq_bytes.range-length) in
+  ( omega only (inside, known.i.is)
+  , xor_next known.loop-i.nonce a b i known.i.result known.element-base_nonce.value known.element-seq_bytes.value
+      known.i.is room known.element-base_nonce.is known.element-seq_bytes.is
+      (length-take_of_le i a in_a ∙ sym (length-take_of_le i b in_b)) known.loop-i.invariant.1
+  )
+
+-- ---- The AEADs
+
+pub cipher-seal-returns {𝓁} : cipher-seal-returns-goal {𝓁}
+cipher-seal-returns known =
+  let pt = known.args.data.old in
+  let nonce = known.args.nonce.now in
+  let aad = known.args.aad.now in
+  let Goal : Keyed → Type 0 =
+    λ k. Seal (suite k) (key_bytes k) nonce aad pt ≡ Ok (known.args.data.new ++ known.match-key.value) in
+  let room = known.requires in
+  elim known.match-key.branch
+    [ inl way ↦
+        let key = way.in-AesKey.field-0 in
+        let small : fits Aes128Gcm (length aad) (length pt) ≡ true =
+          ap (λ k. fits (suite k) (length aad) (length pt)) (sym way.in-AesKey.is) ∙ room in
+        let yes = way.seal_128.ensures.accepts (gcm_room (length aad) (length pt) small) in
+        subst Goal (sym way.in-AesKey.is)
+          (sealed_is Aes128Gcm key nonce aad pt known.args.data.new known.match-key.value small
+            (known.end-data ∙ way.data-is ∙ way.seal_128.ensures.value yes) (way.value-is ∙ way.seal_128.ensures.tag yes))
+    | inr way ↦
+        let key = way.in-ChaChaKey.field-0 in
+        let small : fits ChaCha20Poly1305 (length aad) (length pt) ≡ true =
+          ap (λ k. fits (suite k) (length aad) (length pt)) (sym way.in-ChaChaKey.is) ∙ room in
+        let yes = way.seal.ensures.accepts (grind only small) in
+        subst Goal (sym way.in-ChaChaKey.is)
+          (sealed_is ChaCha20Poly1305 key nonce aad pt known.args.data.new known.match-key.value small
+            (known.end-data ∙ way.data-is ∙ way.seal.ensures.value yes) (way.value-is ∙ way.seal.ensures.tag yes))
+    ]
+
+pub cipher-open-returns-clause-opened {𝓁} : cipher-open-returns-clause-opened-goal {𝓁}
+cipher-open-returns-clause-opened known is =
+  let sent = known.args.data.old in
+  let nonce = known.args.nonce.now in
+  let aad = known.args.aad.now in
+  let mac = known.args.tag.now in
+  let Goal : Keyed → Type 0 = λ k. Open (suite k) (key_bytes k) nonce aad (sent ++ mac) ≡ Ok known.args.data.new in
+  let size = known.ranges.tag-length in
+  elim known.match-key.branch
+    [ inl way ↦
+        let small : fits Aes128Gcm (length aad) (length sent) ≡ true =
+          ap (λ k. fits (suite k) (length aad) (length sent)) (sym way.in-AesKey.is) ∙ known.requires in
+        let yes = sym way.value-is ∙ is in
+        subst Goal (sym way.in-AesKey.is)
+          (opened_is Aes128Gcm way.in-AesKey.field-0 nonce aad sent mac known.args.data.new size small
+            (way.open_128.ensures.authentic yes) (known.end-data ∙ way.data-is ∙ way.open_128.ensures.value yes))
+    | inr way ↦
+        let small : fits ChaCha20Poly1305 (length aad) (length sent) ≡ true =
+          ap (λ k. fits (suite k) (length aad) (length sent)) (sym way.in-ChaChaKey.is) ∙ known.requires in
+        let yes = sym way.value-is ∙ is in
+        subst Goal (sym way.in-ChaChaKey.is)
+          (opened_is ChaCha20Poly1305 way.in-ChaChaKey.field-0 nonce aad sent mac known.args.data.new size small
+            (way.open.ensures.authentic yes) (known.end-data ∙ way.data-is ∙ way.open.ensures.value yes))
+    ]
+
+pub cipher-open-returns-clause-refused {𝓁} : cipher-open-returns-clause-refused-goal {𝓁}
+cipher-open-returns-clause-refused known is =
+  let sent = known.args.data.old in
+  let nonce = known.args.nonce.now in
+  let aad = known.args.aad.now in
+  let mac = known.args.tag.now in
+  let Goal : Keyed → Type 0 = λ k. 
+    (Open (suite k) (key_bytes k) nonce aad (sent ++ mac) ≡ Err Tag) × (known.args.data.new ≡ sent) in
+  let size = known.ranges.tag-length in
+  elim known.match-key.branch
+    [ inl way ↦
+        let small : fits Aes128Gcm (length aad) (length sent) ≡ true =
+          ap (λ k. fits (suite k) (length aad) (length sent)) (sym way.in-AesKey.is) ∙ known.requires in
+        let no = sym way.value-is ∙ is in
+        subst Goal (sym way.in-AesKey.is)
+          ( closed_is Aes128Gcm way.in-AesKey.field-0 nonce aad sent mac size small
+              (λ right. cc only
+                (way.open_128.ensures.accepts (gcm_room (length aad) (length sent) small) right, no))
+          , known.end-data ∙ way.data-is ∙ way.open_128.ensures.kept no)
+    | inr way ↦
+        let small : fits ChaCha20Poly1305 (length aad) (length sent) ≡ true =
+          ap (λ k. fits (suite k) (length aad) (length sent)) (sym way.in-ChaChaKey.is) ∙ known.requires in
+        let no = sym way.value-is ∙ is in
+        subst Goal (sym way.in-ChaChaKey.is)
+          ( closed_is ChaCha20Poly1305 way.in-ChaChaKey.field-0 nonce aad sent mac size small
+              (λ right. cc only (way.open.ensures.accepts (grind only small) right, no))
+          , known.end-data ∙ way.data-is ∙ way.open.ensures.kept no)
+    ]
+
+-- ---- The key schedule
+
+pub context-schedule_context-returns {𝓁} : context-schedule_context-returns-goal {𝓁}
+unfolding replicate
+context-schedule_context-returns known =
+  let mode = known.args.mode in
+  let id_hash = known.labeled_extract-psk_id_hash.result in
+  let info_hash = known.labeled_extract-info_hash.result in
+  let suite = known.hpke_suite_id-suite.ensures.value in
+  let out = known.borrow-append-2.new in
+  let first : take 33 known.borrow-append.new ≡ [ mode ] ++ id_hash =
+    written (replicate 65 mode) known.borrow-append.new [ mode ] id_hash 1 33
+      (omega only known.labeled_extract-psk_id_hash.range-length) refl known.append.ensures.value in
+  let second : take 65 out ≡ ([ mode ] ++ id_hash) ++ info_hash =
+    written known.borrow-append.new out ([ mode ] ++ id_hash) info_hash 33 65
+      (omega only known.labeled_extract-info_hash.range-length) first known.append-2.ensures.value in
+  let full : length out ≤ 65 = omega only known.ranges-returned-context-2.context-length in
+  sym (take_of_length-le out full) ∙ second
+    ∙ (λ i. mode ∷
+        (known.labeled_extract-psk_id_hash.ensures.value
+            ∙ ap (λ s. LabeledExtract s [] (bytes "psk_id_hash") known.args.psk_id.now) suite) i
+          ++ (known.labeled_extract-info_hash.ensures.value
+            ∙ ap (λ s. LabeledExtract s [] (bytes "info_hash") known.args.info.now) suite) i)
+
+pub context-key_schedule-returns {𝓁} : context-key_schedule-returns-goal {𝓁}
+unfolding KeySchedule
+context-key_schedule-returns known =
+  let aead = known.args.aead in
+  let id = known.hpke_suite_id-suite.ensures.value in
+  let shared = known.args.shared_secret.now in
+  let psk = known.args.psk.now in
+  let around = known.schedule_context-context.ensures.value in
+  let secret : known.labeled_extract-secret.result ≡ LabeledExtract (HPKE_suite_id aead) shared (bytes "secret") psk =
+    known.labeled_extract-secret.ensures.value ∙ ap (λ s. LabeledExtract s shared (bytes "secret") psk) id in
+  let fits : length (replicate {A = ℕ} 12 0) ≤ 255 * 32 = omega only (length-replicate {A = ℕ} 12 0) in
+  let key = known.schedule_key-key.ensures.value
+    ∙ λ i. LabeledExpand (HPKE_suite_id aead) (secret i) (bytes "key") (around i) (Nk aead) in
+  let nonce = known.labeled_expand.ensures.filled (known.labeled_expand.ensures.limit.1 fits)
+    ∙ λ i. LabeledExpand (id i) (secret i) (bytes "base_nonce") (around i) (length-replicate {A = ℕ} 12 0 i) in
+  let exporter = known.labeled_expand_32-exporter_secret.ensures.value
+    ∙ λ i. LabeledExpand (id i) (secret i) (bytes "exp") (around i) 32 in
+  λ i.
+    record {
+      aead = known.schedule_key-key.ensures.aead i;
+      key = key i;
+      base_nonce = nonce i;
+      seq = 0;
+      exporter_secret = exporter i
+    }
+
+-- ---- The contexts
+
+pub context-impl-SenderContext-seal-returns-then-not-fits-clause-refused {𝓁} :
+  context-impl-SenderContext-seal-returns-then-not-fits-clause-refused-goal {𝓁}
+context-impl-SenderContext-seal-returns-then-not-fits-clause-refused known why is =
+  let c = context known.args.self.old.state in
+  let nonce = ComputeNonce c.base_nonce c.seq in
+  let pt = known.args.data.old in
+  let aad = known.args.aad.now in
+  let below : ltb c.seq max_seq ≡ true =
+    grind only (known.if-seq-eq18446744073709551615.is, known.ranges.self-state-seq) in
+  let reason : ◌≡◌ {A = Result (List ℕ) Refusal} (Err Long) (Err why) = cc only is in
+  ( ap (λ t. cond t (Seal c.aead c.key nonce aad pt) (Err Spent)) below
+      ∙ too_long_seal c.aead c.key nonce aad pt (sym known.fits.ensures.value ∙ known.if-not-fits.is) ∙ reason
+  , known.end-data, known.end-self)
+
+pub context-impl-RecipientContext-open-returns-then-not-fits-clause-refused {𝓁} :
+  context-impl-RecipientContext-open-returns-then-not-fits-clause-refused-goal {𝓁}
+context-impl-RecipientContext-open-returns-then-not-fits-clause-refused known why is =
+  let c = context known.args.self.old.state in
+  let nonce = ComputeNonce c.base_nonce c.seq in
+  let sent = known.args.data.old in
+  let mac = known.args.tag.now in
+  let aad = known.args.aad.now in
+  let below : ltb c.seq max_seq ≡ true =
+    grind only (known.if-seq-eq18446744073709551615.is, known.ranges.self-state-seq) in
+  let reason : ◌≡◌ {A = Result (List ℕ) Refusal} (Err Long) (Err why) = cc only is in
+  ( ap (λ t. cond t (Open c.aead c.key nonce aad (sent ++ mac)) (Err Spent)) below
+      ∙ too_long_open c.aead c.key nonce aad sent mac known.ranges.tag-length
+          (sym known.fits.ensures.value ∙ known.if-not-fits.is)
+      ∙ reason
+  , known.end-data, known.end-self)
+
+-- ---- The KEM
+
+pub kem-public_key-returns {𝓁} : kem-public_key-returns-goal {𝓁}
+unfolding replicate
+kem-public_key-returns known =
+  let key = known.in-Some.field-0 in
+  let out = known.borrow-append.new in
+  let all : take 65 out ≡ [ 4 ] ++ key =
+    written (replicate 65 4) out [ 4 ] key 1 65 (omega only known.ranges-value-field-0.key-length) refl
+      known.append.ensures.value in
+  let full : length out ≤ 65 = omega only known.ranges-returned-out.out-length in
+  let out-is : out ≡ 4 ∷ key = sym (take_of_length-le out full) ∙ all in
+  ap Ok out-is
+    ∙ sym (ap (λ o. then (found Secret o) (λ k. Ok (4 ∷ k))) (sym known.public_key-key.ensures.value ∙ known.in-Some.is))
+
+-- The candidate that the code makes is the RFC's.
+turn : (prk id secret : List ℕ) (c : ℕ) → c < 256 → id ≡ KEM_suite_id
+  → secret ≡ LabeledExpand id prk (bytes "candidate") (c ∷ []) 32 → secret ≡ candidate prk c
+turn prk id secret c small id-is is =
+  is ∙ (λ i. LabeledExpand (id-is i) prk (bytes "candidate") (counter_byte c small i) 32)
+
+pub kem-derive_key_pair-returns-in-Ok {𝓁} : kem-derive_key_pair-returns-in-Ok-goal {𝓁}
+unfolding DeriveKeyPair
+kem-derive_key_pair-returns-in-Ok known =
+  let prk = known.labeled_extract-dkp_prk.result in
+  let c = known.loop-counter.counter in
+  let below = known.loop-counter-test.is in
+  let left : 256 - c ≡ suc (255 - c) = omega only below in
+  let id = known.kem_suite_id-suite.ensures.value in
+  let sk-is = turn prk known.kem_suite_id-suite.result known.labeled_expand_32-secret.result c below id
+    known.labeled_expand_32-secret.ensures.value in
+  let key = known.in-Ok.field-0 in
+  let key-is : pk (candidate prk c) ≡ Ok key =
+    ap pk (sym sk-is) ∙ sym known.public_key.ensures.value ∙ known.in-Ok.is in
+  ap (λ s. Ok (s, key)) sk-is ∙ sym (search_hit (255 - c) c prk key key-is) ∙ ap (λ n. search n c prk) (sym left)
+    ∙ known.loop-counter.invariant.1
+    ∙ ap (search 256 0) (known.labeled_extract-dkp_prk.ensures.value
+        ∙ ap (λ s. LabeledExtract s [] (bytes "dkp_prk") known.args.ikm.now) id)
+
+pub kem-derive_key_pair-loop-counter-preserved {𝓁} : kem-derive_key_pair-loop-counter-preserved-goal {𝓁}
+kem-derive_key_pair-loop-counter-preserved known =
+  let prk = known.labeled_extract-dkp_prk.result in
+  let c = known.loop-counter.counter in
+  let below = known.loop-counter-test.is in
+  let left : suc (255 - c) ≡ 256 - c = omega only below in
+  let after' : 256 - known.counter.result ≡ 255 - c = omega only (below, known.counter.is) in
+  let sk-is = turn prk known.kem_suite_id-suite.result known.labeled_expand_32-secret.result c below
+    known.kem_suite_id-suite.ensures.value known.labeled_expand_32-secret.ensures.value in
+  let refused : pk (candidate prk c) ≡ Err known.in-Err.field-0 =
+    ap pk (sym sk-is) ∙ sym known.public_key.ensures.value ∙ known.in-Err.is in
+  ( omega only (below, known.counter.is)
+  , (λ i. search (after' i) (known.counter.is i) prk) ∙ sym (search_miss (255 - c) c prk known.in-Err.field-0 refused)
+      ∙ ap (λ n. search n c prk) left ∙ known.loop-counter.invariant.1)
+
+pub kem-derive_key_pair-returns {𝓁} : kem-derive_key_pair-returns-goal {𝓁}
+unfolding DeriveKeyPair
+kem-derive_key_pair-returns known =
+  let prk = known.labeled_extract-dkp_prk.result in
+  let c = known.loop-counter.counter in
+  let none-left : 256 - c ≡ 0 = omega only known.loop-counter-test.is in
+  sym (search_end c prk) ∙ ap (λ n. search n c prk) (sym none-left) ∙ known.loop-counter.invariant.1
+    ∙ ap (search 256 0) (known.labeled_extract-dkp_prk.ensures.value
+        ∙ ap (λ s. LabeledExtract s [] (bytes "dkp_prk") known.args.ikm.now) known.kem_suite_id-suite.ensures.value)
+
+pub kem-dh-returns-then-len-ne65 {𝓁} : kem-dh-returns-then-len-ne65-goal {𝓁}
+unfolding DH
+kem-dh-returns-then-len-ne65 known =
+  let key = known.args.their_key.now in
+  let test : eqb (length key) 65 ≡ false = grind only (known.len.ensures.value, known.if-len-ne65.is) in
+  sym (ap (λ t. cond t (found Key (shared_secret known.args.secret.now key)) (Err Key)) test)
+
+pub kem-dh-returns {𝓁} : kem-dh-returns-goal {𝓁}
+unfolding DH
+kem-dh-returns known =
+  let key = known.args.their_key.now in
+  let secret = known.args.secret.now in
+  let test : eqb (length key) 65 ≡ true = grind only (known.len.ensures.value, known.if-len-ne65.is) in
+  let value : known.match-shared_secret.value ≡ found Key known.shared_secret.result =
+    elim known.match-shared_secret.branch
+      [ inl way ↦ way.value-is ∙ ap (found Key) (sym way.in-None.is)
+      | inr way ↦ way.value-is ∙ ap (found Key) (sym way.in-Some.is) ] in
+  value ∙ ap (found Key) known.shared_secret.ensures.value
+    ∙ sym (ap (λ t. cond t (found Key (shared_secret secret key)) (Err Key)) test)
+
+pub kem-extract_and_expand-returns {𝓁} : kem-extract_and_expand-returns-goal {𝓁}
+unfolding ExtractAndExpand replicate
+kem-extract_and_expand-returns known =
+  let enc = known.args.enc.now in
+  let public = known.args.public.now in
+  let dh = known.args.dh.now in
+  let id = known.kem_suite_id-suite.ensures.value in
+  let out = known.borrow-append-2.new in
+  let first : take 65 known.borrow-append.new ≡ [] ++ enc =
+    written (replicate 130 0) known.borrow-append.new [] enc 0 65 (omega only known.requires.0) refl
+      known.append.ensures.value in
+  let second : take 130 out ≡ enc ++ public =
+    written known.borrow-append.new out enc public 65 130 (omega only known.requires.1) first
+      known.append-2.ensures.value in
+  let full : length out ≤ 130 = omega only known.ranges-returned-kem_context-2.kem_context-length in
+  let around : out ≡ enc ++ public = sym (take_of_length-le out full) ∙ second in
+  let prk = known.labeled_extract-eae_prk.ensures.value ∙ ap (λ s. LabeledExtract s [] (bytes "eae_prk") dh) id in
+  known.labeled_expand_32.ensures.value ∙ (λ i. LabeledExpand (id i) (prk i) (bytes "shared_secret") (around i) 32)
+
+-- A key that `DH` takes has 65 bytes.
+taken : (secret key shared : List ℕ) → DH secret key ≡ Ok shared → length key ≡ 65
+unfolding DH
+taken secret key shared is = pick (eqb (length key) 65) refl is
+  where
+    pick : (t : Bool) → eqb (length key) 65 ≡ t → cond t (found Key (shared_secret secret key)) (Err Key) ≡ Ok shared
+      → length key ≡ 65
+    pick true size is = grind only size
+    pick false size is = absurd (err-ok is)
+
+pub kem-encap-extract_and_expand-shared-requires {𝓁} : kem-encap-extract_and_expand-shared-requires-goal {𝓁}
+kem-encap-extract_and_expand-shared-requires known =
+  ( known.ranges-key.key-length
+  , taken known.args.ephemeral.now known.args.recipient.now known.in-Ok-dh.field-0
+      (sym known.dh.ensures.value ∙ known.in-Ok-dh.is))
+
+pub kem-decap-extract_and_expand-requires {𝓁} : kem-decap-extract_and_expand-requires-goal {𝓁}
+kem-decap-extract_and_expand-requires known =
+  ( taken known.args.secret.now known.args.enc.now known.in-Ok-dh.field-0
+      (sym known.dh.ensures.value ∙ known.in-Ok-dh.is)
+  , known.ranges-key.key-length)
+
+-- ---- The round trip of the single-shot functions
+
+-- A result that the definition names exactly cannot be a refusal, and holds the text.
+fixed : (spec : Result (List ℕ) Refusal) (result : Result ⊤ Refusal) (new text : List ℕ) → spec ≡ Ok text
+  → (result ≡ Ok tt → spec ≡ Ok new) → ((why : Refusal) → result ≡ Err why → spec ≡ Err why)
+  → (result ≡ Ok tt) × (new ≡ text)
+fixed spec (Ok _) new text is opened refused = (refl, ok-same (sym (opened refl) ∙ is))
+fixed spec (Err why) new text is opened refused = absurd (err-ok (sym (refused why refl) ∙ is))
+
+pub single-open_base-returns-in-Err-clause-round_trip {𝓁} : single-open_base-returns-in-Err-clause-round_trip-goal {𝓁}
+single-open_base-returns-in-Err-clause-round_trip known ephemeral recipient text theirs made =
+  let secret = known.args.secret.now in
+  let enc = known.args.enc.now in
+  let ct = known.args.data.old ++ known.args.tag.now in
+  let opens = base-open-seal known.args.aead ephemeral secret recipient known.args.info.now known.args.aad.now text
+    enc ct theirs made in
+  let no = ap (λ r. then r (λ c. ContextOpen c known.args.aad.now ct))
+    (known.setup_base_r.ensures.refused known.in-Err.field-0 known.in-Err.is) in
+  absurd (err-ok (sym no ∙ opens))
+
+pub single-open_base-returns-clause-round_trip {𝓁} : single-open_base-returns-clause-round_trip-goal {𝓁}
+single-open_base-returns-clause-round_trip known ephemeral recipient text theirs made =
+  let secret = known.args.secret.now in
+  let enc = known.args.enc.now in
+  let aad = known.args.aad.now in
+  let ct = known.args.data.old ++ known.args.tag.now in
+  let c = context known.in-Ok.field-0.state in
+  let opens = base-open-seal known.args.aead ephemeral secret recipient known.args.info.now aad text enc ct theirs
+    made in
+  let setup = ap (λ r. then r (λ c. ContextOpen c aad ct))
+    (known.setup_base_r.ensures.value known.in-Ok.field-0 known.in-Ok.is) in
+  let both = fixed (ContextOpen c aad ct) known.open.result known.borrow-open.new text (sym setup ∙ opens)
+    (λ is. (known.open.ensures.opened is).0) (λ why is. (known.open.ensures.refused why is).0) in
+  (both.0, known.end-data ∙ both.1)
+
+pub single-open_psk-returns-in-Err-clause-round_trip {𝓁} : single-open_psk-returns-in-Err-clause-round_trip-goal {𝓁}
+single-open_psk-returns-in-Err-clause-round_trip known ephemeral recipient text theirs made =
+  let secret = known.args.secret.now in
+  let enc = known.args.enc.now in
+  let ct = known.args.data.old ++ known.args.tag.now in
+  let opens = psk-open-seal known.args.aead ephemeral secret recipient known.args.info.now known.args.aad.now text
+    known.args.psk.now known.args.psk_id.now
+    enc ct theirs made in
+  let no = ap (λ r. then r (λ c. ContextOpen c known.args.aad.now ct))
+    (known.setup_psk_r.ensures.refused known.in-Err.field-0 known.in-Err.is) in
+  absurd (err-ok (sym no ∙ opens))
+
+pub single-open_psk-returns-clause-round_trip {𝓁} : single-open_psk-returns-clause-round_trip-goal {𝓁}
+single-open_psk-returns-clause-round_trip known ephemeral recipient text theirs made =
+  let secret = known.args.secret.now in
+  let enc = known.args.enc.now in
+  let aad = known.args.aad.now in
+  let ct = known.args.data.old ++ known.args.tag.now in
+  let c = context known.in-Ok.field-0.state in
+  let opens = psk-open-seal known.args.aead ephemeral secret recipient known.args.info.now aad text
+    known.args.psk.now known.args.psk_id.now enc ct theirs
+    made in
+  let setup = ap (λ r. then r (λ c. ContextOpen c aad ct))
+    (known.setup_psk_r.ensures.value known.in-Ok.field-0 known.in-Ok.is) in
+  let both = fixed (ContextOpen c aad ct) known.open.result known.borrow-open.new text (sym setup ∙ opens)
+    (λ is. (known.open.ensures.opened is).0) (λ why is. (known.open.ensures.refused why is).0) in
+  (both.0, known.end-data ∙ both.1)
