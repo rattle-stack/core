@@ -48,6 +48,8 @@ A proof is only as good as its contract, so we [attacked our own contracts](docs
 | [SipHash](siphash/) | SipHash-2-4 and SipHash-1-3 of a message under a 128-bit key. | None |
 | [HMAC](hmac/) | HMAC-SHA-256, whole or in pieces, and a check that compares whole tags. | sha256, tagcmp |
 | [HKDF](hkdf/) | Derive keys with HKDF-SHA-256, extract and expand. | hmac, sha256 |
+| [HMAC with SHA-512](hmac512/) | Make and check HMAC-SHA-512 and HMAC-SHA-384 tags, whole or in pieces. | sha512, tagcmp |
+| [HKDF with SHA-512](hkdf512/) | Derive keys with HKDF over SHA-512 or SHA-384, extract and expand. | hmac512, sha512 |
 | [Poly1305](poly1305/) | The RFC 8439 one-time authenticator, whole or in blocks. | None |
 | [AEAD](aead/) | ChaCha20-Poly1305 of RFC 8439: encrypt and authenticate in place. Opening is proved to accept exactly the right tag, and to give the message back. | chacha20, poly1305, tagcmp |
 | [AES-GCM](aesgcm/) | AES-256-GCM and AES-128-GCM, for a format or a partner that asks for them. The S-box is computed, not looked up in a table, so it is slower than AEAD above. Opening is proved to accept exactly the right tag, and to give the message back. | shamir, tagcmp |

@@ -1,0 +1,169 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Steps
+
+from Prim.Native.Nat use zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.stack_hkdf512.crate.needs use
+    expand_sha384-loop-count-preserved-goal,
+    expand_sha384-returns-clause-filled-goal,
+    expand_sha512-loop-count-preserved-goal,
+    expand_sha512-returns-clause-filled-goal,
+    put-loop-i-init-goal,
+    put-loop-i-preserved-goal,
+    put-returns-clause-written-goal
+from Rattle.stack_hkdf512.crate.proofs.Steps use
+    expand_done, expand_step, first_block, later_block, put_done, put_step
+from Rattle.stack_hkdf512.specs.Defs use T
+from Rattle.stack_hkdf512.specs.Lemmas.Blocks use length-stream-sha384, length-stream-sha512
+from Rattle.stack_hmac512.specs.Defs use hmac_sha384, hmac_sha512
+from native.List use length, length-set, take
+from std.List use append-nil, ◌++◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto)
+
+pub put-loop-i-init {𝓁} : put-loop-i-init-goal {𝓁}
+put-loop-i-init known =
+  let at = known.args.at in
+  let start = known.args.out.old in
+  let same : at + 0 ≡ at = omega in
+  ( omega
+  , refl
+  , λ low. omega low
+  , λ _. ap (λ n. take n start) same ∙ sym (append-nil (take at start))
+  )
+
+pub put-loop-i-preserved {𝓁} : put-loop-i-preserved-goal {𝓁}
+put-loop-i-preserved known =
+  let out = known.loop-i.out in
+  let at = known.args.at in
+  let i = known.loop-i.i in
+  let x = known.element-block.value in
+  let kept = known.loop-i.invariant in
+  let room : at + i < length out = omega (known.if-at-len.is, known.len-then-i-len.ensures.value) in
+  ( omega (known.i.is, known.if-i-len.is, known.len.ensures.value)
+  , length-set out (at + i) x ∙ kept.1
+  , λ _. omega (known.i.is, room, kept.1)
+  , λ low.
+      put_step known.args.out.old out known.args.block.now at i known.i.result x known.i.is room
+        known.element-block.is (kept.3 low)
+  )
+
+pub put-returns-clause-written {𝓁} : put-returns-clause-written-goal {𝓁}
+put-returns-clause-written known low =
+  let start = known.args.out.old in
+  let out = known.loop-i.out in
+  let at = known.args.at in
+  let i = known.loop-i.i in
+  let kept = known.loop-i.invariant in
+  let ended : (length known.args.block.now ≤ i) ⊎ (length out ≤ at + i) =
+    elim known.not-then-i-len.branch
+      [ inl way ↦ inl (omega (way.if-i-len.is, known.len.ensures.value))
+      | inr way ↦ inr (omega (way.if-at-len.is, way.len-then-i-len.ensures.value))
+      ] in
+  ap (λ l. take (at + length known.args.block.now) l) known.end-out
+    ∙ put_done start out known.args.block.now at i kept.1 kept.0 (kept.2 low) ended
+        (kept.3 low)
+
+-- The branch says which of the two calls made the block.
+pub expand_sha512-loop-count-preserved {𝓁} : expand_sha512-loop-count-preserved-goal {𝓁}
+expand_sha512-loop-count-preserved known =
+  let prk = known.args.prk.now in
+  let info = known.args.info.now in
+  let out = known.loop-count.out in
+  let n = known.loop-count.count in
+  let k = known.count.result in
+  let bytes = known.if-count-eq0.block in
+  let len : ℕ = length known.args.out.old in
+  let kept = known.loop-count.invariant in
+  let room : 64 * n < length out = omega (known.loop-count-test.is, known.len-2.ensures.value) in
+  let keyed = known.new-keyed.ensures.keyed in
+  let size : length bytes ≡ 64 = known.ranges-if-count-eq0.block-length in
+  let written :
+    take (64 * n + length bytes) known.borrow-put.new
+      ≡ take (64 * n) out ++ take (length out - 64 * n) bytes =
+    known.put.ensures.written (omega room) in
+  let made : bytes ≡ T hmac_sha512 prk info k =
+    elim known.if-count-eq0.branch
+      [ inl way ↦
+          first_block hmac_sha512 prk info bytes n known.counter.result k way.if-count-eq0.is known.counter.is
+            known.count.is (way.block-is ∙ way.next_block512-block.ensures.value prk keyed)
+      | inr way ↦
+          let some_before : 1 ≤ n = grind only (way.if-count-eq0.is) in
+          later_block hmac_sha512 prk info bytes known.loop-count.block n known.counter.result k
+            (kept.2.0 some_before) known.counter.is known.count.is
+            (way.block-is ∙ way.next_block512-block-else-count-eq0.ensures.value prk keyed)
+      ] in
+  ( known.put.ensures.size ∙ kept.0
+  , omega (known.count.is, room, kept.0)
+  , ( λ _. made
+      , expand_step hmac_sha512 prk info out known.borrow-put.new bytes n k len (64 * n) (64 * k)
+          known.count.is kept.0 (length-stream-sha512 prk info n) (omega (known.count.is, size)) made kept.2.1
+          written
+      )
+  )
+
+pub expand_sha512-returns-clause-filled {𝓁} : expand_sha512-returns-clause-filled-goal {𝓁}
+expand_sha512-returns-clause-filled known _ =
+  let out = known.loop-count.out in
+  let n = known.loop-count.count in
+  let len : ℕ = length known.args.out.old in
+  let kept = known.loop-count.invariant in
+  let full : length out ≤ 64 * n = omega (known.loop-count-test.is, known.len-2.ensures.value) in
+  let blocks : n ≡ (len + 63) / 64 = omega (full, kept.0, kept.1) in
+  known.end-out
+    ∙ expand_done hmac_sha512 known.args.prk.now known.args.info.now out n len (64 * n)
+        ((len + 63) / 64) full blocks kept.2.1
+
+-- The branch says which of the two calls made the block.
+pub expand_sha384-loop-count-preserved {𝓁} : expand_sha384-loop-count-preserved-goal {𝓁}
+expand_sha384-loop-count-preserved known =
+  let prk = known.args.prk.now in
+  let info = known.args.info.now in
+  let out = known.loop-count.out in
+  let n = known.loop-count.count in
+  let k = known.count.result in
+  let bytes = known.if-count-eq0.block in
+  let len : ℕ = length known.args.out.old in
+  let kept = known.loop-count.invariant in
+  let room : 48 * n < length out = omega (known.loop-count-test.is, known.len-2.ensures.value) in
+  let keyed = known.new-keyed.ensures.keyed in
+  let size : length bytes ≡ 48 = known.ranges-if-count-eq0.block-length in
+  let written :
+    take (48 * n + length bytes) known.borrow-put.new
+      ≡ take (48 * n) out ++ take (length out - 48 * n) bytes =
+    known.put.ensures.written (omega room) in
+  let made : bytes ≡ T hmac_sha384 prk info k =
+    elim known.if-count-eq0.branch
+      [ inl way ↦
+          first_block hmac_sha384 prk info bytes n known.counter.result k way.if-count-eq0.is known.counter.is
+            known.count.is (way.block-is ∙ way.next_block384-block.ensures.value prk keyed)
+      | inr way ↦
+          let some_before : 1 ≤ n = grind only (way.if-count-eq0.is) in
+          later_block hmac_sha384 prk info bytes known.loop-count.block n known.counter.result k
+            (kept.2.0 some_before) known.counter.is known.count.is
+            (way.block-is ∙ way.next_block384-block-else-count-eq0.ensures.value prk keyed)
+      ] in
+  ( known.put.ensures.size ∙ kept.0
+  , omega (known.count.is, room, kept.0)
+  , ( λ _. made
+      , expand_step hmac_sha384 prk info out known.borrow-put.new bytes n k len (48 * n) (48 * k)
+          known.count.is kept.0 (length-stream-sha384 prk info n) (omega (known.count.is, size)) made kept.2.1
+          written
+      )
+  )
+
+pub expand_sha384-returns-clause-filled {𝓁} : expand_sha384-returns-clause-filled-goal {𝓁}
+expand_sha384-returns-clause-filled known _ =
+  let out = known.loop-count.out in
+  let n = known.loop-count.count in
+  let len : ℕ = length known.args.out.old in
+  let kept = known.loop-count.invariant in
+  let full : length out ≤ 48 * n = omega (known.loop-count-test.is, known.len-2.ensures.value) in
+  let blocks : n ≡ (len + 47) / 48 = omega (full, kept.0, kept.1) in
+  known.end-out
+    ∙ expand_done hmac_sha384 known.args.prk.now known.args.info.now out n len (48 * n)
+        ((len + 47) / 48) full blocks kept.2.1

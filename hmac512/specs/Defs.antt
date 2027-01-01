@@ -1,0 +1,45 @@
+-- HMAC as RFC 2104 section 2 and FIPS 198-1 section 4 define it, with H = SHA-512 and H = SHA-384,
+-- on lists of bytes. A byte is a number below 256.
+-- Both hash functions work on blocks of 1024 bits (FIPS 180-4, section 1, figure 1), so the block
+-- size B is 128 bytes for both. The output size L is 64 bytes for SHA-512 and 48 for SHA-384.
+
+from Prim.Native.Nat use bit_xor, ℕ, ◌-◌
+from Rattle.stack_sha512.specs.Defs use sha384, sha512
+from native.Bool use ltb
+from native.List use length, replicate
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- RFC 2104: ipad is the byte 0x36 repeated B times, and opad is the byte 0x5C repeated B times.
+abbrev pub ipad : ℕ
+ipad = 0x36
+
+abbrev pub opad : ℕ
+opad = 0x5c
+
+-- Append zeros up to 128 bytes. FIPS 198-1, table 1, steps 2 and 3.
+abbrev pub zero_pad : List ℕ → List ℕ
+zero_pad bytes = bytes ++ replicate (128 - length bytes) 0
+
+-- FIPS 198-1, table 1, steps 1 to 3. K0 is the key, or its hash if it is longer than a block,
+-- followed by zeros.
+abbrev pub block_key : (hash : List ℕ → List ℕ) (key : List ℕ) → List ℕ
+block_key hash key = cond (ltb 128 (length key)) (zero_pad (hash key)) (zero_pad key)
+
+-- The xor of every byte with the same byte: K0 xor ipad, and K0 xor opad.
+abbrev pub xor_each : (mask : ℕ) (bytes : List ℕ) → List ℕ
+xor_each _ [] = []
+xor_each mask (x ∷ rest) = bit_xor x mask ∷ xor_each mask rest
+
+-- RFC 2104: H(K XOR opad, H(K XOR ipad, text)). A comma there joins two strings.
+abbrev pub hmac_with : (hash : List ℕ → List ℕ) (key message : List ℕ) → List ℕ
+hmac_with hash key message =
+  hash (xor_each opad (block_key hash key) ++ hash (xor_each ipad (block_key hash key) ++ message))
+
+-- H = SHA-512, FIPS 180-4 section 6.4.
+unfoldable pub hmac_sha512 : (key message : List ℕ) → List ℕ
+hmac_sha512 key message = hmac_with sha512 key message
+
+-- H = SHA-384, FIPS 180-4 section 6.5. The long key and the inner digest give 48 bytes each.
+unfoldable pub hmac_sha384 : (key message : List ℕ) → List ℕ
+hmac_sha384 key message = hmac_with sha384 key message

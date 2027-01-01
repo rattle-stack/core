@@ -1,0 +1,44 @@
+-- HKDF as RFC 5869 defines it, with HMAC-SHA-512 and with HMAC-SHA-384, on lists of bytes.
+-- A byte is a number below 256. HashLen is 64 for SHA-512 and 48 for SHA-384.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌/◌
+from Rattle.stack_hmac512.specs.Defs use hmac_sha384, hmac_sha512
+from native.List use take
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- Section 2.2. PRK = HMAC-Hash(salt, IKM).
+abbrev pub extract_sha512 : (salt input : List ℕ) → List ℕ
+extract_sha512 salt input = hmac_sha512 salt input
+
+abbrev pub extract_sha384 : (salt input : List ℕ) → List ℕ
+extract_sha384 salt input = hmac_sha384 salt input
+
+-- Section 2.3. HMAC-Hash(PRK, previous | info | counter), where the counter is a single byte.
+-- `mac` is HMAC-Hash, here and below.
+abbrev pub block :
+  (mac : List ℕ → List ℕ → List ℕ) (prk previous info : List ℕ) (counter : ℕ) → List ℕ
+block mac prk previous info counter = mac prk (previous ++ info ++ [ counter ])
+
+-- Section 2.3. T(0) is the empty string, T(1) = HMAC-Hash(PRK, T(0) | info | 0x01),
+-- T(2) = HMAC-Hash(PRK, T(1) | info | 0x02), and so on up to 255.
+abbrev pub T : (mac : List ℕ → List ℕ → List ℕ) (prk info : List ℕ) (n : ℕ) → List ℕ
+T _ _ _ zero = []
+T mac prk info (suc n) = block mac prk (T mac prk info n) info (suc n)
+
+-- T = T(1) | T(2) | ... | T(n).
+abbrev pub stream : (mac : List ℕ → List ℕ → List ℕ) (prk info : List ℕ) (n : ℕ) → List ℕ
+stream _ _ _ zero = []
+stream mac prk info (suc n) = stream mac prk info n ++ T mac prk info (suc n)
+
+-- OKM = the first `len` bytes of T, where N = ceil(len / HashLen).
+-- The standard defines it for len ≤ 255 * HashLen.
+abbrev pub expand_with :
+  (mac : List ℕ → List ℕ → List ℕ) (hash_len : ℕ) (prk info : List ℕ) (len : ℕ) → List ℕ
+expand_with mac hash_len prk info len =
+  take len (stream mac prk info ((len + (hash_len - 1)) / hash_len))
+
+abbrev pub expand_sha512 : (prk info : List ℕ) (len : ℕ) → List ℕ
+expand_sha512 prk info len = expand_with hmac_sha512 64 prk info len
+
+abbrev pub expand_sha384 : (prk info : List ℕ) (len : ℕ) → List ℕ
+expand_sha384 prk info len = expand_with hmac_sha384 48 prk info len

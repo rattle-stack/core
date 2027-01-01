@@ -79,6 +79,8 @@ TESTS = [
     ("paseto/tests", "paseto_vectors", "paseto"),
     ("aesgcm/tests", "aesgcm_vectors", "aesgcm"),
     ("cbor/tests", "cbor_vectors", "cbor"),
+    ("hmac512/tests", "hmac512_vectors", "hmac512"),
+    ("hkdf512/tests", "hkdf512_vectors", "hkdf512"),
 ]
 FOLDERS = ("src", "specs", "lemmas", "proofs")
 MODULE = """bazel_dep(name = "rattle")

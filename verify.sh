@@ -62,6 +62,8 @@ targets=(
     //paseto:stack_paseto
     //aesgcm:stack_aesgcm
     //cbor:stack_cbor
+    //hmac512:stack_hmac512
+    //hkdf512:stack_hkdf512
     //examples/roundtrip:roundtrip //examples/frame:frame //examples/cursor:cursor
     //examples/stream:stream //examples/compressed_receiver:compressed_receiver
     //examples/sealed:sealed //examples/minisign:minisign_verify //examples/age:age_decrypt
@@ -128,6 +130,8 @@ executables=(
     //paseto/tests:paseto_vectors
     //aesgcm/tests:aesgcm_vectors
     //cbor/tests:cbor_vectors
+    //hmac512/tests:hmac512_vectors
+    //hkdf512/tests:hkdf512_vectors
 )
 
 case "${1:-full}" in

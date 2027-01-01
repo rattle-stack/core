@@ -1,0 +1,158 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Steps
+
+from Prim.Native.Nat use bit_xor, ℕ, ◌+◌, ◌<◌, ◌^◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.stack_hmac512.crate.needs use
+    impl-HmacSha384-finish-returns-goal,
+    impl-HmacSha384-new-returns-clause-keyed-goal,
+    impl-HmacSha384-update-returns-clause-appended-goal,
+    impl-HmacSha512-finish-returns-goal,
+    impl-HmacSha512-new-returns-clause-keyed-goal,
+    impl-HmacSha512-update-returns-clause-appended-goal,
+    xor_block-loop-i-preserved-goal,
+    zero_pad-loop-i-preserved-goal,
+    zero_pad-returns-goal
+from Rattle.stack_hmac512.crate.proofs.Steps use copied, padded, still_zero, xored
+from Rattle.stack_hmac512.specs.Defs use
+    block_key as key_block, hmac_sha384 as mac_sha384, hmac_sha512 as mac_sha512, ipad, opad, xor_each
+from Rattle.stack_hmac512.specs.Lemmas.Keys use
+    length-block_key-sha384, length-block_key-sha512, length-xor_each
+from Rattle.stack_hmac512.specs.Stream use Represents, Represents384
+from Rattle.stack_sha512.specs.Defs use sha384, sha512
+from Rattle.stack_sha512.specs.Lemmas.Blocks use length-sha384, length-sha512
+from Rattle.stack_sha512.specs.Stream use Represents as Hashed, Represents384 as Hashed384
+from native.List use length, length-append, length-set
+from std.List use List, [], append-nil, append_assoc, ◌++◌
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto)
+
+pub zero_pad-loop-i-preserved {𝓁} : zero_pad-loop-i-preserved-goal {𝓁}
+zero_pad-loop-i-preserved known =
+  let bytes = known.args.bytes.now in
+  let block = known.loop-i.block in
+  let i = known.loop-i.i in
+  let x = known.element-bytes.value in
+  let kept = known.loop-i.invariant in
+  ( omega (known.i.is, known.loop-i-test.is, known.len.ensures.value)
+  , length-set block i x ∙ kept.1
+  , copied bytes block i known.i.result x known.i.is
+      (omega (known.loop-i-test.is, known.len.ensures.value, known.requires, kept.1))
+      known.element-bytes.is kept.2
+  , still_zero block i known.i.result x known.i.is kept.3
+  )
+
+pub zero_pad-returns {𝓁} : zero_pad-returns-goal {𝓁}
+zero_pad-returns known =
+  let kept = known.loop-i.invariant in
+  padded known.args.bytes.now known.loop-i.block known.loop-i.i
+    (omega (kept.0, known.loop-i-test.is, known.len.ensures.value)) kept.2 kept.3
+
+pub xor_block-loop-i-preserved {𝓁} : xor_block-loop-i-preserved-goal {𝓁}
+xor_block-loop-i-preserved known =
+  let block = known.args.block.now in
+  let mask = known.args.mask in
+  let out = known.loop-i.out in
+  let i = known.loop-i.i in
+  let x = known.element-block.value in
+  let kept = known.loop-i.invariant in
+  ( omega (known.i.is, known.loop-i-test.is)
+  , length-set out i (bit_xor x mask) ∙ kept.1
+  , xored block out mask i known.i.result x known.i.is (omega (known.loop-i-test.is, kept.1))
+      known.element-block.is kept.2
+  )
+
+-- Each of the two hashes has seen its own copy of the key block.
+pub impl-HmacSha512-new-returns-clause-keyed {𝓁} : impl-HmacSha512-new-returns-clause-keyed-goal {𝓁}
+impl-HmacSha512-new-returns-clause-keyed known =
+  let key = known.args.key.now in
+  let pad : List ℕ = key_block sha512 key in
+  let block : known.block_key512-block.result ≡ pad = known.block_key512-block.ensures.value in
+  let one : known.xor_block.result ≡ xor_each ipad pad =
+    known.xor_block.ensures.value ∙ ap (λ b. xor_each ipad b) block in
+  let two : known.xor_block-2.result ≡ xor_each opad pad =
+    known.xor_block-2.ensures.value ∙ ap (λ b. xor_each opad b) block in
+  ( subst (λ l. Hashed known.borrow-update.new l) (one ∙ sym (append-nil (xor_each ipad pad)))
+      (known.update.ensures.appended [] known.new-inner.ensures.empty)
+  , subst (λ l. Hashed known.borrow-update-2.new l) two
+      (known.update-2.ensures.appended [] known.new-outer.ensures.empty)
+  )
+
+pub impl-HmacSha512-update-returns-clause-appended {𝓁} :
+  impl-HmacSha512-update-returns-clause-appended-goal {𝓁}
+impl-HmacSha512-update-returns-clause-appended known key seen before =
+  let bytes = known.args.bytes.now in
+  let pad : List ℕ = xor_each ipad (key_block sha512 key) in
+  subst (λ m. Represents m key (seen ++ bytes)) (sym known.end-self)
+    ( subst (λ l. Hashed known.borrow-update.new l) (append_assoc pad seen bytes)
+        (known.update.ensures.appended (pad ++ seen) before.0)
+    , before.1
+    )
+
+-- The inner digest, and then the outer hash over 128 + 64 bytes.
+pub impl-HmacSha512-finish-returns {𝓁} : impl-HmacSha512-finish-returns-goal {𝓁}
+unfolding mac_sha512
+impl-HmacSha512-finish-returns known key seen before short =
+  let block : List ℕ = key_block sha512 key in
+  let front : List ℕ = xor_each ipad block in
+  let inner : List ℕ = front ++ seen in
+  let outer : List ℕ = xor_each opad block in
+  let digest = known.finish-digest.result in
+  let size : length block ≡ 128 = length-block_key-sha512 key in
+  let inner_short : length inner < 2 ^ 125 =
+    omega (length-append front seen, length-xor_each ipad block, size, short) in
+  let digest_is : digest ≡ sha512 inner = known.finish-digest.ensures.value inner before.0 inner_short in
+  let digest_size : length digest ≡ 64 = ap length digest_is ∙ length-sha512 inner in
+  let outer_short : length (outer ++ digest) < 2 ^ 125 =
+    omega (length-append outer digest, length-xor_each opad block, size, digest_size) in
+  known.finish.ensures.value (outer ++ digest) (known.update.ensures.appended outer before.1) outer_short
+    ∙ ap (λ d. sha512 (outer ++ d)) digest_is
+
+-- Each of the two hashes has seen its own copy of the key block.
+pub impl-HmacSha384-new-returns-clause-keyed {𝓁} : impl-HmacSha384-new-returns-clause-keyed-goal {𝓁}
+impl-HmacSha384-new-returns-clause-keyed known =
+  let key = known.args.key.now in
+  let pad : List ℕ = key_block sha384 key in
+  let block : known.block_key384-block.result ≡ pad = known.block_key384-block.ensures.value in
+  let one : known.xor_block.result ≡ xor_each ipad pad =
+    known.xor_block.ensures.value ∙ ap (λ b. xor_each ipad b) block in
+  let two : known.xor_block-2.result ≡ xor_each opad pad =
+    known.xor_block-2.ensures.value ∙ ap (λ b. xor_each opad b) block in
+  ( subst (λ l. Hashed384 known.borrow-update.new l) (one ∙ sym (append-nil (xor_each ipad pad)))
+      (known.update.ensures.appended [] known.new-inner.ensures.empty)
+  , subst (λ l. Hashed384 known.borrow-update-2.new l) two
+      (known.update-2.ensures.appended [] known.new-outer.ensures.empty)
+  )
+
+pub impl-HmacSha384-update-returns-clause-appended {𝓁} :
+  impl-HmacSha384-update-returns-clause-appended-goal {𝓁}
+impl-HmacSha384-update-returns-clause-appended known key seen before =
+  let bytes = known.args.bytes.now in
+  let pad : List ℕ = xor_each ipad (key_block sha384 key) in
+  subst (λ m. Represents384 m key (seen ++ bytes)) (sym known.end-self)
+    ( subst (λ l. Hashed384 known.borrow-update.new l) (append_assoc pad seen bytes)
+        (known.update.ensures.appended (pad ++ seen) before.0)
+    , before.1
+    )
+
+-- The inner digest, and then the outer hash over 128 + 48 bytes.
+pub impl-HmacSha384-finish-returns {𝓁} : impl-HmacSha384-finish-returns-goal {𝓁}
+unfolding mac_sha384
+impl-HmacSha384-finish-returns known key seen before short =
+  let block : List ℕ = key_block sha384 key in
+  let front : List ℕ = xor_each ipad block in
+  let inner : List ℕ = front ++ seen in
+  let outer : List ℕ = xor_each opad block in
+  let digest = known.finish-digest.result in
+  let size : length block ≡ 128 = length-block_key-sha384 key in
+  let inner_short : length inner < 2 ^ 125 =
+    omega (length-append front seen, length-xor_each ipad block, size, short) in
+  let digest_is : digest ≡ sha384 inner = known.finish-digest.ensures.value inner before.0 inner_short in
+  let digest_size : length digest ≡ 48 = ap length digest_is ∙ length-sha384 inner in
+  let outer_short : length (outer ++ digest) < 2 ^ 125 =
+    omega (length-append outer digest, length-xor_each opad block, size, digest_size) in
+  known.finish.ensures.value (outer ++ digest) (known.update.ensures.appended outer before.1) outer_short
+    ∙ ap (λ d. sha384 (outer ++ d)) digest_is

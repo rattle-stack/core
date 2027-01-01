@@ -1,0 +1,66 @@
+//! Make and check tags under a secret key, with both hash functions. `timing/trace.py` replaces the marker.
+#![total]
+
+use stack_hmac512::{HmacSha384, HmacSha512, hmac_sha384, hmac_sha512, verify_sha384, verify_sha512};
+
+const SECRET: [u8; 32] = *b"RATTLESTACK-TIMING-SECRET-BYTES!";
+
+/// The secret five times: a key that is longer than a block, so it is hashed first.
+fn long_key(secret: &[u8; 32]) -> [u8; 160] {
+    let mut key = [0u8; 160];
+    for i in 0..160 {
+        key[i] = secret[i % 32];
+    }
+    key
+}
+
+fn with_sha512(secret: &[u8; 32], long: &[u8; 160]) -> u8 {
+    let tag = hmac_sha512(secret, secret);
+    // A tag that is wrong in one byte, and which one depends on the secret. A comparison that stops early is caught.
+    let place = secret[0] % 64;
+    let mut forged = tag;
+    for i in 0..64 {
+        forged[i] = tag[i] ^ ((i as u8 == place) as u8);
+    }
+    let mut wrong = [0u8; 64];
+    for i in 0..64 {
+        wrong[i] = secret[i % 32];
+    }
+    let mut mac = HmacSha512::new(long);
+    mac.update(secret);
+    mac.update(long);
+    let other = mac.finish();
+    (verify_sha512(secret, secret, &wrong) as u8)
+        ^ (verify_sha512(secret, secret, &tag) as u8)
+        ^ (verify_sha512(secret, secret, &forged) as u8)
+        ^ tag[0]
+        ^ other[0]
+}
+
+fn with_sha384(secret: &[u8; 32], long: &[u8; 160]) -> u8 {
+    let tag = hmac_sha384(secret, secret);
+    let place = secret[0] % 48;
+    let mut forged = tag;
+    for i in 0..48 {
+        forged[i] = tag[i] ^ ((i as u8 == place) as u8);
+    }
+    let mut wrong = [0u8; 48];
+    for i in 0..48 {
+        wrong[i] = secret[i % 32];
+    }
+    let mut mac = HmacSha384::new(long);
+    mac.update(secret);
+    mac.update(long);
+    let other = mac.finish();
+    (verify_sha384(secret, secret, &wrong) as u8)
+        ^ (verify_sha384(secret, secret, &tag) as u8)
+        ^ (verify_sha384(secret, secret, &forged) as u8)
+        ^ tag[0]
+        ^ other[0]
+}
+
+fn main() -> u8 {
+    let secret = SECRET;
+    let long = long_key(&secret);
+    with_sha512(&secret, &long) ^ with_sha384(&secret, &long)
+}

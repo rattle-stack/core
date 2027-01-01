@@ -1,0 +1,210 @@
+//! HMAC with SHA-512 and with SHA-384 (RFC 2104, FIPS 198-1), proved equal to the definitions in
+//! `specs/Defs.antt`. Both hash functions work on blocks of 128 bytes.
+
+use stack_sha512::{Sha384, Sha512, sha384, sha512};
+use stack_tagcmp::equal;
+
+/// Copy at most 128 bytes to the start of a block of zeros.
+#[total]
+fn zero_pad(bytes: &[u8]) -> [u8; 128]
+    requires { length bytes.now ≤ 128 }
+    ensures value { result ≡ specs.zero_pad bytes.now }
+{
+    let mut block = [0u8; 128];
+    let mut i: usize = 0;
+    while i < bytes.len() {
+        block[i] = bytes[i];
+        i += 1;
+    }
+    block
+}
+
+/// The xor of each byte of a block with the same byte.
+#[total]
+fn xor_block(block: &[u8; 128], mask: u8) -> [u8; 128]
+    ensures value { result ≡ specs.xor_each mask block.now }
+{
+    let mut out = [0u8; 128];
+    let mut i: usize = 0;
+    while i < 128 {
+        out[i] = block[i] ^ mask;
+        i += 1;
+    }
+    out
+}
+
+/// K0 for SHA-512, the key as one block. A key of more than 128 bytes is hashed first.
+#[total]
+fn block_key512(key: &[u8]) -> [u8; 128]
+    ensures value { result ≡ specs.block_key specs.sha512 key.now }
+{
+    if key.len() > 128 {
+        let digest = sha512(key);
+        zero_pad(&digest)
+    } else {
+        zero_pad(key)
+    }
+}
+
+/// An HMAC-SHA-512 computation in progress. It holds two SHA-512 states and allocates nothing.
+///
+/// `specs.Represents mac key seen` says that `mac` was made from `key` and has been fed exactly
+/// the bytes `seen`. The contracts below are stated for every such `key` and `seen`.
+#[derive(Clone, Copy)]
+pub struct HmacSha512 {
+    inner: Sha512,
+    outer: Sha512,
+}
+
+impl HmacSha512 {
+    /// Start with a key of any length.
+    #[total]
+    pub fn new(key: &[u8]) -> HmacSha512
+        ensures keyed { specs.Represents result key.now [] }
+    {
+        let block = block_key512(key);
+        let mut inner = Sha512::new();
+        inner.update(&xor_block(&block, 0x36));
+        let mut outer = Sha512::new();
+        outer.update(&xor_block(&block, 0x5c));
+        HmacSha512 { inner, outer }
+    }
+
+    /// Feed a slice of the message. There is no limit on how the message is cut.
+    #[total]
+    pub fn update(&mut self, bytes: &[u8])
+        ensures appended {
+            (key seen : List ℕ) → specs.Represents self.old key seen
+                → specs.Represents self.new key (seen ++ bytes.now)
+        }
+    {
+        self.inner.update(bytes);
+    }
+
+    /// The tag of all the bytes fed so far, if they and the 128-byte key block before them are
+    /// fewer than 2^125, the limit of the hash function.
+    #[total]
+    pub fn finish(self) -> [u8; 64]
+        ensures value {
+            (key seen : List ℕ) → specs.Represents self key seen → length seen + 128 < 2 ^ 125
+                → result ≡ specs.hmac_sha512 key seen
+        }
+    {
+        let digest = self.inner.finish();
+        let mut outer = self.outer;
+        outer.update(&digest);
+        outer.finish()
+    }
+}
+
+/// The HMAC-SHA-512 tag of a whole message. A slice is always shorter than the limit of the hash
+/// function, so there is no condition on the lengths.
+#[total]
+pub fn hmac_sha512(key: &[u8], message: &[u8]) -> [u8; 64]
+    ensures value { result ≡ specs.hmac_sha512 key.now message.now }
+{
+    let mut mac = HmacSha512::new(key);
+    mac.update(message);
+    mac.finish()
+}
+
+/// True exactly when `tag` is the message's whole HMAC-SHA-512 tag of 64 bytes. A shortened tag is
+/// refused. The comparison reads every byte, and does not stop at the first difference.
+/// That is how the code is written. No contract states it.
+#[total]
+pub fn verify_sha512(key: &[u8], message: &[u8], tag: &[u8]) -> bool
+    ensures accepted { result ≡ true → tag.now ≡ specs.hmac_sha512 key.now message.now }
+    ensures complete { tag.now ≡ specs.hmac_sha512 key.now message.now → result ≡ true }
+    ensures lengths { length tag.now ≢ 64 → result ≡ false }
+{
+    let expected = hmac_sha512(key, message);
+    equal(&expected, tag)
+}
+
+/// K0 for SHA-384, the key as one block. A key of more than 128 bytes is hashed first.
+#[total]
+fn block_key384(key: &[u8]) -> [u8; 128]
+    ensures value { result ≡ specs.block_key specs.sha384 key.now }
+{
+    if key.len() > 128 {
+        let digest = sha384(key);
+        zero_pad(&digest)
+    } else {
+        zero_pad(key)
+    }
+}
+
+/// An HMAC-SHA-384 computation in progress. It holds two SHA-384 states and allocates nothing.
+///
+/// `specs.Represents384 mac key seen` says that `mac` was made from `key` and has been fed exactly
+/// the bytes `seen`. The contracts below are stated for every such `key` and `seen`.
+#[derive(Clone, Copy)]
+pub struct HmacSha384 {
+    inner: Sha384,
+    outer: Sha384,
+}
+
+impl HmacSha384 {
+    /// Start with a key of any length.
+    #[total]
+    pub fn new(key: &[u8]) -> HmacSha384
+        ensures keyed { specs.Represents384 result key.now [] }
+    {
+        let block = block_key384(key);
+        let mut inner = Sha384::new();
+        inner.update(&xor_block(&block, 0x36));
+        let mut outer = Sha384::new();
+        outer.update(&xor_block(&block, 0x5c));
+        HmacSha384 { inner, outer }
+    }
+
+    /// Feed a slice of the message. There is no limit on how the message is cut.
+    #[total]
+    pub fn update(&mut self, bytes: &[u8])
+        ensures appended {
+            (key seen : List ℕ) → specs.Represents384 self.old key seen
+                → specs.Represents384 self.new key (seen ++ bytes.now)
+        }
+    {
+        self.inner.update(bytes);
+    }
+
+    /// The tag of all the bytes fed so far, if they and the 128-byte key block before them are
+    /// fewer than 2^125, the limit of the hash function.
+    #[total]
+    pub fn finish(self) -> [u8; 48]
+        ensures value {
+            (key seen : List ℕ) → specs.Represents384 self key seen → length seen + 128 < 2 ^ 125
+                → result ≡ specs.hmac_sha384 key seen
+        }
+    {
+        let digest = self.inner.finish();
+        let mut outer = self.outer;
+        outer.update(&digest);
+        outer.finish()
+    }
+}
+
+/// The HMAC-SHA-384 tag of a whole message. A slice is always shorter than the limit of the hash
+/// function, so there is no condition on the lengths.
+#[total]
+pub fn hmac_sha384(key: &[u8], message: &[u8]) -> [u8; 48]
+    ensures value { result ≡ specs.hmac_sha384 key.now message.now }
+{
+    let mut mac = HmacSha384::new(key);
+    mac.update(message);
+    mac.finish()
+}
+
+/// True exactly when `tag` is the message's whole HMAC-SHA-384 tag of 48 bytes. A shortened tag is
+/// refused. The comparison reads every byte, and does not stop at the first difference.
+/// That is how the code is written. No contract states it.
+#[total]
+pub fn verify_sha384(key: &[u8], message: &[u8], tag: &[u8]) -> bool
+    ensures accepted { result ≡ true → tag.now ≡ specs.hmac_sha384 key.now message.now }
+    ensures complete { tag.now ≡ specs.hmac_sha384 key.now message.now → result ≡ true }
+    ensures lengths { length tag.now ≢ 48 → result ≡ false }
+{
+    let expected = hmac_sha384(key, message);
+    equal(&expected, tag)
+}

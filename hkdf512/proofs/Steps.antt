@@ -1,0 +1,85 @@
+-- One pass of each loop, and what is left after it, stated on plain lists and numbers.
+-- `mac` stands for HMAC-SHA-512 or HMAC-SHA-384.
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next, written_next
+from Rattle.stack_hkdf512.specs.Defs use T, block, stream
+from native.List use get_elem?, length, set, take, take-append, take_of_length-le
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+-- One more byte of a block.
+pub put_step :
+  (start out bytes : List ℕ) (at i k x : ℕ) → k ≡ i + 1 → at + i < length out
+  → get_elem? bytes i ≡ some x → take (at + i) out ≡ take at start ++ take i bytes
+  → take (at + k) (set out (at + i) x) ≡ take at start ++ take k bytes
+put_step start out bytes at i k x next room is before =
+  let place : at + k ≡ at + i + 1 = omega in
+  ap (λ n. take n (set out (at + i) x)) place ∙ written_next out (at + i) x room
+    ∙ ap (λ l. l ++ [ x ]) before
+    ∙ append_assoc (take at start) (take i bytes) [ x ]
+    ∙ ap (λ l. take at start ++ l) (sym (take_next bytes i is) ∙ ap (λ n. take n bytes) (sym next))
+
+-- The loop ends after the whole block, or at the end of the output.
+pub put_done :
+  (start out bytes : List ℕ) (at i : ℕ) → length out ≡ length start
+  → i ≤ length bytes → at + i ≤ length start → (length bytes ≤ i) ⊎ (length out ≤ at + i)
+  → take (at + i) out ≡ take at start ++ take i bytes
+  → take (at + length bytes) out ≡ take at start ++ take (length start - at) bytes
+put_done start out bytes at i same low room (inl all) before =
+  let whole : i ≡ length bytes = omega in
+  ap (λ n. take (at + n) out) (sym whole) ∙ before
+    ∙ ap (λ l. take at start ++ l)
+        (take_of_length-le bytes {i = i} omega
+          ∙ sym (take_of_length-le bytes {i = length start - at} omega))
+put_done start out bytes at i same low room (inr full) before =
+  let rest : i ≡ length start - at = omega in
+  take_of_length-le out {i = at + length bytes} omega ∙ sym (take_of_length-le out {i = at + i} full)
+    ∙ before ∙ ap (λ n. take at start ++ take n bytes) rest
+
+-- One more block of the output. `done` and `place` are the bytes before it and with it.
+pub expand_step :
+  (mac : List ℕ → List ℕ → List ℕ) (prk info out new bytes : List ℕ) (n k len done place : ℕ)
+  → k ≡ n + 1 → length out ≡ len → length (stream mac prk info n) ≡ done
+  → place ≡ done + length bytes → bytes ≡ T mac prk info k
+  → take done out ≡ take len (stream mac prk info n)
+  → take (done + length bytes) new ≡ take done out ++ take (length out - done) bytes
+  → take place new ≡ take len (stream mac prk info k)
+expand_step mac prk info out new bytes n k len done place next size streamed end is before written =
+  let next' : k ≡ suc n = omega in
+  let front : List ℕ = stream mac prk info n in
+  let count : length out - done ≡ len - length front = omega (size, streamed) in
+  ap (λ m. take m new) end ∙ written
+    ∙ ap (λ l. l ++ take (length out - done) bytes) before
+    ∙ ap (λ m. take len front ++ take m bytes) count
+    ∙ ap (λ b. take len front ++ take (len - length front) b) (is ∙ ap (λ m. T mac prk info m) next')
+    ∙ sym (take-append len front (T mac prk info (suc n)))
+    ∙ ap (λ m. take len (stream mac prk info m)) (sym next')
+
+-- When the output is full, all of it is the start of the stream. `blocks` is the RFC's N.
+pub expand_done :
+  (mac : List ℕ → List ℕ → List ℕ) (prk info out : List ℕ) (n len done blocks : ℕ)
+  → length out ≤ done → n ≡ blocks
+  → take done out ≡ take len (stream mac prk info n) → out ≡ take len (stream mac prk info blocks)
+expand_done mac prk info out n len done blocks full is before =
+  sym (take_of_length-le out {i = done} full) ∙ before ∙ ap (λ m. take len (stream mac prk info m)) is
+
+-- The two ways to make a block: T(1) from the empty string, and T(n + 1) from T(n).
+pub first_block :
+  (mac : List ℕ → List ℕ → List ℕ) (prk info bytes : List ℕ) (n c k : ℕ)
+  → n ≡ 0 → c ≡ n + 1 → k ≡ n + 1 → bytes ≡ block mac prk [] info c → bytes ≡ T mac prk info k
+first_block mac prk info bytes n c k none counter next is =
+  let one : c ≡ suc zero = omega in
+  let last : suc zero ≡ k = omega in
+  is ∙ ap (λ m. block mac prk [] info m) one ∙ ap (λ m. T mac prk info m) last
+
+pub later_block :
+  (mac : List ℕ → List ℕ → List ℕ) (prk info bytes previous : List ℕ) (n c k : ℕ)
+  → previous ≡ T mac prk info n → c ≡ n + 1 → k ≡ n + 1
+  → bytes ≡ block mac prk previous info c → bytes ≡ T mac prk info k
+later_block mac prk info bytes previous n c k before counter next is =
+  let one : c ≡ suc n = omega in
+  let last : suc n ≡ k = omega in
+  is ∙ ap (λ p. block mac prk p info c) before ∙ ap (λ m. block mac prk (T mac prk info n) info m) one
+    ∙ ap (λ m. T mac prk info m) last
