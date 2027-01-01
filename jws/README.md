@@ -21,7 +21,7 @@ can panic. HMAC comes from [`stack_hmac`](../hmac) and Ed25519 from [`stack_ed25
   with six secrets and compares the steps. It leaves out `sign_ed25519`, which checks its own public signature.
 - **The payload is not interpreted.** It comes back as bytes. Nothing here checks when a token expires
   (`exp`, `nbf`), whom it is for (`aud`), who issued it (`iss`), or that it is JSON at all. Your program has
-  to do that after the check.
+  to do that after the check, or use [`stack_jwt`](../jwt), which does both.
 - **The header has to be one that you list**, byte for byte. See below.
 - **No theorem here is about security.** That HMAC and Ed25519 are hard to forge is an assumption.
 - Nothing erases keys from memory.

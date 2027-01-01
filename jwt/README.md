@@ -40,7 +40,7 @@ let Ok(claims) = verify_ed25519(&public_key, token, &policy, now, &mut out) else
 |---|---|
 | `verify_hs256(key, token, policy, now, out) -> Result<Claims, Refusal>` | `Ok(claims)` exactly if `specs.AcceptedHS256` holds for these claims and a payload that fits in `out`. Then `out` starts with that payload. `Err(why)` only if `specs.BecauseHS256 why` holds |
 | `verify_ed25519(public_key, token, policy, now, out) -> Result<Claims, Refusal>` | The same for `specs.AcceptedEdDSA` and `specs.BecauseEdDSA` |
-| `key_id(token, out) -> Option<usize>` | `Some` exactly if the header has one `kid` that is a string and fits in `out`, which then starts with it. **It checks no signature** |
+| `key_id(token, out) -> Option<usize>` | `Some` exactly if the header is a JSON object of at most 1024 bytes with one `kid`, which is a string and fits in `out`. Then `out` starts with it. Other names may occur twice here. **It checks no signature** |
 | `Policy::new(issuer, audience) -> Policy` | The type `JWT` if the token names one, `exp` required, no leeway |
 
 None of them has a `requires`. `now` is the time in whole seconds since 1970, from the caller. `Claims` has the
