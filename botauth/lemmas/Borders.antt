@@ -1,0 +1,239 @@
+-- What a wrong definition would not pass: addresses, labels and keys at the edges. The checker computes both sides.
+
+from Rattle.stack_botauth.specs.Defs use
+    Accepted, First, Fits, address_of, address_right, authority_right, bare, beyond, form_of, host_at, host_covered,
+    host_of, is_single, member_right, name_of, path_at, path_of, place_right, scheme, sent, tail_of, takes, until,
+    well_known
+from Rattle.stack_botauth.types use Direct, Forms, Origin, Single
+from Rattle.stack_httpsig.specs.Defs use same, unquote, value_at
+from Rattle.stack_httpsig.specs.Lemmas.Parts use same-eq
+from Rattle.stack_httpsig.types use Component, Parameters
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, drop, false, inl, inr, refl, take, true, ℕ, ◌&&◌, ◌++◌, ◌∷◌, ◌≡◌
+from native.List use take-append-drop
+from std.Path use ap, sym, ◌∙◌
+from text.TextBytes use bytes
+
+-- ---- Who the agent is
+
+-- A request that is right for two directories is right for two at one place: the same host and the same path. So no bot is
+-- let in as another, unless the caller has the wrong keys for a place. This holds for all three forms, and also if the
+-- caller takes other forms the second time.
+pub one-address :
+  (host host' path path' keys keys' : List ℕ) (forms forms' : Forms) (label agents input signature : List ℕ)
+  (components : List Component) (now max_age tolerance : ℕ) (keyid keyid' key key' : List ℕ) (p p' : Parameters)
+  → Accepted host path keys forms label agents input signature components now max_age tolerance keyid key p
+  → Accepted host' path' keys' forms' label agents input signature components now max_age tolerance keyid' key' p'
+  → (host ≡ host') × (path ≡ path')
+one-address host host' path path' keys keys' forms forms' label agents input signature components now max_age tolerance
+  keyid keyid' key key' p p' first second =
+  (sym first.here ∙ second.here, sym first.there ∙ second.there)
+
+-- One string is for every label: two signatures of one request name the same place with it. So a signature under any label
+-- needs a key of that place.
+pub one-string : (label label' agents : List ℕ) → is_single agents ≡ true
+  → (host_at label agents ≡ host_at label' agents) × (path_at label agents ≡ path_at label' agents)
+one-string label label' agents is =
+  let same-sent : sent label agents ≡ sent label' agents =
+    picked (is_single agents) agents (value_at label agents) (value_at label' agents) is in
+  let same-form : form_of label agents ≡ form_of label' agents =
+    picked (is_single agents) Single (cond (bare (address_of label agents)) Origin Direct)
+      (cond (bare (address_of label' agents)) Origin Direct) is in
+  let same-address : address_of label agents ≡ address_of label' agents = ap unquote same-sent in
+  ( ap host_of same-address
+  , ap (λ f. path_of f (address_of label agents)) same-form ∙ ap (path_of (form_of label' agents)) same-address )
+  where
+    picked : {A : Type 0} (b : Bool) (one other other' : A) → b ≡ true → cond b one other ≡ cond b one other'
+    picked true one other other' is = refl
+    picked false one other other' is = absurd (cc only is)
+
+front-right : (a b c : Bool) → ((a && b) && c) ≡ true → a ≡ true
+front-right true b c is = refl
+front-right false b c is = absurd (cc only is)
+
+-- A right address is https://, its host and the rest. So host and path say all of it, but for an empty path.
+pub address-whole : (address : List ℕ) → address_right address ≡ true
+  → address ≡ scheme ++ (host_of address ++ tail_of address)
+address-whole address is =
+  let front : take 8 address ≡ scheme =
+    same-eq (take 8 address) scheme
+      (front-right (same (take 8 address) scheme) (authority_right (host_of address)) _ is) in
+  sym (take-append-drop 8 address) ∙ ap (λ l. l ++ beyond address) front
+    ∙ ap (λ l. scheme ++ l) (sym (take-append-drop (until 47 (beyond address)) (beyond address)))
+
+-- ---- The place of the directory
+
+-- One string, as chatgpt.com sends it. Its directory is at the fixed path.
+pub single-form : form_of (bytes "sig1") (bytes "\"https://bot.example\"") ≡ Single
+single-form = refl
+
+pub single-host : host_at (bytes "sig1") (bytes "\"https://bot.example\"") ≡ bytes "bot.example"
+single-host = refl
+
+pub single-path :
+  path_at (bytes "sig1") (bytes "\"https://bot.example\"") ≡ bytes "/.well-known/http-message-signatures-directory"
+single-path = refl
+
+pub single-name : name_of (bytes "sig1") (bytes "\"https://bot.example\"") ≡ bytes "\"signature-agent\""
+single-name = refl
+
+-- The value that is signed has its quotes.
+pub single-sent : sent (bytes "sig1") (bytes "\"https://bot.example\"") ≡ bytes "\"https://bot.example\""
+single-sent = refl
+
+-- A slash at the end changes nothing, and a path is refused, even the fixed one.
+pub single-slash : place_right (bytes "sig1") (bytes "\"https://bot.example/\"") ≡ true
+single-slash = refl
+
+pub single-slash-path :
+  path_at (bytes "sig1") (bytes "\"https://bot.example/\"") ≡ bytes "/.well-known/http-message-signatures-directory"
+single-slash-path = refl
+
+pub single-with-path : place_right (bytes "sig1") (bytes "\"https://bot.example/a\"") ≡ false
+single-with-path = refl
+
+pub single-two-slashes : place_right (bytes "sig1") (bytes "\"https://bot.example//\"") ≡ false
+single-two-slashes = refl
+
+pub single-with-fixed-path :
+  place_right (bytes "sig1") (bytes "\"https://bot.example/.well-known/http-message-signatures-directory\"") ≡ false
+single-with-fixed-path = refl
+
+-- A member that is a host, as agent.bot.goog sends it. The directory is at the fixed path too.
+pub origin-form : form_of (bytes "g") (bytes "g=\"https://bot.example\"") ≡ Origin
+origin-form = refl
+
+pub origin-slash-form : form_of (bytes "g") (bytes "g=\"https://bot.example/\"") ≡ Origin
+origin-slash-form = refl
+
+pub origin-path :
+  path_at (bytes "g") (bytes "g=\"https://bot.example\"") ≡ bytes "/.well-known/http-message-signatures-directory"
+origin-path = refl
+
+pub origin-name : name_of (bytes "g") (bytes "g=\"https://bot.example\"") ≡ bytes "\"signature-agent\";key=\"g\""
+origin-name = refl
+
+-- A member with a path is the address of the directory.
+pub direct-form : form_of (bytes "g") (bytes "g=\"https://bot.example/a\"") ≡ Direct
+direct-form = refl
+
+pub direct-path : path_at (bytes "g") (bytes "g=\"https://bot.example/a\"") ≡ bytes "/a"
+direct-path = refl
+
+pub direct-name : name_of (bytes "g") (bytes "g=\"https://bot.example/a\"") ≡ bytes "\"signature-agent\";key=\"g\""
+direct-name = refl
+
+-- An agent that goes from a host to the address of its directory stays the same agent.
+pub same-path :
+  path_at (bytes "g") (bytes "g=\"https://bot.example/.well-known/http-message-signatures-directory\"") ≡ well_known
+same-path = refl
+
+-- Each switch is for its own form.
+abbrev only : (single origin direct : Bool) → Forms
+only a b c = record { single = a; origin = b; direct = c; }
+
+pub takes-single : (takes (only true false false) Single ≡ true) × (takes (only false true true) Single ≡ false)
+takes-single = (refl, refl)
+
+pub takes-origin : (takes (only false true false) Origin ≡ true) × (takes (only true false true) Origin ≡ false)
+takes-origin = (refl, refl)
+
+pub takes-direct : (takes (only false false true) Direct ≡ true) × (takes (only true true false) Direct ≡ false)
+takes-direct = (refl, refl)
+
+-- ---- Addresses
+
+pub fixed-path : address_right (bytes "https://bot.example/.well-known/http-message-signatures-directory") ≡ true
+fixed-path = refl
+
+pub with-port : host_of (bytes "https://bot.example:8443/a") ≡ bytes "bot.example:8443"
+with-port = refl
+
+pub port-right : address_right (bytes "https://bot.example:4430/") ≡ true
+port-right = refl
+
+pub plain-http : address_right (bytes "http://bot.example/") ≡ false
+plain-http = refl
+
+pub no-host : address_right (bytes "https:///a") ≡ false
+no-host = refl
+
+pub capital-host : address_right (bytes "https://Bot.example/") ≡ false
+capital-host = refl
+
+pub last-dot : address_right (bytes "https://bot.example./") ≡ false
+last-dot = refl
+
+pub usual-port : address_right (bytes "https://bot.example:443/") ≡ false
+usual-port = refl
+
+pub zero-port : address_right (bytes "https://bot.example:0443/") ≡ false
+zero-port = refl
+
+pub with-user : address_right (bytes "https://famous.example@bot.example/") ≡ false
+with-user = refl
+
+pub with-query : address_right (bytes "https://bot.example/a?b") ≡ false
+with-query = refl
+
+pub with-fragment : address_right (bytes "https://bot.example/a#b") ≡ false
+with-fragment = refl
+
+pub with-percent : address_right (bytes "https://bot.example/%61") ≡ false
+with-percent = refl
+
+pub one-dot : address_right (bytes "https://bot.example/./a") ≡ false
+one-dot = refl
+
+pub two-dots : address_right (bytes "https://bot.example/a/..") ≡ false
+two-dots = refl
+
+pub three-dots : address_right (bytes "https://bot.example/...") ≡ true
+three-dots = refl
+
+-- ---- Headers
+
+pub plain-member : member_right (bytes "sig1") (bytes "a=1, sig1=\"https://bot.example\"") ≡ true
+plain-member = refl
+
+pub member-with-parameter : member_right (bytes "sig1") (bytes "sig1=\"https://bot.example\";a") ≡ false
+member-with-parameter = refl
+
+pub member-twice : member_right (bytes "sig1") (bytes "sig1=\"a\", sig1=\"a\"") ≡ false
+member-twice = refl
+
+pub one-string-right : member_right (bytes "sig1") (bytes "\"https://bot.example\"") ≡ true
+one-string-right = refl
+
+-- Two strings would leave open whose is whose, and nothing may follow one string.
+pub two-strings : member_right (bytes "sig1") (bytes "\"https://bot.example\", \"https://bot.example\"") ≡ false
+two-strings = refl
+
+pub string-and-member : member_right (bytes "sig1") (bytes "\"https://a.example\", sig1=\"https://bot.example\"") ≡ false
+string-and-member = refl
+
+pub string-with-parameter : member_right (bytes "sig1") (bytes "\"https://bot.example\";a") ≡ false
+string-with-parameter = refl
+
+pub no-quotes : member_right (bytes "sig1") (bytes "https://bot.example") ≡ false
+no-quotes = refl
+
+pub space-in-front : member_right (bytes "sig1") (bytes " \"https://bot.example\"") ≡ false
+space-in-front = refl
+
+pub target-enough : host_covered (bytes "\"@target-uri\"" ∷ []) ≡ true
+target-enough = refl
+
+pub host-of-request : host_covered (bytes "\"@authority\";req" ∷ []) ≡ false
+host-of-request = refl
+
+-- ---- Keys
+
+-- An empty set has no key.
+pub none-there : (keyid key : List ℕ) → First keyid [] key → ⊥
+none-there keyid key it = it
+
+-- A key that fits is found behind one that does not.
+pub second-key : (keyid one two key : List ℕ) → ((other : List ℕ) → Fits keyid one other → ⊥) → Fits keyid two key
+  → First keyid (one ∷ two ∷ []) key
+second-key keyid one two key miss hit = inr (miss, inl hit)

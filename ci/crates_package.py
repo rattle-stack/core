@@ -50,6 +50,7 @@ ABOUT = {
     "bits": "Bit fields on 32-bit words: align up and down, get, set, clear, toggle, masks, extract and insert",
     "blake2b": "BLAKE2b of RFC 7693, with or without a key, whole or in pieces",
     "blake2s": "BLAKE2s of RFC 7693, with or without a key, whole or in pieces",
+    "botauth": "Web Bot Auth, which bot or agent sent an HTTP request, with Ed25519",
     "bytes": "Join two bytes into a 16-bit word and split one, in either byte order",
     "calendar": "Gregorian dates: leap years, month lengths, day numbers and back, weekdays",
     "cbor": "strict reader and writer for deterministic CBOR (RFC 8949)",

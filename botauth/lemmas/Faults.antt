@@ -1,0 +1,119 @@
+-- No reason for a refusal fits a request that is right, and a directory has one key at most for a keyid.
+
+from Rattle.stack_botauth.specs.Defs use Accepted, Because, BecauseClaim, BecauseFind, Claims, First, KeyFor
+from Rattle.stack_botauth.types use
+    Address, AgentUncovered, Elsewhere, Expires, Forms, HostUncovered, Keyid, Malformed, Member, NoKey, NotGiven, NotTaken,
+    Refusal, Signature, Tag
+from Rattle.stack_httpsig.specs.Defs use
+    Says, base_of, parameters_of, said_text, said_time, shown, value_at, values
+from Rattle.stack_httpsig.specs.Defs use Because as BecauseSignature
+from Rattle.stack_httpsig.specs.Lemmas.Rules use input-faultless, some-none, some-same
+from Rattle.stack_httpsig.specs.Lemmas.Signing use right-faultless
+from Rattle.stack_httpsig.types use Component, Parameters
+from Rattle.stack_jwk.specs.Lemmas.Keys use keys-once, reads-once
+from RattleGenerated.Prelude use List, None, Option, Some, [], inl, inr, length, refl, ℕ, ◌∷◌, ◌≡◌, ◌≤◌
+from RattleOwnership.References use RefValue
+from std.Path use subst, sym, ◌∙◌
+from text.TextBytes use bytes
+
+kept : Option (List ℕ) → Option (RefValue (List ℕ))
+kept None = None
+kept (Some text) = Some (record { now = text; })
+
+shown-kept : (text : Option (List ℕ)) → text ≡ shown (kept text)
+unfolding kept
+shown-kept None = refl
+shown-kept (Some text) = refl
+
+-- A member with a time of creation says some parameters.
+says-some : (value : List ℕ) (time : ℕ) → said_time (values (bytes "created") (parameters_of value)) ≡ Some time
+  → (p : Parameters) × Says value p
+says-some value time is =
+  ( record {
+      created = time;
+      expires = said_time (values (bytes "expires") (parameters_of value));
+      nonce = kept (said_text (values (bytes "nonce") (parameters_of value)));
+      keyid = kept (said_text (values (bytes "keyid") (parameters_of value)));
+      tag = kept (said_text (values (bytes "tag") (parameters_of value)));
+    }
+  , record {
+      created = is;
+      expires = refl;
+      nonce = shown-kept (said_text (values (bytes "nonce") (parameters_of value)));
+      keyid = shown-kept (said_text (values (bytes "keyid") (parameters_of value)));
+      tag = shown-kept (said_text (values (bytes "tag") (parameters_of value)));
+    } )
+
+pub claims-faultless :
+  (why : Refusal) (forms : Forms) (label agents input keyid : List ℕ) → BecauseClaim why forms label agents input
+  → Claims forms label agents input keyid → ⊥
+claims-faultless (Signature why) forms label agents input keyid no' it =
+  let (time, is) = it.created in
+  let (p, says) = says-some (value_at label input) time is in
+  input-faultless why label input p no' it.input_right says
+claims-faultless Tag forms label agents input keyid no' it = no' it.tag
+claims-faultless Expires forms label agents input keyid no' it = some-none (sym it.expires.1 ∙ no')
+claims-faultless Keyid forms label agents input keyid no' it = some-none (sym it.named ∙ no')
+claims-faultless Member forms label agents input keyid no' it = absurd (cc only (no', it.member))
+claims-faultless Address forms label agents input keyid no' it = absurd (cc only (no', it.address))
+claims-faultless NotTaken forms label agents input keyid no' it = absurd (cc only (no'.1, it.taken))
+claims-faultless AgentUncovered forms label agents input keyid no' it = absurd (cc only (no', it.agent))
+claims-faultless HostUncovered forms label agents input keyid no' it = absurd (cc only (no', it.host))
+claims-faultless Elsewhere forms label agents input keyid no' it = no'
+claims-faultless Malformed forms label agents input keyid no' it = no'
+claims-faultless NoKey forms label agents input keyid no' it = no'
+claims-faultless NotGiven forms label agents input keyid no' it = no'
+
+pub first-once : (keyid : List ℕ) (elements : List (List ℕ)) (one other : List ℕ) → First keyid elements one
+  → First keyid elements other → one ≡ other
+first-once keyid [] one other is that = absurd is
+first-once keyid (e ∷ more) one other (inl is) (inl that) = reads-once e one other is.0 that.0
+first-once keyid (e ∷ more) one other (inl is) (inr that) = absurd (that.0 one is)
+first-once keyid (e ∷ more) one other (inr is) (inl that) = absurd (is.0 other that)
+first-once keyid (e ∷ more) one other (inr is) (inr that) = first-once keyid more one other is.1 that.1
+
+-- A directory has one key at most for a keyid.
+pub key-once : (keys keyid one other : List ℕ) → KeyFor keys keyid one → KeyFor keys keyid other → one ≡ other
+key-once keys keyid one other (elements, is, first) (elements', is', first') =
+  first-once keyid elements one other first
+    (subst (λ l. First keyid l other) (keys-once keys elements' elements is' is) first')
+
+pub find-faultless : (why : Refusal) (keys keyid key : List ℕ) → BecauseFind why keys keyid → KeyFor keys keyid key → ⊥
+find-faultless Malformed keys keyid key no' (elements, is, first) = no' elements is
+find-faultless NoKey keys keyid key (elements', is', none') (elements, is, first) =
+  none' key (subst (λ l. First keyid l key) (keys-once keys elements elements' is is') first)
+find-faultless (Signature _) keys keyid key no' it = no'
+find-faultless Tag keys keyid key no' it = no'
+find-faultless Expires keys keyid key no' it = no'
+find-faultless Keyid keys keyid key no' it = no'
+find-faultless Member keys keyid key no' it = no'
+find-faultless Address keys keyid key no' it = no'
+find-faultless NotTaken keys keyid key no' it = no'
+find-faultless AgentUncovered keys keyid key no' it = no'
+find-faultless HostUncovered keys keyid key no' it = no'
+find-faultless Elsewhere keys keyid key no' it = no'
+find-faultless NotGiven keys keyid key no' it = no'
+
+pub accepted-faultless :
+  (why : Refusal) (host path keys : List ℕ) (forms : Forms) (label agents input signature : List ℕ)
+  (components : List Component) (now max_age tolerance work marks : ℕ) (keyid key : List ℕ) (p : Parameters)
+  → Because why host path keys forms label agents input signature components now max_age tolerance work marks
+  → length (base_of label input components) ≤ work → marks ≡ length components
+  → Accepted host path keys forms label agents input signature components now max_age tolerance keyid key p → ⊥
+accepted-faultless why host path keys forms label agents input signature components now max_age tolerance work marks keyid key p
+  (inl no') room places it = claims-faultless why forms label agents input keyid no' it.claims
+accepted-faultless why host path keys forms label agents input signature components now max_age tolerance work marks keyid key p
+  (inr (inl (_, no'))) room places it = no' (it.here, it.there)
+accepted-faultless why host path keys forms label agents input signature components now max_age tolerance work marks keyid key p
+  (inr (inr (inl (keyid', is, no')))) room places it =
+  find-faultless why keys keyid key
+    (subst (BecauseFind why keys) (some-same (sym is ∙ it.claims.named)) no') it.listed
+accepted-faultless why host path keys forms label agents input signature components now max_age tolerance work marks keyid key p
+  (inr (inr (inr (inl (_, no'))))) room places it = no' it.given
+accepted-faultless why host path keys forms label agents input signature components now max_age tolerance work marks keyid key p
+  (inr (inr (inr (inr (keyid', key', reason, _, is, found, no'))))) room places it =
+  let same-key : key' ≡ key =
+    key-once keys keyid key' key (subst (λ k. KeyFor keys k key') (some-same (sym is ∙ it.claims.named)) found) it.listed in
+  right-faultless reason key label input signature components now max_age tolerance work marks p
+    (subst (λ k. BecauseSignature reason k label input signature components now max_age tolerance work marks) same-key
+      no') room places it.signed

@@ -84,6 +84,7 @@ TESTS = [
     ("httpsig/tests", "httpsig_vectors", "httpsig"),
     ("cose/tests", "cose_vectors", "cose"),
     ("digest/tests", "digest_vectors", "digest"),
+    ("botauth/tests", "botauth_vectors", "botauth"),
 ]
 FOLDERS = ("src", "specs", "lemmas", "proofs")
 MODULE = """bazel_dep(name = "rattle")

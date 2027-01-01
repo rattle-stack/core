@@ -160,8 +160,8 @@ any of this. Nothing is erased from memory.
   labels of a header of 64 KB took more than 5 seconds, and nobody needs a key to send one. Limit the length of the headers too.
 - Remembering the nonces that `verify` returned, for one second more than `max_age` and twice the tolerance, since both
   edges are in. If you need a nonce, refuse `None`.
-- For Web Bot Auth: the drafts also ask for `expires`, a `keyid` that is the thumbprint of the key, and the tag
-  `web-bot-auth`. They name the components that have to be covered, and say how to find a key. None of that is here.
+- For Web Bot Auth, use [`stack_botauth`](../botauth). It also checks `expires`, the tag, the components that have to be covered and
+  that the key belongs to the agent.
 
 ## For a proof that uses this library
 

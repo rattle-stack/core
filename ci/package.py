@@ -26,6 +26,7 @@ TARGETS = {
     "bits": [],
     "blake2b": [],
     "blake2s": [],
+    "botauth": ["ed25519", "httpsig", "json", "jwk", "jws", "jwt", "sha256"],
     "bytes": [],
     "calendar": [],
     "cbor": [],

@@ -1,0 +1,1004 @@
+//! Checks requests by Web Bot Auth: draft-ietf-webbotauth-httpsig-protocol-01, on top of HTTP Message Signatures
+//! (RFC 9421) with Ed25519. Two older forms of the header `Signature-Agent` are there too, since bots send them today. The
+//! definitions are in `specs/Defs.antt`.
+//!
+//! The library does not read HTTP, fetches nothing and remembers nothing. The caller fetches the key directory.
+
+use stack_httpsig::{Component, Parameters, read, verify};
+use stack_json::{Elements, Lookup, parse};
+use stack_jwk::{read_ed25519, thumbprint};
+use stack_jws::encode;
+
+ghost { from native.List use get_or, replicate };
+ghost { from Rattle.stack_ed25519.specs.Defs use verify as right_signature };
+ghost { from Rattle.stack_httpsig.specs.Defs use allowed as is_allowed, digit as a_digit, letter as small_letter };
+ghost { from Rattle.stack_httpsig.specs.Defs use among, base_of, every as all_of, inside as between, marks, parts };
+ghost { from Rattle.stack_httpsig.specs.Defs use InputRight, same as is_same, signature_of };
+ghost { from Rattle.stack_httpsig.specs.Defs use value_at, value_of, values, Part };
+ghost { from Rattle.stack_httpsig.specs.Defs use end as end_of, key_size as key_size_of, trim as trimmed };
+ghost { from Rattle.stack_httpsig.specs.Defs use one_member as has_one_member, unquote as unquoted };
+ghost { from Rattle.stack_httpsig.specs.Defs use is_text as says_text };
+ghost { from Rattle.stack_httpsig.types use Parameters as Said };
+ghost { from Rattle.stack_json.specs.Defs use ElementsLeft };
+ghost { from Rattle.stack_jwk.specs.Defs use KeysOf, thumbprint as thumbprint_of };
+ghost { from Rattle.stack_jws.specs.Defs use encode as encoded };
+ghost { from RattleOwnership.References use RefValue };
+ghost { from text.TextBytes use bytes };
+
+/// How a request names its agent. The header alone says which form it has, and none has two.
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub enum Form {
+    /// `"https://bot.example"`: one string without a label, which names a host. The form of 2025.
+    Single,
+    /// `sig1="https://bot.example"`: a member with the label of the signature, which names a host.
+    Origin,
+    /// `sig1="https://bot.example/keys.json"`: the same with a path. This is the address of the directory itself.
+    Direct,
+}
+
+/// The forms that you take. A request with another one is refused as `NotTaken`.
+#[derive(Clone, Copy)]
+pub struct Forms {
+    pub single: bool,
+    pub origin: bool,
+    pub direct: bool,
+}
+
+/// A key directory that the caller fetched.
+#[derive(Clone, Copy)]
+pub struct Directory<'a> {
+    /// The host that you fetched it from, with its port if it has one, as in `bot.example`. **Never copy this from the
+    /// request that you check, unless you fetched from there.**
+    pub host: &'a [u8],
+    /// The path that you fetched, as in `/.well-known/http-message-signatures-directory`. The same holds for it.
+    pub path: &'a [u8],
+    /// What came from there: a JSON Web Key Set.
+    pub keys: &'a [u8],
+}
+
+/// What a request says about itself. **Nobody has checked a signature yet, and anybody can write this.** Use it only to
+/// find the directory: it is at `https://`, then `host`, then `path`, in every form.
+#[derive(Clone, Copy)]
+pub struct Claim<'a> {
+    pub form: Form,
+    /// The host of the key directory, which the sender chose, with its port if it has one.
+    pub host: &'a [u8],
+    /// The path of the key directory. If the request names only a host, this is
+    /// `/.well-known/http-message-signatures-directory`.
+    pub path: &'a [u8],
+    /// The name of the key.
+    pub keyid: &'a [u8],
+    /// The header `Signature-Agent`, or its member. Put it into the list of components for `check`.
+    pub agent: Component<'a>,
+}
+
+/// A request that was signed with a key of the directory.
+#[derive(Clone, Copy)]
+pub struct Visitor<'a> {
+    pub form: Form,
+    /// The host of the directory. Host and path together are who the agent is, in every form.
+    pub host: &'a [u8],
+    /// The path of the directory.
+    pub path: &'a [u8],
+    /// What the signature says: `created`, `expires`, `nonce`, `keyid` and `tag`.
+    pub parameters: Parameters<'a>,
+}
+
+/// Why a request is refused. `specs.Because` says what each of them means.
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub enum Refusal {
+    /// The `tag` is missing, or is not `web-bot-auth`.
+    Tag,
+    /// There is no `expires`.
+    Expires,
+    /// There is no `keyid`.
+    Keyid,
+    /// `Signature-Agent` is not one plain string, and does not have exactly one member with the label of the signature that
+    /// is one.
+    Member,
+    /// The address is not one of https, or it is not in the normal form, or it has a query. Or it has a path, and the
+    /// header is one string without a label.
+    Address,
+    /// The header has a form that you do not take.
+    NotTaken,
+    /// The signature does not cover `Signature-Agent`, or not the member with its own label.
+    AgentUncovered,
+    /// The signature covers neither `@authority` nor `@target-uri`.
+    HostUncovered,
+    /// The directory is from another place than the one that the request names.
+    Elsewhere,
+    /// The directory is not a JSON object with one `keys` that is an array.
+    Malformed,
+    /// The directory has no usable Ed25519 key with this thumbprint.
+    NoKey,
+    /// The list of components does not have the `agent` of the claim.
+    NotGiven,
+    /// The signature is refused for this reason.
+    Signature(stack_httpsig::Refusal),
+}
+
+/// What a search found.
+#[derive(Clone, Copy)]
+enum Found<'a> {
+    Nothing,
+    One(&'a [u8]),
+    Many,
+}
+
+/// Classes of bytes, those of `stack_httpsig`.
+#[derive(Clone, Copy)]
+enum Bytes {
+    Keys,
+    Texts,
+    Headers,
+    Digits,
+}
+
+// ---- Bytes and texts
+
+#[total]
+fn letter(b: u8) -> bool
+    ensures { result ≡ small_letter b }
+{
+    b'a' <= b && b <= b'z'
+}
+
+#[total]
+fn digit(b: u8) -> bool
+    ensures { result ≡ a_digit b }
+{
+    b'0' <= b && b <= b'9'
+}
+
+/// Whether a byte is in the class.
+#[total]
+fn allowed(kind: Bytes, b: u8) -> bool
+    ensures { result ≡ is_allowed (specs.class_of kind) b }
+{
+    match kind {
+        Bytes::Keys => letter(b) || digit(b) || b == b'_' || b == b'-' || b == b'.' || b == b'*',
+        Bytes::Texts => 32 <= b && b <= 126 && !(b == b'"') && !(b == b'\\'),
+        Bytes::Headers => 32 <= b && b <= 126 && !(b == b'\\'),
+        Bytes::Digits => digit(b),
+    }
+}
+
+/// Whether every byte is in the class.
+#[total]
+fn every(kind: Bytes, text: &[u8]) -> bool
+    ensures { result ≡ all_of (specs.class_of kind) text.now }
+{
+    for &b in text {
+        if !allowed(kind, b) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether two texts are equal.
+#[total]
+fn equal(one: &[u8], other: &[u8]) -> bool
+    ensures yes { result ≡ true → one.now ≡ other.now }
+    ensures no { result ≡ false → one.now ≡ other.now → ⊥ }
+{
+    one == other
+}
+
+/// The same, as the definitions say it.
+#[total]
+fn same(one: &[u8], other: &[u8]) -> bool
+    ensures { result ≡ is_same one.now other.now }
+{
+    equal(one, other)
+}
+
+/// The byte at a place, or 0 after the end.
+#[total]
+fn byte_at(text: &[u8], i: usize) -> u8
+    ensures { result ≡ get_or text.now i 0 }
+{
+    if i < text.len() { text[i] } else { 0 }
+}
+
+/// What is left after the first `n` bytes.
+#[total]
+fn skip(text: &[u8], n: usize) -> &[u8]
+    ensures { result.now ≡ drop n text.now }
+{
+    if n < text.len() { text.split_at(n).1 } else { text.split_at(text.len()).1 }
+}
+
+/// What follows `front` in a text that starts with it.
+#[total]
+fn after<'a>(front: &[u8], text: &'a [u8]) -> Option<&'a [u8]>
+    ensures found { (rest : RefValue (List ℕ)) → result ≡ Some rest → text.now ≡ front.now ++ rest.now }
+    ensures refused { result ≡ None → (rest : List ℕ) → text.now ≡ front.now ++ rest → ⊥ }
+{
+    if text.len() < front.len() {
+        return None;
+    }
+    let (start, rest) = text.split_at(front.len());
+    if !equal(start, front) {
+        return None;
+    }
+    Some(rest)
+}
+
+/// The place of the first `stop`, or the length.
+#[total]
+fn until(stop: u8, text: &[u8]) -> usize
+    ensures value { result ≡ specs.until stop text.now }
+    ensures bound { result ≤ length text.now }
+{
+    let mut i: usize = 0;
+    let mut rest = text;
+    while let [b, more @ ..] = rest {
+        if *b == stop {
+            return i;
+        }
+        i += 1;
+        rest = more;
+    }
+    i
+}
+
+// ---- Structured fields. The code for the definitions of stack_httpsig, which does not export its own.
+
+/// The place of the first separator that is not between quotes, or the length.
+#[total]
+fn end(separator: u8, text: &[u8]) -> usize
+    ensures value { result ≡ end_of separator false text.now }
+    ensures bound { result ≤ length text.now }
+{
+    let mut quoted = false;
+    let mut i: usize = 0;
+    let mut rest = text;
+    while let [b, more @ ..] = rest {
+        if *b == separator && !quoted {
+            return i;
+        }
+        quoted = if *b == b'"' { !quoted } else { quoted };
+        i += 1;
+        rest = more;
+    }
+    i
+}
+
+/// The length of the key at the start of a text.
+#[total]
+fn key_size(text: &[u8]) -> usize
+    ensures value { result ≡ key_size_of text.now }
+    ensures bound { result ≤ length text.now }
+{
+    let mut i: usize = 0;
+    let mut rest = text;
+    while let [b, more @ ..] = rest {
+        if !allowed(Bytes::Keys, *b) {
+            return i;
+        }
+        i += 1;
+        rest = more;
+    }
+    i
+}
+
+/// A text without the spaces in front.
+#[total]
+fn trim(text: &[u8]) -> &[u8]
+    ensures { result.now ≡ trimmed text.now }
+{
+    let mut rest = text;
+    while let [b, more @ ..] = rest {
+        if *b != b' ' {
+            return rest;
+        }
+        rest = more;
+    }
+    rest
+}
+
+/// The first part of a text, and what follows its separator. None if it is the only part.
+#[total]
+fn next_part(separator: u8, text: &[u8]) -> (&[u8], Option<&[u8]>)
+    ensures more {
+        (rest : RefValue (List ℕ)) → result.1 ≡ Some rest
+            → (parts separator false text.now ≡ result.0.now ∷ parts separator false rest.now)
+                × (length rest.now < length text.now)
+    }
+    ensures last { result.1 ≡ None → parts separator false text.now ≡ [ result.0.now ] }
+{
+    let at = end(separator, text);
+    if at == text.len() {
+        return (text, None);
+    }
+    (text.split_at(at).0, Some(text.split_at(at + 1).1))
+}
+
+/// Take in one more part, which counts if it has this key.
+#[total]
+fn take_part<'a>(found: Found<'a>, part: &'a [u8], key: &[u8]) -> Found<'a>
+    ensures {
+        (before : List (List ℕ)) → specs.Finds found before
+            → specs.Finds result (before ++ values key.now [ part.now ])
+    }
+{
+    let text = trim(part);
+    let (name, rest) = text.split_at(key_size(text));
+    if !same(name, key) {
+        return found;
+    }
+    match found {
+        Found::Nothing => Found::One(rest),
+        _ => Found::Many,
+    }
+}
+
+/// What follows this key in the members of a dictionary.
+#[total]
+fn lookup<'a>(text: &'a [u8], key: &[u8]) -> Found<'a>
+    ensures { specs.Finds result (values key.now (parts 44 false text.now)) }
+{
+    let mut found = Found::Nothing;
+    let mut rest = text;
+    'parts: loop {
+        let (part, more) = next_part(b',', rest);
+        found = take_part(found, part, key);
+        let Some(next) = more else { return found; };
+        rest = next;
+    }
+}
+
+/// The value of the one member with this label.
+#[total]
+fn one_member<'a>(label: &[u8], header: &'a [u8]) -> Option<&'a [u8]>
+    ensures found {
+        (value : RefValue (List ℕ)) → result ≡ Some value
+            → (has_one_member label.now header.now ≡ true) × (value.now ≡ value_at label.now header.now)
+    }
+    ensures missing { result ≡ None → has_one_member label.now header.now ≡ false }
+{
+    let Found::One(text) = lookup(header, label) else { return None; };
+    if byte_at(text, 0) != b'=' {
+        return None;
+    }
+    Some(skip(text, 1))
+}
+
+/// Whether a text is a string in quotes, with nothing escaped.
+#[total]
+fn is_text(text: &[u8]) -> bool
+    ensures { result ≡ says_text text.now }
+{
+    if text.len() < 2 {
+        return false;
+    }
+    byte_at(text, 0) == b'"' && byte_at(text, text.len() - 1) == b'"' && every(Bytes::Texts, unquote(text))
+}
+
+/// A text without its first and its last byte.
+#[total]
+fn unquote(text: &[u8]) -> &[u8]
+    ensures { result.now ≡ unquoted text.now }
+{
+    if text.len() < 2 {
+        return skip(text, text.len());
+    }
+    skip(text, 1).split_at(text.len() - 2).0
+}
+
+/// What is between the parentheses of a member of `Signature-Input`.
+#[total]
+fn inside(value: &[u8]) -> &[u8]
+    ensures { result.now ≡ between value.now }
+{
+    let body = skip(value, 1);
+    body.split_at(end(b')', body)).0
+}
+
+/// Whether a text is one of the covered components.
+#[total]
+fn covers(text: &[u8], items: &[u8]) -> bool
+    ensures { result ≡ among text.now (parts 32 false items.now) }
+{
+    let mut rest = items;
+    'parts: loop {
+        let (part, more) = next_part(b' ', rest);
+        if same(part, text) {
+            return true;
+        }
+        let Some(next) = more else { return false; };
+        rest = next;
+    }
+}
+
+/// Whether a text is the component `"signature-agent";key="LABEL"`.
+#[total]
+fn is_member_name(label: &[u8], item: &[u8]) -> bool
+    ensures { result ≡ is_same item.now (specs.agent_name types.Direct label.now) }
+{
+    let Some(rest) = after(b"\"signature-agent\";key=\"", item) else { return false; };
+    let Some(last) = after(label, rest) else { return false; };
+    same(last, b"\"")
+}
+
+/// Whether a text is the component that this form has to cover.
+#[total]
+fn is_name_of(form: Form, label: &[u8], item: &[u8]) -> bool
+    ensures { result ≡ is_same item.now (specs.agent_name form label.now) }
+{
+    match form {
+        Form::Single => same(item, b"\"signature-agent\""),
+        _ => is_member_name(label, item),
+    }
+}
+
+/// That component, as it stands among the covered ones.
+#[total]
+fn find_agent<'a>(form: Form, label: &[u8], items: &'a [u8]) -> Option<&'a [u8]>
+    ensures found {
+        (item : RefValue (List ℕ)) → result ≡ Some item
+            → (item.now ≡ specs.agent_name form label.now)
+                × (among (specs.agent_name form label.now) (parts 32 false items.now) ≡ true)
+    }
+    ensures missing { result ≡ None → among (specs.agent_name form label.now) (parts 32 false items.now) ≡ false }
+{
+    let mut rest = items;
+    'parts: loop {
+        let (part, more) = next_part(b' ', rest);
+        if is_name_of(form, label, part) {
+            return Some(part);
+        }
+        let Some(next) = more else { return None; };
+        rest = next;
+    }
+}
+
+// ---- The address
+
+#[total]
+fn host_byte(b: u8) -> bool
+    ensures { result ≡ specs.host_byte b }
+{
+    letter(b) || digit(b) || b == b'-' || b == b'_'
+}
+
+/// Whether a text is names with one dot between two of them.
+#[total]
+fn is_name(text: &[u8]) -> bool
+    ensures { result ≡ specs.name_right false text.now }
+{
+    let mut open = false;
+    for &b in text {
+        if b == b'.' {
+            if !open {
+                return false;
+            }
+            open = false;
+        } else {
+            if !host_byte(b) {
+                return false;
+            }
+            open = true;
+        }
+    }
+    open
+}
+
+/// Whether a text is nothing, or a colon and a port that is not 443.
+#[total]
+fn is_port(text: &[u8]) -> bool
+    ensures { result ≡ specs.port_right text.now }
+{
+    let [_colon, digits @ ..] = text else { return true; };
+    1 <= digits.len() && digits.len() <= 5 && !(byte_at(digits, 0) == b'0') && every(Bytes::Digits, digits)
+        && !same(digits, b"443")
+}
+
+#[total]
+fn path_byte(b: u8) -> bool
+    ensures { result ≡ specs.path_byte b }
+{
+    b == b'!' || b == b'$' || (b'&' <= b && b <= b'.') || (b'0' <= b && b <= b';') || b == b'='
+        || (b'@' <= b && b <= b'Z') || b == b'_' || letter(b) || b == b'~'
+}
+
+/// How many dots a segment of a path has so far, if it has nothing else, and otherwise 3.
+#[total]
+fn dots(seen: u8, b: u8) -> u8
+    ensures { result ≡ specs.dots seen b }
+{
+    if b == b'.' && seen < 2 { seen + 1 } else { 3 }
+}
+
+#[total]
+fn is_segment(seen: u8) -> bool
+    ensures { result ≡ specs.segment_right seen }
+{
+    !(seen == 1) && !(seen == 2)
+}
+
+/// Whether what follows the host is a path in the normal form, or nothing.
+#[total]
+fn is_path(text: &[u8]) -> bool
+    ensures { result ≡ specs.path_right 3 text.now }
+{
+    let mut seen: u8 = 3;
+    for &b in text {
+        if b == b'/' {
+            if !is_segment(seen) {
+                return false;
+            }
+            seen = 0;
+        } else {
+            if !path_byte(b) {
+                return false;
+            }
+            seen = dots(seen, b);
+        }
+    }
+    is_segment(seen)
+}
+
+#[total]
+fn is_authority(host: &[u8]) -> bool
+    ensures { result ≡ specs.authority_right host.now }
+{
+    let (name, port) = host.split_at(until(b':', host));
+    is_name(name) && is_port(port)
+}
+
+/// Whether an address with this after its host is nothing but a host.
+#[total]
+fn is_bare(tail: &[u8]) -> bool
+    ensures { result ≡ (is_same tail.now [] || is_same tail.now [ 47 ]) }
+{
+    same(tail, b"") || same(tail, b"/")
+}
+
+/// The host of an address and what follows it.
+#[total]
+fn split_address(address: &[u8]) -> Option<(&[u8], &[u8])>
+    ensures found {
+        (host tail : RefValue (List ℕ)) → result ≡ Some (host, tail)
+            → (specs.address_right address.now ≡ true) × (host.now ≡ specs.host_of address.now)
+                × (tail.now ≡ specs.tail_of address.now)
+    }
+    ensures refused { result ≡ None → specs.address_right address.now ≡ false }
+{
+    if !same(front(address, 8), b"https://") {
+        return None;
+    }
+    let beyond = skip(address, 8);
+    let (host, tail) = beyond.split_at(until(b'/', beyond));
+    if !is_authority(host) || !is_path(tail) {
+        return None;
+    }
+    Some((host, tail))
+}
+
+/// The first `n` bytes, or all of them.
+#[total]
+fn front(text: &[u8], n: usize) -> &[u8]
+    ensures { result.now ≡ take n text.now }
+{
+    if n < text.len() { text.split_at(n).0 } else { text.split_at(text.len()).0 }
+}
+
+// ---- What a request says
+
+/// What the header `Signature-Agent` says for one label.
+#[derive(Clone, Copy)]
+struct Agent<'a> {
+    form: Form,
+    host: &'a [u8],
+    path: &'a [u8],
+    value: &'a [u8],
+}
+
+/// The parameters that Web Bot Auth asks for. Returns the `keyid`.
+#[total]
+fn read_keyid<'a>(label: &[u8], signature_input: &'a [u8]) -> Result<&'a [u8], Refusal>
+    ensures accepted {
+        (keyid : RefValue (List ℕ)) → result ≡ Ok keyid
+            → InputRight label.now signature_input.now
+                × (specs.tag_of label.now signature_input.now ≡ Some (bytes "web-bot-auth"))
+                × ((time : ℕ) × (specs.created_of label.now signature_input.now ≡ Some time))
+                × ((time : ℕ) × (specs.expires_of label.now signature_input.now ≡ Some time))
+                × (specs.keyid_of label.now signature_input.now ≡ Some keyid.now)
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → (forms : types.Forms) (agents : List ℕ)
+            → specs.BecauseClaim why forms label.now agents signature_input.now
+    }
+{
+    let said = match read(label, signature_input) {
+        Ok(said) => said,
+        Err(why) => return Err(Refusal::Signature(why)),
+    };
+    let Some(tag) = said.tag else { return Err(Refusal::Tag); };
+    if !equal(tag, b"web-bot-auth") {
+        return Err(Refusal::Tag);
+    }
+    let Some(_time) = said.expires else { return Err(Refusal::Expires); };
+    let Some(keyid) = said.keyid else { return Err(Refusal::Keyid); };
+    Ok(keyid)
+}
+
+/// Whether the header is the older form, one string without a label.
+#[total]
+fn is_single(signature_agent: &[u8]) -> bool
+    ensures { result ≡ specs.is_single signature_agent.now }
+{
+    byte_at(signature_agent, 0) == b'"'
+}
+
+/// The header, if it is one string, and otherwise the value of the member with this label. With its quotes.
+#[total]
+fn read_value<'a>(label: &[u8], signature_agent: &'a [u8]) -> Option<&'a [u8]>
+    ensures found {
+        (value : RefValue (List ℕ)) → result ≡ Some value
+            → (specs.member_right label.now signature_agent.now ≡ true)
+                × (value.now ≡ specs.sent label.now signature_agent.now)
+    }
+    ensures refused { result ≡ None → specs.member_right label.now signature_agent.now ≡ false }
+{
+    if !every(Bytes::Headers, signature_agent) {
+        return None;
+    }
+    if is_single(signature_agent) {
+        return if is_text(signature_agent) { Some(signature_agent) } else { None };
+    }
+    let Some(value) = one_member(label, signature_agent) else { return None; };
+    if !is_text(value) {
+        return None;
+    }
+    Some(value)
+}
+
+/// Whether the caller takes this form.
+#[total]
+fn takes(forms: &Forms, form: Form) -> bool
+    ensures { result ≡ specs.takes forms.now form }
+{
+    match form {
+        Form::Single => forms.single,
+        Form::Origin => forms.origin,
+        Form::Direct => forms.direct,
+    }
+}
+
+/// The form of the header, and the place of the directory.
+#[total]
+fn read_agent<'a>(forms: &Forms, label: &[u8], signature_agent: &'a [u8]) -> Result<Agent<'a>, Refusal>
+    ensures accepted {
+        (agent : types.Agent) → result ≡ Ok agent
+            → (specs.member_right label.now signature_agent.now ≡ true)
+                × (specs.place_right label.now signature_agent.now ≡ true)
+                × (specs.takes forms.now (specs.form_of label.now signature_agent.now) ≡ true)
+                × (agent.form ≡ specs.form_of label.now signature_agent.now)
+                × (agent.host.now ≡ specs.host_at label.now signature_agent.now)
+                × (agent.path.now ≡ specs.path_at label.now signature_agent.now)
+                × (agent.value.now ≡ specs.sent label.now signature_agent.now)
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → (input : List ℕ) → specs.BecauseClaim why forms.now label.now signature_agent.now input
+    }
+{
+    let Some(value) = read_value(label, signature_agent) else { return Err(Refusal::Member); };
+    let Some((host, tail)) = split_address(unquote(value)) else { return Err(Refusal::Address); };
+    let single = is_single(signature_agent);
+    let bare = is_bare(tail);
+    if single && !bare {
+        return Err(Refusal::Address);
+    }
+    let form = if single { Form::Single } else if bare { Form::Origin } else { Form::Direct };
+    if !takes(forms, form) {
+        return Err(Refusal::NotTaken);
+    }
+    let path: &'a [u8] = if bare { b"/.well-known/http-message-signatures-directory" } else { tail };
+    Ok(Agent { form, host, path, value })
+}
+
+/// The covered components of a right member of `Signature-Input`, as one text.
+#[total]
+fn read_items<'a>(label: &[u8], signature_input: &'a [u8]) -> &'a [u8]
+    ensures {
+        InputRight label.now signature_input.now
+            → parts 32 false result.now ≡ specs.covered label.now signature_input.now
+    }
+{
+    match one_member(label, signature_input) {
+        Some(value) => inside(value),
+        None => signature_input,
+    }
+}
+
+/// The code of `claim`, which adds the clause that follows from these.
+#[total]
+fn inspect<'a>(
+    forms: &Forms, label: &[u8], signature_agent: &'a [u8], signature_input: &'a [u8],
+) -> Result<Claim<'a>, Refusal>
+    ensures accepted {
+        (claim : types.Claim) → result ≡ Ok claim
+            → specs.Claims forms.now label.now signature_agent.now signature_input.now claim.keyid.now
+                × specs.ClaimOf claim label.now signature_agent.now
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → specs.BecauseClaim why forms.now label.now signature_agent.now signature_input.now
+    }
+{
+    let keyid = read_keyid(label, signature_input)?;
+    let agent = read_agent(forms, label, signature_agent)?;
+    let items = read_items(label, signature_input);
+    let Some(identifier) = find_agent(agent.form, label, items) else { return Err(Refusal::AgentUncovered); };
+    if !covers(b"\"@authority\"", items) && !covers(b"\"@target-uri\"", items) {
+        return Err(Refusal::HostUncovered);
+    }
+    Ok(Claim {
+        form: agent.form, host: agent.host, path: agent.path, keyid,
+        agent: Component { identifier, value: agent.value, required: true },
+    })
+}
+
+/// Read what a request says about its agent, to find the key directory. **No signature is checked here. Anybody can send
+/// a request that gets this far.**
+///
+/// - `label` is the name of the signature, such as `sig1`. `stack_httpsig::label_at` lists them.
+/// - `signature_agent` and `signature_input` are the values of the headers `Signature-Agent` and `Signature-Input`. If a
+///   request has more than one header of the same name, join their values with `, `.
+///
+/// - `forms` says which forms of `Signature-Agent` you take.
+///
+/// The stranger who sent the request chose the place. Before you fetch it, read in the README what not to do with it.
+#[total]
+pub fn claim<'a>(
+    forms: &Forms, label: &[u8], signature_agent: &'a [u8], signature_input: &'a [u8],
+) -> Result<Claim<'a>, Refusal>
+    ensures accepted {
+        (claim : types.Claim) → result ≡ Ok claim
+            → specs.Claims forms.now label.now signature_agent.now signature_input.now claim.keyid.now
+                × specs.ClaimOf claim label.now signature_agent.now
+    }
+    ensures complete {
+        (keyid : List ℕ) → specs.Claims forms.now label.now signature_agent.now signature_input.now keyid
+            → (claim : types.Claim) × (result ≡ Ok claim)
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → specs.BecauseClaim why forms.now label.now signature_agent.now signature_input.now
+    }
+{
+    inspect(forms, label, signature_agent, signature_input)
+}
+
+// ---- The key
+
+/// The elements of `keys` in a key set.
+#[total]
+fn elements_of(set: &[u8]) -> Option<Elements<'_>>
+    ensures found {
+        (it : _) → result ≡ Some it
+            → (elements : List (List ℕ)) × KeysOf set.now elements × ElementsLeft elements it.rest.now
+    }
+    ensures refused { result ≡ None → (elements : List (List ℕ)) → KeysOf set.now elements → ⊥ }
+{
+    let Some(object) = parse(set) else { return None; };
+    let Lookup::One(value) = object.get(b"keys") else { return None; };
+    value.elements()
+}
+
+/// Whether the `keyid` is the thumbprint of a key.
+#[total]
+fn names(keyid: &[u8], key: &[u8; 32]) -> bool
+    ensures yes { result ≡ true → keyid.now ≡ encoded (thumbprint_of key.now) }
+    ensures no { result ≡ false → keyid.now ≡ encoded (thumbprint_of key.now) → ⊥ }
+{
+    let print = thumbprint(key);
+    let mut text = [0u8; 43];
+    let _ = encode(&print, &mut text);
+    equal(keyid, &text)
+}
+
+/// The key in an element of the set, if the `keyid` is its thumbprint.
+#[total]
+fn fitting(element: &[u8], keyid: &[u8]) -> Option<[u8; 32]>
+    ensures found { (key : List ℕ) → result ≡ Some key → specs.Fits keyid.now element.now key }
+    ensures refused { result ≡ None → (key : List ℕ) → specs.Fits keyid.now element.now key → ⊥ }
+{
+    let Ok(key) = read_ed25519(element) else { return None; };
+    if !names(keyid, &key) {
+        return None;
+    }
+    Some(key)
+}
+
+/// The first key that fits, among the elements to come.
+#[total]
+fn first_fitting(start: Elements<'_>, keyid: &[u8]) -> Option<[u8; 32]>
+    ensures found {
+        (key : List ℕ) → result ≡ Some key → (elements : List (List ℕ)) → ElementsLeft elements start.rest.now
+            → specs.First keyid.now elements key
+    }
+    ensures refused {
+        result ≡ None → (elements : List (List ℕ)) → ElementsLeft elements start.rest.now
+            → (key : List ℕ) → specs.First keyid.now elements key → ⊥
+    }
+{
+    let mut elements = start;
+    while let Some(element) = elements.next() {
+        if let Some(key) = fitting(element.text(), keyid) {
+            return Some(key);
+        }
+    }
+    None
+}
+
+/// The key of the directory that the `keyid` names.
+#[total]
+fn find(keys: &[u8], keyid: &[u8]) -> Result<[u8; 32], Refusal>
+    ensures found { (key : List ℕ) → result ≡ Ok key → specs.KeyFor keys.now keyid.now key }
+    ensures refused { (why : types.Refusal) → result ≡ Err why → specs.BecauseFind why keys.now keyid.now }
+{
+    let Some(elements) = elements_of(keys) else { return Err(Refusal::Malformed); };
+    match first_fitting(elements, keyid) {
+        Some(key) => Ok(key),
+        None => Err(Refusal::NoKey),
+    }
+}
+
+// ---- The check
+
+/// Whether this is the value that the list has for an identifier.
+#[total]
+fn is_given(components: &[Component<'_>], identifier: &[u8], value: &[u8]) -> bool
+    ensures yes { result ≡ true → value_of identifier.now components.now ≡ value.now }
+    ensures no { result ≡ false → value_of identifier.now components.now ≡ value.now → ⊥ }
+{
+    let mut rest = components;
+    while let [first, more @ ..] = rest {
+        if same(first.identifier, identifier) {
+            return equal(first.value, value);
+        }
+        rest = more;
+    }
+    equal(b"", value)
+}
+
+/// Store `false` everywhere.
+#[total]
+fn unmark(covered: &mut [bool])
+    ensures { covered.new ≡ replicate (length covered.old) false }
+{
+    let mut i: usize = 0;
+    while i < covered.len() {
+        covered[i] = false;
+        i += 1;
+    }
+}
+
+/// The code of `check`, which adds the clauses that follow from these.
+#[total]
+fn judge<'a>(
+    directory: &Directory<'_>, forms: &Forms, label: &[u8], signature_agent: &'a [u8], signature_input: &'a [u8],
+    signature: &[u8], components: &[Component<'_>], now: u64, max_age: u64, tolerance: u64, work: &mut [u8],
+    covered: &mut [bool],
+) -> Result<Visitor<'a>, Refusal>
+    ensures sizes { (length work.new ≡ length work.old) × (length covered.new ≡ length covered.old) }
+    ensures accepted {
+        (visitor : types.Visitor) → result ≡ Ok visitor
+            → specs.VisitorOf visitor label.now signature_agent.now
+                × ((keyid key : List ℕ)
+                    × specs.Accepted directory.now.host.now directory.now.path.now directory.now.keys.now forms.now label.now
+                        signature_agent.now signature_input.now signature.now components.now now max_age tolerance keyid
+                        key visitor.parameters)
+    }
+    ensures marked {
+        (visitor : types.Visitor) → result ≡ Ok visitor
+            → covered.new ≡ marks components.now (specs.covered label.now signature_input.now)
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → specs.Because why directory.now.host.now directory.now.path.now directory.now.keys.now forms.now label.now
+                signature_agent.now signature_input.now signature.now components.now now max_age tolerance
+                (length work.old) (length covered.old)
+    }
+    ensures unmarked {
+        (why : types.Refusal) → result ≡ Err why → covered.new ≡ replicate (length covered.old) false
+    }
+    ensures left { Part (base_of label.now signature_input.now components.now) work.old work.new }
+{
+    unmark(covered);
+    let said = inspect(forms, label, signature_agent, signature_input)?;
+    if !equal(said.host, directory.host) || !equal(said.path, directory.path) {
+        return Err(Refusal::Elsewhere);
+    }
+    let key = find(directory.keys, said.keyid)?;
+    if !is_given(components, said.agent.identifier, said.agent.value) {
+        return Err(Refusal::NotGiven);
+    }
+    match verify(
+        &key, label, signature_input, signature, components, now, max_age, tolerance, work, covered,
+    ) {
+        Ok(parameters) => {
+            Ok(Visitor { form: said.form, host: said.host, path: said.path, parameters })
+        }
+        Err(why) => Err(Refusal::Signature(why)),
+    }
+}
+
+/// Check a request by Web Bot Auth. If it is let in, **it was signed with a key that `directory` has, and the signature
+/// covers the value of `Signature-Agent`, which names the place of `directory`. So the request is from that agent**. All
+/// that this is worth depends on one thing that no proof can see: that `directory.keys` came from `https://`,
+/// `directory.host` and `directory.path`.
+///
+/// - `forms`, `label`, `signature_agent` and `signature_input` are as for `claim`. `signature` is the value of the header
+///   `Signature`.
+/// - `components` are the parts of the request that the signature may cover, with the values that the request has, and
+///   among them the `agent` of the claim. Mark as `required` what you insist on, such as `"@method"` and `"@path"`.
+/// - `now` is the time in seconds since 1970, `max_age` the seconds for which a signature is good after `created`, and
+///   `tolerance` the seconds by which clocks may differ.
+/// - `work` is lent for the signature base, and is as long as `stack_httpsig::verify` needs it.
+/// - `covered` has one place for each component. **Trust only the components that have `true` there.** After a refusal all
+///   are `false`.
+#[total]
+pub fn check<'a>(
+    directory: &Directory<'_>, forms: &Forms, label: &[u8], signature_agent: &'a [u8], signature_input: &'a [u8],
+    signature: &[u8], components: &[Component<'_>], now: u64, max_age: u64, tolerance: u64, work: &mut [u8],
+    covered: &mut [bool],
+) -> Result<Visitor<'a>, Refusal>
+    ensures agent {
+        (visitor : types.Visitor) → result ≡ Ok visitor
+            → (visitor.host.now ≡ directory.now.host.now) × (visitor.path.now ≡ directory.now.path.now)
+                × ((keyid key : List ℕ) × specs.KeyFor directory.now.keys.now keyid key
+                    × (right_signature key (base_of label.now signature_input.now components.now)
+                        (signature_of label.now signature.now) ≡ true))
+                × (among (specs.agent_name visitor.form label.now) (specs.covered label.now signature_input.now) ≡ true)
+                × ((address : List ℕ)
+                    × (value_of (specs.agent_name visitor.form label.now) components.now ≡ 34 ∷ (address ++ [ 34 ]))
+                    × (specs.host_of address ≡ directory.now.host.now)
+                    × (specs.path_of visitor.form address ≡ directory.now.path.now))
+    }
+    ensures accepted {
+        (visitor : types.Visitor) → result ≡ Ok visitor
+            → specs.VisitorOf visitor label.now signature_agent.now
+                × ((keyid key : List ℕ)
+                    × specs.Accepted directory.now.host.now directory.now.path.now directory.now.keys.now forms.now label.now
+                        signature_agent.now signature_input.now signature.now components.now now max_age tolerance keyid
+                        key visitor.parameters)
+    }
+    ensures marked {
+        (visitor : types.Visitor) → result ≡ Ok visitor
+            → covered.new ≡ marks components.now (specs.covered label.now signature_input.now)
+    }
+    ensures complete {
+        (keyid key : List ℕ) (parameters : Said)
+            → specs.Accepted directory.now.host.now directory.now.path.now directory.now.keys.now forms.now label.now
+                signature_agent.now signature_input.now signature.now components.now now max_age tolerance keyid key
+                parameters
+            → length (base_of label.now signature_input.now components.now) ≤ length work.old
+            → length covered.old ≡ length components.now
+            → (visitor : types.Visitor) × (result ≡ Ok visitor)
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → specs.Because why directory.now.host.now directory.now.path.now directory.now.keys.now forms.now label.now
+                signature_agent.now signature_input.now signature.now components.now now max_age tolerance
+                (length work.old) (length covered.old)
+    }
+    ensures unmarked {
+        (why : types.Refusal) → result ≡ Err why → covered.new ≡ replicate (length covered.old) false
+    }
+    ensures sizes { (length work.new ≡ length work.old) × (length covered.new ≡ length covered.old) }
+    ensures left { Part (base_of label.now signature_input.now components.now) work.old work.new }
+{
+    judge(
+        directory, forms, label, signature_agent, signature_input, signature, components, now, max_age, tolerance, work,
+        covered,
+    )
+}

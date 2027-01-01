@@ -1,0 +1,320 @@
+-- Web Bot Auth, on lists of natural numbers. Bytes and ASCII codes are both ℕ here. Unless it says something else, a
+-- quote and a section are from draft-ietf-webbotauth-httpsig-protocol-01 of 29 October 2026. It is a draft, and drafts
+-- change. The README says where this is stricter. Three older drafts are quoted by these names:
+--   directory-03      draft-meunier-http-message-signatures-directory-03 of 5 September 2025
+--   architecture-02   draft-meunier-web-bot-auth-architecture-02 of 19 June 2025
+--   architecture-05   draft-meunier-web-bot-auth-architecture-05 of 2 March 2026
+--
+-- Headers, covered components and signatures are those of stack_httpsig. Keys and thumbprints are those of stack_jwk.
+
+from Prim.Native.Nat use suc
+from Rattle.stack_botauth.types use
+    Address, AgentUncovered, Bytes, Claim, Digits, Direct, Elsewhere, Expires, Form, Forms, Found, Headers, HostUncovered,
+    Keyid, Keys, Malformed, Many, Member, NoKey, NotGiven, NotTaken, Nothing, One, Origin, Refusal, Signature, Single, Tag,
+    Texts, Visitor
+from Rattle.stack_httpsig.specs.Defs use
+    BecauseInput, InputRight, Right, among, covered_by, digit, every, is_text, letter, one_member, parameters_of,
+    said_text, said_time, same, unquote, value_at, value_of, values
+from Rattle.stack_httpsig.specs.Defs use Because as BecauseSignature
+from Rattle.stack_httpsig.types use Component, DigitBytes, HeaderBytes, KeyBytes, Parameters, TextBytes
+from Rattle.stack_httpsig.types use Bytes as BytesOf
+from Rattle.stack_jwk.specs.Defs use KeysOf, ReadsKey, thumbprint
+from Rattle.stack_jws.specs.Defs use encode
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ, ◌&&◌, ◌++◌, ◌+◌,
+    ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from native.List use get_or
+from text.TextBytes use bytes
+
+-- ---- The address, section 5.2.1
+
+-- "an absolute [URI], whose scheme MUST be https". The address has to be in the normal form of RFC 3986, sections 6.2.2
+-- and 6.2.3, in which section 5.5 compares two of them.
+
+abbrev pub scheme : List ℕ
+scheme = bytes "https://"
+
+abbrev pub beyond : (address : List ℕ) → List ℕ
+beyond address = drop 8 address
+
+-- The place of the first `stop`, or the length.
+abbrev pub until : (stop : ℕ) → List ℕ → ℕ
+until stop [] = 0
+until stop (b ∷ rest) = cond (eqb b stop) 0 (suc (until stop rest))
+
+-- The host, with its port if it has one. The slash is 47.
+abbrev pub host_of : (address : List ℕ) → List ℕ
+host_of address = take (until 47 (beyond address)) (beyond address)
+
+abbrev pub tail_of : (address : List ℕ) → List ℕ
+tail_of address = drop (until 47 (beyond address)) (beyond address)
+
+-- Nothing but a host: there is no path, or it is "/". RFC 3986, section 6.2.3: "an empty path should be normalized to a
+-- path of "/"".
+abbrev pub bare : (address : List ℕ) → Bool
+bare address = same (tail_of address) [] || same (tail_of address) [ 47 ]
+
+-- Small letters, digits, hyphen and underscore.
+abbrev pub host_byte : ℕ → Bool
+host_byte b = letter b || digit b || eqb b 45 || eqb b 95
+
+-- Names with one dot between two of them. `open'` says whether the name before this place has begun. The dot is 46.
+abbrev pub name_right : (open' : Bool) → List ℕ → Bool
+name_right open' [] = open'
+name_right open' (b ∷ rest) =
+  cond (eqb b 46) (open' && name_right false rest) (host_byte b && name_right true rest)
+
+-- Nothing, or a colon and a number that is not 443, the port that https has anyway.
+abbrev pub port_right : List ℕ → Bool
+port_right [] = true
+port_right (_ ∷ digits) =
+  leb 1 (length digits) && leb (length digits) 5 && not (eqb (get_or digits 0 0) 48) && every DigitBytes digits
+  && not (same digits (bytes "443"))
+
+-- RFC 3986, section 3.3: pchar = unreserved / pct-encoded / sub-delims / ":" / "@". Nothing with a percent sign is
+-- accepted. The others are ! $ & ' ( ) * + , - . 0-9 : ; = @ A-Z _ a-z ~
+abbrev pub path_byte : ℕ → Bool
+path_byte b =
+  eqb b 33 || eqb b 36 || (leb 38 b && leb b 46) || (leb 48 b && leb b 59) || eqb b 61 || (leb 64 b && leb b 90)
+  || eqb b 95 || letter b || eqb b 126
+
+-- How many dots a segment has so far, if it has nothing else. 3 stands for all other segments.
+abbrev pub dots : (seen b : ℕ) → ℕ
+dots seen b = cond (eqb b 46 && ltb seen 2) (suc seen) 3
+
+-- The segment is not "." and not "..", which section 6.2.2.3 of RFC 3986 removes.
+abbrev pub segment_right : (seen : ℕ) → Bool
+segment_right seen = not (eqb seen 1) && not (eqb seen 2)
+
+-- So there is no query and no fragment.
+abbrev pub path_right : (seen : ℕ) → List ℕ → Bool
+path_right seen [] = segment_right seen
+path_right seen (b ∷ rest) =
+  cond (eqb b 47) (segment_right seen && path_right 0 rest) (path_byte b && path_right (dots seen b) rest)
+
+-- The colon is 58.
+abbrev pub authority_right : (host : List ℕ) → Bool
+authority_right host = name_right false (take (until 58 host) host) && port_right (drop (until 58 host) host)
+
+abbrev pub address_right : (address : List ℕ) → Bool
+address_right address =
+  same (take 8 address) scheme && authority_right (host_of address) && path_right 3 (tail_of address)
+
+-- ---- The header Signature-Agent, section 5.2.1
+
+-- "Earlier versions of this protocol defined Signature-Agent as a bare String, and deployments still send it". "A
+-- verifier MAY accept that form and treat it as a dictionary with a single member whose key is the label of the
+-- signature covering it." "The two are distinguishable on the wire: a String Item begins with a double quote " while a
+-- Dictionary member key does not."
+abbrev pub is_single : (agents : List ℕ) → Bool
+is_single agents = eqb (get_or agents 0 0) 34
+
+-- What the header says for this label, with its quotes. directory-03, section 4.1: "Its value MUST be a String containing
+-- a [URI]." So one string is the whole header.
+abbrev pub sent : (label agents : List ℕ) → List ℕ
+sent label agents = cond (is_single agents) agents (value_at label agents)
+
+-- The header is one string, or it has one member with the label. That is a string and nothing else: "A verifier MUST
+-- ignore a member that carries parameters."
+abbrev pub member_right : (label agents : List ℕ) → Bool
+member_right label agents =
+  every HeaderBytes agents && (is_single agents || one_member label agents) && is_text (sent label agents)
+
+abbrev pub address_of : (label agents : List ℕ) → List ℕ
+address_of label agents = unquote (sent label agents)
+
+-- The form follows from the header alone, so no header has two. A member that is nothing but a host is the form of
+-- architecture-05, whose section 4.5 says: "The reference for discovery is a FQDN."
+abbrev pub form_of : (label agents : List ℕ) → Form
+form_of label agents = cond (is_single agents) Single (cond (bare (address_of label agents)) Origin Direct)
+
+-- Whether the caller takes this form.
+abbrev pub takes : Forms → Form → Bool
+takes forms Single = forms.single
+takes forms Origin = forms.origin
+takes forms Direct = forms.direct
+
+-- The component. For a member it is "signature-agent";key="LABEL", "keyed to the signature label". For one string it is
+-- "signature-agent", as in the example of architecture-02, section 4.2.1: ("@authority" "signature-agent").
+abbrev pub agent_name : Form → (label : List ℕ) → List ℕ
+agent_name Single label = bytes "\"signature-agent\""
+agent_name Origin label = bytes "\"signature-agent\";key=\"" ++ (label ++ [ 34 ])
+agent_name Direct label = bytes "\"signature-agent\";key=\"" ++ (label ++ [ 34 ])
+
+abbrev pub name_of : (label agents : List ℕ) → List ℕ
+name_of label agents = agent_name (form_of label agents) label
+
+-- Section 8.1 and directory-03, section 7.1.
+abbrev pub well_known : List ℕ
+well_known = bytes "/.well-known/http-message-signatures-directory"
+
+-- Where the directory is on the host. "A verifier fetches that URL directly and interprets the response as a JWK Set."
+-- And architecture-02, section 4.5, for a host: "It SHOULD provide a directory hosted on the well known registered in
+-- Section 4 of [DIRECTORY]."
+abbrev pub path_of : Form → (address : List ℕ) → List ℕ
+path_of Single address = well_known
+path_of Origin address = well_known
+path_of Direct address = tail_of address
+
+-- One string that is more than a host would leave open what to fetch, so it is not right.
+abbrev pub place_right : (label agents : List ℕ) → Bool
+place_right label agents =
+  address_right (address_of label agents) && (not (is_single agents) || bare (address_of label agents))
+
+-- The directory of the agent is at https://, this host and this path. That is also who the agent is.
+abbrev pub host_at : (label agents : List ℕ) → List ℕ
+host_at label agents = host_of (address_of label agents)
+
+abbrev pub path_at : (label agents : List ℕ) → List ℕ
+path_at label agents = path_of (form_of label agents) (address_of label agents)
+
+-- ---- The header Signature-Input, section 5.2
+
+abbrev pub covered : (label input : List ℕ) → List (List ℕ)
+covered label input = covered_by (value_at label input)
+
+abbrev pub tag_of : (label input : List ℕ) → Option (List ℕ)
+tag_of label input = said_text (values (bytes "tag") (parameters_of (value_at label input)))
+
+abbrev pub created_of : (label input : List ℕ) → Option ℕ
+created_of label input = said_time (values (bytes "created") (parameters_of (value_at label input)))
+
+abbrev pub expires_of : (label input : List ℕ) → Option ℕ
+expires_of label input = said_time (values (bytes "expires") (parameters_of (value_at label input)))
+
+abbrev pub keyid_of : (label input : List ℕ) → Option (List ℕ)
+keyid_of label input = said_text (values (bytes "keyid") (parameters_of (value_at label input)))
+
+-- "Agents MUST include at least one of the following components". architecture-02, section 4.2, had only "@authority".
+abbrev pub host_covered : (items : List (List ℕ)) → Bool
+host_covered items = among (bytes "\"@authority\"") items || among (bytes "\"@target-uri\"") items
+
+-- All that the draft asks of a request before there is a key. Anybody can write a request that has all this.
+-- architecture-02, section 4.2, has the same four parameters under "Agents MUST include the following @signature-params",
+-- with the same tag and "MUST be a base64url JWK SHA-256 Thumbprint". So nothing is looser for an older form.
+pub record Claims (forms : Forms) (label agents input keyid : List ℕ) : Type 0 where
+  pub input_right : InputRight label input
+  -- "MUST be web-bot-auth"
+  pub tag : tag_of label input ≡ Some (bytes "web-bot-auth")
+  -- "Agents MUST include the following"
+  pub created : (time : ℕ) × (created_of label input ≡ Some time)
+  pub expires : (time : ℕ) × (expires_of label input ≡ Some time)
+  pub named : keyid_of label input ≡ Some keyid
+  pub member : member_right label agents ≡ true
+  pub address : place_right label agents ≡ true
+  pub taken : takes forms (form_of label agents) ≡ true
+  -- "Its member keyed to the signature label MUST be signed as a component". architecture-02, section 4.2.1: "If the
+  -- header is to be sent, it MUST be signed as a component".
+  pub agent : among (name_of label agents) (covered label input) ≡ true
+  pub host : host_covered (covered label input) ≡ true
+
+-- This is what `claim` gives back: the place of the directory, and the header or its member as a component that is
+-- required.
+pub record ClaimOf (claim : Claim) (label agents : List ℕ) : Type 0 where
+  pub form : claim.form ≡ form_of label agents
+  pub host : claim.host.now ≡ host_at label agents
+  pub path : claim.path.now ≡ path_at label agents
+  pub identifier : claim.agent.identifier.now ≡ name_of label agents
+  pub value : claim.agent.value.now ≡ sent label agents
+  pub required : claim.agent.required ≡ true
+
+-- ---- The key directory, section 5.5
+
+-- "MUST be a base64url JWK SHA-256 Thumbprint". The element of the directory is a usable Ed25519 key, and this is its
+-- thumbprint. A `kid` has no effect.
+abbrev pub Fits : (keyid element key : List ℕ) → Type 0
+Fits keyid element key = ReadsKey element key × (keyid ≡ encode (thumbprint key))
+
+-- The first key that fits.
+abbrev pub First : (keyid : List ℕ) → (elements : List (List ℕ)) (key : List ℕ) → Type 0
+First keyid [] key = ⊥
+First keyid (one ∷ more) key = Fits keyid one key ⊎ (((other : List ℕ) → Fits keyid one other → ⊥) × First keyid more key)
+
+-- The key set has this key, and the keyid is its thumbprint.
+abbrev pub KeyFor : (keys keyid key : List ℕ) → Type 0
+KeyFor keys keyid key = (elements : List (List ℕ)) × KeysOf keys elements × First keyid elements key
+
+-- ---- A request that is let in
+
+-- `host`, `path` and `keys` are the directory: the place that the caller fetched, and what came from there. Section 5.4:
+-- "Key lookup MUST be keyed on the (URL, key) pair, not on the key alone."
+pub record Accepted
+  (host path keys : List ℕ) (forms : Forms) (label agents input signature : List ℕ) (components : List Component)
+  (now max_age tolerance : ℕ) (keyid key : List ℕ) (parameters : Parameters) : Type 0 where
+  pub claims : Claims forms label agents input keyid
+  pub here : host_at label agents ≡ host
+  pub there : path_at label agents ≡ path
+  -- The caller's list has the value of Signature-Agent, with its quotes.
+  pub given : value_of (name_of label agents) components ≡ sent label agents
+  pub listed : KeyFor keys keyid key
+  pub signed : Right key label input signature components now max_age tolerance parameters
+
+-- And this is what `check` gives back.
+pub record VisitorOf (visitor : Visitor) (label agents : List ℕ) : Type 0 where
+  pub form : visitor.form ≡ form_of label agents
+  pub host : visitor.host.now ≡ host_at label agents
+  pub path : visitor.path.now ≡ path_at label agents
+
+-- ---- What each refusal says
+
+abbrev pub BecauseClaim : Refusal → Forms → (label agents input : List ℕ) → Type 0
+BecauseClaim (Signature why) forms label agents input = BecauseInput why label input
+BecauseClaim Tag forms label agents input = tag_of label input ≡ Some (bytes "web-bot-auth") → ⊥
+BecauseClaim Expires forms label agents input = expires_of label input ≡ None
+BecauseClaim Keyid forms label agents input = keyid_of label input ≡ None
+BecauseClaim Member forms label agents input = member_right label agents ≡ false
+BecauseClaim Address forms label agents input = place_right label agents ≡ false
+BecauseClaim NotTaken forms label agents input =
+  (member_right label agents ≡ true) × (takes forms (form_of label agents) ≡ false)
+BecauseClaim AgentUncovered forms label agents input = among (name_of label agents) (covered label input) ≡ false
+BecauseClaim HostUncovered forms label agents input = host_covered (covered label input) ≡ false
+BecauseClaim Elsewhere forms label agents input = ⊥
+BecauseClaim Malformed forms label agents input = ⊥
+BecauseClaim NoKey forms label agents input = ⊥
+BecauseClaim NotGiven forms label agents input = ⊥
+
+abbrev pub BecauseFind : Refusal → (keys keyid : List ℕ) → Type 0
+BecauseFind Malformed keys keyid = (elements : List (List ℕ)) → KeysOf keys elements → ⊥
+BecauseFind NoKey keys keyid =
+  (elements : List (List ℕ)) × KeysOf keys elements × ((key : List ℕ) → First keyid elements key → ⊥)
+BecauseFind (Signature _) keys keyid = ⊥
+BecauseFind Tag keys keyid = ⊥
+BecauseFind Expires keys keyid = ⊥
+BecauseFind Keyid keys keyid = ⊥
+BecauseFind Member keys keyid = ⊥
+BecauseFind Address keys keyid = ⊥
+BecauseFind NotTaken keys keyid = ⊥
+BecauseFind AgentUncovered keys keyid = ⊥
+BecauseFind HostUncovered keys keyid = ⊥
+BecauseFind Elsewhere keys keyid = ⊥
+BecauseFind NotGiven keys keyid = ⊥
+
+-- The reasons come in five groups, in the order in which the code looks. In the second, the header Signature-Agent
+-- names another place than that of the directory.
+-- `work` is the length of the buffer for the signature base, and `marks` the number of marks.
+abbrev pub Because :
+  Refusal → (host path keys : List ℕ) → Forms → (label agents input signature : List ℕ) → List Component → (now max_age tolerance : ℕ)
+  → (work marks : ℕ) → Type 0
+Because why host path keys forms label agents input signature components now max_age tolerance work marks =
+  BecauseClaim why forms label agents input
+  ⊎ (((why ≡ Elsewhere) × ((host_at label agents ≡ host) × (path_at label agents ≡ path) → ⊥))
+  ⊎ (((keyid : List ℕ) × (keyid_of label input ≡ Some keyid) × BecauseFind why keys keyid)
+  ⊎ (((why ≡ NotGiven) × (value_of (name_of label agents) components ≡ sent label agents → ⊥))
+  ⊎ ((keyid key : List ℕ) × (reason : _) × (why ≡ Signature reason) × (keyid_of label input ≡ Some keyid)
+      × KeyFor keys keyid key
+      × BecauseSignature reason key label input signature components now max_age tolerance work marks))))
+
+-- ---- For the code's own use
+
+-- The classes of bytes of stack_httpsig.
+abbrev pub class_of : Bytes → BytesOf
+class_of Keys = KeyBytes
+class_of Texts = TextBytes
+class_of Headers = HeaderBytes
+class_of Digits = DigitBytes
+
+-- What a search found of such values: none, one, or more.
+abbrev pub Finds : Found → (found : List (List ℕ)) → Type 0
+Finds Nothing found = found ≡ []
+Finds (One text) found = found ≡ [ text.now ]
+Finds Many found = 2 ≤ length found

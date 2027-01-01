@@ -67,6 +67,7 @@ targets=(
     //httpsig:stack_httpsig
     //cose:stack_cose
     //digest:stack_digest
+    //botauth:stack_botauth
     //examples/roundtrip:roundtrip //examples/frame:frame //examples/cursor:cursor
     //examples/stream:stream //examples/compressed_receiver:compressed_receiver
     //examples/sealed:sealed //examples/minisign:minisign_verify //examples/age:age_decrypt
@@ -138,6 +139,7 @@ executables=(
     //httpsig/tests:httpsig_vectors
     //cose/tests:cose_vectors
     //digest/tests:digest_vectors
+    //botauth/tests:botauth_vectors
 )
 
 case "${1:-full}" in

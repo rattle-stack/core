@@ -1,0 +1,107 @@
+//! Use stack_botauth from another crate. The exit code is the number of the first failing case, and zero when every
+//! case passes.
+#![total]
+
+mod cases;
+
+use stack_botauth::{Directory, Form, Forms, Refusal, check, claim};
+use stack_httpsig::Component;
+
+ghost { from Rattle.stack_botauth.specs.Defs use KeyFor, covered, host_at, path_at };
+ghost { from Rattle.stack_ed25519.specs.Defs use verify as right_signature };
+ghost { from Rattle.stack_httpsig.specs.Defs use base_of, none_missing, signature_of };
+
+/// Whether a request is from the agent whose directory is at this place. Proved from the contracts: the request names this
+/// place, a key of the directory signed the signature base, and the signature covers each component that is required.
+fn admits(
+    host: &[u8], path: &[u8], keys: &[u8], label: &[u8], agents: &[u8], input: &[u8], signature: &[u8],
+    components: &[Component<'_>], now: u64,
+) -> bool
+    ensures agent {
+        result ≡ true → (host_at label.now agents.now ≡ host.now) × (path_at label.now agents.now ≡ path.now)
+    }
+    ensures signed {
+        result ≡ true
+            → (keyid key : List ℕ) × KeyFor keys.now keyid key
+                × (right_signature key (base_of label.now input.now components.now)
+                    (signature_of label.now signature.now) ≡ true)
+    }
+    ensures whole { result ≡ true → none_missing components.now (covered label.now input.now) ≡ true }
+{
+    let mut work = [0u8; 1024];
+    let mut marks = [false; 8];
+    if components.len() > 8 {
+        return false;
+    }
+    let places = marks.split_at_mut(components.len()).0;
+    check(
+        &Directory { host, path, keys }, &Forms { single: true, origin: true, direct: true }, label, agents, input,
+        signature, components, now, 60, 5, &mut work, places,
+    ).is_ok()
+}
+
+type Claimed<'a> = (Form, &'a [u8], &'a [u8], &'a [u8], &'a [u8], &'a [u8]);
+
+fn same(one: &[u8], other: &[u8]) -> bool {
+    one == other
+}
+
+fn same_marks(one: &[bool], other: &[bool]) -> bool {
+    if one.len() != other.len() {
+        return false;
+    }
+    for i in 0..one.len() {
+        if one[i] != other[i] {
+            return false;
+        }
+    }
+    true
+}
+
+/// The form, the host and the path or the refusal, and for each component whether it is covered. `marks` also says how
+/// many places there are.
+fn checks(
+    directory: Directory<'_>, forms: Forms, label: &[u8], agents: &[u8], input: &[u8], signature: &[u8],
+    components: &[Component<'_>], now: u64, max_age: u64, tolerance: u64, room: usize,
+    expected: Result<(Form, &[u8], &[u8]), Refusal>, marks: &[bool],
+) -> bool {
+    let mut work = [0u8; 1024];
+    let mut covered = [true; 8];
+    if room > 1024 || marks.len() > 8 {
+        return false;
+    }
+    let found = check(
+        &directory, &forms, label, agents, input, signature, components, now, max_age, tolerance,
+        work.split_at_mut(room).0, covered.split_at_mut(marks.len()).0,
+    );
+    let right = match (found, expected) {
+        (Ok(visitor), Ok((form, host, path))) => {
+            visitor.form == form && same(visitor.host, host) && same(visitor.path, path)
+        }
+        (Err(a), Err(b)) => a == b,
+        _ => false,
+    };
+    right && same_marks(covered.split_at(marks.len()).0, marks)
+}
+
+/// The form, the host, the path, the keyid, and the identifier and the value of the component; or the refusal.
+fn checks_claim(
+    forms: Forms, label: &[u8], agents: &[u8], input: &[u8], expected: Result<Claimed<'_>, Refusal>,
+) -> bool {
+    match (claim(&forms, label, agents, input), expected) {
+        (Ok(found), Ok((form, host, path, keyid, identifier, value))) => {
+            found.form == form && same(found.host, host) && same(found.path, path)
+                && same(found.keyid, keyid) && same(found.agent.identifier, identifier) && same(found.agent.value, value)
+                && found.agent.required
+        }
+        (Err(a), Err(b)) => a == b,
+        _ => false,
+    }
+}
+
+fn main() -> u8 {
+    if admits(b"", b"", b"", b"sig1", b"", b"", b"", &[], 0) {
+        return 1;
+    }
+    cases::run()
+}
