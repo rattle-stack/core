@@ -1,0 +1,124 @@
+-- What the program claims.
+
+from Prim.Native.Nat use ℕ
+from Rattle.stack_age.specs.Defs use payload_key
+from Rattle.stack_age.specs.Identity use IsRecipient
+pub from Rattle.stack_age.specs.Payload use Decrypts, Payload, last_chunk, next_chunk
+from Rattle.stack_age.specs.Seal use header
+from Rattle.stack_x25519.specs.Defs use X25519, basepoint
+pub from Rattle.std.specs.System.Io use Own, all_calls
+from Rattle.std.specs.System.Io use Exchange, Reads, WritesOn, bytes_read, is_transfer
+from Rattle.std.specs.System.Linux use Appends, request
+from RattleIntegers.Integer use negsuc, pos
+from native.Bool use eqb
+from native.List use drop, get_or, length, replicate, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- The calls after `before` are reads of `file`, and these are the bytes that they gave. One that fails gives
+-- none.
+pub data ReadsOn (file : ℕ) (before : List Exchange) : (after : List Exchange) (bytes : List ℕ) → Type 0 where
+  no_read_yet : ReadsOn file before before []
+  one_more_read : {middle after : List Exchange} {bytes : List ℕ} {size : ℕ}
+      → ReadsOn file before middle bytes
+      → (it : Reads file size middle after)
+      → ReadsOn file before after (bytes ++ bytes_read it.call)
+
+-- The last of them found the end. So these are all the bytes that there were.
+abbrev pub ReadsAll : (file : ℕ) (before after : List Exchange) (bytes : List ℕ) → Type 0
+ReadsAll file before after bytes =
+  (middle : List Exchange) × (size : ℕ) × ReadsOn file before middle bytes
+  × (it : Reads file size middle after) × (it.call.result ≡ pos 0)
+
+-- The last call gave an error, or was a write that took nothing.
+abbrev pub HasFailed : List Exchange → Type 0
+HasFailed calls =
+  (earlier : List Exchange) × (last : Exchange) × (earlier ++ [ last ] ≡ calls)
+  × (((error : ℕ) × (last.result ≡ negsuc error))
+    ⊎ ((is_transfer "write" 1 last ≡ true) × (last.result ≡ pos 0)))
+
+-- What the recipient file may hold: comments, which are lines that start with `#`, then one recipient, and
+-- then at most one newline.
+abbrev pub is_comment : List ℕ → Bool
+is_comment [] = false
+is_comment (c ∷ _) = eqb c 35
+
+abbrev pub is_one_line : List ℕ → Bool
+is_one_line [] = true
+is_one_line (c ∷ rest) = cond (eqb c 10) false (is_one_line rest)
+
+pub data RecipientText (share : List ℕ) : (text : List ℕ) → Type 0 where
+  bare : {text : List ℕ} → IsRecipient text share → RecipientText share text
+  ended : {text : List ℕ} → IsRecipient text share → RecipientText share (text ++ [ 10 ])
+  after_comment : {comment rest : List ℕ}
+      → is_comment comment ≡ true
+      → is_one_line comment ≡ true
+      → RecipientText share rest
+      → RecipientText share ((comment ++ [ 10 ]) ++ rest)
+
+-- One call of getrandom for 64 bytes, with no flags.
+abbrev pub Asks : (before after : List Exchange) → Type 0
+Asks = Appends (request "getrandom" [ 64, 0 ] [])
+
+-- The kernel gave all 64, and these are they.
+abbrev pub Draws : (before after : List Exchange) (random : List ℕ) → Type 0
+Draws before after random =
+  (it : Asks before after) × (it.call.result ≡ pos 64) × (length random ≡ 64)
+  × (get_or it.call.received 0 [] ≡ random)
+
+-- The file for this recipient and this text, with these three secrets.
+pub record EncryptsWith (ephemeral file_key nonce share text file : List ℕ) : Type 0 where
+  pub boxes : List ℕ
+  pub whole : file ≡ header ephemeral share file_key ++ (nonce ++ boxes)
+  pub payload : Payload (payload_key file_key nonce) 0 boxes text
+  pub no_zero : X25519 ephemeral share ≡ replicate 32 0 → ⊥
+  -- The identity of the recipient decrypts the file to this text, if X25519 gives both sides the same
+  -- secret. That it does is a fact about the curve, which is not proved here.
+  pub opens : (secret : List ℕ)
+      → share ≡ X25519 secret basepoint
+      → X25519 secret (X25519 ephemeral basepoint) ≡ X25519 ephemeral share
+      → Decrypts secret file text
+
+-- The 64 random bytes are the ephemeral secret, the file key and the nonce, each used for that alone.
+abbrev pub Encrypts : (share random text file : List ℕ) → Type 0
+Encrypts share random = EncryptsWith (take 32 random) (take 16 (drop 32 random)) (take 16 (drop 48 random)) share
+
+-- So far the program has only read, first the recipient file, on descriptor 3, and then its input. Then it
+-- may have asked for random bytes.
+abbrev pub Quiet : List Exchange → Type 0
+Quiet calls =
+  (middle reads : List Exchange) × (some_recipient some_file : List ℕ)
+  × ReadsOn 3 [] middle some_recipient × ReadsOn 0 middle reads some_file
+  × ((reads ≡ calls) ⊎ Asks reads calls)
+
+-- The program has read a recipient file and all its input, and then asked once for random bytes. They and
+-- what it read make `file`, and each call since then was a write to standard output of what was left
+-- of that file. Now `left` is left.
+pub record Sending (calls : List Exchange) (left : List ℕ) : Type 0 where
+  pub middle : List Exchange
+  pub reads : List Exchange
+  pub drawn : List Exchange
+  pub recipient_text : List ℕ
+  pub share : List ℕ
+  pub text : List ℕ
+  pub random : List ℕ
+  pub file : List ℕ
+  pub recipient_read : ReadsAll 3 [] middle recipient_text
+  pub recipient : RecipientText share recipient_text
+  pub text_read : ReadsAll 0 middle reads text
+  pub draws : Draws reads drawn random
+  pub encrypts : Encrypts share random text file
+  pub writes : WritesOn 1 file drawn calls left
+
+-- At every moment.
+abbrev pub Allowed : List Exchange → Type 0
+Allowed calls = Quiet calls ⊎ ((left : List ℕ) × Sending calls left)
+
+-- 0 means that the whole file is written. After anything else, either nothing was written, or a write
+-- failed.
+abbrev pub Exits : (status : ℕ) → List Exchange → Type 0
+Exits status calls =
+  ((status ≡ 0) × Sending calls [])
+  ⊎ (((status ≡ 0) → ⊥) × (Quiet calls ⊎ (((left : List ℕ) × Sending calls left) × HasFailed calls)))

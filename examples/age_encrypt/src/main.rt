@@ -1,0 +1,184 @@
+//! age_encrypt 3< recipient.txt < file > file.age
+//!
+//! Encrypts a file to one X25519 recipient. Exits with 0 if the whole age file was written, with 1 if
+//! nothing can be encrypted to that recipient, and with 2 for a recipient file that is not one, a
+//! failed read or write, or no random bytes. The contract of `main` says so.
+
+#![never_panics]
+
+use stack_age::{parse_recipient, payload_key, seal_chunk, write_header};
+use std::io;
+use std::os::linux;
+
+ghost { from Rattle.stack_age.specs.Header use line as line_size };
+ghost { from Rattle.std.specs.System.Io use WritesOn };
+
+const INPUT: u32 = 0;
+const OUTPUT: u32 = 1;
+const RECIPIENT: u32 = 3;
+const CHUNK: usize = 65536;
+
+fn add(list: &mut Vec<u8>, more: &[u8])
+    ensures { list.new ≡ list.old ++ more.now }
+{
+    list.extend_from_slice(more);
+}
+
+/// Encrypt the text as the chunks that follow the payload's nonce.
+fn seal_payload(key: &[u8; 32], text: &[u8]) -> Option<Vec<u8>>
+    ensures sealed { (boxes : List ℕ) → result ≡ Some boxes → specs.Payload key.now 0 boxes text.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let mut at = 0;
+    let mut count: u64 = 0;
+    loop {
+        let rest = text.split_at(at).1;
+        let last = rest.len() <= CHUNK;
+        let size = if last { rest.len() } else { CHUNK };
+        let mut chunk: Vec<u8> = Vec::new();
+        add(&mut chunk, rest.split_at(size).0);
+        let Some(tag) = seal_chunk(key, count, last, chunk.as_mut_slice()) else { return None; };
+        add(&mut out, chunk.as_slice());
+        add(&mut out, &tag);
+        if last {
+            return Some(out);
+        }
+        at += CHUNK;
+        count += 1;
+    }
+}
+
+/// Encrypt a whole file. The random bytes are the ephemeral secret (32), the file key (16) and the
+/// payload's nonce (16).
+fn encrypt(share: &[u8; 32], random: &[u8; 64], text: &[u8]) -> Option<Vec<u8>>
+    ensures encrypted { (file : List ℕ) → result ≡ Some file → specs.Encrypts share.now random.now text.now file }
+{
+    let Some(ephemeral) = random.first_chunk::<32>() else { return None; };
+    let keys = random.split_at(32).1;
+    let Some(file_key) = keys.first_chunk::<16>() else { return None; };
+    let Some(nonce) = keys.split_at(16).1.first_chunk::<16>() else { return None; };
+    let Some(header) = write_header(ephemeral, share, file_key) else { return None; };
+    let Some(boxes) = seal_payload(&payload_key(file_key, nonce), text) else { return None; };
+    let mut out: Vec<u8> = Vec::new();
+    add(&mut out, &header);
+    add(&mut out, nonce);
+    add(&mut out, boxes.as_slice());
+    Some(out)
+}
+
+/// Ask the kernel for 64 random bytes. None if it does not give all of them.
+fn draw() -> Option<[u8; 64]>
+    always io { specs.Own (specs.Asks io.old) io.log }
+    ensures io {
+        elim result [
+          | Some random ↦ specs.Draws io.old io.new random
+          | None ↦ specs.Asks io.old io.new
+        ]
+    }
+{
+    let mut random = [0u8; 64];
+    if linux::getrandom(&mut random, 0) == 64 { Some(random) } else { None }
+}
+
+/// Read all the bytes of an open file. None if a read fails. Either way it only reads that file.
+fn read_all(file: u32) -> Option<Vec<u8>>
+    always io { specs.Own (λ calls. (bytes : List ℕ) × specs.ReadsOn file io.old calls bytes) io.log }
+    ensures io {
+        elim result [
+          | Some bytes ↦ specs.ReadsAll file io.old io.new bytes
+          | None ↦ (bytes : List ℕ) × specs.ReadsOn file io.old io.new bytes
+        ]
+    }
+{
+    let mut bytes: Vec<u8> = Vec::new();
+    let mut buffer = [0u8; 65536];
+    loop {
+        let count = match io::read(file, &mut buffer) {
+            Ok(count) => count,
+            Err(_) => return None,
+        };
+        if count == 0 {
+            return Some(bytes);
+        }
+        add(&mut bytes, buffer.split_at(count).0);
+    }
+}
+
+/// How many bytes come before the first newline, or all of them if there is none.
+fn line(text: &[u8]) -> usize
+    ensures value { result ≡ line_size text.now }
+    ensures within { result ≤ length text.now }
+{
+    let mut count = 0;
+    for &c in text {
+        if c == 10 {
+            return count;
+        }
+        count += 1;
+    }
+    count
+}
+
+/// The recipient in a recipient file.
+fn read_recipient(text: &[u8]) -> Option<[u8; 32]>
+    ensures read { (share : List ℕ) → result ≡ Some share → specs.RecipientText share text.now }
+{
+    let mut at = 0;
+    loop {
+        let rest = text.split_at(at).1;
+        if rest.len() == 0 {
+            return None;
+        }
+        if rest[0] != b'#' {
+            let end = rest.len() - 1;
+            if rest[end] == 10 {
+                return parse_recipient(rest.split_at(end).0);
+            }
+            return parse_recipient(rest);
+        }
+        let size = line(rest);
+        if size >= rest.len() {
+            return None;
+        }
+        at += size + 1;
+    }
+}
+
+/// Write all the bytes to standard output. A write may take only some of them.
+/// False if one fails or takes none.
+fn print(text: &[u8]) -> bool
+    always io { specs.Own (λ calls. (left : List ℕ) × WritesOn 1 text.now io.old calls left) io.log }
+    ensures io {
+        elim result [
+          | true ↦ WritesOn 1 text.now io.old io.new []
+          | false ↦ ((left : List ℕ) × WritesOn 1 text.now io.old io.new left) × specs.HasFailed io.new
+        ]
+    }
+{
+    let mut bytes = text;
+    while bytes.len() > 0 {
+        match io::write(OUTPUT, bytes) {
+            Ok(written) => {
+                if written == 0 {
+                    return false;
+                }
+                bytes = bytes.split_at(written).1;
+            }
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
+#[never_panics]
+fn main() -> u8
+    always io { specs.Own specs.Allowed io.log }
+    ensures io { specs.Exits result (specs.all_calls io.log) }
+{
+    let Some(recipient_text) = read_all(RECIPIENT) else { return 2; };
+    let Some(share) = read_recipient(recipient_text.as_slice()) else { return 2; };
+    let Some(text) = read_all(INPUT) else { return 2; };
+    let Some(random) = draw() else { return 2; };
+    let Some(file) = encrypt(&share, &random, text.as_slice()) else { return 1; };
+    if print(file.as_slice()) { 0 } else { 2 }
+}
