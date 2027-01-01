@@ -1,0 +1,50 @@
+-- The values that the code computes for a signature are those of algorithm 8.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌<◌, ◌^◌
+from Rattle.stack_mldsa.specs.Code use encoded, matrix, one_of
+from Rattle.stack_mldsa.specs.Defs use
+    AddNTT, MultiplyNTT, NTT, NTT⁻¹, SimpleBitPack, SubtractNTT, d, join, mod_q,
+    pkDecode-𝐭₁, q, row, sigDecode-𝐳, w'Approx, w'₁, w1Encode
+from native.Int use ℤ
+from std.List use List, map, ◌++◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+join_same : (f g : ℕ → List ℕ) (n : ℕ) → ((i : ℕ) → i < n → f i ≡ g i) → join f n ≡ join g n
+join_same f g zero same = refl
+join_same f g (suc n) same =
+  ap (λ l. l ++ f n) (join_same f g n (λ i less. same i omega)) ∙ ap (λ l. join g n ++ l) (same n omega)
+
+row_same :
+  (A B u v : ℕ → List ℕ) (n : ℕ) → ((i : ℕ) → i < n → A i ≡ B i) → ((i : ℕ) → i < n → u i ≡ v i)
+  → row A u n ≡ row B v n
+row_same A B u v zero same_A same_u = refl
+row_same A B u v (suc n) same_A same_u =
+  ap (λ l. AddNTT l (MultiplyNTT (A n) (u n))) (row_same A B u v n (λ i less. same_A i omega) (λ i less. same_u i omega))
+    ∙ ap (λ a. AddNTT (row B v n) (MultiplyNTT a (u n))) (same_A n omega)
+    ∙ ap (λ z. AddNTT (row B v n) (MultiplyNTT (B n) z)) (same_u n omega)
+
+pub encoding :
+  (pk σ h ĉ z₀ z₁ z₂ z₃ : List ℕ) (𝐀̂ : ℕ → ℕ → List ℕ) (c : List ℤ)
+  → ((r s : ℕ) → r < 4 → s < 4 → matrix pk r s ≡ 𝐀̂ r s)
+  → ĉ ≡ NTT (map mod_q c)
+  → z₀ ≡ NTT (map mod_q (sigDecode-𝐳 σ 0)) → z₁ ≡ NTT (map mod_q (sigDecode-𝐳 σ 1))
+  → z₂ ≡ NTT (map mod_q (sigDecode-𝐳 σ 2)) → z₃ ≡ NTT (map mod_q (sigDecode-𝐳 σ 3))
+  → join (encoded pk h ĉ z₀ z₁ z₂ z₃) 4
+    ≡ w1Encode (λ i. w'₁ h (w'Approx 𝐀̂ (sigDecode-𝐳 σ) c (pkDecode-𝐭₁ pk) i) i)
+unfolding w1Encode w'Approx
+encoding pk σ h ĉ z₀ z₁ z₂ z₃ 𝐀̂ c matrix_is ĉ_is is₀ is₁ is₂ is₃ =
+  let ẑ : ℕ → List ℕ = λ j. NTT (map mod_q (sigDecode-𝐳 σ j)) in
+  let t̂ : ℕ → List ℕ = λ i. NTT (map (λ t. t * 2 ^ d % q) (pkDecode-𝐭₁ pk i)) in
+  let vector : (j : ℕ) → j < 4 → one_of z₀ z₁ z₂ z₃ j ≡ ẑ j =
+    elim
+      [ zero ↦ λ _. is₀
+      | suc zero ↦ λ _. is₁
+      | suc (suc zero) ↦ λ _. is₂
+      | suc (suc (suc zero)) ↦ λ _. is₃
+      | suc (suc (suc (suc j))) ↦ λ less. absurd omega
+      ] in
+  join_same (encoded pk h ĉ z₀ z₁ z₂ z₃)
+    (λ i. SimpleBitPack (w'₁ h (NTT⁻¹ (SubtractNTT (row (𝐀̂ i) ẑ 4) (MultiplyNTT (NTT (map mod_q c)) (t̂ i)))) i) 43) 4
+    (λ i less.
+      ap (λ l. SimpleBitPack (w'₁ h (NTT⁻¹ (SubtractNTT l (MultiplyNTT ĉ (t̂ i)))) i) 43)
+          (row_same (matrix pk i) (𝐀̂ i) (one_of z₀ z₁ z₂ z₃) ẑ 4 (λ s low. matrix_is i s less low) vector)
+        ∙ ap (λ l. SimpleBitPack (w'₁ h (NTT⁻¹ (SubtractNTT (row (𝐀̂ i) ẑ 4) (MultiplyNTT l (t̂ i)))) i) 43) ĉ_is)

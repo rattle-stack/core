@@ -1,0 +1,103 @@
+-- The encoding of w'1, stated on plain lists and numbers.
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use written_next
+from Rattle.stack_mldsa.specs.Code use packed
+from Rattle.stack_mldsa.specs.Defs use
+    BitsToBytes, BitsToInteger, IntegerToBits, SimpleBitPack, bytes_of_bits, coefficient_bits
+from native.List use drop, drop-eq-get_or-cons, get_or, length, length-append, length-set, set, take
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Three bytes from four coefficients of 6 bits.
+packed_bytes :
+  (a b c e : ℕ) (rest : List ℕ) (n v : ℕ) → a < 64 → b < 64 → c < 64 → e < 64
+  → v ≡ a + 64 * b + 4096 * c + 262144 * e
+  → bytes_of_bits (suc (suc (suc n))) (coefficient_bits 6 (a ∷ b ∷ c ∷ e ∷ rest))
+    ≡ v % 256 ∷ v / 256 % 256 ∷ v / 65536 ∷ bytes_of_bits n (coefficient_bits 6 rest)
+packed_bytes a b c e rest n v small_a small_b small_c small_e is =
+  let more : List ℕ = bytes_of_bits n (coefficient_bits 6 rest) in
+  let first : BitsToInteger (IntegerToBits a 6 ++ IntegerToBits b 2) ≡ v % 256 = omega in
+  let second : BitsToInteger (IntegerToBits (b / 4) 4 ++ IntegerToBits c 4) ≡ v / 256 % 256 = omega in
+  let third : BitsToInteger (IntegerToBits (c / 16) 2 ++ IntegerToBits e 6) ≡ v / 65536 = omega in
+  let b₂ : b / 2 / 2 ≡ b / 4 = omega in
+  let c₄ : c / 2 / 2 / 2 / 2 ≡ c / 16 = omega in
+  let x₀ : ℕ = BitsToInteger (IntegerToBits a 6 ++ IntegerToBits b 2) in
+  ap (λ b'. x₀ ∷ BitsToInteger (IntegerToBits b' 4 ++ IntegerToBits c 4)
+        ∷ BitsToInteger (IntegerToBits (c / 2 / 2 / 2 / 2) 2 ++ IntegerToBits e 6) ∷ more) b₂
+    ∙ ap (λ c'. x₀ ∷ BitsToInteger (IntegerToBits (b / 4) 4 ++ IntegerToBits c 4)
+        ∷ BitsToInteger (IntegerToBits c' 2 ++ IntegerToBits e 6) ∷ more) c₄
+    ∙ ap (λ x. x ∷ BitsToInteger (IntegerToBits (b / 4) 4 ++ IntegerToBits c 4)
+        ∷ BitsToInteger (IntegerToBits (c / 16) 2 ++ IntegerToBits e 6) ∷ more) first
+    ∙ ap (λ x. v % 256 ∷ x ∷ BitsToInteger (IntegerToBits (c / 16) 2 ++ IntegerToBits e 6) ∷ more) second
+    ∙ ap (λ x. v % 256 ∷ v / 256 % 256 ∷ x ∷ more) third
+
+-- Four entries read one after the other.
+four_read : (l : List ℕ) (j j' : ℕ) → j' ≡ j + 4 → j' ≤ length l
+  → drop j l ≡ get_or l j 0 ∷ get_or l (j + 1) 0 ∷ get_or l (j + 2) 0 ∷ get_or l (j + 3) 0 ∷ drop j' l
+four_read l j j' next room =
+  let t₁ : drop (suc j) l ≡ get_or l (j + 1) 0 ∷ drop (j + 2) l =
+    ap (λ n. drop n l) {x = suc j} {y = j + 1} omega ∙ drop-eq-get_or-cons l (j + 1) 0 omega
+      ∙ ap (λ n. get_or l (j + 1) 0 ∷ drop n l) {x = suc (j + 1)} {y = j + 2} omega in
+  let t₂ : drop (j + 2) l ≡ get_or l (j + 2) 0 ∷ drop (j + 3) l =
+    drop-eq-get_or-cons l (j + 2) 0 omega
+      ∙ ap (λ n. get_or l (j + 2) 0 ∷ drop n l) {x = suc (j + 2)} {y = j + 3} omega in
+  let t₃ : drop (j + 3) l ≡ get_or l (j + 3) 0 ∷ drop j' l =
+    drop-eq-get_or-cons l (j + 3) 0 omega
+      ∙ ap (λ n. get_or l (j + 3) 0 ∷ drop n l) {x = suc (j + 3)} {y = j'} (omega next) in
+  drop-eq-get_or-cons l j 0 omega
+    ∙ ap (λ r. get_or l j 0 ∷ r) (t₁ ∙ ap (λ r. get_or l (j + 1) 0 ∷ r) (t₂ ∙ ap (λ r. get_or l (j + 2) 0 ∷ r) t₃))
+
+three_written :
+  (out : List ℕ) (at at' x y z : ℕ) → at' ≡ at + 3 → at' ≤ length out
+  → take at' (set (set (set out at x) (at + 1) y) (at + 2) z) ≡ take at out ++ x ∷ y ∷ z ∷ []
+three_written out at at' x y z next room =
+  let o₁ : List ℕ = set out at x in
+  let o₂ : List ℕ = set o₁ (at + 1) y in
+  let s₁ : length o₁ ≡ length out = length-set out at x in
+  let s₂ : length o₂ ≡ length out = length-set o₁ (at + 1) y ∙ s₁ in
+  ap (λ n. take n (set o₂ (at + 2) z)) {x = at'} {y = at + 2 + 1} (omega next)
+    ∙ written_next o₂ (at + 2) z (omega (s₂, next, room))
+    ∙ ap (λ n. take n o₂ ++ [ z ]) {x = at + 2} {y = at + 1 + 1} omega
+    ∙ ap (λ l. l ++ [ z ]) (written_next o₁ (at + 1) y (omega (s₁, next, room)))
+    ∙ ap (λ l. l ++ [ y ] ++ [ z ]) (written_next out at x (omega (next, room)))
+    ∙ ap (λ l. l ++ [ z ]) (append_assoc (take at out) [ x ] [ y ])
+    ∙ append_assoc (take at out) (x ∷ y ∷ []) [ z ]
+
+-- A turn of the loop that encodes.
+pub encode_turn :
+  (w out : List ℕ) (k k' at at' a b c e v : ℕ)
+  → length w ≡ 256 → k < 64 → k' ≡ k + 1 → at' ≡ at + 3 → at' ≤ length out
+  → a ≡ get_or w (4 * k) 0 → b ≡ get_or w (4 * k + 1) 0 → c ≡ get_or w (4 * k + 2) 0 → e ≡ get_or w (4 * k + 3) 0
+  → a < 64 → b < 64 → c < 64 → e < 64 → v ≡ a + 64 * b + 4096 * c + 262144 * e
+  → take at' (set (set (set out at (v % 256)) (at + 1) (v / 256 % 256)) (at + 2) (v / 65536))
+      ++ packed (64 - k') (drop (4 * k') w)
+    ≡ take at out ++ packed (64 - k) (drop (4 * k) w)
+encode_turn w out k k' at at' a b c e v size more next nextₐ room a_is b_is c_is e_is small_a small_b small_c small_e is =
+  let rest : List ℕ = drop (4 * k') w in
+  let x : ℕ = v % 256 in
+  let y : ℕ = v / 256 % 256 in
+  let z : ℕ = v / 65536 in
+  let read : drop (4 * k) w ≡ a ∷ b ∷ c ∷ e ∷ rest =
+    four_read w (4 * k) (4 * k') (omega next) (omega (size, more, next))
+      ∙ sym (ap (λ a. a ∷ b ∷ c ∷ e ∷ rest) a_is ∙ ap (λ b. get_or w (4 * k) 0 ∷ b ∷ c ∷ e ∷ rest) b_is
+          ∙ ap (λ c. get_or w (4 * k) 0 ∷ get_or w (4 * k + 1) 0 ∷ c ∷ e ∷ rest) c_is
+          ∙ ap (λ e. get_or w (4 * k) 0 ∷ get_or w (4 * k + 1) 0 ∷ get_or w (4 * k + 2) 0 ∷ e ∷ rest) e_is) in
+  let count : 3 * (64 - k) ≡ suc (suc (suc (3 * (64 - k')))) = omega (next, more) in
+  let pack : packed (64 - k) (drop (4 * k) w) ≡ x ∷ y ∷ z ∷ packed (64 - k') rest =
+    ap (packed (64 - k)) read ∙ ap (λ n. bytes_of_bits n (coefficient_bits 6 (a ∷ b ∷ c ∷ e ∷ rest))) count
+      ∙ packed_bytes a b c e rest (3 * (64 - k')) v small_a small_b small_c small_e is in
+  ap (λ l. l ++ packed (64 - k') rest) (three_written out at at' x y z nextₐ room)
+    ∙ append_assoc (take at out) (x ∷ y ∷ z ∷ []) (packed (64 - k') rest)
+    ∙ ap (λ l. take at out ++ l) (sym pack)
+
+length-coefficient_bits : (w : List ℕ) → length (coefficient_bits 6 w) ≡ 6 * length w
+length-coefficient_bits [] = refl
+length-coefficient_bits (a ∷ w) = omega (length-coefficient_bits w)
+
+-- Algorithm 16 for 256 coefficients and b = 43.
+pub packing : (w : List ℕ) → length w ≡ 256 → SimpleBitPack w 43 ≡ packed 64 w
+unfolding SimpleBitPack BitsToBytes
+packing w size =
+  let bits : List ℕ = coefficient_bits 6 w in
+  let count : (length bits + 7) / 8 ≡ 192 = omega (length-coefficient_bits w, size) in
+  ap (λ n. bytes_of_bits n bits) count

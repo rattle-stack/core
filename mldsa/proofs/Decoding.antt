@@ -1,0 +1,165 @@
+-- The turns of the loops that decode a key and a signature, stated on plain lists and numbers.
+from Prim.Native.Nat use bit_and, suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_mldsa.crate.proofs.Transform use got
+from Rattle.stack_mldsa.specs.Defs use bits_at, hint_ones, hint_rest, hint_rows, part, q
+from Rattle.stack_mldsa.specs.Lemmas.Bits use Bytes, bytes-part, coefficient-10, coefficient-18, get_or-part
+from native.Bits use bit_and-two-pow-sub-one
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, get_or, set
+from std.Bool use cond, false, true
+from std.List use List
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- A byte of a part, read from the whole list.
+pub byte_at :
+  (list : List ℕ) (at count k j : ℕ) {v : ℕ}
+  → k < count → j ≡ at + k → get_elem? list j ≡ some v → v ≡ get_or (part at count list) k 0
+byte_at list at count k j small place is =
+  got list j is ∙ ap (λ j. get_or list j 0) place ∙ sym (get_or-part list at count k small)
+
+-- The coefficient j of the polynomial that starts at `start`, from the bytes that the code reads.
+pub ten_bits :
+  (list : List ℕ) (start j at x y two : ℕ)
+  → Bytes list → j < 256 → at ≡ start + 10 * j / 8
+  → get_elem? list at ≡ some x → get_elem? list (at + 1) ≡ some y → two ≡ x + 256 * y
+  → bit_and (two / 2 ^ (10 * j % 8)) 1023 ≡ bits_at (part start 320 list) 10 j
+ten_bits list start j at x y two each low place first second sum =
+  let v : List ℕ = part start 320 list in
+  let a : ℕ = 10 * j / 8 in
+  let x' = byte_at list start 320 a at omega place first in
+  let y' = byte_at list start 320 (a + 1) (at + 1) omega (omega place) second in
+  bit_and-two-pow-sub-one 10 (two / 2 ^ (10 * j % 8))
+    ∙ ap (λ n. n / 2 ^ (10 * j % 8) % 2 ^ 10) (sum ∙ ap (λ x. x + 256 * y) x' ∙ ap (λ y. get_or v a 0 + 256 * y) y')
+    ∙ sym (coefficient-10 v j a (bytes-part list start 320 each) refl)
+
+pub eighteen_bits :
+  (list : List ℕ) (start j at x y z three : ℕ)
+  → Bytes list → j < 256 → at ≡ start + 18 * j / 8
+  → get_elem? list at ≡ some x → get_elem? list (at + 1) ≡ some y → get_elem? list (at + 2) ≡ some z
+  → three ≡ x + 256 * y + 65536 * z
+  → bit_and (three / 2 ^ (18 * j % 8)) 262143 ≡ bits_at (part start 576 list) 18 j
+eighteen_bits list start j at x y z three each low place first second third sum =
+  let v : List ℕ = part start 576 list in
+  let a : ℕ = 18 * j / 8 in
+  let x' = byte_at list start 576 a at omega place first in
+  let y' = byte_at list start 576 (a + 1) (at + 1) omega (omega place) second in
+  let z' = byte_at list start 576 (a + 2) (at + 2) omega (omega place) third in
+  bit_and-two-pow-sub-one 18 (three / 2 ^ (18 * j % 8))
+    ∙ ap (λ n. n / 2 ^ (18 * j % 8) % 2 ^ 18)
+        (sum ∙ ap (λ x. x + 256 * y + 65536 * z) x' ∙ ap (λ y. get_or v a 0 + 256 * y + 65536 * z) y'
+          ∙ ap (λ z. get_or v a 0 + 256 * get_or v (a + 1) 0 + 65536 * z) z')
+    ∙ sym (coefficient-18 v j a (bytes-part list start 576 each) refl)
+
+-- What a test says as a fact.
+pub is_less : (a b : ℕ) → a < b → ltb a b ≡ true
+is_less a b h = grind
+pub is_not_less : (a b : ℕ) → b ≤ a → ltb a b ≡ false
+is_not_less a b h = grind
+pub is_most : (a b : ℕ) → a ≤ b → leb a b ≡ true
+is_most a b h = grind
+pub is_not_most : (a b : ℕ) → b < a → leb a b ≡ false
+is_not_most a b h = grind
+
+-- Algorithm 21, lines 7 to 14: a turn that refuses, and the two that go on.
+pub ones_refused :
+  (y : List ℕ) (i first end index : ℕ) (h : List ℕ)
+  → index < end → first < index → get_or y index 0 ≤ get_or y (index - 1) 0
+  → hint_ones y i first (end - index) index h ≡ none
+ones_refused y i first end index h more later bad =
+  let left : end - index ≡ suc (end - suc index) = omega in
+  ap (λ n. hint_ones y i first n index h) left
+    ∙ rw (is_less first index later, is_most (get_or y index 0) (get_or y (index - 1) 0) bad) refl
+
+pub ones_next :
+  (y : List ℕ) (i first end index index' place : ℕ) (h : List ℕ)
+  → index < end → index' ≡ index + 1 → place ≡ get_or y index 0
+  → (first < index → get_or y (index - 1) 0 < place)
+  → hint_ones y i first (end - index') index' (set h (256 * i + place) 1)
+    ≡ hint_ones y i first (end - index) index h
+ones_next y i first end index index' place h more next is rises =
+  let next' : index' ≡ suc index = omega in
+  let left : end - index ≡ suc (end - suc index) = omega in
+  let after : Option (List ℕ) =
+    hint_ones y i first (end - suc index) (suc index) (set h (256 * i + get_or y index 0) 1) in
+  let cases : (index ≤ first) ⊎ (first < index) = omega in
+  ap (λ k. hint_ones y i first (end - k) k (set h (256 * i + place) 1)) next'
+    ∙ ap (λ p. hint_ones y i first (end - suc index) (suc index) (set h (256 * i + p) 1)) is
+    ∙ sym (ap (λ n. hint_ones y i first n index h) left
+        ∙ elim cases
+            [ inl one ↦ rw (is_not_less first index one) refl
+            | inr later ↦
+                let up : get_or y (index - 1) 0 < get_or y index 0 = omega (rises later, is) in
+                rw (is_less first index later, is_not_most (get_or y index 0) (get_or y (index - 1) 0) up) refl
+            ])
+
+-- Lines 3 to 15: a turn of the outer loop that refuses, for each of its reasons, and one that goes on.
+abbrev onwards : (y : List ℕ) (count i end : ℕ) (o : Option (List ℕ)) → Option (List ℕ)
+onwards y count i end o = elim o [ none ↦ none | some h' ↦ hint_rows y count (suc i) end h' ]
+
+pub rows_back :
+  (y : List ℕ) (i index end : ℕ) (h : List ℕ) → i < 4 → end ≡ get_or y (80 + i) 0 → end < index
+  → hint_rows y (4 - i) i index h ≡ none
+rows_back y i index end h more is bad =
+  let left : 4 - i ≡ suc (4 - suc i) = omega in
+  let t : ltb (get_or y (80 + i) 0) index ≡ true = is_less (get_or y (80 + i) 0) index (omega (is, bad)) in
+  ap (λ n. hint_rows y n i index h) left ∙ rw t refl
+
+pub rows_far :
+  (y : List ℕ) (i index end : ℕ) (h : List ℕ)
+  → i < 4 → end ≡ get_or y (80 + i) 0 → index ≤ end → 80 < end → hint_rows y (4 - i) i index h ≡ none
+rows_far y i index end h more is good bad =
+  let left : 4 - i ≡ suc (4 - suc i) = omega in
+  let t : ltb (get_or y (80 + i) 0) index ≡ false = is_not_less (get_or y (80 + i) 0) index (omega (is, good)) in
+  let u : ltb 80 (get_or y (80 + i) 0) ≡ true = is_less 80 (get_or y (80 + i) 0) (omega (is, bad)) in
+  ap (λ n. hint_rows y n i index h) left ∙ rw (t, u) refl
+
+pub rows_go :
+  (y : List ℕ) (i index end : ℕ) (h : List ℕ) (o : Option (List ℕ))
+  → i < 4 → end ≡ get_or y (80 + i) 0 → index ≤ end → end ≤ 80
+  → hint_ones y i index (end - index) index h ≡ o
+  → hint_rows y (4 - i) i index h ≡ onwards y (4 - suc i) i end o
+rows_go y i index end h o more is good near ones =
+  let left : 4 - i ≡ suc (4 - suc i) = omega in
+  let e : ℕ = get_or y (80 + i) 0 in
+  let t : ltb e index ≡ false = is_not_less e index (omega (is, good)) in
+  let u : ltb 80 e ≡ false = is_not_less 80 e (omega (is, near)) in
+  let opened : hint_rows y (suc (4 - suc i)) i index h
+      ≡ onwards y (4 - suc i) i e (hint_ones y i index (e - index) index h) = rw (t, u) refl in
+  ap (λ n. hint_rows y n i index h) left ∙ opened
+    ∙ ap (λ e. onwards y (4 - suc i) i e (hint_ones y i index (e - index) index h)) (sym is)
+    ∙ ap (onwards y (4 - suc i) i end) ones
+
+pub rows_next :
+  (y : List ℕ) (i i' index end : ℕ) (h h' : List ℕ)
+  → i < 4 → i' ≡ i + 1 → end ≡ get_or y (80 + i) 0 → index ≤ end → end ≤ 80
+  → hint_ones y i index (end - index) index h ≡ some h'
+  → hint_rows y (4 - i') i' end h' ≡ hint_rows y (4 - i) i index h
+rows_next y i i' index end h h' more next is good near ones =
+  let next' : i' ≡ suc i = omega in
+  ap (λ k. hint_rows y (4 - k) k end h') next' ∙ sym (rows_go y i index end h (some h') more is good near ones)
+
+pub rows_end :
+  (y : List ℕ) (i index : ℕ) (h : List ℕ) → 4 ≤ i
+  → hint_rest y (80 - index) index h ≡ hint_rows y (4 - i) i index h
+rows_end y i index h done =
+  let none_left : 0 ≡ 4 - i = omega in ap (λ n. hint_rows y n i index h) none_left
+
+-- Lines 16 to 19.
+pub rest_refused :
+  (y : List ℕ) (index : ℕ) (h : List ℕ) → index < 80 → get_or y index 0 ≢ 0
+  → hint_rest y (80 - index) index h ≡ none
+rest_refused y index h more bad =
+  let left : 80 - index ≡ suc (80 - suc index) = omega in
+  let t : eqb (get_or y index 0) 0 ≡ false = grind in
+  ap (λ n. hint_rest y n index h) left ∙ rw t refl
+
+pub rest_next :
+  (y : List ℕ) (index index' : ℕ) (h : List ℕ) → index < 80 → index' ≡ index + 1 → get_or y index 0 ≡ 0
+  → hint_rest y (80 - index') index' h ≡ hint_rest y (80 - index) index h
+rest_next y index index' h more next zero_ =
+  let next' : index' ≡ suc index = omega in
+  let left : 80 - index ≡ suc (80 - suc index) = omega in
+  let t : eqb (get_or y index 0) 0 ≡ true = grind in
+  ap (λ k. hint_rest y (80 - k) k h) next' ∙ sym (ap (λ n. hint_rest y n index h) left ∙ rw t refl)

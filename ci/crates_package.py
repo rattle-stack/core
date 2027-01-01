@@ -71,6 +71,7 @@ ABOUT = {
     "matrix": "2x2 binary32 matrices: apply, multiply, transpose and determinant",
     "merkle": "Merkle tree proofs of RFC 9162: an accepted proof means that the entry is in the log, or gives two strings with the same SHA-256",
     "minisig": "minisign keys and signature files, read, verified and written",
+    "mldsa": "Check ML-DSA-44 signatures, the smallest set of the post-quantum standard FIPS 204",
     "numbers": "Number theory above gcd: lemmas on Bezout's identity, modular inverses and lcm, with proved gcd and lcm functions",
     "otp": "One-time login codes: HOTP (RFC 4226) and TOTP (RFC 6238), with a check that never accepts a counter twice",
     "phc": "The string that a login server stores for a password, as the Argon2 reference program writes it",

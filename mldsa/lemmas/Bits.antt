@@ -1,0 +1,184 @@
+-- Bit strings as numbers, and the coefficients that lie at places of 10 and of 18 bits in a string of
+-- bytes.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_mldsa.specs.Defs use BitsToInteger, BytesToBits, IntegerToBits, bits_at, part
+from native.List use drop, drop-drop, get_or, get_or-drop, get_or-eq_default, get_or-take, length-take, take
+from native.Nat use
+    div-add-mod, div-div-eq-div-mul, mod-eq_of_lt, mod-lt, mod-zero, mul-add-mod_self_left, pow-add,
+    two-pow-succ, zero-div, zero-mod
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Every entry is a byte.
+abbrev pub Bytes : List ℕ → Type 0
+Bytes v = (i : ℕ) → get_or v i 0 < 256
+
+-- The number whose base-256 digits are the bytes, the lowest first.
+abbrev pub number : List ℕ → ℕ
+number [] = 0
+number (byte ∷ rest) = byte + 256 * number rest
+
+-- Eight bits in front.
+byte-first : (x : ℕ) (rest : List ℕ) → x < 256 →
+  BitsToInteger (IntegerToBits x 8 ++ rest) ≡ x + 256 * BitsToInteger rest
+byte-first x rest small = omega
+
+pub number-of-bits : (v : List ℕ) → Bytes v → BitsToInteger (BytesToBits v) ≡ number v
+number-of-bits [] each = refl
+number-of-bits (x ∷ v) each =
+  byte-first x (BytesToBits v) (each 0) ∙ ap (λ n. x + 256 * n) (number-of-bits v (λ i. each (suc i)))
+
+abbrev Bits : List ℕ → Type 0
+Bits y = (i : ℕ) → get_or y i 0 < 2
+
+bits-append : (x n : ℕ) (rest : List ℕ) → Bits rest → Bits (IntegerToBits x n ++ rest)
+bits-append x zero rest each i = each i
+bits-append x (suc n) rest each zero = omega
+bits-append x (suc n) rest each (suc i) = bits-append (x / 2) n rest each i
+
+bits-of-bytes : (v : List ℕ) → Bits (BytesToBits v)
+bits-of-bytes [] i = omega
+bits-of-bytes (x ∷ v) i = bits-append x 8 (BytesToBits v) (bits-of-bytes v) i
+
+-- Leaving out n bits divides by 2^n, and keeping n of them is the remainder.
+integer-drop : (n : ℕ) (y : List ℕ) → Bits y → BitsToInteger (drop n y) ≡ BitsToInteger y / 2 ^ n
+integer-drop zero y each = omega
+integer-drop (suc n) [] each = sym (zero-div (2 ^ suc n))
+integer-drop (suc n) (b ∷ y) each =
+  let low : b < 2 = each 0 in
+  let half : (2 * BitsToInteger y + b) / 2 ≡ BitsToInteger y = omega in
+  let power : 2 ^ 1 * 2 ^ n ≡ 2 ^ suc n = sym (pow-add 2 1 n) ∙ ap (λ k. 2 ^ k) omega in
+  integer-drop n y (λ i. each (suc i)) ∙ ap (λ k. k / 2 ^ n) (sym half)
+    ∙ div-div-eq-div-mul (2 * BitsToInteger y + b) 2 (2 ^ n) ∙ ap (λ k. (2 * BitsToInteger y + b) / k) power
+
+double-mod : (x b m : ℕ) → b < 2 → 2 * (x % m) + b ≡ (2 * x + b) % (2 * m)
+double-mod x b zero low = ap (λ n. 2 * n + b) (mod-zero x) ∙ sym (mod-zero (2 * x + b))
+double-mod x b (suc m) low =
+  let split : suc m * (x / suc m) + x % suc m ≡ x = div-add-mod x (suc m) in
+  let small : x % suc m < suc m = mod-lt x omega in
+  let whole : 2 * x + b ≡ 2 * suc m * (x / suc m) + (2 * (x % suc m) + b) = omega in
+  let below : 2 * (x % suc m) + b < 2 * suc m = omega in
+  sym (ap (λ n. n % (2 * suc m)) whole ∙ mul-add-mod_self_left (2 * suc m) (x / suc m) (2 * (x % suc m) + b)
+    ∙ mod-eq_of_lt below)
+
+bits-drop : (n : ℕ) (y : List ℕ) → Bits y → Bits (drop n y)
+bits-drop n y each i = rw (get_or-drop n y i 0) (each (n + i))
+
+integer-take : (n : ℕ) (y : List ℕ) → Bits y → BitsToInteger (take n y) ≡ BitsToInteger y % 2 ^ n
+integer-take zero y each = omega
+integer-take (suc n) [] each = sym (zero-mod (2 ^ suc n))
+integer-take (suc n) (b ∷ y) each =
+  let low : b < 2 = each 0 in
+  let power : 2 * 2 ^ n ≡ 2 ^ suc n = omega (two-pow-succ n) in
+  ap (λ k. 2 * k + b) (integer-take n y (λ i. each (suc i))) ∙ double-mod (BitsToInteger y) b (2 ^ n) low
+    ∙ ap (λ k. (2 * BitsToInteger y + b) % k) power
+
+-- A coefficient of c bits is c bits of the number.
+pub bits_at-number : (v : List ℕ) (c i : ℕ) → Bytes v → bits_at v c i ≡ number v / 2 ^ (i * c) % 2 ^ c
+unfolding bits_at
+bits_at-number v c i each =
+  let y : List ℕ = BytesToBits v in
+  integer-take c (drop (i * c) y) (λ k. bits-drop (i * c) y (bits-of-bytes v) k)
+    ∙ ap (λ n. n % 2 ^ c) (integer-drop (i * c) y (bits-of-bytes v) ∙ ap (λ n. n / 2 ^ (i * c)) (number-of-bits v each))
+
+-- Leaving out n bytes divides by 2^(8n).
+number-drop : (n : ℕ) (v : List ℕ) → Bytes v → number (drop n v) ≡ number v / 2 ^ (8 * n)
+number-drop zero v each = omega
+number-drop (suc n) [] each = sym (zero-div (2 ^ (8 * suc n)))
+number-drop (suc n) (b ∷ v) each =
+  let low : b < 256 = each 0 in
+  let up : (b + 256 * number v) / 2 ^ 8 ≡ number v = omega in
+  let e : 8 + 8 * n ≡ 8 * suc n = omega in
+  number-drop n v (λ i. each (suc i)) ∙ ap (λ k. k / 2 ^ (8 * n)) (sym up)
+    ∙ div-div-eq-div-mul (b + 256 * number v) (2 ^ 8) (2 ^ (8 * n))
+    ∙ ap (λ k. (b + 256 * number v) / k) (sym (pow-add 2 8 (8 * n)) ∙ ap (λ k. 2 ^ k) e)
+
+-- Two bytes, and three, from place a on.
+number-first : (v : List ℕ) → number v ≡ get_or v 0 0 + 256 * number (drop 1 v)
+number-first [] = refl
+number-first (b ∷ v) = refl
+
+number-three :
+  (v : List ℕ) (a : ℕ)
+  → number (drop a v)
+    ≡ get_or v a 0 + 256 * (get_or v (a + 1) 0 + 256 * (get_or v (a + 2) 0 + 256 * number (drop (a + 3) v)))
+number-three v a =
+  let step : (k : ℕ) → number (drop k v) ≡ get_or v k 0 + 256 * number (drop (k + 1) v) =
+    λ k. number-first (drop k v)
+      ∙ ap (λ x. x + 256 * number (drop 1 (drop k v))) (get_or-drop k v 0 0 ∙ ap (λ i. get_or v i 0) omega)
+      ∙ ap (λ l. get_or v k 0 + 256 * number l) (drop-drop 1 k v) in
+  let second = step (a + 1) ∙ ap (λ k. get_or v (a + 1) 0 + 256 * number (drop k v)) omega in
+  let third = step (a + 2) ∙ ap (λ k. get_or v (a + 2) 0 + 256 * number (drop k v)) omega in
+  step a ∙ ap (λ n. get_or v a 0 + 256 * n) (second ∙ ap (λ n. get_or v (a + 1) 0 + 256 * n) third)
+
+-- A coefficient starts r bits after the start of byte a.
+window :
+  (v : List ℕ) (c i a r : ℕ) → Bytes v → i * c ≡ 8 * a + r → bits_at v c i ≡ number (drop a v) / 2 ^ r % 2 ^ c
+window v c i a r each place =
+  bits_at-number v c i each
+    ∙ ap (λ n. n % 2 ^ c)
+        (ap (λ k. number v / 2 ^ k) place ∙ ap (λ k. number v / k) (pow-add 2 (8 * a) r)
+          ∙ sym (div-div-eq-div-mul (number v) (2 ^ (8 * a)) (2 ^ r))
+          ∙ ap (λ n. n / 2 ^ r) (sym (number-drop a v each)))
+
+-- Coefficient i of 10 bits lies in two bytes, and of 18 bits in three.
+pub coefficient-10 :
+  (v : List ℕ) (i a : ℕ) → Bytes v → a ≡ 10 * i / 8
+  → bits_at v 10 i ≡ (get_or v a 0 + 256 * get_or v (a + 1) 0) / 2 ^ (10 * i % 8) % 2 ^ 10
+coefficient-10 v i a each start =
+  let r : ℕ = 10 * i % 8 in
+  let place : i * 10 ≡ 8 * a + r = omega in
+  let cases : (r ≡ 0) ⊎ ((r ≡ 2) ⊎ ((r ≡ 4) ⊎ (r ≡ 6))) = omega in
+  let b₀ : ℕ = get_or v a 0 in
+  let b₁ : ℕ = get_or v (a + 1) 0 in
+  let more : ℕ = get_or v (a + 2) 0 + 256 * number (drop (a + 3) v) in
+  let at : (s : ℕ) → (b₀ + 256 * (b₁ + 256 * more)) / 2 ^ s % 2 ^ 10 ≡ (b₀ + 256 * b₁) / 2 ^ s % 2 ^ 10
+      → r ≡ s
+      → (b₀ + 256 * (b₁ + 256 * more)) / 2 ^ r % 2 ^ 10 ≡ (b₀ + 256 * b₁) / 2 ^ r % 2 ^ 10 =
+    λ s is same. ap (λ r. (b₀ + 256 * (b₁ + 256 * more)) / 2 ^ r % 2 ^ 10) same ∙ is
+      ∙ ap (λ r. (b₀ + 256 * b₁) / 2 ^ r % 2 ^ 10) (sym same) in
+  window v 10 i a r each place ∙ ap (λ n. n / 2 ^ r % 2 ^ 10) (number-three v a)
+    ∙ elim cases
+        [ inl e ↦ at 0 omega e
+        | inr rest ↦ elim rest
+            [ inl e ↦ at 2 omega e | inr last ↦ elim last [ inl e ↦ at 4 omega e | inr e ↦ at 6 omega e ] ]
+        ]
+
+pub coefficient-18 :
+  (v : List ℕ) (i a : ℕ) → Bytes v → a ≡ 18 * i / 8
+  → bits_at v 18 i
+    ≡ (get_or v a 0 + 256 * get_or v (a + 1) 0 + 65536 * get_or v (a + 2) 0) / 2 ^ (18 * i % 8) % 2 ^ 18
+coefficient-18 v i a each start =
+  let r : ℕ = 18 * i % 8 in
+  let place : i * 18 ≡ 8 * a + r = omega in
+  let cases : (r ≡ 0) ⊎ ((r ≡ 2) ⊎ ((r ≡ 4) ⊎ (r ≡ 6))) = omega in
+  let b₀ : ℕ = get_or v a 0 in
+  let b₁ : ℕ = get_or v (a + 1) 0 in
+  let b₂ : ℕ = get_or v (a + 2) 0 in
+  let more : ℕ = number (drop (a + 3) v) in
+  let long : ℕ = b₀ + 256 * (b₁ + 256 * (b₂ + 256 * more)) in
+  let short : ℕ = b₀ + 256 * b₁ + 65536 * b₂ in
+  let at : (s : ℕ) → long / 2 ^ s % 2 ^ 18 ≡ short / 2 ^ s % 2 ^ 18 → r ≡ s
+      → long / 2 ^ r % 2 ^ 18 ≡ short / 2 ^ r % 2 ^ 18 =
+    λ s is same. ap (λ r. long / 2 ^ r % 2 ^ 18) same ∙ is ∙ ap (λ r. short / 2 ^ r % 2 ^ 18) (sym same) in
+  window v 18 i a r each place ∙ ap (λ n. n / 2 ^ r % 2 ^ 18) (number-three v a)
+    ∙ elim cases
+        [ inl e ↦ at 0 omega e
+        | inr rest ↦ elim rest
+            [ inl e ↦ at 2 omega e | inr last ↦ elim last [ inl e ↦ at 4 omega e | inr e ↦ at 6 omega e ] ]
+        ]
+
+-- Places of a part of a list.
+pub get_or-part :
+  (list : List ℕ) (at count k : ℕ) → k < count → get_or (part at count list) k 0 ≡ get_or list (at + k) 0
+get_or-part list at count k small = get_or-take count (drop at list) k 0 small ∙ get_or-drop at list k 0
+
+pub bytes-part : (list : List ℕ) (at count : ℕ) → Bytes list → Bytes (part at count list)
+bytes-part list at count each k =
+  let cases : (k < count) ⊎ (count ≤ k) = omega in
+  elim cases
+    [ inl low ↦ omega (get_or-part list at count k low, each (at + k))
+    | inr high ↦
+        omega (get_or-eq_default (part at count list) 0 {n = k} (omega (length-take count (drop at list), high)))
+    ]

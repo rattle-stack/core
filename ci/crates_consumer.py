@@ -69,6 +69,7 @@ TESTS = [
     ("phc/tests", "phc_vectors", "phc"),
     ("jwt/tests", "jwt_vectors", "jwt"),
     ("jwk/tests", "jwk_vectors", "jwk"),
+    ("mldsa/tests", "mldsa_vectors", "mldsa"),
 ]
 FOLDERS = ("src", "specs", "lemmas", "proofs")
 MODULE = """bazel_dep(name = "rattle")

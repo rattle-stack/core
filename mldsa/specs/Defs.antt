@@ -1,0 +1,404 @@
+-- Checking ML-DSA-44 signatures as FIPS 204 (August 2024) defines it, on lists of numbers.
+-- The names and the algorithm numbers are the standard's.
+--
+-- A byte is a natural number below 256, and a bit is 0 or 1. An element of ℤ_q is a natural number
+-- below q. A polynomial is the list of its 256 coefficients, that of X^0 first: a `List ℕ` if they are
+-- in ℤ_q, and a `List ℤ` if the standard keeps them as integers. A vector of polynomials is a function
+-- from an index, which is used below the length of the vector only.
+
+from Prim.Native.Nat use log2, max, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_sha3.specs.Defs use shake128, shake256
+from native.Bool use eqb, leb, ltb
+from native.Int use
+    diff, ltb as ltbℤ, nat_abs, neg_of_nat, of_nat, up, ℤ, ◌%◌ as ◌%ℤ◌, ◌-◌ as ◌-ℤ◌
+from native.List use drop, get_or, length, replicate, set, take
+from std.Bool use Bool, cond
+from std.List use List, [], map, reverse, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Logic use ◌≢◌
+from std.Path use ◌≡◌
+
+-- Section 4, table 1, the column ML-DSA-44.
+
+abbrev pub q : ℕ
+q = 8380417
+
+abbrev pub ζ : ℕ
+ζ = 1753
+
+abbrev pub d : ℕ
+d = 13
+
+abbrev pub τ : ℕ
+τ = 39
+
+abbrev pub γ₁ : ℕ
+γ₁ = 2 ^ 17
+
+abbrev pub γ₂ : ℕ
+γ₂ = (q - 1) / 88
+
+abbrev pub β : ℕ
+β = 78
+
+abbrev pub ω : ℕ
+ω = 80
+
+-- Lists. f 0, f 1, .., f (count - 1).
+abbrev pub tabulate {ℓ} : {A : Type ℓ} (count : ℕ) (f : ℕ → A) → List A
+tabulate zero _ = []
+tabulate (suc count) f = f 0 ∷ tabulate count (λ i. f (suc i))
+
+-- `count` entries from place `at` on.
+abbrev pub part : (at count : ℕ) (list : List ℕ) → List ℕ
+part at count list = take count (drop at list)
+
+-- f 0 || f 1 || .. || f (count - 1).
+abbrev pub join : (f : ℕ → List ℕ) (count : ℕ) → List ℕ
+join f zero = []
+join f (suc count) = join f count ++ f count
+
+-- Section 2.3.
+
+-- The number of binary digits of a positive integer.
+abbrev pub bitlen : ℕ → ℕ
+bitlen a = log2 a + 1
+
+-- "m mod α": the element of ℤ_q that an integer stands for (section 2.4.1).
+unfoldable pub mod_q : ℤ → ℕ
+mod_q m = up (m %ℤ of_nat q)
+
+-- "m mod± α", for m in ℕ: the m' with -⌈α/2⌉ < m' ≤ ⌊α/2⌋ that is congruent to m.
+unfoldable pub mod± : (m α : ℕ) → ℤ
+mod± m α = cond (leb (m % α) (α / 2)) (of_nat (m % α)) (diff (m % α) α)
+
+-- ‖w‖∞ of a polynomial with integer coefficients: the largest absolute value.
+abbrev pub norm : List ℤ → ℕ
+norm [] = 0
+norm (w ∷ rest) = max (nat_abs w) (norm rest)
+
+-- Section 3.7. H(str, ℓ) = SHAKE256(str, 8ℓ) and G(str, ℓ) = SHAKE128(str, 8ℓ).
+abbrev pub H : (str : List ℕ) (ℓ : ℕ) → List ℕ
+H str ℓ = shake256 str ℓ
+
+abbrev pub G : (str : List ℕ) (ℓ : ℕ) → List ℕ
+G str ℓ = shake128 str ℓ
+
+-- Section 7.1.
+
+-- Algorithm 9: α bits of x, the lowest first.
+abbrev pub IntegerToBits : (x α : ℕ) → List ℕ
+IntegerToBits x zero = []
+IntegerToBits x (suc α) = x % 2 ∷ IntegerToBits (x / 2) α
+
+-- Algorithm 10: the integer of a bit string, the lowest bit first. The standard's loop starts with
+-- the last bit, and so does this recursion.
+abbrev pub BitsToInteger : (y : List ℕ) → ℕ
+BitsToInteger [] = 0
+BitsToInteger (bit ∷ rest) = 2 * BitsToInteger rest + bit
+
+-- Algorithm 11: α bytes of x, the lowest first.
+abbrev pub IntegerToBytes : (x α : ℕ) → List ℕ
+IntegerToBytes x zero = []
+IntegerToBytes x (suc α) = x % 256 ∷ IntegerToBytes (x / 256) α
+
+-- Algorithm 12. Byte n is the sum of y[i] * 2^(i mod 8) over the bits i with ⌊i/8⌋ = n.
+abbrev pub bytes_of_bits : (count : ℕ) (y : List ℕ) → List ℕ
+bytes_of_bits zero y = []
+bytes_of_bits (suc count) y = BitsToInteger (take 8 y) ∷ bytes_of_bits count (drop 8 y)
+
+unfoldable pub BitsToBytes : (y : List ℕ) → List ℕ
+BitsToBytes y = bytes_of_bits ((length y + 7) / 8) y
+
+-- Algorithm 13.
+abbrev pub BytesToBits : (z : List ℕ) → List ℕ
+BytesToBits [] = []
+BytesToBits (byte ∷ rest) = IntegerToBits byte 8 ++ BytesToBits rest
+
+-- Algorithm 14. ⊥ is `none`.
+unfoldable pub CoeffFromThreeBytes : (b₀ b₁ b₂ : ℕ) → Option ℕ
+CoeffFromThreeBytes b₀ b₁ b₂ =
+  let b₂' : ℕ = cond (ltb 127 b₂) (b₂ - 128) b₂ in
+  let z : ℕ = 2 ^ 16 * b₂' + 2 ^ 8 * b₁ + b₀ in
+  cond (ltb z q) (some z) none
+
+-- Algorithm 16, lines 1 to 4: the bits of all coefficients, one after the other.
+abbrev pub coefficient_bits : (c : ℕ) (w : List ℕ) → List ℕ
+coefficient_bits c [] = []
+coefficient_bits c (wᵢ ∷ rest) = IntegerToBits wᵢ c ++ coefficient_bits c rest
+
+unfoldable pub SimpleBitPack : (w : List ℕ) (b : ℕ) → List ℕ
+SimpleBitPack w b = BitsToBytes (coefficient_bits (bitlen b) w)
+
+-- Algorithms 18 and 19, in both: BitsToInteger((z[ic], z[ic + 1], .., z[ic + c - 1]), c) for the
+-- bits z of v.
+unfoldable pub bits_at : (v : List ℕ) (c i : ℕ) → ℕ
+bits_at v c i = BitsToInteger (part (i * c) c (BytesToBits v))
+
+-- Algorithm 18.
+unfoldable pub SimpleBitUnpack : (v : List ℕ) (b : ℕ) → List ℕ
+SimpleBitUnpack v b = tabulate 256 (λ i. bits_at v (bitlen b) i)
+
+-- Algorithm 19. `diff x y` is the integer x - y.
+unfoldable pub BitUnpack : (v : List ℕ) (a b : ℕ) → List ℤ
+BitUnpack v a b = tabulate 256 (λ i. diff b (bits_at v (bitlen (a + b)) i))
+
+-- Algorithm 21, HintBitUnpack. The vector 𝐡 of k = 4 polynomials with coefficients 0 and 1 is one list
+-- of 1024 numbers: 𝐡[i]_j is entry 256 * i + j. ⊥ is `none`.
+
+-- Lines 7 to 14, with `count` turns of the loop to go.
+abbrev pub hint_ones : (y : List ℕ) (i First count Index : ℕ) (𝐡 : List ℕ) → Option (List ℕ)
+hint_ones y i First zero Index 𝐡 = some 𝐡
+hint_ones y i First (suc count) Index 𝐡 =
+  cond (ltb First Index)
+    (cond (leb (get_or y Index 0) (get_or y (Index - 1) 0)) none
+      (hint_ones y i First count (suc Index) (set 𝐡 (256 * i + get_or y Index 0) 1)))
+    (hint_ones y i First count (suc Index) (set 𝐡 (256 * i + get_or y Index 0) 1))
+
+-- Lines 16 to 20, with `count` turns of the loop to go.
+abbrev pub hint_rest : (y : List ℕ) (count i : ℕ) (𝐡 : List ℕ) → Option (List ℕ)
+hint_rest y zero i 𝐡 = some 𝐡
+hint_rest y (suc count) i 𝐡 = cond (eqb (get_or y i 0) 0) (hint_rest y count (suc i) 𝐡) none
+
+-- Lines 3 to 20, with `count` turns of the outer loop to go. The inner loop, if it ends, ends with
+-- Index = y[ω + i].
+abbrev pub hint_rows : (y : List ℕ) (count i Index : ℕ) (𝐡 : List ℕ) → Option (List ℕ)
+hint_rows y zero i Index 𝐡 = hint_rest y (ω - Index) Index 𝐡
+hint_rows y (suc count) i Index 𝐡 =
+  let end : ℕ = get_or y (ω + i) 0 in
+  cond (ltb end Index) none
+    (cond (ltb ω end) none
+      (elim (hint_ones y i Index (end - Index) Index 𝐡) [
+        | none ↦ none
+        | some 𝐡' ↦ hint_rows y count (suc i) end 𝐡'
+      ]))
+
+unfoldable pub HintBitUnpack : (y : List ℕ) → Option (List ℕ)
+HintBitUnpack y = hint_rows y 4 0 0 (replicate 1024 0)
+
+-- Section 7.2.
+
+-- Algorithm 23, pkDecode: ρ, and 𝐭₁[i] from z_i, where bitlen(q - 1) - d = 10.
+unfoldable pub pkDecode-ρ : (pk : List ℕ) → List ℕ
+pkDecode-ρ pk = part 0 32 pk
+
+unfoldable pub pkDecode-𝐭₁ : (pk : List ℕ) (i : ℕ) → List ℕ
+pkDecode-𝐭₁ pk i = SimpleBitUnpack (part (32 + 320 * i) 320 pk) (2 ^ 10 - 1)
+
+-- Algorithm 27, sigDecode: c̃ of λ/4 = 32 bytes, 𝐳[i] from x_i of 32 * 18 = 576 bytes, and 𝐡 from y of
+-- ω + k = 84 bytes.
+unfoldable pub sigDecode-c̃ : (σ : List ℕ) → List ℕ
+sigDecode-c̃ σ = part 0 32 σ
+
+unfoldable pub sigDecode-𝐳 : (σ : List ℕ) (i : ℕ) → List ℤ
+sigDecode-𝐳 σ i = BitUnpack (part (32 + 576 * i) 576 σ) (γ₁ - 1) γ₁
+
+unfoldable pub sigDecode-𝐡 : (σ : List ℕ) → Option (List ℕ)
+sigDecode-𝐡 σ = HintBitUnpack (part 2336 84 σ)
+
+-- Algorithm 28, where (q - 1) / (2γ₂) - 1 = 43.
+unfoldable pub w1Encode : (𝐰₁ : ℕ → List ℕ) → List ℕ
+w1Encode 𝐰₁ = join (λ i. SimpleBitPack (𝐰₁ i) ((q - 1) / (2 * γ₂) - 1)) 4
+
+-- Section 7.3. The standard reads the output of SHAKE piece by piece for as long as it needs more, and
+-- section 3.7 says that the pieces are those of one long output. Here a sampler gets the first `limit`
+-- bytes of the output. Its result is `none` if they are not enough. `Lemmas.Limits` proves that a
+-- larger limit never changes a result other than `none`, so the standard's result is the one that some
+-- limit gives.
+
+-- Algorithm 29, lines 6 to 14. `count` coefficients are placed, so i = 256 - τ + count, and h[count] is
+-- the next sign. Each byte of s is one Squeeze, of line 7 if it is the first for its i, or else of
+-- line 9.
+abbrev pub ball : (h : List ℕ) (count : ℕ) (c : List ℤ) (s : List ℕ) → Option (List ℤ)
+ball h count c [] = cond (ltb count τ) none (some c)
+ball h count c (j ∷ s) =
+  cond (ltb count τ)
+    (cond (ltb (256 - τ + count) j) (ball h count c s)
+      (ball h (suc count)
+        (set (set c (256 - τ + count) (get_or c j (of_nat 0))) j
+          (cond (eqb (get_or h count 0) 0) (of_nat 1) (neg_of_nat 1)))
+        s))
+    (some c)
+
+-- Algorithm 29. The first 8 bytes of the output are the signs.
+unfoldable pub SampleInBall : (limit : ℕ) (ρ : List ℕ) → Option (List ℤ)
+SampleInBall limit ρ =
+  ball (BytesToBits (take 8 (H ρ limit))) 0 (replicate 256 (of_nat 0)) (drop 8 (H ρ limit))
+
+-- Algorithm 30, lines 4 to 11. The coefficients in `a` are found, so j is its length.
+abbrev pub fill : (a s : List ℕ) → Option (List ℕ)
+fill a [] = cond (ltb (length a) 256) none (some a)
+fill a (b₀ ∷ []) = cond (ltb (length a) 256) none (some a)
+fill a (b₀ ∷ b₁ ∷ []) = cond (ltb (length a) 256) none (some a)
+fill a (b₀ ∷ b₁ ∷ b₂ ∷ s) =
+  cond (ltb (length a) 256)
+    (elim (CoeffFromThreeBytes b₀ b₁ b₂) [ none ↦ fill a s | some z ↦ fill (a ++ [ z ]) s ])
+    (some a)
+
+unfoldable pub RejNTTPoly : (limit : ℕ) (ρ : List ℕ) → Option (List ℕ)
+RejNTTPoly limit ρ = fill [] (G ρ limit)
+
+-- Algorithm 32: the polynomial 𝐀̂[r, s].
+unfoldable pub ExpandA : (limit : ℕ) (ρ : List ℕ) (r s : ℕ) → Option (List ℕ)
+ExpandA limit ρ r s = RejNTTPoly limit (ρ ++ IntegerToBytes s 1 ++ IntegerToBytes r 1)
+
+-- Section 7.4.
+
+-- Algorithm 36: (r₁, r₀). In line 3 and line 6, r⁺ - r₀ is never negative, and `up` is its value as a
+-- natural number.
+unfoldable pub Decompose : (r : ℕ) → ℕ × ℤ
+Decompose r =
+  let r⁺ : ℕ = r % q in
+  let r₀ : ℤ = mod± r⁺ (2 * γ₂) in
+  let difference : ℕ = up (of_nat r⁺ -ℤ r₀) in
+  cond (eqb difference (q - 1)) (0, r₀ -ℤ of_nat 1) (difference / (2 * γ₂), r₀)
+
+-- Algorithm 40. m is 44, and (r₁ - 1) mod m is (r₁ + (m - 1)) mod m.
+unfoldable pub UseHint : (h r : ℕ) → ℕ
+UseHint h r =
+  let m : ℕ = (q - 1) / (2 * γ₂) in
+  let r₁ : ℕ = (Decompose r).0 in
+  let r₀ : ℤ = (Decompose r).1 in
+  cond (eqb h 1) (cond (ltbℤ (of_nat 0) r₀) ((r₁ + 1) % m) ((r₁ + (m - 1)) % m)) r₁
+
+-- Section 7.5. In ℤ_q, x - y is (x + (q - y)) mod q.
+
+-- Algorithm 43.
+unfoldable pub BitRev₈ : (m : ℕ) → ℕ
+BitRev₈ m = BitsToInteger (reverse (IntegerToBits m 8))
+
+-- Appendix B: ζ^BitRev₈(m) mod q.
+unfoldable pub zetas : (m : ℕ) → ℕ
+zetas m = ζ ^ BitRev₈ m % q
+
+-- Algorithm 41, lines 12 to 14.
+unfoldable pub butterfly : (z len j : ℕ) (ŵ : List ℕ) → List ℕ
+butterfly z len j ŵ =
+  let t : ℕ = z * get_or ŵ (j + len) 0 % q in
+  let ŵ' : List ℕ = set ŵ (j + len) ((get_or ŵ j 0 + (q - t)) % q) in
+  set ŵ' j ((get_or ŵ' j 0 + t) % q)
+
+-- Algorithm 41, lines 11 to 15, after `count` turns. All `len` of them are the whole loop.
+abbrev pub butterflies : (z len start count : ℕ) (ŵ : List ℕ) → List ℕ
+butterflies z len start zero ŵ = ŵ
+butterflies z len start (suc count) ŵ = butterfly z len (start + count) (butterflies z len start count ŵ)
+
+-- Algorithm 41, lines 7 to 17, after `count` turns. Turn n starts with start = 2 * len * n. It adds 1
+-- to m, which was m₀ before the first turn.
+abbrev pub layer : (len m₀ count : ℕ) (ŵ : List ℕ) → List ℕ
+layer len m₀ zero ŵ = ŵ
+layer len m₀ (suc count) ŵ =
+  butterflies (zetas (m₀ + suc count)) len (2 * len * count) len (layer len m₀ count ŵ)
+
+-- Algorithm 41, lines 6 to 19: the turns for len = 128, 64, 32, 16, 8, 4, 2 and 1. A turn with len has
+-- 256 / (2 * len) turns of the loop inside, and m counts all of them.
+unfoldable pub NTT : (w : List ℕ) → List ℕ
+NTT w =
+  layer 1 127 128 (layer 2 63 64 (layer 4 31 32 (layer 8 15 16
+    (layer 16 7 8 (layer 32 3 4 (layer 64 1 2 (layer 128 0 1 w)))))))
+
+-- Algorithm 42, lines 12 to 15.
+unfoldable pub butterfly⁻¹ : (z len j : ℕ) (w : List ℕ) → List ℕ
+butterfly⁻¹ z len j w =
+  let t : ℕ = get_or w j 0 in
+  let w₁ : List ℕ = set w j ((t + get_or w (j + len) 0) % q) in
+  let w₂ : List ℕ = set w₁ (j + len) ((t + (q - get_or w₁ (j + len) 0)) % q) in
+  set w₂ (j + len) (z * get_or w₂ (j + len) 0 % q)
+
+-- Algorithm 42, lines 11 to 16, after `count` turns.
+abbrev pub butterflies⁻¹ : (z len start count : ℕ) (w : List ℕ) → List ℕ
+butterflies⁻¹ z len start zero w = w
+butterflies⁻¹ z len start (suc count) w =
+  butterfly⁻¹ z len (start + count) (butterflies⁻¹ z len start count w)
+
+-- Algorithm 42, lines 7 to 18, after `count` turns. Each takes 1 from m, which was m₀ at first.
+abbrev pub layer⁻¹ : (len m₀ count : ℕ) (w : List ℕ) → List ℕ
+layer⁻¹ len m₀ zero w = w
+layer⁻¹ len m₀ (suc count) w =
+  butterflies⁻¹ (q - zetas (m₀ - suc count)) len (2 * len * count) len (layer⁻¹ len m₀ count w)
+
+-- Algorithm 42. Lines 6 to 20 are the turns for len = 1, 2, 4, 8, 16, 32, 64 and 128, and lines 21 to 24
+-- multiply by f.
+unfoldable pub NTT⁻¹ : (ŵ : List ℕ) → List ℕ
+NTT⁻¹ ŵ =
+  map (λ x. 8347681 * x % q)
+    (layer⁻¹ 128 2 1 (layer⁻¹ 64 4 2 (layer⁻¹ 32 8 4 (layer⁻¹ 16 16 8
+      (layer⁻¹ 8 32 16 (layer⁻¹ 4 64 32 (layer⁻¹ 2 128 64 (layer⁻¹ 1 256 128 ŵ))))))))
+
+-- Section 7.6.
+
+-- Algorithm 44, and the difference in the same ring.
+unfoldable pub AddNTT : (â b̂ : List ℕ) → List ℕ
+AddNTT â b̂ = tabulate 256 (λ i. (get_or â i 0 + get_or b̂ i 0) % q)
+
+unfoldable pub SubtractNTT : (â b̂ : List ℕ) → List ℕ
+SubtractNTT â b̂ = tabulate 256 (λ i. (get_or â i 0 + (q - get_or b̂ i 0)) % q)
+
+-- Algorithm 45.
+unfoldable pub MultiplyNTT : (â b̂ : List ℕ) → List ℕ
+MultiplyNTT â b̂ = tabulate 256 (λ i. get_or â i 0 * get_or b̂ i 0 % q)
+
+-- Algorithm 48, MatrixVectorNTT, lines 3 to 5 for one row of the matrix, after `count` turns.
+abbrev pub row : (𝐌ᵢ 𝐯̂ : ℕ → List ℕ) (count : ℕ) → List ℕ
+row 𝐌ᵢ 𝐯̂ zero = replicate 256 0
+row 𝐌ᵢ 𝐯̂ (suc count) = AddNTT (row 𝐌ᵢ 𝐯̂ count) (MultiplyNTT (𝐌ᵢ count) (𝐯̂ count))
+
+-- Section 6.3.
+
+-- Algorithm 8, line 9, for the polynomial i:
+-- NTT⁻¹(𝐀̂ ∘ NTT(𝐳) - NTT(c) ∘ NTT(𝐭₁ * 2^d)).
+unfoldable pub w'Approx :
+  (𝐀̂ : ℕ → ℕ → List ℕ) (𝐳 : ℕ → List ℤ) (c : List ℤ) (𝐭₁ : ℕ → List ℕ) (i : ℕ) → List ℕ
+w'Approx 𝐀̂ 𝐳 c 𝐭₁ i =
+  NTT⁻¹ (SubtractNTT
+    (row (𝐀̂ i) (λ j. NTT (map mod_q (𝐳 j))) 4)
+    (MultiplyNTT (NTT (map mod_q c)) (NTT (map (λ t. t * 2 ^ d % q) (𝐭₁ i)))))
+
+-- Algorithm 8, line 10, for the polynomial i.
+unfoldable pub w'₁ : (𝐡 : List ℕ) (w : List ℕ) (i : ℕ) → List ℕ
+w'₁ 𝐡 w i = tabulate 256 (λ j. UseHint (get_or 𝐡 (256 * i + j) 0) (get_or w j 0))
+
+-- Algorithm 8: what has to hold for the result true. M' is a string of bytes here. The limits are the
+-- numbers of bytes that RejNTTPoly and SampleInBall may read. The fields 𝐡, 𝐀̂ and c are the
+-- results of lines 2, 5 and 8, and the fields below them say so.
+pub record Verify_internal (limit-G limit-H : ℕ) (pk M' σ : List ℕ) : Type 0 where
+  pub 𝐡 : List ℕ
+  pub 𝐀̂ : ℕ → ℕ → List ℕ
+  pub c : List ℤ
+  -- Lines 2 to 4.
+  pub decoded : sigDecode-𝐡 σ ≡ some 𝐡
+  -- Line 5.
+  pub expanded : (r s : ℕ) → r < 4 → s < 4 → ExpandA limit-G (pkDecode-ρ pk) r s ≡ some (𝐀̂ r s)
+  -- Line 8.
+  pub sampled : SampleInBall limit-H (sigDecode-c̃ σ) ≡ some c
+  -- Line 13, the first half.
+  pub short : (i : ℕ) → i < 4 → norm (sigDecode-𝐳 σ i) < γ₁ - β
+  -- Lines 6, 7, 9, 10 and 12, and the second half of line 13.
+  pub same :
+    sigDecode-c̃ σ
+      ≡ H (H (H pk 64 ++ M') 64
+            ++ w1Encode (λ i. w'₁ 𝐡 (w'Approx 𝐀̂ (sigDecode-𝐳 σ) c (pkDecode-𝐭₁ pk) i) i))
+          32
+
+-- Section 5.3, algorithm 3, line 5:
+--   M' ← BytesToBits(IntegerToBytes(0, 1) ∥ IntegerToBytes(|ctx|, 1) ∥ ctx) ∥ M
+-- The first byte is 0. It is 1 in HashML-DSA.Verify (algorithm 5), which is not defined here.
+unfoldable pub formatted : (M ctx : List ℕ) → List ℕ
+formatted M ctx = IntegerToBytes 0 1 ++ IntegerToBytes (length ctx) 1 ++ ctx ++ M
+
+-- Algorithm 3, with limits for the two samplers. Lines 1 to 3 refuse a context of more than 255 bytes.
+pub record Verify_within (limit-G limit-H : ℕ) (pk M σ ctx : List ℕ) : Type 0 where
+  pub context : length ctx ≤ 255
+  pub internal : Verify_internal limit-G limit-H pk (formatted M ctx) σ
+
+-- Algorithm 3, ML-DSA.Verify(pk, M, σ, ctx), returns true: the samplers read as much as they need, so
+-- it holds if it holds within some limits.
+pub record Verify (pk M σ ctx : List ℕ) : Type 0 where
+  pub limit-G : ℕ
+  pub limit-H : ℕ
+  pub within : Verify_within limit-G limit-H pk M σ ctx
+
+-- The samplers end within the limits for this key and this signature.
+pub record Finishes (limit-G limit-H : ℕ) (pk σ : List ℕ) : Type 0 where
+  pub matrix : (r s : ℕ) → r < 4 → s < 4 → ExpandA limit-G (pkDecode-ρ pk) r s ≢ none
+  pub challenge : SampleInBall limit-H (sigDecode-c̃ σ) ≢ none

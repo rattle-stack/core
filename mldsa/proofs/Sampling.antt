@@ -1,0 +1,239 @@
+-- The turns of the two samplers, stated on plain lists and numbers.
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, take_next, written_next
+from Rattle.stack_mldsa.crate.proofs.Transform use got
+from Rattle.stack_mldsa.specs.Defs use
+    BytesToBits, CoeffFromThreeBytes, IntegerToBits, IntegerToBytes, ball, fill, mod_q, part, q, τ
+from Rattle.stack_mldsa.specs.Lemmas.Integers use mod_q-minus_one, mod_q-of_nat
+from native.Bits use bit_and-two-pow-sub-one
+from native.Bool use eqb, leb, ltb
+from native.Int use neg_of_nat, of_nat, ℤ
+from native.List use
+    drop, drop_of_length-le, get_elem?, get_or, get_or-append_right, get_or-map, get_or-take, length, length-set, length-take_of_le, map-set, set, take,
+    take_of_length-le
+from std.Bool use Bool, cond, false, true
+from native.Nat use zero-div
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+less : (a b : ℕ) → a < b → ltb a b ≡ true
+less a b h = grind
+not_less : (a b : ℕ) → b ≤ a → ltb a b ≡ false
+not_less a b h = grind
+
+-- Three bytes read one after the other.
+pub three_read :
+  (bytes : List ℕ) (at at' b₀ b₁ b₂ : ℕ) → at' ≡ at + 3
+  → get_elem? bytes at ≡ some b₀ → get_elem? bytes (at + 1) ≡ some b₁ → get_elem? bytes (at + 2) ≡ some b₂
+  → drop at bytes ≡ b₀ ∷ b₁ ∷ b₂ ∷ drop at' bytes
+three_read bytes at at' b₀ b₁ b₂ next h₀ h₁ h₂ =
+  let t₁ : drop (at + 1) bytes ≡ b₁ ∷ drop (at + 2) bytes =
+    drop_next bytes (at + 1) h₁ ∙ ap (λ n. b₁ ∷ drop n bytes) omega in
+  let t₂ : drop (at + 2) bytes ≡ b₂ ∷ drop at' bytes =
+    drop_next bytes (at + 2) h₂ ∙ ap (λ n. b₂ ∷ drop n bytes) (omega next) in
+  drop_next bytes at h₀ ∙ ap (λ l. b₀ ∷ l) (t₁ ∙ ap (λ l. b₁ ∷ l) t₂)
+
+-- Algorithm 14, for the number that the code makes of three bytes.
+number_of : (b₀ b₁ b₂ z : ℕ) → b₂ < 256 → z ≡ b₀ + 256 * b₁ + 65536 * bit_and b₂ 127
+  → 2 ^ 16 * cond (ltb 127 b₂) (b₂ - 128) b₂ + 2 ^ 8 * b₁ + b₀ ≡ z
+number_of b₀ b₁ b₂ z small is =
+  let low : bit_and b₂ 127 ≡ b₂ % 128 = bit_and-two-pow-sub-one 7 b₂ in
+  let cases : (127 < b₂) ⊎ (b₂ ≤ 127) = omega in
+  let top : cond (ltb 127 b₂) (b₂ - 128) b₂ ≡ b₂ % 128 = elim cases
+    [ inl big ↦ ap (λ b. cond b (b₂ - 128) b₂) (less 127 b₂ big) ∙ omega (small, big)
+    | inr little ↦ ap (λ b. cond b (b₂ - 128) b₂) (not_less 127 b₂ little) ∙ omega little
+    ] in
+  omega only (top, low, is)
+
+pub kept : (b₀ b₁ b₂ z : ℕ) → b₂ < 256 → z ≡ b₀ + 256 * b₁ + 65536 * bit_and b₂ 127 → z < q
+  → CoeffFromThreeBytes b₀ b₁ b₂ ≡ some z
+unfolding CoeffFromThreeBytes
+kept b₀ b₁ b₂ z small is low =
+  ap (λ z. cond (ltb z q) (some z) none) (number_of b₀ b₁ b₂ z small is)
+    ∙ ap (λ b. cond b (some z) none) (less z q low)
+
+pub left_out : (b₀ b₁ b₂ z : ℕ) → b₂ < 256 → z ≡ b₀ + 256 * b₁ + 65536 * bit_and b₂ 127 → q ≤ z
+  → CoeffFromThreeBytes b₀ b₁ b₂ ≡ none
+unfolding CoeffFromThreeBytes
+left_out b₀ b₁ b₂ z small is high =
+  ap (λ z. cond (ltb z q) (some z) none) (number_of b₀ b₁ b₂ z small is)
+    ∙ ap (λ b. cond b (some z) none) (not_less z q high)
+
+-- Algorithm 30. A turn with three bytes.
+abbrev go_on : (a s : List ℕ) (o : Option ℕ) → Option (List ℕ)
+go_on a s o = elim o [ none ↦ fill a s | some z ↦ fill (a ++ [ z ]) s ]
+
+pub fill_turn :
+  (a s : List ℕ) (b₀ b₁ b₂ : ℕ) (o : Option ℕ) → length a < 256 → CoeffFromThreeBytes b₀ b₁ b₂ ≡ o
+  → fill a (b₀ ∷ b₁ ∷ b₂ ∷ s) ≡ go_on a s o
+fill_turn a s b₀ b₁ b₂ o more is =
+  ap (λ b. cond b (go_on a s (CoeffFromThreeBytes b₀ b₁ b₂)) (some a)) (less (length a) 256 more)
+    ∙ ap (go_on a s) is
+
+pub fill_kept :
+  (bytes out : List ℕ) (at at' j j' b₀ b₁ b₂ z : ℕ)
+  → at' ≡ at + 3 → j' ≡ j + 1 → j < 256 → length out ≡ 256
+  → get_elem? bytes at ≡ some b₀ → get_elem? bytes (at + 1) ≡ some b₁ → get_elem? bytes (at + 2) ≡ some b₂
+  → b₂ < 256 → z ≡ b₀ + 256 * b₁ + 65536 * bit_and b₂ 127 → z < q
+  → fill (take j' (set out j z)) (drop at' bytes) ≡ fill (take j out) (drop at bytes)
+fill_kept bytes out at at' j j' b₀ b₁ b₂ z next nextⱼ more size h₀ h₁ h₂ small is low =
+  let long : length (take j out) < 256 = omega (length-take_of_le j out (omega (more, size))) in
+  ap (λ a. fill a (drop at' bytes))
+      (ap (λ n. take n (set out j z)) nextⱼ ∙ written_next out j z (omega (more, size)))
+    ∙ sym (ap (fill (take j out)) (three_read bytes at at' b₀ b₁ b₂ next h₀ h₁ h₂)
+        ∙ fill_turn (take j out) (drop at' bytes) b₀ b₁ b₂ (some z) long (kept b₀ b₁ b₂ z small is low))
+
+pub fill_left_out :
+  (bytes out : List ℕ) (at at' j b₀ b₁ b₂ z : ℕ)
+  → at' ≡ at + 3 → j < 256 → length out ≡ 256
+  → get_elem? bytes at ≡ some b₀ → get_elem? bytes (at + 1) ≡ some b₁ → get_elem? bytes (at + 2) ≡ some b₂
+  → b₂ < 256 → z ≡ b₀ + 256 * b₁ + 65536 * bit_and b₂ 127 → q ≤ z
+  → fill (take j out) (drop at' bytes) ≡ fill (take j out) (drop at bytes)
+fill_left_out bytes out at at' j b₀ b₁ b₂ z next more size h₀ h₁ h₂ small is high =
+  let long : length (take j out) < 256 = omega (length-take_of_le j out (omega (more, size))) in
+  sym (ap (fill (take j out)) (three_read bytes at at' b₀ b₁ b₂ next h₀ h₁ h₂)
+    ∙ fill_turn (take j out) (drop at' bytes) b₀ b₁ b₂ none long (left_out b₀ b₁ b₂ z small is high))
+
+-- No byte is left, and not all coefficients are found.
+pub fill_short :
+  (bytes out : List ℕ) (at j : ℕ) → j < 256 → length out ≡ 256 → length bytes ≤ at
+  → fill (take j out) (drop at bytes) ≡ none
+fill_short bytes out at j more size over =
+  let long : length (take j out) < 256 = omega (length-take_of_le j out (omega (more, size))) in
+  ap (fill (take j out)) (drop_of_length-le bytes {i = at} over)
+    ∙ ap (λ b. cond b none (some (take j out))) (less (length (take j out)) 256 long)
+
+-- The seed of algorithm 32.
+pub seed_is :
+  (pk before : List ℕ) (r s : ℕ) → take 32 before ≡ take 32 pk → length before ≡ 34 → r < 256 → s < 256
+  → set (set before 32 s) 33 r ≡ part 0 32 pk ++ IntegerToBytes s 1 ++ IntegerToBytes r 1
+seed_is pk before r s front size small_r small_s =
+  let one : List ℕ = set before 32 s in
+  let size₁ : length one ≡ 34 = length-set before 32 s ∙ size in
+  let all : List ℕ = set one 33 r in
+  let size₂ : length all ≤ 34 = omega (length-set one 33 r, size₁) in
+  let sb : s ≡ s % 256 = omega in
+  let rb : r ≡ r % 256 = omega in
+  sym (take_of_length-le all {i = 34} size₂)
+    ∙ written_next one 33 r (omega size₁)
+    ∙ ap (λ l. l ++ [ r ]) (written_next before 32 s (omega size) ∙ ap (λ l. l ++ [ s ]) front)
+    ∙ ap (λ b. take 32 pk ++ [ b ] ++ [ r ]) sb ∙ ap (λ b. take 32 pk ++ [ s % 256 ] ++ [ b ]) rb
+
+-- Bit i of a string of bytes.
+bit_in : (x i : ℕ) (rest : List ℕ) → i < 8 → get_or (IntegerToBits x 8 ++ rest) i 0 ≡ x / 2 ^ i % 2
+bit_in x zero rest small = omega
+bit_in x (suc zero) rest small = omega
+bit_in x (suc (suc zero)) rest small = omega
+bit_in x (suc (suc (suc zero))) rest small = omega
+bit_in x (suc (suc (suc (suc zero)))) rest small = omega
+bit_in x (suc (suc (suc (suc (suc zero))))) rest small = omega
+bit_in x (suc (suc (suc (suc (suc (suc zero)))))) rest small = omega
+bit_in x (suc (suc (suc (suc (suc (suc (suc zero))))))) rest small = omega
+bit_in x (suc (suc (suc (suc (suc (suc (suc (suc i)))))))) rest small = absurd omega
+
+pub bit_of : (v : List ℕ) (i : ℕ) → get_or (BytesToBits v) i 0 ≡ get_or v (i / 8) 0 / 2 ^ (i % 8) % 2
+bit_of [] i = sym (ap (λ n. n % 2) (zero-div (2 ^ (i % 8))))
+bit_of (x ∷ v) i =
+  let cases : (i < 8) ⊎ (8 ≤ i) = omega in
+  elim cases
+    [ inl low ↦
+        let quotient : 0 ≡ i / 8 = omega in
+        let rest : i ≡ i % 8 = omega in
+        bit_in x i (BytesToBits v) low ∙ ap (λ k. x / 2 ^ k % 2) rest
+          ∙ ap (λ k. get_or (x ∷ v) k 0 / 2 ^ (i % 8) % 2) quotient
+    | inr high ↦
+        let k : ℕ = i - 8 in
+        let whole : i ≡ 8 + k = omega in
+        let quotient : suc (k / 8) ≡ i / 8 = omega in
+        let rest : k % 8 ≡ i % 8 = omega in
+        get_or-append_right (IntegerToBits x 8) (BytesToBits v) 0 i high
+          ∙ bit_of v k ∙ ap (λ m. get_or v (k / 8) 0 / 2 ^ m % 2) rest
+          ∙ ap (λ m. get_or (x ∷ v) m 0 / 2 ^ (i % 8) % 2) quotient
+    ]
+
+-- Algorithm 29. The sign that the code reads.
+pub sign_is :
+  (bytes : List ℕ) (count x sign : ℕ) → count < 39 → get_elem? bytes (count / 8) ≡ some x
+  → sign ≡ bit_and (x / 2 ^ (count % 8)) 1 → sign ≡ get_or (BytesToBits (take 8 bytes)) count 0
+sign_is bytes count x sign small is sign_eq =
+  sign_eq ∙ bit_and-two-pow-sub-one 1 (x / 2 ^ (count % 8))
+    ∙ ap (λ x. x / 2 ^ (count % 8) % 2) (got bytes (count / 8) is ∙ sym (get_or-take 8 bytes (count / 8) 0 omega))
+    ∙ sym (bit_of (take 8 bytes) count)
+
+pub minus_or_one : (sign value : ℕ) → ((sign ≡ 0) × (value ≡ 1)) ⊎ ((sign ≢ 0) × (value ≡ q - 1))
+  → value ≡ mod_q (cond (eqb sign 0) (of_nat 1) (neg_of_nat 1))
+minus_or_one sign value (inl (zero_, is)) =
+  let t : eqb sign 0 ≡ true = grind in
+  is ∙ sym (mod_q-of_nat 1 omega) ∙ ap (λ b. mod_q (cond b (of_nat 1) (neg_of_nat 1))) (sym t)
+minus_or_one sign value (inr (some_, is)) =
+  let t : eqb sign 0 ≡ false = grind in
+  is ∙ sym mod_q-minus_one ∙ ap (λ b. mod_q (cond b (of_nat 1) (neg_of_nat 1))) (sym t)
+
+abbrev pub Same : (h bytes out : List ℕ) (count at : ℕ) (o : Option (List ℤ)) → Type 0
+Same h bytes out count at o =
+  (c : List ℤ) × (length c ≡ 256) × (out ≡ map mod_q c) × (ball h count c (drop at bytes) ≡ o)
+
+pub ball_next :
+  (h bytes out : List ℕ) (count count' at at' j i x sign value : ℕ) (o : Option (List ℤ))
+  → count < 39 → count' ≡ count + 1 → at' ≡ at + 1 → i ≡ 217 + count → j ≤ i
+  → get_elem? bytes at ≡ some j → get_elem? out j ≡ some x → sign ≡ get_or h count 0
+  → ((sign ≡ 0) × (value ≡ 1)) ⊎ ((sign ≢ 0) × (value ≡ q - 1))
+  → Same h bytes out count at o → Same h bytes (set (set out i x) j value) count' at' o
+ball_next h bytes out count count' at at' j i x sign value o more next nextₐ place low is from_ sign_eq sort
+    (c, size, same, before) =
+  let s : ℤ = cond (eqb (get_or h count 0) 0) (of_nat 1) (neg_of_nat 1) in
+  let moved : List ℤ = set c (217 + count) (get_or c j (of_nat 0)) in
+  let c' : List ℤ = set moved j s in
+  let x_is : x ≡ mod_q (get_or c j (of_nat 0)) =
+    got out j from_ ∙ ap (λ l. get_or l j 0) same ∙ ap (get_or (map mod_q c) j) (sym (mod_q-of_nat 0 omega))
+      ∙ get_or-map c (of_nat 0) j mod_q in
+  let value_is : value ≡ mod_q s =
+    minus_or_one sign value sort ∙ ap (λ b. mod_q (cond (eqb b 0) (of_nat 1) (neg_of_nat 1))) sign_eq in
+  let stored : set (set out i x) j value ≡ map mod_q c' =
+    ap (λ l. set (set l i x) j value) same ∙ ap (λ i. set (set (map mod_q c) i x) j value) place
+      ∙ ap (λ x. set (set (map mod_q c) (217 + count) x) j value) x_is
+      ∙ ap (set (set (map mod_q c) (217 + count) (mod_q (get_or c j (of_nat 0)))) j) value_is
+      ∙ ap (λ l. set l j (mod_q s)) (sym (map-set mod_q c (217 + count) (get_or c j (of_nat 0))))
+      ∙ sym (map-set mod_q moved j s) in
+  let read : drop at bytes ≡ j ∷ drop at' bytes =
+    drop_next bytes at is ∙ ap (λ n. j ∷ drop n bytes) (sym nextₐ) in
+  let t : ltb count 39 ≡ true = less count 39 more in
+  let u : ltb (217 + count) j ≡ false = not_less (217 + count) j (omega (low, place)) in
+  let turn : ball h count c (j ∷ drop at' bytes) ≡ ball h (suc count) c' (drop at' bytes) = rw (t, u) refl in
+  let next' : count' ≡ suc count = omega in
+  ( c'
+  , length-set moved j s ∙ length-set c (217 + count) (get_or c j (of_nat 0)) ∙ size
+  , stored
+  , ap (λ n. ball h n c' (drop at' bytes)) next' ∙ sym turn ∙ ap (ball h count c) (sym read) ∙ before
+  )
+
+pub ball_skip :
+  (h bytes out : List ℕ) (count at at' j i : ℕ) (o : Option (List ℤ))
+  → count < 39 → at' ≡ at + 1 → i ≡ 217 + count → i < j → get_elem? bytes at ≡ some j
+  → Same h bytes out count at o → Same h bytes out count at' o
+ball_skip h bytes out count at at' j i o more nextₐ place high is (c, size, same, before) =
+  let read : drop at bytes ≡ j ∷ drop at' bytes =
+    drop_next bytes at is ∙ ap (λ n. j ∷ drop n bytes) (sym nextₐ) in
+  let t : ltb count 39 ≡ true = less count 39 more in
+  let u : ltb (217 + count) j ≡ true = less (217 + count) j (omega (high, place)) in
+  let turn : ball h count c (j ∷ drop at' bytes) ≡ ball h count c (drop at' bytes) = rw (t, u) refl in
+  (c, size, same, sym turn ∙ ap (ball h count c) (sym read) ∙ before)
+
+pub ball_short :
+  (h bytes out : List ℕ) (count at : ℕ) (o : Option (List ℤ))
+  → count < 39 → length bytes ≤ at → Same h bytes out count at o → o ≡ none
+ball_short h bytes out count at o more over (c, size, same, before) =
+  sym before ∙ ap (ball h count c) (drop_of_length-le bytes {i = at} over)
+    ∙ ap (λ b. cond b none (some c)) (less count 39 more)
+
+ball_all : (h s : List ℕ) (count : ℕ) (c : List ℤ) → 39 ≤ count → ball h count c s ≡ some c
+ball_all h [] count c all = ap (λ b. cond b none (some c)) (not_less count 39 all)
+ball_all h (j ∷ s) count c all = let t : ltb count 39 ≡ false = not_less count 39 all in rw t refl
+
+pub ball_done :
+  (h bytes out : List ℕ) (count at : ℕ) (o : Option (List ℤ))
+  → 39 ≤ count → Same h bytes out count at o → (c : List ℤ) × (o ≡ some c) × (out ≡ map mod_q c)
+ball_done h bytes out count at o all (c, size, same, before) =
+  (c, sym before ∙ ball_all h (drop at bytes) count c all, same)

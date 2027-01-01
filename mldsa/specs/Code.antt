@@ -1,0 +1,42 @@
+-- What the code's own functions compute, where that is not a definition of the standard. The
+-- contracts of private functions name these. The contract of `verify` names `Defs` only.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌/◌, ◌^◌
+from Rattle.stack_mldsa.specs.Defs use
+    ExpandA, MultiplyNTT, NTT, NTT⁻¹, SimpleBitPack, SubtractNTT, bytes_of_bits,
+    coefficient_bits, d, pkDecode-ρ, pkDecode-𝐭₁, q, row, w'₁
+from Rattle.stack_sha3.specs.Defs use absorb, xor_block
+from native.List use drop, length
+from std.List use List, [], map
+from std.Option use Option, none, some
+
+-- The state of SHAKE256 after the bytes in `seen`: the whole blocks of 136 bytes are absorbed, and the
+-- bytes after them are in the state by xor, but the permutation has not run on them.
+abbrev pub partly : (seen : List ℕ) → List ℕ
+partly seen = xor_block (absorb 136 (length seen / 136) seen) (drop (136 * (length seen / 136)) seen)
+
+-- Four coefficients of 6 bits make three bytes, and n times four are packed here.
+abbrev pub packed : (n : ℕ) (w : List ℕ) → List ℕ
+packed n w = bytes_of_bits (3 * n) (coefficient_bits 6 w)
+
+-- The matrix, where an entry that the limit does not give is the empty list.
+abbrev pub given : Option (List ℕ) → List ℕ
+given o = elim o [ none ↦ [] | some a ↦ a ]
+
+abbrev pub matrix : (pk : List ℕ) (r s : ℕ) → List ℕ
+matrix pk r s = given (ExpandA 1008 (pkDecode-ρ pk) r s)
+
+abbrev pub one_of : (a₀ a₁ a₂ a₃ : List ℕ) (i : ℕ) → List ℕ
+one_of a₀ a₁ a₂ a₃ zero = a₀
+one_of a₀ a₁ a₂ a₃ (suc zero) = a₁
+one_of a₀ a₁ a₂ a₃ (suc (suc zero)) = a₂
+one_of a₀ a₁ a₂ a₃ (suc (suc (suc i))) = a₃
+
+-- Algorithm 8, line 9, for the polynomial i, from NTT(c) and the four NTT(𝐳[j]).
+abbrev pub approx : (pk ĉ z₀ z₁ z₂ z₃ : List ℕ) (i : ℕ) → List ℕ
+approx pk ĉ z₀ z₁ z₂ z₃ i =
+  NTT⁻¹ (SubtractNTT (row (matrix pk i) (one_of z₀ z₁ z₂ z₃) 4)
+    (MultiplyNTT ĉ (NTT (map (λ t. t * 2 ^ d % q) (pkDecode-𝐭₁ pk i)))))
+
+-- Part i of w1Encode(𝐰'₁).
+abbrev pub encoded : (pk 𝐡 ĉ z₀ z₁ z₂ z₃ : List ℕ) (i : ℕ) → List ℕ
+encoded pk 𝐡 ĉ z₀ z₁ z₂ z₃ i = SimpleBitPack (w'₁ 𝐡 (approx pk ĉ z₀ z₁ z₂ z₃ i) i) 43

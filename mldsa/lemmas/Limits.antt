@@ -1,0 +1,187 @@
+-- The limits of the two samplers. A larger limit never changes a result other than `none`.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.stack_mldsa.specs.Defs use
+    BytesToBits, CoeffFromThreeBytes, ExpandA, Finishes, G, H, RejNTTPoly, SampleInBall, Verify, Verify_internal,
+    Verify_within, ball, fill, formatted, pkDecode-ρ, sigDecode-c̃, τ
+from Rattle.stack_sha3.specs.Lemmas.Blocks use length-shake256, shake128-prefix, shake256-prefix
+from native.Bool use eqb, ltb
+from native.Int use neg_of_nat, of_nat, ℤ
+from native.List use
+    drop, drop-append_of_le, drop_of_length-le, get_or, length, replicate, set, take, take-append-drop, take-append_of_le
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+less : (a b : ℕ) → a < b → ltb a b ≡ true
+less a b h = grind
+not_less : (a b : ℕ) → b ≤ a → ltb a b ≡ false
+not_less a b h = grind
+
+none_is_not {ℓ} : {A : Type ℓ} {x : A} {o : Option A} → o ≡ none → o ≡ some x → ⊥
+none_is_not nothing thing = grind only (nothing, thing)
+
+abbrev go_on : (a s : List ℕ) (o : Option ℕ) → Option (List ℕ)
+go_on a s o = elim o [ none ↦ fill a s | some z ↦ fill (a ++ [ z ]) s ]
+
+-- Once 256 coefficients are found, the bytes that are left do not matter.
+pub fill_done : (a s : List ℕ) → 256 ≤ length a → fill a s ≡ some a
+fill_done a [] all = ap (λ b. cond b none (some a)) (not_less (length a) 256 all)
+fill_done a (b₀ ∷ []) all = ap (λ b. cond b none (some a)) (not_less (length a) 256 all)
+fill_done a (b₀ ∷ b₁ ∷ []) all = ap (λ b. cond b none (some a)) (not_less (length a) 256 all)
+fill_done a (b₀ ∷ b₁ ∷ b₂ ∷ s) all =
+  ap (λ b. cond b (go_on a s (CoeffFromThreeBytes b₀ b₁ b₂)) (some a)) (not_less (length a) 256 all)
+
+-- The bytes end here with a result, so there are 256 coefficients.
+stops : (a t r : List ℕ) → cond (ltb (length a) 256) none (some a) ≡ some r → fill a t ≡ some r
+stops a t r is =
+  let cases : (length a < 256) ⊎ (256 ≤ length a) = omega in
+  elim cases
+    [ inl short ↦ absurd (none_is_not (ap (λ b. cond b none (some a)) (less (length a) 256 short)) is)
+    | inr all ↦ fill_done a t all ∙ sym (ap (λ b. cond b none (some a)) (not_less (length a) 256 all)) ∙ is
+    ]
+
+go_on_next :
+  (a s t r : List ℕ) (o : Option ℕ) → (fill a s ≡ some r → fill a (s ++ t) ≡ some r)
+  → ((z : ℕ) → fill (a ++ [ z ]) s ≡ some r → fill (a ++ [ z ]) (s ++ t) ≡ some r)
+  → go_on a s o ≡ some r → go_on a (s ++ t) o ≡ some r
+go_on_next a s t r none left taken is = left is
+go_on_next a s t r (some z) left taken is = taken z is
+
+pub fill-append : (a s t r : List ℕ) → fill a s ≡ some r → fill a (s ++ t) ≡ some r
+fill-append a [] t r is = stops a t r is
+fill-append a (b₀ ∷ []) t r is = stops a (b₀ ∷ t) r is
+fill-append a (b₀ ∷ b₁ ∷ []) t r is = stops a (b₀ ∷ b₁ ∷ t) r is
+fill-append a (b₀ ∷ b₁ ∷ b₂ ∷ s) t r is =
+  let cases : (length a < 256) ⊎ (256 ≤ length a) = omega in
+  let o : Option ℕ = CoeffFromThreeBytes b₀ b₁ b₂ in
+  elim cases
+    [ inl short ↦
+        let l = less (length a) 256 short in
+        ap (λ b. cond b (go_on a (s ++ t) o) (some a)) l
+          ∙ go_on_next a s t r o (fill-append a s t r) (λ z. fill-append (a ++ [ z ]) s t r)
+              (sym (ap (λ b. cond b (go_on a s o) (some a)) l) ∙ is)
+    | inr all ↦ fill_done a (b₀ ∷ b₁ ∷ b₂ ∷ s ++ t) all ∙ sym (fill_done a (b₀ ∷ b₁ ∷ b₂ ∷ s) all) ∙ is
+    ]
+
+ball_done : (h s : List ℕ) (count : ℕ) (c : List ℤ) → 39 ≤ count → ball h count c s ≡ some c
+ball_done h [] count c all = ap (λ b. cond b none (some c)) (not_less count 39 all)
+ball_done h (j ∷ s) count c all = let t : ltb count 39 ≡ false = not_less count 39 all in rw t refl
+
+cond_next :
+  (b : Bool) (x x' y y' : Option (List ℤ)) (r : List ℤ) → (x ≡ some r → x' ≡ some r) → (y ≡ some r → y' ≡ some r)
+  → cond b x y ≡ some r → cond b x' y' ≡ some r
+cond_next true x x' y y' r first second is = first is
+cond_next false x x' y y' r first second is = second is
+
+pub ball-append :
+  (h s t : List ℕ) (count : ℕ) (c r : List ℤ) → ball h count c s ≡ some r → ball h count c (s ++ t) ≡ some r
+ball-append h [] t count c r is =
+  let cases : (count < 39) ⊎ (39 ≤ count) = omega in
+  elim cases
+    [ inl short ↦ absurd (none_is_not (ap (λ b. cond b none (some c)) (less count 39 short)) is)
+    | inr all ↦ ball_done h t count c all ∙ sym (ball_done h [] count c all) ∙ is
+    ]
+ball-append h (j ∷ s) t count c r is =
+  let cases : (count < 39) ⊎ (39 ≤ count) = omega in
+  let c' : List ℤ = set (set c (217 + count) (get_or c j (of_nat 0))) j
+    (cond (eqb (get_or h count 0) 0) (of_nat 1) (neg_of_nat 1)) in
+  elim cases
+    [ inl short ↦
+        let l = less count 39 short in
+        let out_of : (s : List ℕ) → ball h count c (j ∷ s)
+            ≡ cond (ltb (217 + count) j) (ball h count c s) (ball h (suc count) c' s) =
+          λ s. ap (λ b. cond b (cond (ltb (217 + count) j) (ball h count c s) (ball h (suc count) c' s)) (some c)) l in
+        out_of (s ++ t) ∙ cond_next (ltb (217 + count) j) _ _ _ _ r (ball-append h s t count c r) (ball-append h s t (suc count) c' r)
+              (sym (out_of s) ∙ is)
+    | inr all ↦ ball_done h (j ∷ s ++ t) count c all ∙ sym (ball_done h (j ∷ s) count c all) ∙ is
+    ]
+
+pub RejNTTPoly-larger :
+  (m n : ℕ) (ρ a : List ℕ) → m ≤ n → RejNTTPoly m ρ ≡ some a → RejNTTPoly n ρ ≡ some a
+unfolding RejNTTPoly
+RejNTTPoly-larger m n ρ a more is =
+  let whole : G ρ n ≡ G ρ m ++ drop m (G ρ n) =
+    sym (take-append-drop m (G ρ n)) ∙ ap (λ l. l ++ drop m (G ρ n)) (shake128-prefix ρ m n more) in
+  ap (fill []) whole ∙ fill-append [] (G ρ m) (drop m (G ρ n)) a is
+
+pub SampleInBall-larger :
+  (m n : ℕ) (ρ : List ℕ) (c : List ℤ) → m ≤ n → SampleInBall m ρ ≡ some c → SampleInBall n ρ ≡ some c
+unfolding SampleInBall
+SampleInBall-larger m n ρ c more is =
+  let size : length (H ρ m) ≡ m = length-shake256 ρ m in
+  let zeros : List ℤ = replicate 256 (of_nat 0) in
+  let cases : (m < 8) ⊎ (8 ≤ m) = omega in
+  elim cases
+    [ inl short ↦
+        absurd (none_is_not
+          (ap (ball (BytesToBits (take 8 (H ρ m))) 0 zeros) (drop_of_length-le (H ρ m) {i = 8} (omega (size, short)))) is)
+    | inr enough ↦
+        let rest : List ℕ = drop m (H ρ n) in
+        let whole : H ρ n ≡ H ρ m ++ rest =
+          sym (take-append-drop m (H ρ n)) ∙ ap (λ l. l ++ rest) (shake256-prefix ρ m n more) in
+        ap (λ l. ball (BytesToBits (take 8 l)) 0 zeros (drop 8 l)) whole
+          ∙ ap (λ l. ball (BytesToBits l) 0 zeros (drop 8 (H ρ m ++ rest)))
+              (take-append_of_le 8 (H ρ m) rest (omega (size, enough)))
+          ∙ ap (ball (BytesToBits (take 8 (H ρ m))) 0 zeros) (drop-append_of_le 8 (H ρ m) rest (omega (size, enough)))
+          ∙ ball-append (BytesToBits (take 8 (H ρ m))) (drop 8 (H ρ m)) rest 0 zeros c is
+    ]
+
+pub ExpandA-larger :
+  (m n : ℕ) (ρ : List ℕ) (r s : ℕ) (a : List ℕ) → m ≤ n → ExpandA m ρ r s ≡ some a → ExpandA n ρ r s ≡ some a
+unfolding ExpandA
+ExpandA-larger m n ρ r s a more is = RejNTTPoly-larger m n _ a more is
+
+-- Two limits that both give a result give the same.
+agree {ℓ} :
+  {A : Type ℓ} (f : ℕ → Option A) → ((m n : ℕ) (x : A) → m ≤ n → f m ≡ some x → f n ≡ some x)
+  → (m n : ℕ) (x : A) → f m ≡ some x → f n ≢ none → f n ≡ some x
+agree {A = A} f larger m n x is there =
+  let cases : (m ≤ n) ⊎ (n ≤ m) = omega in
+  elim cases
+    [ inl more ↦ larger m n x more is
+    | inr less' ↦ go (f n) refl less'
+    ]
+  where
+    go : (o : Option A) → f n ≡ o → n ≤ m → f n ≡ some x
+    go none e _ = absurd (there e)
+    go (some y) e less' = e ∙ sym (larger n m y less' e) ∙ is
+
+-- Signatures that are valid within some limits are valid within larger ones.
+pub Verify_within-larger :
+  (g h g' h' : ℕ) (pk M σ ctx : List ℕ) → g ≤ g' → h ≤ h' → Verify_within g h pk M σ ctx → Verify_within g' h' pk M σ ctx
+Verify_within-larger g h g' h' pk M σ ctx more_g more_h v =
+  let i = v.internal in
+  record {
+    context = v.context;
+    internal = record {
+      𝐡 = i.𝐡; 𝐀̂ = i.𝐀̂; c = i.c;
+      decoded = i.decoded;
+      expanded = λ r s low_r low_s. ExpandA-larger g g' (pkDecode-ρ pk) r s (i.𝐀̂ r s) more_g (i.expanded r s low_r low_s);
+      sampled = SampleInBall-larger h h' (sigDecode-c̃ σ) i.c more_h i.sampled;
+      short = i.short;
+      same = i.same;
+    };
+  }
+
+-- If the samplers end within the limits, then ML-DSA.Verify is ML-DSA.Verify within them.
+pub Verify-finishes :
+  (g h : ℕ) (pk M σ ctx : List ℕ) → Finishes g h pk σ → Verify pk M σ ctx → Verify_within g h pk M σ ctx
+Verify-finishes g h pk M σ ctx ends v =
+  let i = v.within.internal in
+  record {
+    context = v.within.context;
+    internal = record {
+      𝐡 = i.𝐡; 𝐀̂ = i.𝐀̂; c = i.c;
+      decoded = i.decoded;
+      expanded = λ r s low_r low_s.
+        agree (λ n. ExpandA n (pkDecode-ρ pk) r s) (λ m n a. ExpandA-larger m n (pkDecode-ρ pk) r s a) v.limit-G g
+          (i.𝐀̂ r s) (i.expanded r s low_r low_s) (ends.matrix r s low_r low_s);
+      sampled =
+        agree (λ n. SampleInBall n (sigDecode-c̃ σ)) (λ m n c. SampleInBall-larger m n (sigDecode-c̃ σ) c) v.limit-H h
+          i.c i.sampled ends.challenge;
+      short = i.short;
+      same = i.same;
+    };
+  }

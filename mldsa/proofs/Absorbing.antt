@@ -1,0 +1,472 @@
+-- SHAKE256 of a message that comes byte by byte, on the permutation alone.
+from Prim.Native.Nat use bit_and, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
+from Rattle.stack_mldsa.crate.proofs.Transform use got
+from Rattle.stack_mldsa.specs.Code use partly
+from Rattle.stack_sha3.specs.Defs use
+    absorb, absorbed, filled, from_bytes, keccak_f, lane_at, pad, padding, serialize, shake256, sponge, squeeze,
+    tabulate, to_bytes, xor_block
+from Rattle.stack_sha3.specs.Lemmas.Blocks use absorb-append, lane_at-outside, length-absorb
+from Rattle.stack_sha3.specs.Lemmas.Lanes use get_or-tabulate, length-tabulate
+from Rattle.stack_sha3.specs.Lemmas.Padding use one_more_zero, padding_more, padding_one, set_at
+from native.Bits use
+    bit_xor-lt-two-pow, bit_xor-mul-two-pow, bit_xor-zero, bit_xor_assoc, bit_xor_comm, mul-two-pow-bit_xor, zero-bit_xor
+from native.Bool use eqb
+from native.List use
+    drop, drop-append_of_le, drop-set-add, drop-set_of_lt, drop_of_length-le, ext_get_or, get_elem?, get_or,
+    get_or-append, get_or-append_right, get_or-drop, get_or-eq_default,
+    get_or-replicate, get_or-set-ne, get_or-set_same, get_or-take, length,
+    length-append, length-drop, length-replicate, length-set, length-take_of_le, replicate, replicate-append-replicate, set,
+    take, take-set, take-set_of_le, take-take, take_of_length-le
+from native.Nat use mod-eq_of_lt, mul_assoc, pow-add, zero-div
+from std.Bool use cond
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Bytes : List ℕ → Type 0
+Bytes l = (i : ℕ) → get_or l i 0 < 256
+
+-- Two numbers of which one starts where the other ends.
+split : (a b : ℕ) → b < 256 → b + 256 * a ≡ bit_xor (a * 2 ^ 8) b
+split a b small = omega (mul-two-pow-bit_xor 8 a b small)
+
+-- One byte of a lane changes by xor.
+pub byte_xor :
+  (l : List ℕ) (r x : ℕ) → r < length l → Bytes l → x < 256
+  → from_bytes (set l r (bit_xor (get_or l r 0) x)) ≡ bit_xor (from_bytes l) (x * 2 ^ (8 * r))
+byte_xor [] r x room each small = absurd omega
+byte_xor (b ∷ l) zero x room each small =
+  let F : ℕ = from_bytes l in
+  let inside : bit_xor b x < 2 ^ 8 = bit_xor-lt-two-pow 8 b x (each 0) small in
+  let one : x ≡ x * 2 ^ (8 * 0) = omega in
+  split F (bit_xor b x) inside ∙ sym (bit_xor_assoc (F * 2 ^ 8) b x)
+    ∙ ap (λ n. bit_xor n x) (sym (split F b (each 0))) ∙ ap (bit_xor (b + 256 * F)) one
+byte_xor (b ∷ l) (suc r) x room each small =
+  let F : ℕ = from_bytes l in
+  let y : ℕ = x * 2 ^ (8 * r) in
+  let rest : from_bytes (set l r (bit_xor (get_or l r 0) x)) ≡ bit_xor F y =
+    byte_xor l r x omega (λ i. each (suc i)) small in
+  let up : y * 2 ^ 8 ≡ x * 2 ^ (8 * suc r) =
+    mul_assoc x (2 ^ (8 * r)) (2 ^ 8) ∙ ap (λ k. x * k) (sym (pow-add 2 (8 * r) 8) ∙ ap (λ k. 2 ^ k) omega) in
+  ap (λ n. b + 256 * n) rest ∙ split (bit_xor F y) b (each 0)
+    ∙ ap (λ n. bit_xor n b) (bit_xor-mul-two-pow 8 F y)
+    ∙ bit_xor_assoc (F * 2 ^ 8) (y * 2 ^ 8) b ∙ ap (bit_xor (F * 2 ^ 8)) (bit_xor_comm (y * 2 ^ 8) b)
+    ∙ sym (bit_xor_assoc (F * 2 ^ 8) b (y * 2 ^ 8))
+    ∙ ap (λ n. bit_xor n (y * 2 ^ 8)) (sym (split F b (each 0))) ∙ ap (bit_xor (b + 256 * F)) up
+
+-- The state after xor with 200 bytes.
+abbrev pub mixed : (S B : List ℕ) → List ℕ
+mixed S B = tabulate 25 (λ i. bit_xor (get_or S i 0) (lane_at B i))
+
+lane_other : (B : List ℕ) (p v i : ℕ) → i ≢ p / 8 → lane_at (set B p v) i ≡ lane_at B i
+unfolding lane_at
+lane_other B p v i other =
+  let cases : (p < 8 * i) ⊎ (8 * i + 8 ≤ p) = omega in
+  elim cases
+    [ inl before ↦ ap (λ l. from_bytes (take 8 l)) (drop-set_of_lt (8 * i) B p v before)
+    | inr after ↦
+        let m : ℕ = p - 8 * i in
+        let place : p ≡ 8 * i + m = omega in
+        ap (λ p. from_bytes (take 8 (drop (8 * i) (set B p v)))) place
+          ∙ ap (λ l. from_bytes (take 8 l)) (drop-set-add (8 * i) B m v)
+          ∙ ap from_bytes (take-set_of_le 8 (drop (8 * i) B) m v omega)
+    ]
+
+lane_same :
+  (B : List ℕ) (p x : ℕ) → length B ≡ 200 → p < 200 → Bytes B → x < 256
+  → lane_at (set B p (bit_xor (get_or B p 0) x)) (p / 8) ≡ bit_xor (lane_at B (p / 8)) (x * 2 ^ (8 * (p % 8)))
+unfolding lane_at
+lane_same B p x size room each small =
+  let i : ℕ = p / 8 in
+  let r : ℕ = p % 8 in
+  let place : p ≡ 8 * i + r = omega in
+  let v : ℕ = bit_xor (get_or B p 0) x in
+  let eight : List ℕ = take 8 (drop (8 * i) B) in
+  let long : length eight ≡ 8 = length-take_of_le 8 (drop (8 * i) B) (omega (length-drop (8 * i) B, size, room)) in
+  let old : get_or B p 0 ≡ get_or eight r 0 =
+    ap (λ p. get_or B p 0) place ∙ sym (get_or-drop (8 * i) B r 0) ∙ sym (get_or-take 8 (drop (8 * i) B) r 0 omega) in
+  let bytes : Bytes eight =
+    λ k.
+      let cases : (k < 8) ⊎ (8 ≤ k) = omega in
+      elim cases
+        [ inl low ↦
+            omega (get_or-take 8 (drop (8 * i) B) k 0 low, get_or-drop (8 * i) B k 0, each (8 * i + k))
+        | inr high ↦ omega (get_or-eq_default eight 0 {n = k} (omega (long, high)))
+        ] in
+  ap (λ p. from_bytes (take 8 (drop (8 * i) (set B p v)))) place
+    ∙ ap (λ l. from_bytes (take 8 l)) (drop-set-add (8 * i) B r v)
+    ∙ ap from_bytes (take-set 8 (drop (8 * i) B) r v)
+    ∙ ap (λ b. from_bytes (set eight r (bit_xor b x))) old
+    ∙ byte_xor eight r x (omega long) bytes small
+
+-- Xor of a byte into the lane that holds its place.
+pub byte_into :
+  (S B : List ℕ) (p x : ℕ) → length B ≡ 200 → p < 200 → Bytes B → x < 256
+  → set (mixed S B) (p / 8) (bit_xor (get_or (mixed S B) (p / 8) 0) (x * 2 ^ (8 * (p % 8))))
+    ≡ mixed S (set B p (bit_xor (get_or B p 0) x))
+byte_into S B p x size room each small =
+  let i : ℕ = p / 8 in
+  let f : ℕ → ℕ = λ i. bit_xor (get_or S i 0) (lane_at B i) in
+  let B' : List ℕ = set B p (bit_xor (get_or B p 0) x) in
+  let g : ℕ → ℕ = λ i. bit_xor (get_or S i 0) (lane_at B' i) in
+  let w : ℕ = x * 2 ^ (8 * (p % 8)) in
+  let v : ℕ = bit_xor (get_or (tabulate 25 f) i 0) w in
+  let long : length (set (tabulate 25 f) i v) ≡ 25 = length-set (tabulate 25 f) i v ∙ length-tabulate 25 f in
+  ext_get_or 0 (set (tabulate 25 f) i v) (tabulate 25 g) (long ∙ sym (length-tabulate 25 g))
+    (λ k less.
+      let low : k < 25 = omega (less, long) in
+      let cases : (k ≡ i) ⊎ (k ≢ i) = omega in
+      let same : get_or (set (tabulate 25 f) i v) k 0 ≡ g k = elim cases
+        [ inl here ↦
+            ap (λ k. get_or (set (tabulate 25 f) i v) k 0) here
+              ∙ get_or-set_same (tabulate 25 f) i v 0 (omega (length-tabulate 25 f))
+              ∙ ap (λ a. bit_xor a w) (get_or-tabulate 25 f i omega)
+              ∙ bit_xor_assoc (get_or S i 0) (lane_at B i) w
+              ∙ ap (bit_xor (get_or S i 0)) (sym (lane_same B p x size room each small))
+              ∙ ap g (sym here)
+        | inr other ↦
+            get_or-set-ne (tabulate 25 f) i k v 0 (λ e. other (sym e)) ∙ get_or-tabulate 25 f k low
+              ∙ ap (bit_xor (get_or S k 0)) (sym (lane_other B p (bit_xor (get_or B p 0) x) k other))
+        ] in
+      same ∙ sym (get_or-tabulate 25 g k low))
+
+-- A block that is not full. A zero follows its bytes.
+pub length-filled : (P : List ℕ) → length P ≤ 200 → length (filled P) ≡ 200
+length-filled P small =
+  omega (length-append P (replicate (200 - length P) 0), length-replicate {A = ℕ} (200 - length P) 0, small)
+
+pub filled_bytes : (P : List ℕ) → Bytes P → Bytes (filled P)
+filled_bytes P each k =
+  let zeros : List ℕ = replicate (200 - length P) 0 in
+  let cases : (k < length P) ⊎ (length P ≤ k) = omega in
+  elim cases
+    [ inl low ↦ omega (get_or-append P zeros 0 k low, each k)
+    | inr high ↦ omega (get_or-append_right P zeros 0 k high, zero_at (200 - length P) (k - length P))
+    ]
+  where
+    zero_at : (n i : ℕ) → get_or (replicate {A = ℕ} n 0) i 0 ≡ 0
+    zero_at n i =
+      let cases : (i < n) ⊎ (n ≤ i) = omega in
+      elim cases
+        [ inl low ↦ get_or-replicate 0 0 n low
+        | inr high ↦ get_or-eq_default (replicate n 0) 0 {n = i} (omega (length-replicate {A = ℕ} n 0, high))
+        ]
+
+pub filled_next :
+  (P : List ℕ) (x : ℕ) → length P < 200
+  → set (filled P) (length P) (bit_xor (get_or (filled P) (length P) 0) x) ≡ filled (P ++ [ x ])
+filled_next P x small =
+  let more : List ℕ = replicate (200 - length P - 1) 0 in
+  let split_zeros : replicate (200 - length P) 0 ≡ 0 ∷ more =
+    one_more_zero (200 - length P) (200 - length P - 1) omega in
+  let open_ : filled P ≡ P ++ 0 ∷ more = ap (λ l. P ++ l) split_zeros in
+  let here : get_or (filled P) (length P) 0 ≡ 0 =
+    get_or-append_right P (replicate (200 - length P) 0) 0 (length P) omega
+      ∙ ap (λ k. get_or (replicate (200 - length P) 0) k 0) {x = length P - length P} {y = 0} omega
+      ∙ get_or-replicate 0 0 (200 - length P) omega in
+  ap (λ b. set (filled P) (length P) (bit_xor b x)) here ∙ ap (set (filled P) (length P)) (zero-bit_xor x)
+    ∙ ap (λ l. set l (length P) x) open_ ∙ set_at P more (length P) 0 x refl
+    ∙ sym (append_assoc P [ x ] more)
+    ∙ ap (λ n. P ++ [ x ] ++ replicate n 0) {x = 200 - length P - 1} (omega (length-append P [ x ]))
+
+bytes_next : (P : List ℕ) (x : ℕ) → Bytes P → x < 256 → Bytes (P ++ [ x ])
+bytes_next P x each small k =
+  let cases : (k < length P) ⊎ ((k ≡ length P) ⊎ (length P < k)) = omega in
+  elim cases
+    [ inl low ↦ omega (get_or-append P [ x ] 0 k low, each k)
+    | inr rest ↦ elim rest
+        [ inl same ↦
+            omega (get_or-append_right P [ x ] 0 k (omega same) ∙ ap (λ i. get_or [ x ] i 0) {x = k - length P} {y = 0} (omega same), small)
+        | inr high ↦
+            omega (get_or-eq_default (P ++ [ x ]) 0 {n = k} (omega (length-append P [ x ], high)))
+        ]
+    ]
+
+bytes_drop : (n : ℕ) (l : List ℕ) → Bytes l → Bytes (drop n l)
+bytes_drop n l each k = omega (get_or-drop n l k 0, each (n + k))
+
+-- One more byte in the state, before the test for a full block.
+pub byte_in :
+  (seen : List ℕ) (k at x : ℕ) → length seen ≡ 136 * k + at → at < 136 → Bytes seen → x < 256
+  → set (xor_block (absorb 136 k seen) (drop (136 * k) seen)) (at / 8)
+      (bit_xor (get_or (xor_block (absorb 136 k seen) (drop (136 * k) seen)) (at / 8) 0) (x * 2 ^ (8 * (at % 8))))
+    ≡ xor_block (absorb 136 k (seen ++ [ x ])) (drop (136 * k) (seen ++ [ x ]))
+unfolding xor_block
+byte_in seen k at x size room each small =
+  let S : List ℕ = absorb 136 k seen in
+  let P : List ℕ = drop (136 * k) seen in
+  let long : length P ≡ at = omega (length-drop (136 * k) seen, size) in
+  byte_into S (filled P) at x (length-filled P (omega (long, room))) (omega room)
+      (filled_bytes P (bytes_drop (136 * k) seen each)) small
+    ∙ ap (λ p. mixed S (set (filled P) p (bit_xor (get_or (filled P) p 0) x))) (sym long)
+    ∙ ap (mixed S) (filled_next P x (omega (long, room)))
+    ∙ ap (λ P. mixed S (filled P)) (sym (drop-append_of_le (136 * k) seen [ x ] (omega size)))
+    ∙ ap (λ S. mixed S (filled (drop (136 * k) (seen ++ [ x ]))))
+        (sym (absorb-append 136 k seen [ x ] (omega size)))
+
+-- Nothing is in the new block, so the state is as the permutation left it.
+pub fresh : (S : List ℕ) → length S ≡ 25 → xor_block S [] ≡ S
+unfolding xor_block lane_at replicate
+fresh S size =
+  let f : ℕ → ℕ = λ i. bit_xor (get_or S i 0) (lane_at (filled []) i) in
+  ext_get_or 0 (tabulate 25 f) S (length-tabulate 25 f ∙ sym size)
+    (λ k less.
+      get_or-tabulate 25 f k (omega (less, length-tabulate 25 f))
+        ∙ ap (bit_xor (get_or S k 0)) (empty k) ∙ bit_xor-zero (get_or S k 0))
+  where
+    empty : (i : ℕ) → lane_at (filled []) i ≡ 0
+    empty i = lane_at-outside [] i omega
+
+-- One byte of the message, in the two cases.
+pub byte_stays :
+  (seen s : List ℕ) (at at' x : ℕ) → at ≡ length seen % 136 → at' ≡ at + 1 → at' ≢ 136 → Bytes seen → x < 256
+  → s ≡ partly seen
+  → (set s (at / 8) (bit_xor (get_or s (at / 8) 0) (x * 2 ^ (8 * (at % 8)))) ≡ partly (seen ++ [ x ]))
+    × (at' ≡ length (seen ++ [ x ]) % 136)
+byte_stays seen s at at' x place next open_ each small is =
+  let k : ℕ = length seen / 136 in
+  let all : List ℕ = seen ++ [ x ] in
+  let long : length all ≡ length seen + 1 = length-append seen [ x ] in
+  let same : k ≡ length all / 136 = omega (long, place, next, open_) in
+  ( ap (λ s. set s (at / 8) (bit_xor (get_or s (at / 8) 0) (x * 2 ^ (8 * (at % 8))))) is
+      ∙ byte_in seen k at x (omega place) (omega place) each small
+      ∙ ap (λ k. xor_block (absorb 136 k all) (drop (136 * k) all)) same
+  , omega (long, place, next, open_)
+  )
+
+pub byte_fills :
+  (seen s : List ℕ) (at at' x : ℕ) → at ≡ length seen % 136 → at' ≡ at + 1 → at' ≡ 136 → Bytes seen → x < 256
+  → s ≡ partly seen
+  → (keccak_f (set s (at / 8) (bit_xor (get_or s (at / 8) 0) (x * 2 ^ (8 * (at % 8))))) ≡ partly (seen ++ [ x ]))
+    × (0 ≡ length (seen ++ [ x ]) % 136)
+byte_fills seen s at at' x place next full each small is =
+  let k : ℕ = length seen / 136 in
+  let all : List ℕ = seen ++ [ x ] in
+  let long : length all ≡ length seen + 1 = length-append seen [ x ] in
+  let whole : length all ≡ 136 * suc k = omega (long, place, next, full) in
+  let count : suc k ≡ length all / 136 = omega whole in
+  let rest : List ℕ = drop (136 * k) all in
+  let none_left : drop (136 * suc k) all ≡ [] = drop_of_length-le all {i = 136 * suc k} (omega whole) in
+  let block : rest ≡ take 136 rest =
+    sym (take_of_length-le rest {i = 136} (omega (length-drop (136 * k) all, whole))) in
+  ( ap keccak_f
+      (ap (λ s. set s (at / 8) (bit_xor (get_or s (at / 8) 0) (x * 2 ^ (8 * (at % 8))))) is
+        ∙ byte_in seen k at x (omega place) (omega place) each small)
+      ∙ ap (λ P. keccak_f (xor_block (absorb 136 k all) P)) block
+      ∙ sym (fresh (absorb 136 (suc k) all) (length-absorb 136 (suc k) all))
+      ∙ ap (xor_block (absorb 136 (suc k) all)) (sym none_left)
+      ∙ ap (λ k. xor_block (absorb 136 k all) (drop (136 * k) all)) count
+  , omega whole
+  )
+
+-- The end of the message: the byte 0x1f goes in after it, and 0x80 into the last byte of the block.
+pub padded :
+  (P : List ℕ) (at : ℕ) → length P ≡ at → at < 136
+  → (pads : List ℕ) × (padding 136 31 at ≡ pads) × (at + length pads ≡ 136)
+    × (set (filled (P ++ [ 31 ])) 135 (bit_xor (get_or (filled (P ++ [ 31 ])) 135 0) 128) ≡ filled (P ++ pads))
+unfolding replicate
+padded P at size room =
+  let cases : (at + 1 ≡ 136) ⊎ (at + 2 ≤ 136) = omega in
+  elim cases
+    [ inl last ↦
+        let back : List ℕ = replicate 64 0 in
+        let zeros : 200 - length (P ++ [ 31 ]) ≡ 64 = omega (length-append P [ 31 ], size, last) in
+        let open_ : filled (P ++ [ 31 ]) ≡ P ++ 31 ∷ back =
+          ap (λ n. P ++ [ 31 ] ++ replicate n 0) zeros ∙ append_assoc P [ 31 ] back in
+        let here : get_or (P ++ 31 ∷ back) 135 0 ≡ 31 =
+          get_or-append_right P (31 ∷ back) 0 135 (omega (size, last))
+            ∙ ap (λ k. get_or (31 ∷ back) k 0) {x = 135 - length P} {y = 0} (omega (size, last)) in
+        ( [ 159 ]
+        , padding_one 136 31 at at omega last
+        , last
+        , ap (λ l. set l 135 (bit_xor (get_or l 135 0) 128)) open_
+            ∙ ap (λ b. set (P ++ 31 ∷ back) 135 (bit_xor b 128)) here
+            ∙ set_at P back 135 31 159 (omega (size, last))
+            ∙ sym (append_assoc P [ 159 ] back)
+            ∙ ap (λ n. P ++ [ 159 ] ++ replicate n 0) {x = 64} (omega (length-append P [ 159 ], size, last))
+        )
+    | inr more ↦
+        let gap : List ℕ = replicate (136 - at - 2) 0 in
+        let back : List ℕ = replicate 64 0 in
+        let pads : List ℕ = 31 ∷ gap ++ [ 128 ] in
+        let gap_size : length gap ≡ 136 - at - 2 = length-replicate (136 - at - 2) 0 in
+        let pads_size : length pads ≡ 136 - at = omega (length-append gap [ 128 ], gap_size, more) in
+        let front : List ℕ = P ++ 31 ∷ gap in
+        let front_size : 135 ≡ length front = omega (length-append P (31 ∷ gap), gap_size, size, more) in
+        let count : 200 - length (P ++ [ 31 ]) ≡ 136 - at - 2 + 65 = omega (length-append P [ 31 ], size, more) in
+        let zeros : replicate (200 - length (P ++ [ 31 ])) 0 ≡ gap ++ 0 ∷ back =
+          ap (λ n. replicate n 0) count
+            ∙ sym (replicate-append-replicate (136 - at - 2) 65 0) in
+        let open_ : filled (P ++ [ 31 ]) ≡ front ++ 0 ∷ back =
+          ap (λ l. P ++ [ 31 ] ++ l) zeros ∙ append_assoc P [ 31 ] (gap ++ 0 ∷ back)
+            ∙ sym (append_assoc P (31 ∷ gap) (0 ∷ back)) in
+        let here : get_or (front ++ 0 ∷ back) 135 0 ≡ 0 =
+          get_or-append_right front (0 ∷ back) 0 135 (omega front_size)
+            ∙ ap (λ k. get_or (0 ∷ back) k 0) {x = 135 - length front} {y = 0} (omega front_size) in
+        ( pads
+        , padding_more 136 31 at at omega more
+        , omega (pads_size, more)
+        , ap (λ l. set l 135 (bit_xor (get_or l 135 0) 128)) open_
+            ∙ ap (λ b. set (front ++ 0 ∷ back) 135 (bit_xor b 128)) here
+            ∙ set_at front back 135 0 128 front_size
+            ∙ sym (append_assoc front [ 128 ] back)
+            ∙ ap (λ l. l ++ back) (append_assoc P (31 ∷ gap) [ 128 ])
+            ∙ ap (λ n. P ++ pads ++ replicate n 0) {x = 64} (omega (length-append P pads, pads_size, size, more))
+        )
+    ]
+
+-- The state after the padding, and the permutation.
+pub closed :
+  (seen s s₁ s₂ : List ℕ) (at a b : ℕ) → at ≡ length seen % 136 → Bytes seen → s ≡ partly seen
+  → a ≡ get_or s (at / 8) 0 → s₁ ≡ set s (at / 8) (bit_xor a (31 * 2 ^ (8 * (at % 8))))
+  → b ≡ get_or s₁ 16 0 → s₂ ≡ set s₁ 16 (bit_xor b (128 * 2 ^ 56))
+  → keccak_f s₂ ≡ absorbed 136 31 seen
+unfolding absorbed xor_block
+closed seen s s₁ s₂ at a b place each is a_is s₁_is b_is s₂_is =
+  let k : ℕ = length seen / 136 in
+  let S : List ℕ = absorb 136 k seen in
+  let P : List ℕ = drop (136 * k) seen in
+  let room : at < 136 = omega place in
+  let size : length seen ≡ 136 * k + at = omega place in
+  let long : length P ≡ at = omega (length-drop (136 * k) seen, size) in
+  let P' : List ℕ = P ++ [ 31 ] in
+  let long' : length P' ≤ 200 = omega (length-append P [ 31 ], long, room) in
+  let one : s₁ ≡ mixed S (filled P') =
+    s₁_is ∙ ap (λ a. set s (at / 8) (bit_xor a (31 * 2 ^ (8 * (at % 8))))) a_is
+      ∙ ap (λ s. set s (at / 8) (bit_xor (get_or s (at / 8) 0) (31 * 2 ^ (8 * (at % 8))))) is
+      ∙ byte_into S (filled P) at 31 (length-filled P (omega (long, room))) (omega room)
+          (filled_bytes P (bytes_drop (136 * k) seen each)) omega
+      ∙ ap (λ p. mixed S (set (filled P) p (bit_xor (get_or (filled P) p 0) 31))) (sym long)
+      ∙ ap (mixed S) (filled_next P 31 (omega (long, room))) in
+  let end = padded P at long room in
+  let pads : List ℕ = end.0 in
+  let two : s₂ ≡ mixed S (filled (P ++ pads)) =
+    s₂_is ∙ ap (λ b. set s₁ 16 (bit_xor b (128 * 2 ^ 56))) b_is
+      ∙ ap (λ s. set s 16 (bit_xor (get_or s 16 0) (128 * 2 ^ 56))) one
+      ∙ byte_into S (filled P') 135 128 (length-filled P' long') omega
+          (filled_bytes P' (bytes_next P 31 (bytes_drop (136 * k) seen each) omega)) omega
+      ∙ ap (mixed S) end.3 in
+  let all : List ℕ = seen ++ pads in
+  let same_pads : padding 136 31 (length seen) ≡ pads =
+    padding_mod (length seen) ∙ ap (padding 136 31) (sym place) ∙ end.1 in
+  let whole : length all ≡ 136 * suc k = omega (length-append seen pads, size, end.2) in
+  let count : length all / 136 ≡ suc k = omega whole in
+  let rest : drop (136 * k) all ≡ P ++ pads = drop-append_of_le (136 * k) seen pads (omega size) in
+  let block : take 136 (drop (136 * k) all) ≡ P ++ pads =
+    ap (take 136) rest ∙ take_of_length-le (P ++ pads) {i = 136} (omega (length-append P pads, long, end.2)) in
+  ap keccak_f two
+    ∙ ap (λ S. keccak_f (mixed S (filled (P ++ pads)))) (sym (absorb-append 136 k seen pads (omega size)))
+    ∙ ap (λ P. keccak_f (mixed (absorb 136 k all) (filled P))) (sym block)
+    ∙ ap (λ n. absorb 136 n all) (sym count)
+    ∙ ap (λ p. absorb 136 (length (seen ++ p) / 136) (seen ++ p)) (sym same_pads)
+  where
+    padding_mod : (n : ℕ) → padding 136 31 n ≡ padding 136 31 (n % 136)
+    padding_mod n =
+      let same : n % 136 ≡ n % 136 % 136 = omega in
+      ap (λ r. cond (eqb (136 - r) 1) [ 159 ] (31 ∷ replicate (136 - r - 2) 0 ++ [ 128 ])) same
+
+-- The first 64 bytes of the state are the digest.
+pub digest : (seen : List ℕ) → shake256 seen 64 ≡ take 64 (serialize (absorbed 136 31 seen))
+unfolding shake256 sponge
+digest seen = take-take 64 136 (serialize (absorbed 136 31 seen))
+
+byte_of_word : (a i : ℕ) (rest : List ℕ) → i < 8 → get_or (to_bytes 8 a ++ rest) i 0 ≡ a / 2 ^ (8 * i) % 256
+byte_of_word a zero rest small = omega
+byte_of_word a (suc zero) rest small = omega
+byte_of_word a (suc (suc zero)) rest small = omega
+byte_of_word a (suc (suc (suc zero))) rest small = omega
+byte_of_word a (suc (suc (suc (suc zero)))) rest small = omega
+byte_of_word a (suc (suc (suc (suc (suc zero))))) rest small = omega
+byte_of_word a (suc (suc (suc (suc (suc (suc zero)))))) rest small = omega
+byte_of_word a (suc (suc (suc (suc (suc (suc (suc zero))))))) rest small = omega
+byte_of_word a (suc (suc (suc (suc (suc (suc (suc (suc i)))))))) rest small = absurd omega
+
+pub byte_of_state : (S : List ℕ) (i : ℕ) → get_or (serialize S) i 0 ≡ get_or S (i / 8) 0 / 2 ^ (8 * (i % 8)) % 256
+byte_of_state [] i = sym (ap (λ n. n % 256) (zero-div (2 ^ (8 * (i % 8)))))
+byte_of_state (a ∷ S) i =
+  let cases : (i < 8) ⊎ (8 ≤ i) = omega in
+  elim cases
+    [ inl low ↦
+        let quotient : 0 ≡ i / 8 = omega in
+        let rest : i ≡ i % 8 = omega in
+        byte_of_word a i (serialize S) low ∙ ap (λ k. a / 2 ^ (8 * k) % 256) rest
+          ∙ ap (λ k. get_or (a ∷ S) k 0 / 2 ^ (8 * (i % 8)) % 256) quotient
+    | inr high ↦
+        let k : ℕ = i - 8 in
+        let quotient : suc (k / 8) ≡ i / 8 = omega in
+        let rest : k % 8 ≡ i % 8 = omega in
+        get_or-append_right (to_bytes 8 a) (serialize S) 0 i high
+          ∙ byte_of_state S k ∙ ap (λ m. get_or S (k / 8) 0 / 2 ^ (8 * m) % 256) rest
+          ∙ ap (λ m. get_or (a ∷ S) m 0 / 2 ^ (8 * (i % 8)) % 256) quotient
+    ]
+
+-- Lists of bytes.
+pub bytes_append : (l m : List ℕ) → Bytes l → Bytes m → Bytes (l ++ m)
+bytes_append l m first second k =
+  let cases : (k < length l) ⊎ (length l ≤ k) = omega in
+  elim cases
+    [ inl low ↦ omega (get_or-append l m 0 k low, first k)
+    | inr high ↦ omega (get_or-append_right l m 0 k high, second (k - length l))
+    ]
+
+pub bytes_take : (n : ℕ) (l : List ℕ) → Bytes l → Bytes (take n l)
+bytes_take zero l each k = omega
+bytes_take (suc n) [] each k = omega
+bytes_take (suc n) (x ∷ l) each zero = each 0
+bytes_take (suc n) (x ∷ l) each (suc k) = bytes_take n l (λ i. each (suc i)) k
+
+-- The code's shift loses nothing.
+shifted : (x r : ℕ) → x < 256 → r < 8 → x * 2 ^ (8 * r) < 2 ^ 64
+shifted x zero small low = omega
+shifted x (suc zero) small low = omega
+shifted x (suc (suc zero)) small low = omega
+shifted x (suc (suc (suc zero))) small low = omega
+shifted x (suc (suc (suc (suc zero)))) small low = omega
+shifted x (suc (suc (suc (suc (suc zero))))) small low = omega
+shifted x (suc (suc (suc (suc (suc (suc zero)))))) small low = omega
+shifted x (suc (suc (suc (suc (suc (suc (suc zero))))))) small low = omega
+shifted x (suc (suc (suc (suc (suc (suc (suc (suc r)))))))) small low = absurd omega
+
+pub same_shift : (x at : ℕ) → x < 256 → x * 2 ^ (8 * (at % 8)) % 2 ^ 64 ≡ x * 2 ^ (8 * (at % 8))
+same_shift x at small = mod-eq_of_lt (shifted x (at % 8) small omega)
+
+-- A turn of the loop over the bytes.
+abbrev pub After : (state : List ℕ) (used : ℕ) (bytes s : List ℕ) (at i : ℕ) → Type 0
+After state used bytes s at i =
+  (seen : List ℕ) → Bytes seen → state ≡ partly seen → used ≡ length seen % 136
+  → (s ≡ partly (seen ++ take i bytes)) × (at ≡ length (seen ++ take i bytes) % 136)
+
+pub turn :
+  (state bytes s s' : List ℕ) (used at at₁ at' i i' x a : ℕ)
+  → Bytes bytes → x < 256 → i' ≡ i + 1 → at₁ ≡ at + 1
+  → get_elem? bytes i ≡ some x → get_elem? s (at / 8) ≡ some a
+  → ((at₁ ≡ 136) × (at' ≡ 0)
+      × (s' ≡ keccak_f (set s (at / 8) (bit_xor a (x * 2 ^ (8 * (at % 8)) % 2 ^ 64)))))
+    ⊎ ((at₁ ≢ 136) × (at' ≡ at₁)
+      × (s' ≡ set s (at / 8) (bit_xor a (x * 2 ^ (8 * (at % 8)) % 2 ^ 64))))
+  → After state used bytes s at i → After state used bytes s' at' i'
+turn state bytes s s' used at at₁ at' i i' x a each small next nextₐ is a_is way before seen seen_each start place =
+  let old = before seen seen_each start place in
+  let all : List ℕ = seen ++ take i bytes in
+  let all_each : Bytes all = bytes_append seen (take i bytes) seen_each (bytes_take i bytes each) in
+  let more : all ++ [ x ] ≡ seen ++ take i' bytes =
+    append_assoc seen (take i bytes) [ x ]
+      ∙ ap (λ l. seen ++ l) (sym (take_next bytes i is) ∙ ap (λ n. take n bytes) (sym next)) in
+  let w : ℕ = x * 2 ^ (8 * (at % 8)) in
+  let stored : set s (at / 8) (bit_xor a (w % 2 ^ 64)) ≡ set s (at / 8) (bit_xor (get_or s (at / 8) 0) w) =
+    ap (λ w. set s (at / 8) (bit_xor a w)) (same_shift x at small)
+      ∙ ap (λ a. set s (at / 8) (bit_xor a w)) (got s (at / 8) a_is) in
+  elim way
+    [ inl (full, back, new) ↦
+        let done = byte_fills all s at at₁ x old.1 nextₐ full all_each small old.0 in
+        ( new ∙ ap keccak_f stored ∙ done.0 ∙ ap partly more
+        , back ∙ done.1 ∙ ap (λ l. length l % 136) more
+        )
+    | inr (open_, on, new) ↦
+        let done = byte_stays all s at at₁ x old.1 nextₐ open_ all_each small old.0 in
+        ( new ∙ stored ∙ done.0 ∙ ap partly more
+        , on ∙ done.1 ∙ ap (λ l. length l % 136) more
+        )
+    ]

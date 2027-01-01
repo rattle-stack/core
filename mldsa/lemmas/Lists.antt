@@ -1,0 +1,78 @@
+-- Lists that are made from a function of the index, and arrays that a loop fills in place.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.stack_mldsa.specs.Defs use tabulate
+from native.List use ext_get_or, get_or, get_or-set-ne, get_or-set_same, length, length-set, replicate, set
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub length-tabulate {ℓ} : {A : Type ℓ} (count : ℕ) (f : ℕ → A) → length (tabulate count f) ≡ count
+length-tabulate zero f = refl
+length-tabulate (suc count) f = ap suc (length-tabulate count (λ i. f (suc i)))
+
+pub get_or-tabulate {ℓ} :
+  {A : Type ℓ} (count : ℕ) (f : ℕ → A) (i : ℕ) (d : A) → i < count → get_or (tabulate count f) i d ≡ f i
+get_or-tabulate zero f i d small = absurd omega
+get_or-tabulate (suc count) f zero d small = refl
+get_or-tabulate (suc count) f (suc i) d small = get_or-tabulate count (λ i. f (suc i)) i d omega
+
+-- Two functions that agree below `count` make one list.
+pub tabulate-same {ℓ} :
+  {A : Type ℓ} (count : ℕ) (f g : ℕ → A) → ((i : ℕ) → i < count → f i ≡ g i) → tabulate count f ≡ tabulate count g
+tabulate-same zero f g same = refl
+tabulate-same (suc count) f g same =
+  ap (λ x. x ∷ tabulate count (λ i. f (suc i))) (same 0 omega)
+    ∙ ap (λ l. g 0 ∷ l) (tabulate-same count (λ i. f (suc i)) (λ i. g (suc i)) (λ i less. same (suc i) omega))
+
+pub map-is-tabulate {ℓ κ} :
+  {A : Type ℓ} {B : Type κ} (f : A → B) (l : List A) (d : A)
+  → map f l ≡ tabulate (length l) (λ i. f (get_or l i d))
+map-is-tabulate f [] d = refl
+map-is-tabulate f (x ∷ l) d = ap (λ r. f x ∷ r) (map-is-tabulate f l d)
+
+pub map-tabulate {ℓ κ} :
+  {A : Type ℓ} {B : Type κ} (g : A → B) (count : ℕ) (f : ℕ → A)
+  → map g (tabulate count f) ≡ tabulate count (λ i. g (f i))
+map-tabulate g zero f = refl
+map-tabulate g (suc count) f = ap (λ r. g (f 0) ∷ r) (map-tabulate g count (λ i. f (suc i)))
+
+pub map-replicate {ℓ κ} :
+  {A : Type ℓ} {B : Type κ} (f : A → B) (count : ℕ) (x : A) → map f (replicate count x) ≡ replicate count (f x)
+unfolding replicate
+map-replicate f zero x = refl
+map-replicate f (suc count) x = ap (λ l. f x ∷ l) (map-replicate f count x)
+
+-- The first n entries are written, entry k with the value f k, and the others are still those of `old`.
+abbrev pub Written : (f : ℕ → ℕ) (n : ℕ) (old now : List ℕ) → Type 0
+Written f n old now =
+  (length now ≡ length old) × ((k : ℕ) → k < n → get_or now k 0 ≡ f k)
+  × ((k : ℕ) → n ≤ k → get_or now k 0 ≡ get_or old k 0)
+
+pub written-none : (f : ℕ → ℕ) (old : List ℕ) → Written f 0 old old
+written-none f old = (refl, (λ k less. absurd omega), λ k more. refl)
+
+pub written-next :
+  (f : ℕ → ℕ) (n n' v : ℕ) (old now : List ℕ) → n' ≡ n + 1 → n < length old → v ≡ f n
+  → Written f n old now → Written f n' old (set now n v)
+written-next f n n' v old now next room is before =
+  ( length-set now n v ∙ before.0
+  , (λ k less.
+      let cases : (k ≡ n) ⊎ (k < n) = omega in
+      elim cases
+        [ inl same ↦
+            ap (λ k. get_or (set now n v) k 0) same ∙ get_or-set_same now n v 0 (omega (room, before.0)) ∙ is
+              ∙ ap f (omega same)
+        | inr low ↦ get_or-set-ne now n k v 0 (λ e. absurd omega) ∙ before.1 k low
+        ])
+  , λ k more. get_or-set-ne now n k v 0 (λ e. absurd omega) ∙ before.2 k omega
+  )
+
+pub written-all :
+  (f : ℕ → ℕ) (n count : ℕ) (old now : List ℕ) → count ≤ n → length old ≡ count → Written f n old now
+  → now ≡ tabulate count f
+written-all f n count old now all size done =
+  let size' : length now ≡ length (tabulate count f) = omega (done.0, size, length-tabulate count f) in
+  ext_get_or 0 now (tabulate count f) size'
+    (λ i less.
+      let low : i < count = omega (less, done.0, size) in
+      done.1 i omega ∙ sym (get_or-tabulate count f i 0 low))

@@ -47,6 +47,7 @@ TARGETS = {
     "matrix": ["linear"],
     "merkle": ["sha256", "tagcmp"],
     "minisig": ["base64", "ed25519"],
+    "mldsa": ["sha3"],
     "numbers": [],
     "otp": ["hmac", "sha256"],
     "phc": ["argon2", "blake2b", "tagcmp"],
