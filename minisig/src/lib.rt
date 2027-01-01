@@ -1,19 +1,25 @@
 //! Checking the signature files of minisign, https://jedisct1.github.io/minisign/.
 //!
 //! `parse_key` and `parse_signature` read the two texts, and `verify_hashed` decides whether the
-//! signature is right for a file, given the file's BLAKE2b-512 hash. The definitions are in
-//! `specs/Defs.antt`. Nothing here is secret, and the time depends on all of it.
+//! signature is right for a file, given the file's BLAKE2b-512 hash. `parse_secret_key` reads a key
+//! file without a password, and `sign_hashed` writes a signature file that it has checked itself. The
+//! definitions are in `specs/Defs.antt`. What checks a signature handles nothing secret, and its time
+//! depends on all of it.
 
-use stack_base64::decode;
-use stack_ed25519::verify;
+use stack_base64::{decode, encode};
+use stack_ed25519::{public_key, sign, verify};
 
 ghost { from native.List use drop, take };
 ghost { from text.TextBytes use bytes };
-ghost { from Rattle.stack_base64.specs.Defs use Bytes, encode };
+ghost { from Rattle.stack_base64.specs.Defs use Bytes };
+ghost { from Rattle.stack_base64.specs.Defs use encode as base64 };
 ghost { from Rattle.stack_ed25519.specs.Defs use verify as ed25519_verify };
 
 /// The longest trusted comment, in bytes.
 pub const LONGEST_COMMENT: usize = 8192;
+
+/// The longest signature file that `sign_hashed` writes, in bytes.
+pub const LONGEST_FILE: usize = 8454;
 
 /// A minisign public key for Ed25519.
 #[derive(Clone, Copy)]
@@ -158,9 +164,9 @@ fn printable(text: &[u8]) -> bool
 #[total]
 fn unpack(text: &[u8], out: &mut [u8]) -> bool
     ensures size { length out.new ≡ length out.old }
-    ensures value { result ≡ true → text.now ≡ encode out.new }
+    ensures value { result ≡ true → text.now ≡ base64 out.new }
     ensures refused {
-        result ≡ false → (list : List ℕ) → specs.SomeBytes (length out.old) list → text.now ≡ encode list → ⊥
+        result ≡ false → (list : List ℕ) → specs.SomeBytes (length out.old) list → text.now ≡ base64 list → ⊥
     }
 {
     let (count, ok) = decode(text, out);
@@ -262,4 +268,131 @@ pub fn verified_comment<'a>(key: &Key, signature: &Signature<'a>, digest: &[u8; 
     ensures refused { result ≡ None → specs.Verified key.now signature.now digest.now → ⊥ }
 {
     if verify_hashed(key, signature, digest) { Some(signature.comment) } else { None }
+}
+
+/// A secret key that is not protected by a password.
+pub struct SecretKey {
+    /// Eight random bytes that tell which key made a signature.
+    id: [u8; 8],
+    /// The seed of the Ed25519 key.
+    seed: [u8; 32],
+}
+
+/// Read a secret key file that has no password, as `minisign -G -W` makes it. None for any other
+/// text, and for a file whose public key does not belong to its secret key.
+#[total]
+pub fn parse_secret_key(text: &[u8]) -> Option<SecretKey>
+    ensures parsed { (key : types.SecretKey) → result ≡ Some key → specs.IsSecretKey text.now key }
+    ensures refused { result ≡ None → (key : types.SecretKey) → specs.IsSecretKey text.now key → ⊥ }
+{
+    let Some((_comment, rest)) = cut(text) else { return None; };
+    let Some(line) = last_line(rest) else { return None; };
+    let mut packed = [0u8; 158];
+    if !unpack(line, &mut packed) {
+        return None;
+    }
+    if !same(packed.split_at(6).0, b"Ed\0\0B2") {
+        return None;
+    }
+    let id: [u8; 8] = part(&packed, 54);
+    let seed: [u8; 32] = part(&packed, 62);
+    let point: [u8; 32] = part(&packed, 94);
+    if !same(&point, &public_key(&seed)) {
+        return None;
+    }
+    Some(SecretKey { id, seed })
+}
+
+/// The public key that belongs to a secret key.
+#[total]
+pub fn public_of(key: &SecretKey) -> Key
+    ensures value { result ≡ specs.public_of key.now }
+{
+    Key { id: key.id, point: public_key(&key.seed) }
+}
+
+/// Write a list into the buffer at `at`, and return where it ends.
+#[total]
+fn add(buffer: &mut [u8], at: usize, list: &[u8]) -> usize
+    requires { at + length list.now ≤ length buffer.old }
+    ensures end { result ≡ at + length list.now }
+    ensures size { length buffer.new ≡ length buffer.old }
+    ensures value { take result buffer.new ≡ take at buffer.old ++ list.now }
+{
+    append(buffer, at, list);
+    at + list.len()
+}
+
+/// The same for the Base64 text of 74 bytes, which has 100 characters.
+#[total]
+fn add_base64(buffer: &mut [u8], at: usize, list: &[u8]) -> usize
+    requires { length list.now ≤ 74 × at + 4 * ((length list.now + 2) / 3) ≤ length buffer.old }
+    ensures end { result ≡ at + 4 * ((length list.now + 2) / 3) }
+    ensures size { length buffer.new ≡ length buffer.old }
+    ensures value { take result buffer.new ≡ take at buffer.old ++ base64 list.now }
+{
+    let mut text = [0u8; 100];
+    let (count, _) = encode(list, &mut text);
+    add(buffer, at, text.split_at(count).0)
+}
+
+/// Write the text of a signature file, and return its length.
+#[total]
+fn write(it: &Signature<'_>, out: &mut [u8; 8454]) -> usize
+    ensures within { result ≤ 8454 }
+    ensures value { take result out.new ≡ specs.text_of it.now }
+{
+    let mut packed = [0u8; 74];
+    append(&mut packed, 0, &it.algorithm);
+    append(&mut packed, 2, &it.id);
+    append(&mut packed, 10, &it.signature);
+    let a = add(out, 0, b"untrusted comment: signature from minisign secret key\n");
+    let b = add_base64(out, a, &packed);
+    let c = add(out, b, b"\ntrusted comment: ");
+    let d = add(out, c, it.comment);
+    let e = add(out, d, b"\n");
+    let f = add_base64(out, e, &it.global);
+    add(out, f, b"\n")
+}
+
+/// The two signatures of `specs.signed`, with what they sign.
+#[total]
+fn make<'a>(key: &SecretKey, digest: &[u8; 64], comment: &'a [u8]) -> Signature<'a>
+    requires { length comment.now ≤ 8192 }
+    ensures value { result ≡ specs.signed key.now digest.now comment.now }
+{
+    let signature = sign(&key.seed, digest);
+    let mut buffer = [0u8; 8256];
+    append(&mut buffer, 0, &signature);
+    append(&mut buffer, 64, comment);
+    let global = sign(&key.seed, buffer.split_at(64 + comment.len()).0);
+    Signature { algorithm: *b"ED", id: key.id, signature, comment, global }
+}
+
+/// Sign a file, given its BLAKE2b-512 hash. Writes the text of the signature file at the start of
+/// `out` and returns its length. That signature has passed `verify_hashed` for the public key that
+/// belongs to `key`. None if the trusted comment is longer than 8192 bytes or has a control character
+/// other than a tab, or if that check fails, which would mean that the computer made a mistake.
+#[total]
+pub fn sign_hashed(key: &SecretKey, digest: &[u8; 64], comment: &[u8], out: &mut [u8; 8454]) -> Option<usize>
+    ensures signed {
+        (size : ℕ) → result ≡ Some size
+            → (size ≤ 8454) × specs.Signs key.now digest.now comment.now (take size out.new)
+    }
+    ensures refused {
+        result ≡ None → (text : List ℕ) → specs.Signs key.now digest.now comment.now text → ⊥
+    }
+    ensures kept { result ≡ None → out.new ≡ out.old }
+{
+    if comment.len() > LONGEST_COMMENT {
+        return None;
+    }
+    if !printable(comment) {
+        return None;
+    }
+    let it = make(key, digest, comment);
+    if !verify_hashed(&public_of(key), &it, digest) {
+        return None;
+    }
+    Some(write(&it, out))
 }

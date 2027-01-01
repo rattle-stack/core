@@ -27,6 +27,19 @@ from Rattle.stack_minisig.crate.needs use
     parse_signature-returns-then-not-unpack-clause-refused-goal, part-loop-i-preserved-goal,
     part-returns-goal, printable-loop-i-preserved-goal, printable-returns-clause-yes-goal,
     printable-returns-then-byte-eq127-clause-no-goal, unpack-returns-goal
+from Rattle.stack_minisig.crate.needs use
+    parse_secret_key-returns-clause-parsed-goal, parse_secret_key-returns-else-cut-clause-refused-goal,
+    parse_secret_key-returns-else-last_line-clause-refused-goal,
+    parse_secret_key-returns-then-not-same-2-clause-refused-goal,
+    parse_secret_key-returns-then-not-same-clause-refused-goal,
+    parse_secret_key-returns-then-not-unpack-clause-refused-goal, sign_hashed-returns-clause-signed-goal,
+    write-returns-goal
+from Rattle.stack_ed25519.specs.Defs use public_key
+from Rattle.stack_minisig.crate.proofs.Steps use flat, packed_is, secret_fields
+from Rattle.stack_minisig.specs.Defs use IsSecretKey, Signs, Verified, public_of, signed, text_of
+from Rattle.stack_minisig.specs.Lemmas.Signing use
+    bytes-drop, bytes-take, encode_lacks, secret_bytes, secret_line, secret_payload, secret_point, secret_rest, secret_seed, text_well_formed
+from Rattle.stack_minisig.types use SecretKey
 from Rattle.stack_minisig.crate.proofs.Steps use
     appended, copied, cut_at, lacks-end, moved_lines, printable-at, printable-end, three_fields
 from Rattle.stack_minisig.specs.Defs use Ended, IsKey, IsSignature, Lacks, Lines, Printable, SomeBytes
@@ -36,7 +49,7 @@ from Rattle.stack_minisig.specs.Lemmas.Lines use ended_same, first_line, no_line
 from Rattle.stack_minisig.types use Key, Signature
 from RattleGenerated.Prelude use Some
 from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
-from native.List use drop, get_elem?, length, length-set, replicate, take, take-append-drop, take_of_length-le
+from native.List use drop, get_elem?, length, length-drop, length-set, length-take, replicate, take, take-append-drop, take_of_length-le
 from std.Bool use false, true
 from std.List use List, [], append-nil, ◌++◌, ◌∷◌
 from std.Logic use inl, inr
@@ -385,3 +398,167 @@ parse_signature-returns-clause-parsed known it is =
         bytes_from_items global known.ranges-returned-global.global-items),
       known.printable.ensures.yes known.if-not-printable.is,
       omega only (known.if-len-gt8192.is, known.len.ensures.value))
+
+-- ---- Signing
+
+pub parse_secret_key-returns-else-cut-clause-refused {𝓁} :
+  parse_secret_key-returns-else-cut-clause-refused-goal {𝓁}
+parse_secret_key-returns-else-cut-clause-refused known _ key is =
+  no_line 10 known.args.text.now is.first is.rest (known.cut-_comment.ensures.missing known.in-None.is) is.lines
+
+pub parse_secret_key-returns-else-last_line-clause-refused {𝓁} :
+  parse_secret_key-returns-else-last_line-clause-refused-goal {𝓁}
+parse_secret_key-returns-else-last_line-clause-refused known _ key is =
+  let a = known.in-Some.field-0 in
+  let found = known.cut-_comment.ensures.found a.0 a.1 known.in-Some.is in
+  known.last_line-line.ensures.refused known.in-None-last_line.is (encode (secret_bytes is))
+    (secret_rest known.args.text.now a.0.now a.1.now key is found.0 found.1)
+    (encode_lacks (secret_bytes is))
+
+pub parse_secret_key-returns-then-not-unpack-clause-refused {𝓁} :
+  parse_secret_key-returns-then-not-unpack-clause-refused-goal {𝓁}
+unfolding replicate
+parse_secret_key-returns-then-not-unpack-clause-refused known _ key is =
+  let text = known.args.text.now in
+  let a = known.in-Some.field-0 in
+  let line = known.in-Some-last_line.field-0 in
+  let found = known.cut-_comment.ensures.found a.0 a.1 known.in-Some.is in
+  let found' = known.last_line-line.ensures.found line known.in-Some-last_line.is in
+  known.unpack.ensures.refused known.if-not-unpack.is (secret_bytes is) (secret_payload text key is)
+    (secret_line text a.0.now a.1.now line.now key is found.0 found.1 found'.0 found'.1)
+
+pub parse_secret_key-returns-then-not-same-clause-refused {𝓁} :
+  parse_secret_key-returns-then-not-same-clause-refused-goal {𝓁}
+parse_secret_key-returns-then-not-same-clause-refused known _ key is =
+  let text = known.args.text.now in
+  let packed = known.borrow-unpack.new in
+  let a = known.in-Some.field-0 in
+  let line = known.in-Some-last_line.field-0 in
+  let found = known.cut-_comment.ensures.found a.0 a.1 known.in-Some.is in
+  let found' = known.last_line-line.ensures.found line known.in-Some-last_line.is in
+  let same_data : packed ≡ secret_bytes is =
+    encode-injective packed (secret_bytes is)
+      (bytes_from_items packed known.ranges-returned-packed.packed-items) (secret_payload text key is).1
+      (sym (known.unpack.ensures.value known.if-not-unpack.is)
+        ∙ secret_line text a.0.now a.1.now line.now key is found.0 found.1 found'.0 found'.1) in
+  known.same.ensures.no known.if-not-same.is (known.split_at.ensures.front ∙ ap (take 6) same_data)
+
+pub parse_secret_key-returns-then-not-same-2-clause-refused {𝓁} :
+  parse_secret_key-returns-then-not-same-2-clause-refused-goal {𝓁}
+parse_secret_key-returns-then-not-same-2-clause-refused known _ key is =
+  let text = known.args.text.now in
+  let packed = known.borrow-unpack.new in
+  let a = known.in-Some.field-0 in
+  let line = known.in-Some-last_line.field-0 in
+  let found = known.cut-_comment.ensures.found a.0 a.1 known.in-Some.is in
+  let found' = known.last_line-line.ensures.found line known.in-Some-last_line.is in
+  let same_data : packed ≡ secret_bytes is =
+    encode-injective packed (secret_bytes is)
+      (bytes_from_items packed known.ranges-returned-packed.packed-items) (secret_payload text key is).1
+      (sym (known.unpack.ensures.value known.if-not-unpack.is)
+        ∙ secret_line text a.0.now a.1.now line.now key is found.0 found.1 found'.0 found'.1) in
+  let seed : known.part-seed.result ≡ key.seed =
+    known.part-seed.ensures.value ∙ ap (λ l. take 32 (drop 62 l)) same_data ∙ secret_seed text key is in
+  let point : known.part-point.result ≡ public_key key.seed =
+    known.part-point.ensures.value ∙ ap (λ l. take 32 (drop 94 l)) same_data ∙ secret_point text key is in
+  known.same-2.ensures.no known.if-not-same-2.is
+    (point ∙ sym (known.public_key.ensures.value ∙ ap public_key seed))
+
+pub parse_secret_key-returns-clause-parsed {𝓁} : parse_secret_key-returns-clause-parsed-goal {𝓁}
+parse_secret_key-returns-clause-parsed known key is =
+  let packed = known.borrow-unpack.new in
+  let id = known.part-id.result in
+  let seed = known.part-seed.result in
+  let point = known.part-point.result in
+  let all = bytes_from_items packed known.ranges-returned-packed.packed-items in
+  let size = known.ranges-returned-packed.packed-length in
+  let a = known.in-Some.field-0 in
+  let line = known.in-Some-last_line.field-0 in
+  let found = known.cut-_comment.ensures.found a.0 a.1 known.in-Some.is in
+  let found' = known.last_line-line.ensures.found line known.in-Some-last_line.is in
+  let made : SecretKey = record { id = id; seed = seed } in
+  let same_key : made ≡ key = cc only is in
+  let first : take 6 packed ≡ (69 ∷ 100 ∷ 0 ∷ 0 ∷ 66 ∷ 50 ∷ []) =
+    sym known.split_at.ensures.front ∙ known.same.ensures.yes known.if-not-same.is in
+  let point_is : point ≡ public_key seed =
+    known.same-2.ensures.yes known.if-not-same-2.is ∙ known.public_key.ensures.value in
+  let fields : packed ≡ (69 ∷ 100 ∷ 0 ∷ 0 ∷ 66 ∷ 50 ∷ [])
+      ++ (take 48 (drop 6 packed) ++ (id ++ (seed ++ (public_key seed ++ drop 126 packed)))) =
+    secret_fields packed
+      ∙ (λ j. first j ++ (take 48 (drop 6 packed)
+            ++ (sym known.part-id.ensures.value j ++ (sym known.part-seed.ensures.value j
+              ++ ((sym known.part-point.ensures.value ∙ point_is) j ++ drop 126 packed))))) in
+  subst (IsSecretKey known.args.text.now) same_key
+    (record {
+      first = a.0.now;
+      rest = a.1.now;
+      unused = take 48 (drop 6 packed);
+      checksum = drop 126 packed;
+      lines = found.0;
+      one_line = found.1;
+      second = subst (Ended a.1.now)
+        (known.unpack.ensures.value known.if-not-unpack.is ∙ ap encode fields) found'.0;
+      unused_size = (omega only (length-take 48 (drop 6 packed), length-drop 6 packed, size),
+        bytes-take 48 (drop 6 packed) (bytes-drop 6 packed all));
+      id_size = (known.part-id.range-length, bytes_from_items id known.part-id.range-items);
+      seed_size = (known.part-seed.range-length, bytes_from_items seed known.part-seed.range-items);
+      point_size = subst (SomeBytes 32) point_is
+        (known.part-point.range-length, bytes_from_items point known.part-point.range-items);
+      checksum_size = (omega only (length-drop 126 packed, size), bytes-drop 126 packed all);
+    })
+
+pub write-returns {𝓁} : write-returns-goal {𝓁}
+write-returns known =
+  let it = known.args.it.now in
+  let packed : known.borrow-append-3.new ≡ it.algorithm ++ (it.id ++ it.signature) =
+    packed_is (replicate 74 0) known.borrow-append.new known.borrow-append-2.new known.borrow-append-3.new
+      it.algorithm it.id it.signature
+      known.ranges.it-algorithm-length known.ranges.it-id-length known.ranges.it-signature-length
+      known.ranges-returned-packed-3.packed-length
+      known.append.ensures.value known.append-2.ensures.value known.append-3.ensures.value in
+  let u : List ℕ = bytes "untrusted comment: signature from minisign secret key" ++ [ 10 ] in
+  let t : List ℕ = 10 ∷ bytes "trusted comment: " in
+  let p = encode (it.algorithm ++ (it.id ++ it.signature)) in
+  let g = encode it.global in
+  let a : take known.add-a.result known.borrow-add.new ≡ u = known.add-a.ensures.value in
+  let b : take known.add_base64-b.result known.borrow-add_base64.new ≡ u ++ p =
+    known.add_base64-b.ensures.value ∙ (λ j. a j ++ encode (packed j)) in
+  let c : take known.add-c.result known.borrow-add-2.new ≡ (u ++ p) ++ t =
+    known.add-c.ensures.value ∙ ap (λ l. l ++ t) b in
+  let d : take known.add-d.result known.borrow-add-3.new ≡ ((u ++ p) ++ t) ++ it.comment.now =
+    known.add-d.ensures.value ∙ ap (λ l. l ++ it.comment.now) c in
+  let e : take known.add-e.result known.borrow-add-4.new ≡ (((u ++ p) ++ t) ++ it.comment.now) ++ [ 10 ] =
+    known.add-e.ensures.value ∙ ap (λ l. l ++ [ 10 ]) d in
+  let f : take known.add_base64-f.result known.borrow-add_base64-2.new
+      ≡ ((((u ++ p) ++ t) ++ it.comment.now) ++ [ 10 ]) ++ g =
+    known.add_base64-f.ensures.value ∙ ap (λ l. l ++ g) e in
+  known.add.ensures.value ∙ ap (λ l. l ++ [ 10 ]) f ∙ flat u p t it.comment.now [ 10 ] g [ 10 ]
+
+pub sign_hashed-returns-clause-signed {𝓁} : sign_hashed-returns-clause-signed-goal {𝓁}
+sign_hashed-returns-clause-signed known size is =
+  let key = known.args.key.now in
+  let digest = known.args.digest.now in
+  let comment = known.args.comment.now in
+  let it = known.make-it.result in
+  let made : it ≡ signed key digest comment = known.make-it.ensures.value in
+  let same_size : known.write.result ≡ size = cc only is in
+  let same_comment : it.comment.now ≡ comment = ap (λ s. s.comment.now) made in
+  let well : IsSignature (text_of it) it =
+    text_well_formed it (ap (λ s. s.algorithm) made)
+      (known.make-it.range-id-length, bytes_from_items it.id known.make-it.range-id-items)
+      (known.make-it.range-signature-length, bytes_from_items it.signature known.make-it.range-signature-items)
+      (known.make-it.range-global-length, bytes_from_items it.global known.make-it.range-global-items)
+      (subst Printable (sym same_comment) (known.printable.ensures.yes known.if-not-printable.is))
+      (omega only (known.if-len-gt8192.is, known.len.ensures.value, ap length same_comment)) in
+  let written : take size known.args.out.new ≡ text_of (signed key digest comment) =
+    ap (λ n. take n known.args.out.new) (sym same_size) ∙ known.write.ensures.value ∙ ap text_of made in
+  ( omega only (same_size, known.write.ensures.within)
+  , record {
+      written = written;
+      well_formed = subst (λ text. IsSignature text (signed key digest comment)) (sym written)
+        (subst (λ s. IsSignature (text_of s) s) made well);
+      verified = subst (λ k. Verified k (signed key digest comment) digest) known.public_of.ensures.value
+        (subst (λ s. Verified known.public_of.result s digest) made
+          (known.verify_hashed.ensures.sound known.if-not-verify_hashed.is));
+    }
+  )

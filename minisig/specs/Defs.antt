@@ -4,8 +4,8 @@
 
 from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
 from Rattle.stack_base64.specs.Defs use Bytes, encode
-from Rattle.stack_ed25519.specs.Defs use verify
-from Rattle.stack_minisig.types use Key, Signature
+from Rattle.stack_ed25519.specs.Defs use public_key, sign, verify
+from Rattle.stack_minisig.types use Key, SecretKey, Signature
 from native.List use length
 from std.Bool use true
 from std.List use List, [], ◌++◌, ◌∷◌
@@ -75,3 +75,53 @@ pub record Verified (key : Key) (it : Signature) (digest : List ℕ) : Type 0 wh
   pub hashed : it.algorithm ≡ bytes "ED"
   pub file : verify key.point digest it.signature ≡ true
   pub comment : verify key.point (it.signature ++ it.comment.now) it.global ≡ true
+
+-- "Secret key format", without a password:
+--   untrusted comment: <arbitrary text>
+--   base64(<signature_algorithm> || <kdf_algorithm> || <cksum_algorithm> || <kdf_salt> ||
+--          <kdf_opslimit> || <kdf_memlimit> || <keynum_sk>)
+-- The algorithms are `Ed`, two zeros for no password, and `B2`. The salt and the two limits have
+-- 32 + 8 + 8 bytes, which mean nothing here. `keynum_sk` is the key id (8), the seed (32), the public
+-- key (32) and a checksum (32). The minisign program ignores the checksum if there is no password, and
+-- so does this. The public key must be the one of the seed. The first line can be any text.
+pub record IsSecretKey (text : List ℕ) (key : SecretKey) : Type 0 where
+  pub first : List ℕ
+  pub rest : List ℕ
+  pub unused : List ℕ
+  pub checksum : List ℕ
+  pub lines : text ≡ first ++ (10 ∷ rest)
+  pub one_line : Lacks 10 first
+  pub second : Ended rest (encode ((69 ∷ 100 ∷ 0 ∷ 0 ∷ 66 ∷ 50 ∷ [])
+      ++ (unused ++ (key.id ++ (key.seed ++ (public_key key.seed ++ checksum))))))
+  pub unused_size : SomeBytes 48 unused
+  pub id_size : SomeBytes 8 key.id
+  pub seed_size : SomeBytes 32 key.seed
+  pub point_size : SomeBytes 32 (public_key key.seed)
+  pub checksum_size : SomeBytes 32 checksum
+
+abbrev pub public_of : SecretKey → Key
+public_of key = record { id = key.id; point = public_key key.seed }
+
+-- What a signer makes: a signature of the hash, and one of that signature and the comment.
+abbrev pub signed : (key : SecretKey) (digest comment : List ℕ) → Signature
+signed key digest comment = record {
+  algorithm = bytes "ED";
+  id = key.id;
+  signature = sign key.seed digest;
+  comment = record { now = comment };
+  global = sign key.seed (sign key.seed digest ++ comment);
+}
+
+-- The text that `sign_hashed` writes for a signature. Its first line is the usual one.
+abbrev pub text_of : Signature → List ℕ
+text_of it =
+  bytes "untrusted comment: signature from minisign secret key" ++ (10 ∷
+    (encode (it.algorithm ++ (it.id ++ it.signature)) ++ (10 ∷
+      ((bytes "trusted comment: " ++ it.comment.now) ++ (10 ∷ (encode it.global ++ [ 10 ]))))))
+
+-- The text is the signature file for this key, this hash and this comment, and it is right: whoever
+-- checks it with the public key of `key` accepts it.
+pub record Signs (key : SecretKey) (digest comment text : List ℕ) : Type 0 where
+  pub written : text ≡ text_of (signed key digest comment)
+  pub well_formed : IsSignature text (signed key digest comment)
+  pub verified : Verified (public_of key) (signed key digest comment) digest

@@ -1,0 +1,152 @@
+-- What a signer writes is a signature file, and a secret key file holds one key at most.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌≤◌
+from Rattle.stack_base64.specs.Defs use Bytes, char, encode
+from Rattle.stack_ed25519.specs.Defs use public_key
+from Rattle.stack_minisig.specs.Defs use
+    Ended, IsSecretKey, IsSignature, Lacks, Printable, SomeBytes, text_of
+from Rattle.stack_minisig.specs.Lemmas.Fields use joined
+from Rattle.stack_minisig.specs.Lemmas.Lines use ended_same, first_line
+from Rattle.stack_minisig.types use SecretKey, Signature
+from native.List use drop, length, take
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+pub lacks_append : (byte : ℕ) (a b : List ℕ) → Lacks byte a → Lacks byte b → Lacks byte (a ++ b)
+lacks_append byte [] b _ other = other
+lacks_append byte (x ∷ a) b one other = (one.0, lacks_append byte a b one.1 other)
+
+-- No character of Base64 is a newline.
+pub char_lacks : (v : ℕ) → char v ≢ 10
+char_lacks v is = grind only is
+
+pub encode_lacks : (list : List ℕ) → Lacks 10 (encode list)
+encode_lacks [] = tt
+encode_lacks (a ∷ []) =
+  (char_lacks (a / 4), (char_lacks (a % 4 * 16), ((λ is. omega only is), ((λ is. omega only is), tt))))
+encode_lacks (a ∷ b ∷ []) =
+  (char_lacks (a / 4), (char_lacks (a % 4 * 16 + b / 16), (char_lacks (b % 16 * 4),
+    ((λ is. omega only is), tt))))
+encode_lacks (a ∷ b ∷ c ∷ rest) =
+  (char_lacks (a / 4), (char_lacks (a % 4 * 16 + b / 16), (char_lacks (b % 16 * 4 + c / 64),
+    (char_lacks (c % 64), encode_lacks rest))))
+
+pub printable_lacks : (list : List ℕ) → Printable list → Lacks 10 list
+printable_lacks [] _ = tt
+printable_lacks (x ∷ list) all =
+  ((λ is. elim all.0 [ inl tab ↦ absurd (omega only (is, tab)) | inr fine ↦ absurd (omega only (is, fine.0)) ]),
+    printable_lacks list all.1)
+
+pub first_lacks : Lacks 10 (bytes "untrusted comment: signature from minisign secret key")
+first_lacks = grind
+
+pub third_lacks : Lacks 10 (bytes "trusted comment: ")
+third_lacks = grind
+
+-- The text of a signature is a signature file, and that signature is what it holds.
+pub text_well_formed :
+  (it : Signature) → it.algorithm ≡ bytes "ED" → SomeBytes 8 it.id → SomeBytes 64 it.signature
+  → SomeBytes 64 it.global → Printable it.comment.now → length it.comment.now ≤ 8192
+  → IsSignature (text_of it) it
+text_well_formed it hashed id signature global printable short =
+  ((bytes "signature from minisign secret key",
+      (encode it.global ++ [ 10 ], refl, inr refl,
+        first_lacks, encode_lacks (it.algorithm ++ (it.id ++ it.signature)),
+        lacks_append 10 (bytes "trusted comment: ") it.comment.now third_lacks
+          (printable_lacks it.comment.now printable),
+        encode_lacks it.global)),
+    inr hashed, id, signature, global, printable, short)
+
+-- ---- Secret keys
+
+abbrev pub six : List ℕ
+six = 69 ∷ 100 ∷ 0 ∷ 0 ∷ 66 ∷ 50 ∷ []
+
+-- The bytes that the second line of a secret key file stands for.
+abbrev pub secret_bytes : {text : List ℕ} {key : SecretKey} → IsSecretKey text key → List ℕ
+secret_bytes {text} {key} is =
+  six ++ (is.unused ++ (key.id ++ (key.seed ++ (public_key key.seed ++ is.checksum))))
+
+pub secret_payload :
+  (text : List ℕ) (key : SecretKey) (is : IsSecretKey text key) → SomeBytes 158 (secret_bytes is)
+secret_payload text key is =
+  joined 6 152 six _ (refl, (omega, (omega, (omega, (omega, (omega, (omega, tt)))))))
+    (joined 48 104 is.unused _ is.unused_size
+      (joined 8 96 key.id _ is.id_size
+        (joined 32 64 key.seed _ is.seed_size
+          (joined 32 32 (public_key key.seed) is.checksum is.point_size is.checksum_size))))
+
+-- What follows the first line is determined, and so is the second.
+pub secret_rest :
+  (text first rest : List ℕ) (key : SecretKey) (is : IsSecretKey text key)
+  → text ≡ first ++ (10 ∷ rest) → Lacks 10 first → Ended rest (encode (secret_bytes is))
+secret_rest text first rest key is cut lacks =
+  let same = first_line 10 is.first first is.rest rest is.one_line lacks (sym is.lines ∙ cut) in
+  subst (λ r. Ended r (encode (secret_bytes is))) same.1 is.second
+
+pub secret_line :
+  (text first rest line : List ℕ) (key : SecretKey) (is : IsSecretKey text key)
+  → text ≡ first ++ (10 ∷ rest) → Lacks 10 first → Ended rest line → Lacks 10 line
+  → line ≡ encode (secret_bytes is)
+secret_line text first rest line key is cut lacks ended lacks' =
+  ended_same rest line (encode (secret_bytes is)) ended (secret_rest text first rest key is cut lacks)
+    lacks' (encode_lacks (secret_bytes is))
+
+pub front : (n : ℕ) (a b : List ℕ) → length a ≡ n → take n (a ++ b) ≡ a
+front n a b size = subst (λ m. take m (a ++ b) ≡ a) size (whole a b)
+  where
+    whole : (a b : List ℕ) → take (length a) (a ++ b) ≡ a
+    whole [] b = refl
+    whole (x ∷ a) b = ap (λ l. x ∷ l) (whole a b)
+
+pub back : (n : ℕ) (a b : List ℕ) → length a ≡ n → drop n (a ++ b) ≡ b
+back n a b size = subst (λ m. drop m (a ++ b) ≡ b) size (whole a b)
+  where
+    whole : (a b : List ℕ) → drop (length a) (a ++ b) ≡ b
+    whole [] b = refl
+    whole (x ∷ a) b = whole a b
+
+-- The seed and the public key are at their places.
+pub secret_seed :
+  (text : List ℕ) (key : SecretKey) (is : IsSecretKey text key)
+  → take 32 (drop 62 (secret_bytes is)) ≡ key.seed
+secret_seed text key is =
+  let after = public_key key.seed ++ is.checksum in
+  let before = six ++ (is.unused ++ key.id) in
+  let size : length before ≡ 62 =
+    (joined 6 56 six _ (refl, (omega, (omega, (omega, (omega, (omega, (omega, tt)))))))
+      (joined 48 8 is.unused key.id is.unused_size is.id_size)).0 in
+  let group : secret_bytes is ≡ before ++ (key.seed ++ after) =
+    ap (λ l. six ++ l) (sym (append_assoc is.unused key.id (key.seed ++ after)))
+      ∙ sym (append_assoc six (is.unused ++ key.id) (key.seed ++ after)) in
+  ap (λ l. take 32 (drop 62 l)) group ∙ ap (take 32) (back 62 before (key.seed ++ after) size)
+    ∙ front 32 key.seed after is.seed_size.0
+
+pub secret_point :
+  (text : List ℕ) (key : SecretKey) (is : IsSecretKey text key)
+  → take 32 (drop 94 (secret_bytes is)) ≡ public_key key.seed
+secret_point text key is =
+  let after = public_key key.seed ++ is.checksum in
+  let before = six ++ (is.unused ++ (key.id ++ key.seed)) in
+  let size : length before ≡ 94 =
+    (joined 6 88 six _ (refl, (omega, (omega, (omega, (omega, (omega, (omega, tt)))))))
+      (joined 48 40 is.unused _ is.unused_size
+        (joined 8 32 key.id key.seed is.id_size is.seed_size))).0 in
+  let group : secret_bytes is ≡ before ++ after =
+    ap (λ l. six ++ (is.unused ++ l)) (sym (append_assoc key.id key.seed after))
+      ∙ ap (λ l. six ++ l) (sym (append_assoc is.unused (key.id ++ key.seed) after))
+      ∙ sym (append_assoc six (is.unused ++ (key.id ++ key.seed)) after) in
+  ap (λ l. take 32 (drop 94 l)) group ∙ ap (take 32) (back 94 before after size)
+    ∙ front 32 (public_key key.seed) is.checksum is.point_size.0
+
+pub bytes-drop : (n : ℕ) (list : List ℕ) → Bytes list → Bytes (drop n list)
+bytes-drop zero list all = all
+bytes-drop (suc n) [] _ = tt
+bytes-drop (suc n) (x ∷ list) all = bytes-drop n list all.1
+
+pub bytes-take : (n : ℕ) (list : List ℕ) → Bytes list → Bytes (take n list)
+bytes-take zero list _ = tt
+bytes-take (suc n) [] _ = tt
+bytes-take (suc n) (x ∷ list) all = (all.0, bytes-take n list all.1)
