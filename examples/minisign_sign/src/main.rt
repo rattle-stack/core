@@ -1,0 +1,132 @@
+//! minisign_sign "TRUSTED COMMENT" 3< minisign.key < file > file.minisig
+//!
+//! Signs a file with a minisign secret key that has no password. Exits with 0 if the whole signature
+//! file was written, with 1 if that comment cannot be signed, and with 2 for wrong arguments, a key file
+//! that is not one, or a failed read or write. The contract of `main` says so.
+
+#![never_panics]
+
+use stack_blake2b::Blake2b;
+use stack_minisig::{parse_secret_key, sign_hashed};
+use std::env::{self, Args};
+use std::io;
+
+ghost { from Rattle.stack_blake2b.specs.Defs use blake2b };
+ghost { from Rattle.std.specs.System.Io use WritesOn };
+
+const INPUT: u32 = 0;
+const OUTPUT: u32 = 1;
+const KEY: u32 = 3;
+
+/// The trusted comment, if it is the only argument after the name.
+fn request(mut arguments: Args) -> Option<&'static [u8]>
+    ensures asked { (comment : _) → result ≡ Some comment → specs.Asks arguments comment.now }
+    ensures misused { result ≡ None → (comment : List ℕ) → specs.Asks arguments comment → ⊥ }
+{
+    let Some(_name) = arguments.next_bytes() else { return None; };
+    let Some(comment) = arguments.next_bytes() else { return None; };
+    if let Some(_extra) = arguments.next_bytes() {
+        return None;
+    }
+    Some(comment)
+}
+
+fn add(list: &mut Vec<u8>, more: &[u8])
+    ensures { list.new ≡ list.old ++ more.now }
+{
+    list.extend_from_slice(more);
+}
+
+/// Read all the bytes of an open file. None if a read fails. Either way it only reads that file.
+fn read_all(file: u32) -> Option<Vec<u8>>
+    always io { specs.Own (λ calls. (bytes : List ℕ) × specs.ReadsOn file io.old calls bytes) io.log }
+    ensures io {
+        elim result [
+          | Some bytes ↦ specs.ReadsAll file io.old io.new bytes
+          | None ↦ (bytes : List ℕ) × specs.ReadsOn file io.old io.new bytes
+        ]
+    }
+{
+    let mut bytes: Vec<u8> = Vec::new();
+    let mut buffer = [0u8; 65536];
+    loop {
+        let count = match io::read(file, &mut buffer) {
+            Ok(count) => count,
+            Err(_) => return None,
+        };
+        if count == 0 {
+            return Some(bytes);
+        }
+        add(&mut bytes, buffer.split_at(count).0);
+    }
+}
+
+/// The BLAKE2b-512 hash of standard input. None if a read fails or the input has 2^64 bytes or more.
+/// Either way it only reads.
+fn hash_input() -> Option<[u8; 64]>
+    always io { specs.Own (λ calls. (bytes : List ℕ) × specs.ReadsOn 0 io.old calls bytes) io.log }
+    ensures io {
+        elim result [
+          | Some digest ↦ (text : List ℕ) × specs.ReadsAll 0 io.old io.new text × digest ≡ blake2b 64 [] text
+          | None ↦ (bytes : List ℕ) × specs.ReadsOn 0 io.old io.new bytes
+        ]
+    }
+{
+    let mut hasher = Blake2b::new();
+    let mut total: u64 = 0;
+    let mut buffer = [0u8; 65536];
+    loop {
+        let count = match io::read(INPUT, &mut buffer) {
+            Ok(count) => count,
+            Err(_) => return None,
+        };
+        if count == 0 {
+            return Some(hasher.finish());
+        }
+        total = match total.checked_add(count as u64) {
+            Some(sum) => sum,
+            None => return None,
+        };
+        hasher.update(buffer.split_at(count).0);
+    }
+}
+
+/// Write all the bytes to standard output. A write may take only some of them.
+/// False if one fails or takes none.
+fn print(text: &[u8]) -> bool
+    always io { specs.Own (λ calls. (left : List ℕ) × WritesOn 1 text.now io.old calls left) io.log }
+    ensures io {
+        elim result [
+          | true ↦ WritesOn 1 text.now io.old io.new []
+          | false ↦ ((left : List ℕ) × WritesOn 1 text.now io.old io.new left) × specs.HasFailed io.new
+        ]
+    }
+{
+    let mut bytes = text;
+    while bytes.len() > 0 {
+        match io::write(OUTPUT, bytes) {
+            Ok(written) => {
+                if written == 0 {
+                    return false;
+                }
+                bytes = bytes.split_at(written).1;
+            }
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
+#[never_panics]
+fn main() -> u8
+    always io { specs.Own (specs.Allowed this-call.inputs.arguments) io.log }
+    ensures io { specs.Exits this-call.inputs.arguments result (specs.all_calls io.log) }
+{
+    let Some(comment) = request(env::args()) else { return 2; };
+    let Some(key_text) = read_all(KEY) else { return 2; };
+    let Some(key) = parse_secret_key(key_text.as_slice()) else { return 2; };
+    let Some(digest) = hash_input() else { return 2; };
+    let mut out = [0u8; 8454];
+    let Some(size) = sign_hashed(&key, &digest, comment, &mut out) else { return 1; };
+    if print(out.split_at(size).0) { 0 } else { 2 }
+}

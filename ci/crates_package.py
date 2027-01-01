@@ -60,7 +60,7 @@ ABOUT = {
     "linear": "2D and 3D binary32 vectors: dot, cross, squared norm and normalize",
     "math": "Reciprocal square root for binary32 and binary64",
     "matrix": "2x2 binary32 matrices: apply, multiply, transpose and determinant",
-    "minisig": "minisign keys and signature files, read and verified",
+    "minisig": "minisign keys and signature files, read, verified and written",
     "numbers": "Number theory above gcd: lemmas on Bezout's identity, modular inverses and lcm, with proved gcd and lcm functions",
     "poly1305": "The Poly1305 one-time authenticator of RFC 8439, whole or in blocks",
     "queue": "A first-in, first-out byte queue in a caller-owned buffer",

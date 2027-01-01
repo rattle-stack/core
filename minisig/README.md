@@ -7,6 +7,9 @@ given the file's BLAKE2b-512 hash. Each public function is proved against a
 nothing can panic. Ed25519 comes from [`stack_ed25519`](../ed25519) and Base64 from
 [`stack_base64`](../base64). The program [minisign_verify](../examples/minisign) uses this library.
 
+It also signs, with a secret key that has no password. The program for that is
+[minisign_sign](../examples/minisign_sign).
+
 **Read this before use.**
 
 - **No theorem here is about security.** Nothing proves that Ed25519 signatures are hard to forge or
@@ -15,7 +18,11 @@ nothing can panic. Ed25519 comes from [`stack_ed25519`](../ed25519) and Base64 f
   the code computes the RFC's procedure.
 - **Nothing shows whose key it is.** Get the public key from a place you trust, and not from beside
   the download.
-- **The proofs do not cover timing.** Everything here is public, and the time depends on it.
+- **The proofs do not cover timing.** What checks a signature handles nothing secret, and its time depends
+  on all of it. The signer hands the seed to Base64 and Ed25519, and the [timing test](../timing/) runs both
+  of those on six secrets. It does not run the signer itself, because that checks its own signature in a time
+  that depends on the signature. A signature is public.
+- **Nothing erases the secret key from memory.**
 - **The library is not audited.**
 
 ## Use
@@ -41,6 +48,10 @@ For a large file, hash it in pieces with `Blake2b` from [`stack_blake2b`](../bla
 | `verify_hashed(key, signature, digest: &[u8; 64]) -> bool` | True exactly if `specs.Verified key signature digest` |
 | `verified_comment(key, signature, digest) -> Option<&[u8]>` | `Some` exactly if `specs.Verified key signature digest`, and then it is the trusted comment |
 
+| `parse_secret_key(text: &[u8]) -> Option<SecretKey>` | `Some(key)` only if `specs.IsSecretKey text key`. `None` only if that holds for no key |
+| `public_of(key: &SecretKey) -> Key` | The public key that belongs to it |
+| `sign_hashed(key, digest, comment, out: &mut [u8; 8454]) -> Option<usize>` | `Some(size)` only if the first `size` bytes of `out` are a text with `specs.Signs key digest comment text`. `None` only if that holds for no text, and then `out` is unchanged |
+
 None of them has a `requires`. `specs.Verified` has four parts:
 
 1. The key id in the signature file is the key's.
@@ -53,6 +64,29 @@ The caller computes the digest, so no contract here says that it is the hash of 
 
 The fields of `Signature` are private, so other crates get the trusted comment only from
 `verified_comment`. The untrusted comment is dropped, since anyone can change it.
+
+## Signing
+
+`specs.Signs` says three things of the text. It is exactly the file that the format gives for this key, hash
+and comment. It is a well-formed signature file. And `specs.Verified` holds for it and the public key of
+`key`, so `verify_hashed` accepts it.
+
+The third would follow from the mathematics of the curve, which is not proved here. Instead `sign_hashed` runs
+`verify_hashed` on its own signature, and returns `None` if that fails. So the contract needs no assumption,
+and a fault in the computer while it signs does not get out as a wrong signature. Checking costs a second
+pass over the curve.
+
+The first line is always `untrusted comment: signature from minisign secret key`, and the algorithm is always
+`ED`. With those, minisign writes the same bytes.
+
+| Secret key file | Decision |
+|---|---|
+| Made by `minisign -G -W`, without a password | Read |
+| With a password | Refused. That needs scrypt, which Core does not have |
+| Minisign's newer type `SL` (SLH-DSA) | Refused |
+| A public key in it that does not belong to the seed | Refused. Signing with such a file can give the secret away in other programs |
+| The checksum at its end | Not looked at. Minisign does not look at it either if there is no password |
+| The first line | Any text |
 
 ## What is accepted
 
@@ -108,6 +142,6 @@ bazel --ignore_all_rc_files run --override_module="rattle=$RATTLE_HOME/rattle" /
 bash minisig/tests/negative.sh
 ```
 
-The consumer returns zero if every case passes, and otherwise the number of the first that fails. The
+The consumer covers the signer too: its output has to be the file that the model makes. It returns zero if every case passes, and otherwise the number of the first that fails. The
 negative control is a verifier that never looks at the signature of the trusted comment. The prover has to
 refuse it, at the clause `comment` and nowhere else.

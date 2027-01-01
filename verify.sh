@@ -40,7 +40,7 @@ targets=(
     //examples/roundtrip:roundtrip //examples/frame:frame //examples/cursor:cursor
     //examples/stream:stream //examples/compressed_receiver:compressed_receiver
     //examples/sealed:sealed //examples/minisign:minisign_verify //examples/age:age_decrypt
-    //examples/age_encrypt:age_encrypt
+    //examples/age_encrypt:age_encrypt //examples/minisign_sign:minisign_sign
 )
 executables=(
     //ascii/tests:ascii_vectors //math/tests:rsqrt_vectors //binary/tests:binary_vectors //linear/tests:linear_vectors

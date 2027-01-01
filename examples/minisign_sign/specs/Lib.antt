@@ -1,0 +1,75 @@
+-- What the program claims.
+
+from Prim.Native.Nat use ℕ
+from Rattle.stack_blake2b.specs.Defs use blake2b
+from Rattle.stack_minisig.specs.Defs use IsSecretKey, Signs
+from Rattle.stack_minisig.types use SecretKey
+pub from Rattle.std.specs.System.Io use Own, all_calls
+from Rattle.std.specs.System.Io use Exchange, Reads, WritesOn, bytes_read, is_transfer
+from RattleIntegers.Integer use negsuc, pos
+from std.Bool use true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- The arguments are the program's name and the trusted comment.
+abbrev pub Asks : (arguments : List (List ℕ)) (comment : List ℕ) → Type 0
+Asks arguments comment = (name : List ℕ) × (arguments ≡ name ∷ comment ∷ [])
+
+-- The calls after `before` are reads of `file`, and these are the bytes that they gave. One that fails gives
+-- none.
+pub data ReadsOn (file : ℕ) (before : List Exchange) : (after : List Exchange) (bytes : List ℕ) → Type 0 where
+  no_read_yet : ReadsOn file before before []
+  one_more_read : {middle after : List Exchange} {bytes : List ℕ} {size : ℕ}
+      → ReadsOn file before middle bytes
+      → (it : Reads file size middle after)
+      → ReadsOn file before after (bytes ++ bytes_read it.call)
+
+-- The last of them found the end. So these are all the bytes that there were.
+abbrev pub ReadsAll : (file : ℕ) (before after : List Exchange) (bytes : List ℕ) → Type 0
+ReadsAll file before after bytes =
+  (middle : List Exchange) × (size : ℕ) × ReadsOn file before middle bytes
+  × (it : Reads file size middle after) × (it.call.result ≡ pos 0)
+
+-- The last call gave an error, or was a write that took nothing.
+abbrev pub HasFailed : List Exchange → Type 0
+HasFailed calls =
+  (earlier : List Exchange) × (last : Exchange) × (earlier ++ [ last ] ≡ calls)
+  × (((error : ℕ) × (last.result ≡ negsuc error))
+    ⊎ ((is_transfer "write" 1 last ≡ true) × (last.result ≡ pos 0)))
+
+-- So far the program has only read: first the key file, on descriptor 3, and then its input.
+abbrev pub Quiet : List Exchange → Type 0
+Quiet calls =
+  (middle : List Exchange) × (some_key some_text : List ℕ)
+  × ReadsOn 3 [] middle some_key × ReadsOn 0 middle calls some_text
+
+-- The program has read a secret key file and all its input. `file` is the signature file for that key,
+-- that input and the comment, and whoever checks it with the public key of `key` accepts it. Each call
+-- since then was a write to standard output of what was left of that file. Now `left` is left.
+pub record Sending (arguments : List (List ℕ)) (calls : List Exchange) (left : List ℕ) : Type 0 where
+  pub middle : List Exchange
+  pub reads : List Exchange
+  pub comment : List ℕ
+  pub key_text : List ℕ
+  pub key : SecretKey
+  pub text : List ℕ
+  pub file : List ℕ
+  pub asks : Asks arguments comment
+  pub key_read : ReadsAll 3 [] middle key_text
+  pub key_is : IsSecretKey key_text key
+  pub text_read : ReadsAll 0 middle reads text
+  pub signs : Signs key (blake2b 64 [] text) comment file
+  pub writes : WritesOn 1 file reads calls left
+
+-- At every moment.
+abbrev pub Allowed : (arguments : List (List ℕ)) → List Exchange → Type 0
+Allowed arguments calls = Quiet calls ⊎ ((left : List ℕ) × Sending arguments calls left)
+
+-- 0 means that the whole signature file is written. After anything else, either nothing was written, or a
+-- write failed.
+abbrev pub Exits : (arguments : List (List ℕ)) (status : ℕ) → List Exchange → Type 0
+Exits arguments status calls =
+  ((status ≡ 0) × Sending arguments calls [])
+  ⊎ (((status ≡ 0) → ⊥)
+    × (Quiet calls ⊎ (((left : List ℕ) × Sending arguments calls left) × HasFailed calls)))

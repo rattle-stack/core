@@ -1,11 +1,13 @@
-//! Known answers for the minisign reader and verifier. Each failing case returns a distinct process
+//! Known answers for the minisign reader, verifier and signer. Each failing case returns a distinct process
 //! exit code.
 #![total]
 
 mod cases;
 
 use stack_blake2b::blake2b512;
-use stack_minisig::{parse_key, parse_signature, verified_comment, verify_hashed};
+use stack_minisig::{
+    parse_key, parse_secret_key, parse_signature, public_of, sign_hashed, verified_comment, verify_hashed,
+};
 
 /// What happened to a key, a signature file and a file.
 #[derive(Clone, Copy, PartialEq)]
@@ -31,6 +33,17 @@ fn check(key: &[u8], signature: &[u8], file: &[u8], expected: Answer, comment: &
         Some(found) => passed && expected == Answer::Verified && same(found, comment),
         None => !passed && expected == Answer::Refused,
     }
+}
+
+/// Whether signing gives this signature file, which then verifies. An empty one stands for a refusal.
+fn signs(key: &[u8], file: &[u8], comment: &[u8], expected: &[u8]) -> bool {
+    let Some(key) = parse_secret_key(key) else { return expected.len() == 0; };
+    let digest = blake2b512(file);
+    let mut out = [0u8; 8454];
+    let Some(size) = sign_hashed(&key, &digest, comment, &mut out) else { return expected.len() == 0; };
+    let text = out.split_at(size).0;
+    let Some(signature) = parse_signature(text) else { return false; };
+    same(text, expected) && verify_hashed(&public_of(&key), &signature, &digest)
 }
 
 fn main() -> u8 {

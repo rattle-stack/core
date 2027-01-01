@@ -49,7 +49,7 @@ A proof is only as good as its contract, so we [attacked our own contracts](docs
 | [AEAD](aead/) | ChaCha20-Poly1305 of RFC 8439: encrypt and authenticate in place. Opening is proved to accept exactly the right tag, and to give the message back. | chacha20, poly1305, tagcmp |
 | [X25519](x25519/) | Agree on a shared secret, equal to the procedure of RFC 7748 for every key. Derive keys from it with HKDF. | None |
 | [Ed25519](ed25519/) | Public keys, signatures and their verification, equal to the procedure of RFC 8032 for every input. The mathematics of the curve is not part of the proof. | sha512 |
-| [minisig](minisig/) | Reads minisign keys and signature files, and accepts exactly the signatures that its written definition does. The [command](examples/minisign/) checks a download. | base64, ed25519 |
+| [minisig](minisig/) | Reads minisign keys and signature files, and accepts exactly the signatures that its written definition does. Signs too, and checks each signature before it is returned. Commands [check](examples/minisign/) and [sign](examples/minisign_sign/) files. | base64, ed25519 |
 | [age](age/) | Reads and writes the files that age encrypts to an X25519 recipient: the keys, the header and each chunk of the payload. The caller puts the chunks together. | aead, base64, hkdf, hmac, x25519 |
 
 The cryptography libraries are proved equal to their published standards. The proofs do not cover timing, so a separate [timing test](timing/) runs the compiled code with different secrets and fails if any jump, memory address or division depends on them. Nobody has audited these libraries. Do not protect real secrets with them.
@@ -100,6 +100,8 @@ A truncated word returns the original cursor, zero and `false`. A zero word can 
 [Agree on a key and send an encrypted message](examples/sealed/) joins X25519, HKDF and ChaCha20-Poly1305 in three short proved functions.
 
 [Check a signed download](examples/minisign/) with a command whose whole program is proved. It exits with 0 only if the minisign signature is right for the bytes that it read. Try it on Zig's releases.
+
+[Sign a file](examples/minisign_sign/) for the `minisign` program. The signature is checked before it is written, and the contract says so.
 
 [Decrypt an age file](examples/age/) with a command whose whole program is proved. It writes nothing unless every byte of the file is right.
 
