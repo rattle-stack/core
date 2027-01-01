@@ -1,0 +1,224 @@
+-- One value has one encoding only, and one text has one value only.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.stack_cbor.specs.Defs use
+    ArrayOf, Each, EachPair, Has, IsBytes, IsFloat, IsNegative, IsSimple, IsText, IsUnsigned, Item, Leaf, MapOf,
+    Rising, TagOf, Word, head, joined, less, paired
+from Rattle.stack_cbor.specs.Lemmas.Heads use head-cut
+from Rattle.stack_cbor.specs.Lemmas.Items use item-cut, joined-cut
+from Rattle.stack_cbor.specs.Lemmas.Order use less-itself, less-trans, rising-above
+from Rattle.stack_cbor.types use Double, FloatBits, Half, Single
+from native.List use length
+from std.Bool use true
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- When two items stand for the same value
+
+-- The same number, the same bytes, the same text, the same simple value, or a floating-point number with the same
+-- bits in the same format.
+abbrev pub SameLeaf : (one other : List ℕ) → Type 0
+SameLeaf one other =
+  ((n : ℕ) × IsUnsigned n one × IsUnsigned n other) ⊎ (((n : ℕ) × IsNegative n one × IsNegative n other)
+  ⊎ (((content : List ℕ) × IsBytes content one × IsBytes content other)
+  ⊎ (((content : List ℕ) × IsText content one × IsText content other)
+  ⊎ (((n : ℕ) × IsSimple n one × IsSimple n other)
+  ⊎ ((bits : FloatBits) × IsFloat bits one × IsFloat bits other)))))
+
+-- As many items, and each has the same value as the one at its place.
+abbrev pub EachSame : (Same : List ℕ → List ℕ → Type 0) → (items others : List (List ℕ)) → Type 0
+EachSame Same [] [] = Unit {0}
+EachSame Same [] (other ∷ others) = ⊥
+EachSame Same (one ∷ items) [] = ⊥
+EachSame Same (one ∷ items) (other ∷ others) = Same one other × EachSame Same items others
+
+-- Each pair of the first map has a pair in the second, at any place, with the same key and the same value.
+abbrev pub Within : (Same : List ℕ → List ℕ → Type 0) → (pairs others : List (List ℕ × List ℕ)) → Type 0
+Within Same [] others = Unit {0}
+Within Same (one ∷ pairs) others =
+  ((key : List ℕ) × (value : List ℕ) × Has key value others × Same one.0 key × Same one.1 value)
+    × Within Same pairs others
+
+-- Two items stand for the same value. This is the comparison of section 5.6.1, except that 0.0 and -0.0 are not the
+-- same here, and neither are two NaNs with different signs. The order of a map's pairs is not part of a map, so two
+-- maps are the same if each has the pairs of the other.
+abbrev pub Same : (depth : ℕ) → (one other : List ℕ) → Type 0
+Same zero one other = SameLeaf one other
+Same (suc depth) one other =
+  SameLeaf one other
+  ⊎ (((items : List (List ℕ)) × (others : List (List ℕ)) × ArrayOf (Item depth) items one
+      × ArrayOf (Item depth) others other × EachSame (Same depth) items others)
+  ⊎ (((pairs : List (List ℕ × List ℕ)) × (others : List (List ℕ × List ℕ)) × MapOf (Item depth) pairs one
+      × MapOf (Item depth) others other × Within (Same depth) pairs others × Within (Same depth) others pairs)
+  ⊎ ((n : ℕ) × (content : List ℕ) × (content' : List ℕ) × TagOf (Item depth) n content one
+      × TagOf (Item depth) n content' other × Same depth content content')))
+
+-- ---- One value, one encoding
+
+float-one : (bits : FloatBits) (one other : List ℕ) → IsFloat bits one → IsFloat bits other → one ≡ other
+float-one (Half bits) one other (_, a) (_, b) = a ∙ sym b
+float-one (Single bits) one other (_, _, a) (_, _, b) = a ∙ sym b
+float-one (Double bits) one other (_, _, a) (_, _, b) = a ∙ sym b
+
+leaf-one : (one other : List ℕ) → SameLeaf one other → one ≡ other
+leaf-one one other (inl (n, (_, a), (_, b))) = a ∙ sym b
+leaf-one one other (inr (inl (n, (_, a), (_, b)))) = a ∙ sym b
+leaf-one one other (inr (inr (inl (c, (_, a), (_, b))))) = a ∙ sym b
+leaf-one one other (inr (inr (inr (inl (c, (_, _, a), (_, _, b)))))) = a ∙ sym b
+leaf-one one other (inr (inr (inr (inr (inl (n, (_, a), (_, b))))))) = a ∙ sym b
+leaf-one one other (inr (inr (inr (inr (inr (bits, a, b)))))) = float-one bits one other a b
+
+each-one :
+  (Same : List ℕ → List ℕ → Type 0) → ((one other : List ℕ) → Same one other → one ≡ other)
+  → (items others : List (List ℕ)) → EachSame Same items others → items ≡ others
+each-one Same same [] [] _ = refl
+each-one Same same [] (other ∷ others) is = absurd is
+each-one Same same (one ∷ items) [] is = absurd is
+each-one Same same (one ∷ items) (other ∷ others) (is, each) =
+  λ i. same one other is i ∷ each-one Same same items others each i
+
+within-has :
+  (Same : List ℕ → List ℕ → Type 0) → ((one other : List ℕ) → Same one other → one ≡ other)
+  → (pairs others : List (List ℕ × List ℕ)) → Within Same pairs others
+  → (key value : List ℕ) → Has key value pairs → Has key value others
+within-has Same same [] others _ key value has = absurd has
+within-has Same same (one ∷ pairs) others ((k, v, has, a, b), _) key value (inl (is, is')) =
+  subst (λ key. Has key value others) (sym (is ∙ same one.0 k a))
+    (subst (λ value. Has k value others) (sym (is' ∙ same one.1 v b)) has)
+within-has Same same (one ∷ pairs) others (_, more) key value (inr has) =
+  within-has Same same pairs others more key value has
+
+-- Two lists of pairs with rising keys that have the same pairs are the same list.
+pub rising-same :
+  (before : List ℕ) (pairs others : List (List ℕ × List ℕ)) → Rising before pairs → Rising before others
+  → ((key value : List ℕ) → Has key value pairs → Has key value others)
+  → ((key value : List ℕ) → Has key value others → Has key value pairs)
+  → pairs ≡ others
+rising-same before [] [] _ _ _ _ = refl
+rising-same before [] ((k, v) ∷ others) _ _ _ back = absurd (back k v (inl (refl, refl)))
+rising-same before ((k, v) ∷ pairs) [] _ _ to _ = absurd (to k v (inl (refl, refl)))
+rising-same before ((k, v) ∷ pairs) ((k', v') ∷ others) (_, up) (_, up') to back =
+  let (key, value) = first (to k v (inl (refl, refl))) (back k' v' (inl (refl, refl))) in
+  let up'' : Rising k others = subst (λ k. Rising k others) (sym key) up' in
+  let rest =
+    rising-same k pairs others up up''
+      (λ a b has. later k' v' a b others (to a b (inr has)) (λ is. above k a b pairs up has (is ∙ sym key)))
+      (λ a b has. later k v a b pairs (back a b (inr has)) (λ is. above k a b others up'' has is)) in
+  λ i. (key i, value i) ∷ rest i
+  where
+    above : (k a b : List ℕ) (pairs : List (List ℕ × List ℕ)) → Rising k pairs → Has a b pairs → a ≡ k → ⊥
+    above k a b pairs up has is = less-itself k (subst (λ a. less k a ≡ true) is (rising-above k a b pairs up has))
+    later :
+      (k v a b : List ℕ) (pairs : List (List ℕ × List ℕ)) → Has a b ((k, v) ∷ pairs) → (a ≡ k → ⊥) → Has a b pairs
+    later k v a b pairs (inl (is, _)) not = absurd (not is)
+    later k v a b pairs (inr has) _ = has
+    first : Has k v ((k', v') ∷ others) → Has k' v' ((k, v) ∷ pairs) → (k ≡ k') × (v ≡ v')
+    first (inl is) _ = is
+    first (inr has) (inl (a, b)) = (sym a, sym b)
+    first (inr has) (inr has') =
+      absurd (less-itself k (less-trans k k' k (rising-above k k' v' pairs up has') (rising-above k' k v others up' has)))
+
+-- Two items in deterministic form that stand for the same value are the same bytes.
+pub one-encoding : (depth : ℕ) (one other : List ℕ) → Same depth one other → one ≡ other
+one-encoding zero one other same = leaf-one one other same
+one-encoding (suc depth) one other (inl same) = leaf-one one other same
+one-encoding (suc depth) one other (inr (inl (items, others, (_, _, a), (_, _, b), each))) =
+  let is = each-one (Same depth) (one-encoding depth) items others each in
+  a ∙ (λ i. head 4 (length (is i)) ++ joined (is i)) ∙ sym b
+one-encoding (suc depth) one other (inr (inr (inl (pairs, others, (_, _, up, a), (_, _, up', b), to, back)))) =
+  let is =
+    rising-same [] pairs others up up' (within-has (Same depth) (one-encoding depth) pairs others to)
+      (within-has (Same depth) (one-encoding depth) others pairs back) in
+  a ∙ (λ i. head 5 (length (is i)) ++ paired (is i)) ∙ sym b
+one-encoding (suc depth) one other (inr (inr (inr (n, content, content', (_, _, a), (_, _, b), same)))) =
+  a ∙ ap (λ c. head 6 n ++ c) (one-encoding depth content content' same) ∙ sym b
+
+-- ---- Each item stands for the same value as itself
+
+leaf-itself : (one : List ℕ) → Leaf one → SameLeaf one one
+leaf-itself one (inl (n, is)) = inl (n, is, is)
+leaf-itself one (inr (inl (n, is))) = inr (inl (n, is, is))
+leaf-itself one (inr (inr (inl (c, is)))) = inr (inr (inl (c, is, is)))
+leaf-itself one (inr (inr (inr (inl (c, is))))) = inr (inr (inr (inl (c, is, is))))
+leaf-itself one (inr (inr (inr (inr (inl (n, is)))))) = inr (inr (inr (inr (inl (n, is, is)))))
+leaf-itself one (inr (inr (inr (inr (inr (bits, is)))))) = inr (inr (inr (inr (inr (bits, is, is)))))
+
+each-itself :
+  (depth : ℕ) → ((one : List ℕ) → Item depth one → Same depth one one) → (items : List (List ℕ))
+  → Each (Item depth) items → EachSame (Same depth) items items
+each-itself depth same [] _ = tt
+each-itself depth same (item ∷ items) (here, each) = (same item here, each-itself depth same items each)
+
+within-itself :
+  (depth : ℕ) → ((one : List ℕ) → Item depth one → Same depth one one) → (some' pairs : List (List ℕ × List ℕ))
+  → EachPair (Item depth) some' → ((key value : List ℕ) → Has key value some' → Has key value pairs)
+  → Within (Same depth) some' pairs
+within-itself depth same [] pairs _ _ = tt
+within-itself depth same ((key, value) ∷ more) pairs (k, v, each) to =
+  ((key, value, to key value (inl (refl, refl)), same key k, same value v),
+    within-itself depth same more pairs each (λ a b has. to a b (inr has)))
+
+pub same-itself : (depth : ℕ) (one : List ℕ) → Item depth one → Same depth one one
+same-itself zero one leaf = leaf-itself one leaf
+same-itself (suc depth) one (inl leaf) = inl (leaf-itself one leaf)
+same-itself (suc depth) one (inr (inl (items, (word, each, is)))) =
+  inr (inl (items, items, (word, each, is), (word, each, is), each-itself depth (same-itself depth) items each))
+same-itself (suc depth) one (inr (inr (inl (pairs, (word, each, up, is))))) =
+  let within = within-itself depth (same-itself depth) pairs pairs each (λ _ _ has. has) in
+  inr (inr (inl (pairs, pairs, (word, each, up, is), (word, each, up, is), within, within)))
+same-itself (suc depth) one (inr (inr (inr (n, content, (word, item, is))))) =
+  inr (inr (inr (n, content, content, (word, item, is), (word, item, is), same-itself depth content item)))
+
+-- ---- One text, one value
+
+number-same : (major n m : ℕ) (text : List ℕ) → Word n → Word m → text ≡ head major n → text ≡ head major m → n ≡ m
+number-same major n m text word word' a b =
+  (head-cut major major n m [] [] word word' (append-nil (head major n) ∙ sym a ∙ b ∙ sym (append-nil (head major m)))).1
+
+pub unsigned-same : (n m : ℕ) (text : List ℕ) → IsUnsigned n text → IsUnsigned m text → n ≡ m
+unsigned-same n m text (word, a) (word', b) = number-same 0 n m text word word' a b
+
+pub negative-same : (n m : ℕ) (text : List ℕ) → IsNegative n text → IsNegative m text → n ≡ m
+negative-same n m text (word, a) (word', b) = number-same 1 n m text word word' a b
+
+pub bytes-same : (one other text : List ℕ) → IsBytes one text → IsBytes other text → one ≡ other
+bytes-same one other text (word, a) (word', b) =
+  (head-cut 2 2 (length one) (length other) one other word word' (sym a ∙ b)).2
+
+pub text-same : (one other text : List ℕ) → IsText one text → IsText other text → one ≡ other
+text-same one other text (word, _, a) (word', _, b) =
+  (head-cut 3 3 (length one) (length other) one other word word' (sym a ∙ b)).2
+
+pub array-same :
+  (depth : ℕ) (items others : List (List ℕ)) (text : List ℕ) → ArrayOf (Item depth) items text
+  → ArrayOf (Item depth) others text → items ≡ others
+array-same depth items others text (word, each, a) (word', each', b) =
+  let (_, size, rest) = head-cut 4 4 (length items) (length others) (joined items) (joined others) word word' (sym a ∙ b) in
+  (joined-cut (Item depth) (item-cut depth) items others [] [] size each each' (ap (λ l. l ++ []) rest)).0
+
+pub pairs-cut :
+  (depth : ℕ) (pairs others : List (List ℕ × List ℕ)) → length pairs ≡ length others → EachPair (Item depth) pairs
+  → EachPair (Item depth) others → paired pairs ≡ paired others → pairs ≡ others
+pairs-cut depth [] [] _ _ _ _ = refl
+pairs-cut depth [] (other ∷ others) size _ _ _ = absurd (omega only size)
+pairs-cut depth (one ∷ pairs) [] size _ _ _ = absurd (omega only size)
+pairs-cut depth ((k, v) ∷ pairs) ((k', v') ∷ others) size (a, b, each) (a', b', each') is =
+  let (key, more) = item-cut depth k k' (v ++ paired pairs) (v' ++ paired others) a a' is in
+  let (value, rest) = item-cut depth v v' (paired pairs) (paired others) b b' more in
+  let tail = pairs-cut depth pairs others (omega only size) each each' rest in
+  λ i. (key i, value i) ∷ tail i
+
+pub map-same :
+  (depth : ℕ) (pairs others : List (List ℕ × List ℕ)) (text : List ℕ) → MapOf (Item depth) pairs text
+  → MapOf (Item depth) others text → pairs ≡ others
+map-same depth pairs others text (word, each, _, a) (word', each', _, b) =
+  let (_, size, rest) =
+    head-cut 5 5 (length pairs) (length others) (paired pairs) (paired others) word word' (sym a ∙ b) in
+  pairs-cut depth pairs others size each each' rest
+
+pub tag-same :
+  (depth n m : ℕ) (one other text : List ℕ) → TagOf (Item depth) n one text → TagOf (Item depth) m other text
+  → (n ≡ m) × (one ≡ other)
+tag-same depth n m one other text (word, _, a) (word', _, b) =
+  let (_, number, rest) = head-cut 6 6 n m one other word word' (sym a ∙ b) in (number, rest)

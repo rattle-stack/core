@@ -78,6 +78,7 @@ TESTS = [
     ("webhook/tests", "webhook_vectors", "webhook"),
     ("paseto/tests", "paseto_vectors", "paseto"),
     ("aesgcm/tests", "aesgcm_vectors", "aesgcm"),
+    ("cbor/tests", "cbor_vectors", "cbor"),
 ]
 FOLDERS = ("src", "specs", "lemmas", "proofs")
 MODULE = """bazel_dep(name = "rattle")

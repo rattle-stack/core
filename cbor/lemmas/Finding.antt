@@ -1,0 +1,58 @@
+-- Looking for a key in the pairs of a map.
+
+from Prim.Native.Nat use ℕ, ◌<◌
+from Rattle.stack_cbor.specs.Defs use Has, MembersLeft, paired
+from Rattle.stack_cbor.specs.Lemmas.Items use item-nonempty
+from native.List use length, length-append
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌≡◌
+
+-- The pairs that were passed do not have the key: the rest has the same values for it.
+abbrev pub Passed : (key : List ℕ) (start rest : List ℕ) → Type 0
+Passed key start rest =
+  (pairs : List (List ℕ × List ℕ)) → MembersLeft pairs start
+  → (more : List (List ℕ × List ℕ)) × MembersLeft more rest × ((value : List ℕ) → Has key value pairs → Has key value more)
+      × ((value : List ℕ) → Has key value more → Has key value pairs)
+
+pub passed-first : (key start : List ℕ) → Passed key start start
+passed-first key start pairs left = (pairs, left, (λ _ has. has), (λ _ has. has))
+
+pub passed-next :
+  (key start rest rest' one value : List ℕ) → Passed key start rest → one ≢ key
+  → ((pairs : List (List ℕ × List ℕ)) → MembersLeft pairs rest
+      → (more : List (List ℕ × List ℕ)) × (pairs ≡ (one, value) ∷ more) × MembersLeft more rest')
+  → Passed key start rest'
+passed-next key start rest rest' one value passed other next pairs left =
+  let (here, left', to, back) = passed pairs left in
+  let (more, is, left'') = next here left' in
+  (more, left'',
+    (λ v has. not_first v more (subst (Has key v) is (to v has))),
+    (λ v has. back v (subst (Has key v) (sym is) (inr has))))
+  where
+    not_first : (v : List ℕ) (more : List (List ℕ × List ℕ)) → Has key v ((one, value) ∷ more) → Has key v more
+    not_first v more (inl (same, _)) = absurd (other (sym same))
+    not_first v more (inr has) = has
+
+pub passed-found :
+  (key start rest rest' one value : List ℕ) → Passed key start rest → one ≡ key
+  → ((pairs : List (List ℕ × List ℕ)) → MembersLeft pairs rest
+      → (more : List (List ℕ × List ℕ)) × (pairs ≡ (one, value) ∷ more) × MembersLeft more rest')
+  → (pairs : List (List ℕ × List ℕ)) → MembersLeft pairs start → Has key value pairs
+passed-found key start rest rest' one value passed same next pairs left =
+  let (here, left', _, back) = passed pairs left in
+  let (more, is, _) = next here left' in
+  back value (subst (Has key value) (sym is) (inl (sym same, refl)))
+
+pub passed-all :
+  (key start rest : List ℕ) → Passed key start rest → MembersLeft [] rest
+  → (pairs : List (List ℕ × List ℕ)) → MembersLeft pairs start → (value : List ℕ) → Has key value pairs → ⊥
+passed-all key start rest passed (_, empty) pairs left value has =
+  let (more, left', to, _) = passed pairs left in none more left' (to value has)
+  where
+    pair-long : (one : List ℕ × List ℕ) (more : List (List ℕ × List ℕ)) → MembersLeft (one ∷ more) rest → 0 < length rest
+    pair-long one more ((a, _, _), is) =
+      omega only (item-nonempty 127 one.0 a, ap length is, length-append one.0 (one.1 ++ paired more))
+    none : (more : List (List ℕ × List ℕ)) → MembersLeft more rest → Has key value more → ⊥
+    none [] _ has = has
+    none (one ∷ more) left _ = absurd (omega only (pair-long one more left, ap length empty))

@@ -1,0 +1,125 @@
+-- Heads: the first byte, the bytes after it, and why one text has only one head at its front.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian
+from Rattle.stack_cbor.specs.Defs use Word, head
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The low five bits of the first byte say where the argument is, and it is not one that has a shorter head.
+abbrev pub Sized : (info n : ℕ) → Type 0
+Sized info n =
+  ((info < 24) × (n ≡ info))
+  ⊎ (((info ≡ 24) × (24 ≤ n) × (n < 256))
+  ⊎ (((info ≡ 25) × (256 ≤ n) × (n < 65536))
+  ⊎ (((info ≡ 26) × (65536 ≤ n) × (n < 4294967296))
+  ⊎ ((info ≡ 27) × (4294967296 ≤ n) × (n < 18446744073709551616)))))
+
+-- How many bytes of the argument follow.
+abbrev pub width : (info : ℕ) → ℕ
+width info = cond (ltb info 24) 0 (cond (eqb info 24) 1 (cond (eqb info 25) 2 (cond (eqb info 26) 4 8)))
+
+abbrev pub extra : (info n : ℕ) → List ℕ
+extra info n = big_endian (width info) n
+
+pub sized : (n : ℕ) → Word n → (info : ℕ) × Sized info n
+sized n word =
+  let cases : (n < 24) ⊎ ((24 ≤ n × n < 256) ⊎ ((256 ≤ n × n < 65536) ⊎ ((65536 ≤ n × n < 4294967296)
+    ⊎ (4294967296 ≤ n)))) = omega in
+  elim cases
+    [ inl a ↦ (n, inl (a, refl))
+    | inr (inl b) ↦ (24, inr (inl (refl, b.0, b.1)))
+    | inr (inr (inl c)) ↦ (25, inr (inr (inl (refl, c.0, c.1))))
+    | inr (inr (inr (inl d))) ↦ (26, inr (inr (inr (inl (refl, d.0, d.1)))))
+    | inr (inr (inr (inr e))) ↦ (27, inr (inr (inr (inr (refl, e, word))))) ]
+
+pub sized-info : (info n : ℕ) → Sized info n → info < 28
+sized-info info n is = grind only is
+
+pub sized-word : (info n : ℕ) → Sized info n → Word n
+sized-word info n is = grind only is
+
+pub head-is : (major info n : ℕ) → Sized info n → head major n ≡ (major * 32 + info) ∷ extra info n
+head-is major info n (inl (small, is)) =
+  subst (λ k. head major k ≡ (major * 32 + info) ∷ extra info k) (sym is) (grind only small)
+head-is major info n (inr (inl (is, low, high))) = subst (λ k. head major n ≡ (major * 32 + k) ∷ extra k n) (sym is) (grind only (low, high))
+head-is major info n (inr (inr (inl (is, low, high)))) = subst (λ k. head major n ≡ (major * 32 + k) ∷ extra k n) (sym is) (grind only (low, high))
+head-is major info n (inr (inr (inr (inl (is, low, high))))) = subst (λ k. head major n ≡ (major * 32 + k) ∷ extra k n) (sym is) (grind only (low, high))
+head-is major info n (inr (inr (inr (inr (is, low, high))))) = subst (λ k. head major n ≡ (major * 32 + k) ∷ extra k n) (sym is) (grind only (low, high))
+
+-- Reading the bytes back.
+pub again1 : (n : ℕ) → n < 256 → of_big_endian (big_endian 1 n) ≡ n
+again1 n fits = omega only fits
+
+pub again2 : (n : ℕ) → n < 65536 → of_big_endian (big_endian 2 n) ≡ n
+again2 n fits = omega only fits
+
+pub again4 : (n : ℕ) → n < 4294967296 → of_big_endian (big_endian 4 n) ≡ n
+again4 n fits = omega only fits
+
+pub again8 : (n : ℕ) → Word n → of_big_endian (big_endian 8 n) ≡ n
+again8 n fits = omega only fits
+
+pub big-length : (count n : ℕ) → length (big_endian count n) ≡ count
+big-length zero n = refl
+big-length (suc count) n = ap suc (big-length count n)
+
+-- Two lists with a front of the same length.
+pub same-fronts :
+  {A : Type 0} (a b x y : List A) → length a ≡ length b → a ++ x ≡ b ++ y → (a ≡ b) × (x ≡ y)
+same-fronts [] [] x y _ is = (refl, is)
+same-fronts [] (b ∷ two) x y long _ = absurd (omega only long)
+same-fronts (a ∷ one) [] x y long _ = absurd (omega only long)
+same-fronts (a ∷ one) (b ∷ two) x y long is =
+  let first : a ≡ b = cc only is in
+  let rest : one ++ x ≡ two ++ y = cc only is in
+  let more = same-fronts one two x y (omega only long) rest in
+  ((λ i. first i ∷ more.0 i), more.1)
+
+pub extra-cut :
+  (info n n' : ℕ) (x y : List ℕ) → Sized info n → Sized info n' → extra info n ++ x ≡ extra info n' ++ y
+  → (n ≡ n') × (x ≡ y)
+extra-cut info n n' x y one two is =
+  let (front, rest) =
+    same-fronts (extra info n) (extra info n') x y (big-length (width info) n ∙ sym (big-length (width info) n')) is in
+  (go one two front, rest)
+  where
+    go : Sized info n → Sized info n' → extra info n ≡ extra info n' → n ≡ n'
+    go (inl (small, a)) two is = grind only (small, a, two)
+    go (inr (inl (at, low, high))) two is =
+      let b : (24 ≤ n') × (n' < 256) = grind only (at, two) in
+      sym (again1 n high) ∙ ap of_big_endian (subst (λ k. extra k n ≡ extra k n') at is) ∙ again1 n' b.1
+    go (inr (inr (inl (at, low, high)))) two is =
+      let b : (24 ≤ n') × (n' < 65536) = grind only (at, two) in
+      sym (again2 n high) ∙ ap of_big_endian (subst (λ k. extra k n ≡ extra k n') at is) ∙ again2 n' b.1
+    go (inr (inr (inr (inl (at, low, high))))) two is =
+      let b : (24 ≤ n') × (n' < 4294967296) = grind only (at, two) in
+      sym (again4 n high) ∙ ap of_big_endian (subst (λ k. extra k n ≡ extra k n') at is) ∙ again4 n' b.1
+    go (inr (inr (inr (inr (at, low, high))))) two is =
+      let b : (24 ≤ n') × Word n' = grind only (at, two) in
+      sym (again8 n high) ∙ ap of_big_endian (subst (λ k. extra k n ≡ extra k n') at is) ∙ again8 n' b.1
+
+-- One head at the front of a text: the same major type, the same argument, and the same rest.
+pub head-cut :
+  (major major' n n' : ℕ) (x y : List ℕ) → Word n → Word n' → head major n ++ x ≡ head major' n' ++ y
+  → (major ≡ major') × (n ≡ n') × (x ≡ y)
+head-cut major major' n n' x y word word' is =
+  let (info, size) = sized n word in
+  let (info', size') = sized n' word' in
+  let both : (major * 32 + info) ∷ (extra info n ++ x) ≡ (major' * 32 + info') ∷ (extra info' n' ++ y) =
+    ap (λ l. l ++ x) (sym (head-is major info n size)) ∙ is ∙ ap (λ l. l ++ y) (head-is major' info' n' size') in
+  let first : major * 32 + info ≡ major' * 32 + info' = cc only both in
+  let rest : extra info n ++ x ≡ extra info' n' ++ y = cc only both in
+  let same : info ≡ info' = omega only (first, sized-info info n size, sized-info info' n' size') in
+  let more = extra-cut info n n' x y size (subst (λ k. Sized k n') (sym same) size')
+    (rest ∙ ap (λ k. extra k n' ++ y) (sym same)) in
+  (omega only (first, same), more.0, more.1)
+
+pub head-nonempty : (major n : ℕ) → Word n → 1 ≤ length (head major n)
+head-nonempty major n word =
+  let (info, size) = sized n word in
+  omega only (ap length (head-is major info n size))

@@ -1,0 +1,86 @@
+-- Passing over an item by counting the items that have to come.
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.stack_cbor.specs.Defs use Each, Item, joined
+from Rattle.stack_cbor.specs.Lemmas.Frames use No
+from Rattle.stack_cbor.specs.Lemmas.Items use Front, each-map, front-cut, item-deeper, item-front, item-nonempty, kids
+from native.List use length, length-append
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub joined-append : (a b : List (List ℕ)) → joined (a ++ b) ≡ joined a ++ joined b
+joined-append [] b = refl
+joined-append (item ∷ a) b = ap (λ l. item ++ l) (joined-append a b) ∙ sym (append_assoc item (joined a) (joined b))
+
+pub each-append :
+  (Item : List ℕ → Type 0) (a b : List (List ℕ)) → Each Item a → Each Item b → Each Item (a ++ b)
+each-append Item [] b _ two = two
+each-append Item (item ∷ a) b (one, each) two = (one, each-append Item a b each two)
+
+-- Every item has a byte.
+pub joined-size :
+  (depth : ℕ) (items : List (List ℕ)) → Each (Item depth) items → length items ≤ length (joined items)
+joined-size depth [] _ = omega
+joined-size depth (item ∷ items) (one, each) =
+  omega only (item-nonempty depth item one, joined-size depth items each, length-append item (joined items))
+
+-- If an item stands at the front of `text`, then `left` items stand at the front of `rest`, and after them comes the
+-- same as after that item.
+abbrev pub Still : (text rest : List ℕ) (left : ℕ) → Type 0
+Still text rest left =
+  (one after : List ℕ) → Item 128 one → text ≡ one ++ after
+  → (items : List (List ℕ)) × (length items ≡ left) × Each (Item 128) items × (rest ≡ joined items ++ after)
+
+pub still-first : (text : List ℕ) → Still text text 1
+still-first text one after item is =
+  ([ one ], refl, (item, tt), is ∙ ap (λ l. l ++ after) (sym (append-nil one)))
+
+pub still-small :
+  (text rest : List ℕ) (left : ℕ) → Still text rest left → (one after : List ℕ) → Item 128 one → text ≡ one ++ after
+  → left ≤ length rest
+still-small text rest left still one after item is =
+  let (items, size, each, rest_is) = still one after item is in
+  omega only (size, joined-size 128 items each, ap length rest_is, length-append (joined items) after)
+
+pub still-none :
+  (text rest : List ℕ) (left : ℕ) → Still text rest left → 0 < left → No 128 rest → No 128 text
+still-none text rest left still some' none one after item is =
+  let (items, size, each, rest_is) = still one after item is in go items size each rest_is
+  where
+    go : (items : List (List ℕ)) → length items ≡ left → Each (Item 128) items → rest ≡ joined items ++ after → ⊥
+    go [] size _ _ = absurd (omega only (size, some'))
+    go (first ∷ items) _ (one, _) rest_is =
+      none first (joined items ++ after) one (rest_is ∙ append_assoc first (joined items) after)
+
+pub still-end : (text rest : List ℕ) → Still text rest 0 → (one after : List ℕ) → Item 128 one → text ≡ one ++ after → rest ≡ after
+still-end text rest still one after item is =
+  let (items, size, _, rest_is) = still one after item is in go items size rest_is
+  where
+    go : (items : List (List ℕ)) → length items ≡ 0 → rest ≡ joined items ++ after → rest ≡ after
+    go [] _ rest_is = rest_is
+    go (first ∷ items) size _ = absurd (omega only size)
+
+pub still-step :
+  (text rest rest' : List ℕ) (left major value : ℕ) (content front : List ℕ) → Still text rest (suc left)
+  → Front major value content front → rest ≡ front ++ rest' → Still text rest' (left + kids major value)
+still-step text rest rest' left major value content front still here rest_is one after item is =
+  let (items, size, each, all_is) = still one after item is in go items size each all_is
+  where
+    go : (items : List (List ℕ)) → length items ≡ suc left → Each (Item 128) items → rest ≡ joined items ++ after
+      → (items : List (List ℕ)) × (length items ≡ left + kids major value) × Each (Item 128) items
+          × (rest' ≡ joined items ++ after)
+    go [] size _ _ = absurd (omega only size)
+    go (first ∷ items) size (one, each) all_is =
+      let (major', value', content', front', inner, there, _, first_is, count, inside) = item-front 128 first one in
+      let (m, v, _, _, next) =
+        front-cut major value major' value' content front content' front' rest' (joined inner ++ (joined items ++ after))
+          here there
+          (sym rest_is ∙ all_is ∙ append_assoc first (joined items) after
+            ∙ ap (λ l. l ++ (joined items ++ after)) first_is
+            ∙ append_assoc front' (joined inner) (joined items ++ after)) in
+      let same : kids major value ≡ kids major' value' = λ i. kids (m i) (v i) in
+      (inner ++ items,
+        omega only (length-append inner items, count, size, same),
+        each-append (Item 128) inner items (each-map (Item 127) (Item 128) (item-deeper 127) inner inside) each,
+        next ∙ sym (append_assoc (joined inner) (joined items) after)
+          ∙ ap (λ l. l ++ after) (sym (joined-append inner items)))

@@ -28,6 +28,7 @@ TARGETS = {
     "blake2s": [],
     "bytes": [],
     "calendar": [],
+    "cbor": [],
     "chacha20": [],
     "checkpoint": ["base64", "ed25519", "hex", "merkle", "sha256"],
     "checksum": [],

@@ -1,0 +1,235 @@
+-- Deterministic CBOR, by RFC 8949. Section 3 says how an item is written, and section 4.2.1 picks one of
+-- its forms: the shortest head, definite lengths, and map keys in rising order. Only that form is described
+-- here, so each rule below gives the one text of a value. A byte is a natural number below 256.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use big_endian
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from Rattle.stack_cbor.types use
+    Array, Bytes, Double, False, Float, FloatBits, Half, Kind, Map, Negative, Null, Simple, Single, Tag, Text, True,
+    Undefined, Unsigned
+from RattleGenerated.Prelude use pos, ℤ, ◌-ℤ◌
+from native.Bool use eqb, ltb
+from native.List use drop, length, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- ---- Heads
+
+-- Section 3: "The initial byte of each encoded data item contains both information about the major type (the
+-- high-order 3 bits, described in Section 3.1) and additional information (the low-order 5 bits)." Below 24, the
+-- argument is the additional information itself. For 24, 25, 26 and 27 it is in the next 1, 2, 4 or 8 bytes, "in
+-- network byte order". Section 4.2.1: "arguments (see Section 3) for integers, lengths in major types 2 through 5,
+-- and tags MUST be as short as possible".
+abbrev pub head : (major argument : ℕ) → List ℕ
+head major n =
+  cond (ltb n 24) [ major * 32 + n ]
+    (cond (ltb n 256) ((major * 32 + 24) ∷ big_endian 1 n)
+      (cond (ltb n 65536) ((major * 32 + 25) ∷ big_endian 2 n)
+        (cond (ltb n 4294967296) ((major * 32 + 26) ∷ big_endian 4 n)
+          ((major * 32 + 27) ∷ big_endian 8 n))))
+
+-- An argument has at most 64 bits.
+abbrev pub Word : ℕ → Type 0
+Word n = n < 18446744073709551616
+
+-- ---- Items without other items in them. Section 3.1 lists the major types.
+
+-- Major type 0: "An unsigned integer in the range 0..2^(64)-1 inclusive. The value of the encoded item is the
+-- argument itself."
+abbrev pub IsUnsigned : ℕ → List ℕ → Type 0
+IsUnsigned n text = Word n × (text ≡ head 0 n)
+
+-- Major type 1: "A negative integer in the range -2^(64)..-1 inclusive. The value of the item is -1 minus the
+-- argument." The number here is the argument.
+abbrev pub IsNegative : ℕ → List ℕ → Type 0
+IsNegative n text = Word n × (text ≡ head 1 n)
+
+-- Major type 2: "A byte string. The number of bytes in the string is equal to the argument."
+abbrev pub IsBytes : (content text : List ℕ) → Type 0
+IsBytes content text = Word (length content) × (text ≡ head 2 (length content) ++ content)
+
+-- Major type 3: "A text string (Section 2) encoded as UTF-8 [RFC3629]."
+abbrev pub text_item : (content : List ℕ) → List ℕ
+text_item content = head 3 (length content) ++ content
+
+abbrev pub IsText : (content text : List ℕ) → Type 0
+IsText content text = Word (length content) × IsUtf8 content × (text ≡ text_item content)
+
+-- Major type 7, section 3.3: a simple value. "An encoder MUST NOT issue two-byte sequences that start with
+-- 0xf8 (major type 7, additional information 24) and continue with a byte less than 0x20 (32 decimal)." So there
+-- are no simple values 24 to 31.
+abbrev pub IsSimple : ℕ → List ℕ → Type 0
+IsSimple n text = ((n < 24) ⊎ ((32 ≤ n) × (n < 256))) × (text ≡ head 7 n)
+
+-- ---- Floating-point numbers, as the bits of IEEE 754. Section 4.2.1: "Floating-point values also MUST use the
+-- shortest form that preserves the value". The RFC leaves NaN to the protocol (section 4.2.2). Here a NaN stands for
+-- its bits, which a shorter form keeps if it leaves out only zero bits at the end.
+
+-- Whether the 32 bits of a single have the value of a half. The exponent field is `bits / 2^23 % 256`, and the
+-- fraction is `bits % 2^23`.
+--   255       infinity or NaN: the low 13 bits of the fraction are zero
+--   0         zero, or a number that is too small
+--   103..112  a subnormal half, whose last bit is worth 2^-24
+--   113..142  a normal half
+abbrev pub fits_half : (bits : ℕ) → Bool
+fits_half bits =
+  cond (eqb (bits / 8388608 % 256) 0) (eqb (bits % 8388608) 0)
+    (cond (ltb (bits / 8388608 % 256) 103) false
+      (cond (ltb (bits / 8388608 % 256) 113)
+        (eqb (bits % 8388608 % 2 ^ (126 - bits / 8388608 % 256)) 0)
+        (cond (ltb (bits / 8388608 % 256) 143) (eqb (bits % 8192) 0)
+          (cond (eqb (bits / 8388608 % 256) 255) (eqb (bits % 8192) 0) false))))
+
+-- Whether the 64 bits of a double have the value of a single. The exponent field is `bits / 2^52 % 2048`, and
+-- the fraction is `bits % 2^52`.
+--   2047       infinity or NaN: the low 29 bits of the fraction are zero
+--   0          zero, or a number that is too small
+--   874..896   a subnormal single, whose last bit is worth 2^-149
+--   897..1150  a normal single
+abbrev pub fits_single : (bits : ℕ) → Bool
+fits_single bits =
+  cond (eqb (bits / 4503599627370496 % 2048) 0) (eqb (bits % 4503599627370496) 0)
+    (cond (ltb (bits / 4503599627370496 % 2048) 874) false
+      (cond (ltb (bits / 4503599627370496 % 2048) 897)
+        (eqb (bits % 4503599627370496 % 2 ^ (926 - bits / 4503599627370496 % 2048)) 0)
+        (cond (ltb (bits / 4503599627370496 % 2048) 1151) (eqb (bits % 536870912) 0)
+          (cond (eqb (bits / 4503599627370496 % 2048) 2047) (eqb (bits % 536870912) 0) false))))
+
+-- Section 3.3: 25, 26 and 27 in the low five bits stand for a half, a single and a double, which follow.
+abbrev pub IsFloat : FloatBits → List ℕ → Type 0
+IsFloat (Half bits) text = (bits < 65536) × (text ≡ 249 ∷ big_endian 2 bits)
+IsFloat (Single bits) text =
+  (bits < 4294967296) × (fits_half bits ≡ false) × (text ≡ 250 ∷ big_endian 4 bits)
+IsFloat (Double bits) text = Word bits × (fits_single bits ≡ false) × (text ≡ 251 ∷ big_endian 8 bits)
+
+abbrev pub Leaf : List ℕ → Type 0
+Leaf text =
+  ((n : ℕ) × IsUnsigned n text) ⊎ (((n : ℕ) × IsNegative n text)
+  ⊎ (((content : List ℕ) × IsBytes content text) ⊎ (((content : List ℕ) × IsText content text)
+  ⊎ (((n : ℕ) × IsSimple n text) ⊎ ((bits : FloatBits) × IsFloat bits text)))))
+
+-- ---- Arrays, maps and tags, over a rule for the items inside
+
+-- The texts of some items, one after the other.
+abbrev pub joined : List (List ℕ) → List ℕ
+joined [] = []
+joined (item ∷ items) = item ++ joined items
+
+abbrev pub Each : (List ℕ → Type 0) → List (List ℕ) → Type 0
+Each Item [] = Unit {0}
+Each Item (item ∷ items) = Item item × Each Item items
+
+-- Major type 4: "An array of data items. ... The argument is the number of data items in the array."
+abbrev pub ArrayOf : (List ℕ → Type 0) → (items : List (List ℕ)) → List ℕ → Type 0
+ArrayOf Item items text =
+  Word (length items) × Each Item items × (text ≡ head 4 (length items) ++ joined items)
+
+-- The texts of some pairs: "The first item is the first key, the second item is the first value, the third item is
+-- the second key, and so on."
+abbrev pub paired : List (List ℕ × List ℕ) → List ℕ
+paired [] = []
+paired (one ∷ more) = one.0 ++ (one.1 ++ paired more)
+
+abbrev pub EachPair : (List ℕ → Type 0) → List (List ℕ × List ℕ) → Type 0
+EachPair Item [] = Unit {0}
+EachPair Item (one ∷ more) = Item one.0 × Item one.1 × EachPair Item more
+
+-- Bytewise lexicographic order: at the first byte that differs, or where one text ends before the other.
+abbrev pub less : (one other : List ℕ) → Bool
+less one [] = false
+less [] (y ∷ ys) = true
+less (x ∷ xs) (y ∷ ys) = cond (ltb x y) true (cond (eqb x y) (less xs ys) false)
+
+-- Section 4.2.1: "The keys in every map MUST be sorted in the bytewise lexicographic order of their
+-- deterministic encodings." Each key is above the one before it, so none occurs twice. `before` is the key in
+-- front of these pairs. In front of the first it is the empty list, which is less than every key.
+-- Section 5.6.1 also calls the keys 0.0 and -0.0 equal, and NaNs that differ in the sign alone. Their bytes differ,
+-- so here they are two keys.
+abbrev pub Rising : (before : List ℕ) → List (List ℕ × List ℕ) → Type 0
+Rising before [] = Unit {0}
+Rising before (one ∷ more) = (less before one.0 ≡ true) × Rising one.0 more
+
+-- Major type 5: "A map of pairs of data items. ... The argument is the number of _pairs_ of data items in the map."
+abbrev pub MapOf : (List ℕ → Type 0) → (pairs : List (List ℕ × List ℕ)) → List ℕ → Type 0
+MapOf Item pairs text =
+  Word (length pairs) × EachPair Item pairs × Rising [] pairs × (text ≡ head 5 (length pairs) ++ paired pairs)
+
+-- Major type 6: "A tagged data item ("tag") whose tag number, an integer in the range 0..2^(64)-1 inclusive, is the
+-- argument and whose enclosed data item (_tag content_) is the single encoded data item that follows the head."
+abbrev pub TagOf : (List ℕ → Type 0) → (number : ℕ) (content text : List ℕ) → Type 0
+TagOf Item n content text = Word n × Item content × (text ≡ head 6 n ++ content)
+
+-- ---- All items, with at most `depth` arrays, maps and tags around any place
+
+abbrev pub Item : (depth : ℕ) → List ℕ → Type 0
+Item zero text = Leaf text
+Item (suc depth) text =
+  Leaf text
+  ⊎ (((items : List (List ℕ)) × ArrayOf (Item depth) items text)
+  ⊎ (((pairs : List (List ℕ × List ℕ)) × MapOf (Item depth) pairs text)
+  ⊎ ((n : ℕ) × (content : List ℕ) × TagOf (Item depth) n content text)))
+
+-- ---- What the types of the library stand for. The limit is 128, so it is 127 inside of an item.
+
+abbrev pub IsArray : (items : List (List ℕ)) → List ℕ → Type 0
+IsArray = ArrayOf (Item 127)
+
+abbrev pub IsMap : (pairs : List (List ℕ × List ℕ)) → List ℕ → Type 0
+IsMap = MapOf (Item 127)
+
+abbrev pub IsTag : (number : ℕ) (content text : List ℕ) → Type 0
+IsTag = TagOf (Item 127)
+
+-- Section 3.3: false is 20, true is 21, null is 22 and undefined is 23.
+abbrev pub IsKind : Kind → List ℕ → Type 0
+IsKind Unsigned text = (n : ℕ) × IsUnsigned n text
+IsKind Negative text = (n : ℕ) × IsNegative n text
+IsKind Bytes text = (content : List ℕ) × IsBytes content text
+IsKind Text text = (content : List ℕ) × IsText content text
+IsKind Array text = (items : List (List ℕ)) × IsArray items text
+IsKind Map text = (pairs : List (List ℕ × List ℕ)) × IsMap pairs text
+IsKind Tag text = (n : ℕ) × (content : List ℕ) × IsTag n content text
+IsKind False text = IsSimple 20 text
+IsKind True text = IsSimple 21 text
+IsKind Null text = IsSimple 22 text
+IsKind Undefined text = IsSimple 23 text
+IsKind Simple text = (n : ℕ) × ((n < 20) ⊎ (24 ≤ n)) × IsSimple n text
+IsKind Float text = (bits : FloatBits) × IsFloat bits text
+
+-- These items of an array are still to come.
+abbrev pub ElementsLeft : List (List ℕ) → List ℕ → Type 0
+ElementsLeft items rest = Each (Item 127) items × (rest ≡ joined items)
+
+-- These pairs of a map are still to come.
+abbrev pub MembersLeft : List (List ℕ × List ℕ) → List ℕ → Type 0
+MembersLeft pairs rest = EachPair (Item 127) pairs × (rest ≡ paired pairs)
+
+-- An integer of either sign, and the one text that it has.
+abbrev pub IsInteger : ℤ → List ℕ → Type 0
+IsInteger number text =
+  ((n : ℕ) × (number ≡ pos n) × IsUnsigned n text)
+  ⊎ ((n : ℕ) × (number ≡ pos 0 -ℤ pos (n + 1)) × IsNegative n text)
+
+-- The map has a pair with this key and this value.
+abbrev pub Has : (key value : List ℕ) → List (List ℕ × List ℕ) → Type 0
+Has key value [] = ⊥
+Has key value (one ∷ more) = ((key ≡ one.0) × (value ≡ one.1)) ⊎ Has key value more
+
+-- ---- Writing into a buffer
+
+-- The head of an array, a map or a tag.
+abbrev pub IsHead : (major argument : ℕ) → List ℕ → Type 0
+IsHead major n text = text ≡ head major n
+
+-- From place `at` to `end` there is now a text of this kind. The rest of the buffer is as it was.
+abbrev pub Written : (Kind : List ℕ → Type 0) → (at : ℕ) (old new : List ℕ) (end : ℕ) → Type 0
+Written Kind at old new end =
+  (text : List ℕ) × Kind text × (end ≡ at + length text) × (end ≤ length old)
+    × (new ≡ take at old ++ (text ++ drop end old))
+
+-- A text of this kind does not fit, and the buffer is as it was.
+abbrev pub NoRoom : (Kind : List ℕ → Type 0) → (at : ℕ) (old new : List ℕ) → Type 0
+NoRoom Kind at old new = (new ≡ old) × ((text : List ℕ) → Kind text → length old < at + length text)

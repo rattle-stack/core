@@ -1,0 +1,308 @@
+-- The reader keeps a list of the arrays, maps and tags around the place where it is. This file says what that
+-- list means, and what each step of the reader does to it.
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌<◌
+from Rattle.stack_cbor.specs.Defs use Each, EachPair, Item, Leaf, Rising, Word, head, joined, less, paired
+from Rattle.stack_cbor.specs.Lemmas.Items use Front, front-cut, item-cut, leaf-front
+from Rattle.stack_cbor.types use AtItem, AtKey, AtValue, Frame, Turn
+from native.List use length
+from std.Bool use false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What is still to come in an item that holds others, as far as its own end.
+abbrev pub Left : (List ℕ → Type 0) → Turn → (before : List ℕ) (left : ℕ) (front : List ℕ) → Type 0
+Left Item AtItem before left front =
+  (items : List (List ℕ)) × (length items ≡ left) × Each Item items × (front ≡ joined items)
+Left Item AtKey before left front =
+  (pairs : List (List ℕ × List ℕ)) × (length pairs ≡ left) × EachPair Item pairs × Rising before pairs
+  × (front ≡ paired pairs)
+Left Item AtValue before left front =
+  (value : List ℕ) × (pairs : List (List ℕ × List ℕ)) × (length pairs ≡ left) × Item value × EachPair Item pairs
+  × Rising before pairs × (front ≡ value ++ paired pairs)
+
+-- An item has to come.
+abbrev pub Waiting : Turn → (left : ℕ) → Type 0
+Waiting AtItem left = 0 < left
+Waiting AtKey left = 0 < left
+Waiting AtValue left = Unit {0}
+
+-- An item began at `start`, and the reader is at `place` in it. Whatever finishes it from here makes it whole, and
+-- if there is a whole item at `start`, then its end is still to come.
+abbrev pub Local :
+  (depth : ℕ) → Turn → (before : List ℕ) (left : ℕ) (start place : List ℕ) → Type 0
+Local depth turn before left start place =
+  (done : List ℕ) × (start ≡ done ++ place)
+  × ((front : List ℕ) → Left (Item depth) turn before left front → Item (suc depth) (done ++ front))
+  × ((whole after : List ℕ) → Item (suc depth) whole → start ≡ whole ++ after
+      → (front : List ℕ) × (place ≡ front ++ after) × Left (Item depth) turn before left front)
+
+-- No item of this depth stands at the front.
+abbrev pub No : (depth : ℕ) → List ℕ → Type 0
+No depth text = (one after : List ℕ) → Item depth one → text ≡ one ++ after → ⊥
+
+-- ---- A new array, map or tag
+
+leaf-not :
+  (major value : ℕ) (front whole x y : List ℕ) → Front major value [] front → Leaf whole
+  → ((major ≡ 4) ⊎ ((major ≡ 5) ⊎ (major ≡ 6))) → front ++ x ≡ whole ++ y → ⊥
+leaf-not major value front whole x y is leaf which same =
+  let (major', value', content', front', _, _, not4, not5, not6) = leaf-front whole leaf in
+  let (at, _, _, _, _) = front-cut major value major' value' [] front content' whole x y is front' same in
+  elim which
+    [ inl four ↦ not4 (sym at ∙ four)
+    | inr (inl five) ↦ not5 (sym at ∙ five)
+    | inr (inr six) ↦ not6 (sym at ∙ six) ]
+
+pub head-front : (major n : ℕ) → major < 7 → ((major ≡ 0) ⊎ ((major ≡ 1) ⊎ (3 < major))) → Word n → Front major n [] (head major n)
+head-front major n small which word = inl (small, word, grind only which, sym (append-nil (head major n)))
+
+heads :
+  (major major' n n' : ℕ) (x y z start : List ℕ) → 3 < major → major < 7 → 3 < major' → major' < 7 → Word n → Word n'
+  → start ≡ head major n ++ x → start ≡ (head major' n' ++ y) ++ z
+  → (major ≡ major') × (n ≡ n') × (x ≡ y ++ z)
+heads major major' n n' x y z start low high low' high' word word' one two =
+  let (a, b, _, _, c) =
+    front-cut major n major' n' [] (head major n) [] (head major' n') x (y ++ z)
+      (head-front major n high (inr (inr low)) word) (head-front major' n' high' (inr (inr low')) word')
+      (sym one ∙ two ∙ append_assoc (head major' n') y z) in
+  (a, b, c)
+
+pub open-array :
+  (depth n : ℕ) (start rest : List ℕ) → Word n → start ≡ head 4 n ++ rest → Local depth AtItem [] n start rest
+open-array depth n start rest word is =
+  (head 4 n, is,
+    (λ front (items, size, each, front_is).
+      inr (inl (items, (subst Word (sym size) word, each,
+        (λ i. head 4 (sym size i) ++ front_is i))))),
+    (λ whole after item same. go whole after item same))
+  where
+    go : (whole after : List ℕ) → Item (suc depth) whole → start ≡ whole ++ after
+      → (front : List ℕ) × (rest ≡ front ++ after) × Left (Item depth) AtItem [] n front
+    go whole after (inl leaf) same =
+      absurd (leaf-not 4 n (head 4 n) whole rest after (head-front 4 n omega (inr (inr omega)) word) leaf (inl refl) (sym is ∙ same))
+    go whole after (inr (inl (items, (word', each, whole_is)))) same =
+      let (_, size, next) =
+        heads 4 4 n (length items) rest (joined items) after start omega omega omega omega word word' is
+          (same ∙ ap (λ l. l ++ after) whole_is) in
+      (joined items, next, (items, sym size, each, refl))
+    go whole after (inr (inr (inl (pairs, (word', _, _, whole_is))))) same =
+      let (wrong, _, _) =
+        heads 4 5 n (length pairs) rest (paired pairs) after start omega omega omega omega word word' is
+          (same ∙ ap (λ l. l ++ after) whole_is) in
+      absurd (omega only wrong)
+    go whole after (inr (inr (inr (n', content, (word', _, whole_is))))) same =
+      let (wrong, _, _) =
+        heads 4 6 n n' rest content after start omega omega omega omega word word' is
+          (same ∙ ap (λ l. l ++ after) whole_is) in
+      absurd (omega only wrong)
+
+pub open-map :
+  (depth n : ℕ) (start rest : List ℕ) → Word n → start ≡ head 5 n ++ rest → Local depth AtKey [] n start rest
+open-map depth n start rest word is =
+  (head 5 n, is,
+    (λ front (pairs, size, each, rising, front_is).
+      inr (inr (inl (pairs, (subst Word (sym size) word, each, rising,
+        (λ i. head 5 (sym size i) ++ front_is i)))))),
+    (λ whole after item same. go whole after item same))
+  where
+    go : (whole after : List ℕ) → Item (suc depth) whole → start ≡ whole ++ after
+      → (front : List ℕ) × (rest ≡ front ++ after) × Left (Item depth) AtKey [] n front
+    go whole after (inl leaf) same =
+      absurd (leaf-not 5 n (head 5 n) whole rest after (head-front 5 n omega (inr (inr omega)) word) leaf (inr (inl refl)) (sym is ∙ same))
+    go whole after (inr (inl (items, (word', _, whole_is)))) same =
+      let (wrong, _, _) =
+        heads 5 4 n (length items) rest (joined items) after start omega omega omega omega word word' is
+          (same ∙ ap (λ l. l ++ after) whole_is) in
+      absurd (omega only wrong)
+    go whole after (inr (inr (inl (pairs, (word', each, rising, whole_is))))) same =
+      let (_, size, next) =
+        heads 5 5 n (length pairs) rest (paired pairs) after start omega omega omega omega word word' is
+          (same ∙ ap (λ l. l ++ after) whole_is) in
+      (paired pairs, next, (pairs, sym size, each, rising, refl))
+    go whole after (inr (inr (inr (n', content, (word', _, whole_is))))) same =
+      let (wrong, _, _) =
+        heads 5 6 n n' rest content after start omega omega omega omega word word' is
+          (same ∙ ap (λ l. l ++ after) whole_is) in
+      absurd (omega only wrong)
+
+-- A tag is like an array with one item, except for its head.
+pub open-tag :
+  (depth n : ℕ) (start rest : List ℕ) → Word n → start ≡ head 6 n ++ rest → Local depth AtItem [] 1 start rest
+open-tag depth n start rest word is =
+  (head 6 n, is, (λ front left. make front left), (λ whole after item same. go whole after item same))
+  where
+    make : (front : List ℕ) → Left (Item depth) AtItem [] 1 front → Item (suc depth) (head 6 n ++ front)
+    make front ([], size, _, _) = absurd (omega only size)
+    make front (one ∷ (two ∷ more), size, _, _) = absurd (omega only size)
+    make front (one ∷ [], size, (item, _), front_is) =
+      inr (inr (inr (n, one, (word, item, ap (λ l. head 6 n ++ l) (front_is ∙ append-nil one)))))
+    go : (whole after : List ℕ) → Item (suc depth) whole → start ≡ whole ++ after
+      → (front : List ℕ) × (rest ≡ front ++ after) × Left (Item depth) AtItem [] 1 front
+    go whole after (inl leaf) same =
+      absurd (leaf-not 6 n (head 6 n) whole rest after (head-front 6 n omega (inr (inr omega)) word) leaf (inr (inr refl)) (sym is ∙ same))
+    go whole after (inr (inl (items, (word', _, whole_is)))) same =
+      let (wrong, _, _) =
+        heads 6 4 n (length items) rest (joined items) after start omega omega omega omega word word' is
+          (same ∙ ap (λ l. l ++ after) whole_is) in
+      absurd (omega only wrong)
+    go whole after (inr (inr (inl (pairs, (word', _, _, whole_is))))) same =
+      let (wrong, _, _) =
+        heads 6 5 n (length pairs) rest (paired pairs) after start omega omega omega omega word word' is
+          (same ∙ ap (λ l. l ++ after) whole_is) in
+      absurd (omega only wrong)
+    go whole after (inr (inr (inr (n', content, (word', item, whole_is))))) same =
+      let (_, _, next) =
+        heads 6 6 n n' rest content after start omega omega omega omega word word' is
+          (same ∙ ap (λ l. l ++ after) whole_is) in
+      (content, next, ([ content ], refl, (item, tt), sym (append-nil content)))
+
+-- ---- The next item has been read
+
+-- One step of any kind: `before'`, `left'` and `turn'` describe what is left after the item `one`.
+step :
+  (depth : ℕ) (turn turn' : Turn) (before before' : List ℕ) (left left' : ℕ) (start place one rest : List ℕ)
+  → place ≡ one ++ rest
+  → ((front : List ℕ) → Left (Item depth) turn' before' left' front → Left (Item depth) turn before left (one ++ front))
+  → ((front after : List ℕ) → Left (Item depth) turn before left front → place ≡ front ++ after
+      → (front' : List ℕ) × (rest ≡ front' ++ after) × Left (Item depth) turn' before' left' front')
+  → Local depth turn before left start place → Local depth turn' before' left' start rest
+step depth turn turn' before before' left left' start place one rest is to from (done, start_is, whole, back) =
+  (done ++ one, start_is ∙ ap (λ l. done ++ l) is ∙ sym (append_assoc done one rest),
+    (λ front left. subst (Item (suc depth)) (sym (append_assoc done one front)) (whole (one ++ front) (to front left))),
+    (λ all after item same.
+      let (front, place_is, left) = back all after item same in
+      from front after left place_is))
+
+pub next-item :
+  (depth left : ℕ) (before start place one rest : List ℕ) → Item depth one → place ≡ one ++ rest
+  → Local depth AtItem before (suc left) start place → Local depth AtItem before left start rest
+next-item depth left before start place one rest item is =
+  step depth AtItem AtItem before before (suc left) left start place one rest is
+    (λ front (items, size, each, front_is).
+      (one ∷ items, ap suc size, (item, each), ap (λ l. one ++ l) front_is))
+    from
+  where
+    from : (front after : List ℕ) → Left (Item depth) AtItem before (suc left) front → place ≡ front ++ after
+      → (front' : List ℕ) × (rest ≡ front' ++ after) × Left (Item depth) AtItem before left front'
+    from front after ([], size, _, _) _ = absurd (omega only size)
+    from front after (first ∷ items, size, (item', each), front_is) place_is =
+      let (_, next) =
+        item-cut depth one first rest (joined items ++ after) item item'
+          (sym is ∙ place_is ∙ ap (λ l. l ++ after) front_is ∙ append_assoc first (joined items) after) in
+      (joined items, next, (items, omega only size, each, refl))
+
+pub next-key :
+  (depth left : ℕ) (before start place one rest : List ℕ) → Item depth one → place ≡ one ++ rest
+  → less before one ≡ true
+  → Local depth AtKey before (suc left) start place → Local depth AtValue one left start rest
+next-key depth left before start place one rest item is above =
+  step depth AtKey AtValue before one (suc left) left start place one rest is
+    (λ front (value, pairs, size, value', each, rising, front_is).
+      ((one, value) ∷ pairs, ap suc size, (item, value', each), (above, rising), ap (λ l. one ++ l) front_is))
+    from
+  where
+    from : (front after : List ℕ) → Left (Item depth) AtKey before (suc left) front → place ≡ front ++ after
+      → (front' : List ℕ) × (rest ≡ front' ++ after) × Left (Item depth) AtValue one left front'
+    from front after ([], size, _, _, _) _ = absurd (omega only size)
+    from front after (first ∷ pairs, size, (key, value, each), (_, rising), front_is) place_is =
+      let more = first.1 ++ paired pairs in
+      let (same, next) =
+        item-cut depth one first.0 rest (more ++ after) item key
+          (sym is ∙ place_is ∙ ap (λ l. l ++ after) front_is ∙ append_assoc first.0 more after) in
+      (more, next, (first.1, pairs, omega only size, value, each, subst (λ k. Rising k pairs) (sym same) rising, refl))
+
+pub next-value :
+  (depth left : ℕ) (before start place one rest : List ℕ) → Item depth one → place ≡ one ++ rest
+  → Local depth AtValue before left start place → Local depth AtKey before left start rest
+next-value depth left before start place one rest item is =
+  step depth AtValue AtKey before before left left start place one rest is
+    (λ front (pairs, size, each, rising, front_is).
+      (one, pairs, size, item, each, rising, ap (λ l. one ++ l) front_is))
+    from
+  where
+    from : (front after : List ℕ) → Left (Item depth) AtValue before left front → place ≡ front ++ after
+      → (front' : List ℕ) × (rest ≡ front' ++ after) × Left (Item depth) AtKey before left front'
+    from front after (value, pairs, size, value', each, rising, front_is) place_is =
+      let (_, next) =
+        item-cut depth one value rest (paired pairs ++ after) item value'
+          (sym is ∙ place_is ∙ ap (λ l. l ++ after) front_is ∙ append_assoc value (paired pairs) after) in
+      (paired pairs, next, (pairs, size, each, rising, refl))
+
+-- ---- The end, and failure
+
+abbrev pub Closed : Turn → (left : ℕ) → Type 0
+Closed AtItem left = left ≡ 0
+Closed AtKey left = left ≡ 0
+Closed AtValue left = ⊥
+
+pub close :
+  (depth : ℕ) (turn : Turn) (before : List ℕ) (left : ℕ) (start place : List ℕ) → Closed turn left
+  → Local depth turn before left start place → (one : List ℕ) × Item (suc depth) one × (start ≡ one ++ place)
+close depth AtItem before left start place none (done, is, whole, _) =
+  (done ++ [], whole [] ([], sym none, tt, refl), is ∙ ap (λ l. l ++ place) (sym (append-nil done)))
+close depth AtKey before left start place none (done, is, whole, _) =
+  (done ++ [], whole [] ([], sym none, tt, tt, refl), is ∙ ap (λ l. l ++ place) (sym (append-nil done)))
+close depth AtValue before left start place none _ = absurd none
+
+-- A frame in which an item has to come, where none is.
+pub stuck :
+  (depth : ℕ) (turn : Turn) (before : List ℕ) (left : ℕ) (start place : List ℕ) → Waiting turn left
+  → Local depth turn before left start place → No depth place → No (suc depth) start
+stuck depth turn before left start place pending (_, _, _, back) none one after item is =
+  let (front, place_is, more) = back one after item is in go turn pending front more place_is
+  where
+    go : (turn : Turn) → Waiting turn left → (front : List ℕ) → Left (Item depth) turn before left front
+      → place ≡ front ++ after → ⊥
+    go AtItem pending front ([], size, _, _) _ = absurd (omega only (size, pending))
+    go AtItem pending front (first ∷ items, _, (item, _), front_is) place_is =
+      none first (joined items ++ after) item
+        (place_is ∙ ap (λ l. l ++ after) front_is ∙ append_assoc first (joined items) after)
+    go AtKey pending front ([], size, _, _, _) _ = absurd (omega only (size, pending))
+    go AtKey pending front (first ∷ pairs, _, (key, _, _), _, front_is) place_is =
+      none first.0 ((first.1 ++ paired pairs) ++ after) key
+        (place_is ∙ ap (λ l. l ++ after) front_is ∙ append_assoc first.0 (first.1 ++ paired pairs) after)
+    go AtValue pending front (value, pairs, _, item, _, _, front_is) place_is =
+      none value (paired pairs ++ after) item
+        (place_is ∙ ap (λ l. l ++ after) front_is ∙ append_assoc value (paired pairs) after)
+
+-- A key that is not above the one before it.
+pub disorder :
+  (depth left : ℕ) (before start place one rest : List ℕ) → Item depth one → place ≡ one ++ rest
+  → 0 < left → less before one ≡ false
+  → Local depth AtKey before left start place → No (suc depth) start
+disorder depth left before start place one rest item is pending wrong (_, _, _, back) whole after item' same =
+  let (front, place_is, more) = back whole after item' same in go front more place_is
+  where
+    go : (front : List ℕ) → Left (Item depth) AtKey before left front → place ≡ front ++ after → ⊥
+    go front ([], size, _, _, _) _ = absurd (omega only (size, pending))
+    go front (first ∷ pairs, _, (key, _, _), (above, _), front_is) place_is =
+      let (same, _) =
+        item-cut depth one first.0 rest ((first.1 ++ paired pairs) ++ after) item key
+          (sym is ∙ place_is ∙ ap (λ l. l ++ after) front_is ∙ append_assoc first.0 (first.1 ++ paired pairs) after) in
+      absurd (cc only (wrong, above, same))
+
+-- ---- All of them, the innermost first. The last one began where the text does.
+
+abbrev pub Under : (depth : ℕ) (text place : List ℕ) → List Frame → Type 0
+Under depth text place [] = place ≡ text
+Under depth text place (f ∷ frames) =
+  Waiting f.turn f.left × Local depth f.turn f.before.now f.left f.start.now place
+  × Under (suc depth) text f.start.now frames
+
+-- The same, without saying that the first one is not at its end.
+abbrev pub Ready : (depth : ℕ) (text place : List ℕ) → List Frame → Type 0
+Ready depth text place [] = place ≡ text
+Ready depth text place (f ∷ frames) =
+  Local depth f.turn f.before.now f.left f.start.now place × Under (suc depth) text f.start.now frames
+
+pub fails :
+  (depth all : ℕ) (text place : List ℕ) (frames : List Frame) → all ≡ depth + length frames
+  → Under depth text place frames → No depth place → No all text
+fails depth all text place [] size is none =
+  let same : depth ≡ all = omega only size in
+  subst (λ d. No d text) same (subst (No depth) is none)
+fails depth all text place (f ∷ frames) size (pending, local, under) none =
+  fails (suc depth) all text f.start.now frames (omega only size) under
+    (stuck depth f.turn f.before.now f.left f.start.now place pending local none)

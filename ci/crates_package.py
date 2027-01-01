@@ -52,6 +52,7 @@ ABOUT = {
     "blake2s": "BLAKE2s of RFC 7693, with or without a key, whole or in pieces",
     "bytes": "Join two bytes into a 16-bit word and split one, in either byte order",
     "calendar": "Gregorian dates: leap years, month lengths, day numbers and back, weekdays",
+    "cbor": "strict reader and writer for deterministic CBOR (RFC 8949)",
     "chacha20": "The ChaCha20 stream cipher of RFC 8439, with a lemma that decryption gives the message back",
     "checkpoint": "Signed notes and transparency log checkpoints, and a proved check that an entry is in the log",
     "checksum": "Adler-32, Fletcher-16 and the Internet checksum, each equal to its definition, in one piece or several",

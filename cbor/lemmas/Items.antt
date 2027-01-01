@@ -1,0 +1,337 @@
+-- No item is the front of another one, so a text can be cut into items in one way only.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use big_endian
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from Rattle.stack_cbor.specs.Defs use
+    Each, EachPair, IsFloat, IsSimple, Item, Leaf, Word, fits_half, fits_single, head, joined, paired
+from Rattle.stack_cbor.specs.Lemmas.Heads use
+    Sized, extra, head-cut, head-is, head-nonempty, same-fronts, sized, sized-info, sized-word
+from Rattle.stack_cbor.types use Double, FloatBits, Half, Single
+from native.Bool use eqb, ltb
+from native.List use length, length-append
+from std.Bool use cond, false, true, ◌||◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- One head, and the bytes of a string after it
+
+-- How many items follow.
+abbrev pub kids : (major value : ℕ) → ℕ
+kids major value = cond (eqb major 4) value (cond (eqb major 5) (2 * value) (cond (eqb major 6) 1 0))
+
+-- How many bytes of a string follow.
+abbrev pub long : (major value : ℕ) → ℕ
+long major value = cond (eqb major 2 || eqb major 3) value 0
+
+abbrev pub Seven : List ℕ → Type 0
+Seven text = ((n : ℕ) × IsSimple n text) ⊎ ((bits : FloatBits) × IsFloat bits text)
+
+-- Major type 7 has no argument here.
+abbrev pub Front : (major value : ℕ) (content front : List ℕ) → Type 0
+Front major value content front =
+  ((major < 7) × Word value × (length content ≡ long major value) × (front ≡ head major value ++ content))
+  ⊎ ((major ≡ 7) × (value ≡ 0) × (content ≡ []) × Seven front)
+
+abbrev pub seven_width : (first : ℕ) → ℕ
+seven_width first =
+  cond (ltb first 248) 0 (cond (eqb first 248) 1 (cond (eqb first 249) 2 (cond (eqb first 250) 4 8)))
+
+pub seven-shape :
+  (text : List ℕ) → Seven text
+  → (first : ℕ) × (more : List ℕ) × (text ≡ first ∷ more) × (224 ≤ first) × (length more ≡ seven_width first)
+seven-shape text (inl (n, (inl small, is))) =
+  (224 + n, [], is ∙ grind only small, omega only, grind only small)
+seven-shape text (inl (n, (inr (low, high), is))) =
+  (248, big_endian 1 n, is ∙ grind only (low, high), omega only, refl)
+seven-shape text (inr (Half bits, (_, is))) = (249, big_endian 2 bits, is, omega only, refl)
+seven-shape text (inr (Single bits, (_, _, is))) = (250, big_endian 4 bits, is, omega only, refl)
+seven-shape text (inr (Double bits, (_, _, is))) = (251, big_endian 8 bits, is, omega only, refl)
+
+seven-cut : (a b x y : List ℕ) → Seven a → Seven b → a ++ x ≡ b ++ y → (a ≡ b) × (x ≡ y)
+seven-cut a b x y one two is =
+  let (first, more, a_is, _, size) = seven-shape a one in
+  let (first', more', b_is, _, size') = seven-shape b two in
+  let both : first ∷ (more ++ x) ≡ first' ∷ (more' ++ y) =
+    ap (λ l. l ++ x) (sym a_is) ∙ is ∙ ap (λ l. l ++ y) b_is in
+  let same : first ≡ first' = cc only both in
+  let (front, rest) = same-fronts more more' x y (size ∙ ap seven_width same ∙ sym size') (cc only both) in
+  (a_is ∙ (λ i. same i ∷ front i) ∙ sym b_is, rest)
+
+seven-apart :
+  (major value : ℕ) (content a b x y : List ℕ) → major < 7 → Word value → a ≡ head major value ++ content → Seven b
+  → a ++ x ≡ b ++ y → ⊥
+seven-apart major value content a b x y small word a_is two is =
+  let (info, size) = sized value word in
+  let (first, more, b_is, high, _) = seven-shape b two in
+  let both : (major * 32 + info) ∷ ((extra info value ++ content) ++ x) ≡ first ∷ (more ++ y) =
+    ap (λ l. l ++ x) (ap (λ l. l ++ content) (sym (head-is major info value size)) ∙ sym a_is) ∙ is
+      ∙ ap (λ l. l ++ y) b_is in
+  let same : major * 32 + info ≡ first = cc only both in
+  absurd (omega only (same, high, small, sized-info info value size))
+
+pub front-cut :
+  (major value major' value' : ℕ) (content front content' front' x y : List ℕ)
+  → Front major value content front → Front major' value' content' front' → front ++ x ≡ front' ++ y
+  → (major ≡ major') × (value ≡ value') × (content ≡ content') × (front ≡ front') × (x ≡ y)
+front-cut m v m' v' c f c' f' x y (inl (small, word, size, f_is)) (inl (small', word', size', f'_is)) is =
+  let both : head m v ++ (c ++ x) ≡ head m' v' ++ (c' ++ y) =
+    sym (append_assoc (head m v) c x) ∙ ap (λ l. l ++ x) (sym f_is) ∙ is ∙ ap (λ l. l ++ y) f'_is
+      ∙ append_assoc (head m' v') c' y in
+  let (major, value, rest) = head-cut m m' v v' (c ++ x) (c' ++ y) word word' both in
+  let (front, last) = same-fronts c c' x y (size ∙ (λ i. long (major i) (value i)) ∙ sym size') rest in
+  (major, value, front, f_is ∙ (λ i. head (major i) (value i) ++ front i) ∙ sym f'_is, last)
+front-cut m v m' v' c f c' f' x y (inl (small, word, _, f_is)) (inr (_, _, _, seven)) is =
+  absurd (seven-apart m v c f f' x y small word f_is seven is)
+front-cut m v m' v' c f c' f' x y (inr (_, _, _, seven)) (inl (small, word, _, f'_is)) is =
+  absurd (seven-apart m' v' c' f' f y x small word f'_is seven (sym is))
+front-cut m v m' v' c f c' f' x y (inr (major, value, none, seven)) (inr (major', value', none', seven')) is =
+  let (front, last) = seven-cut f f' x y seven seven' is in
+  (major ∙ sym major', value ∙ sym value', none ∙ sym none', front, last)
+
+pub front-nonempty :
+  (major value : ℕ) (content front : List ℕ) → Front major value content front → 1 ≤ length front
+front-nonempty major value content front (inl (_, word, _, is)) =
+  omega only (head-nonempty major value word, ap length is, length-append (head major value) content)
+front-nonempty major value content front (inr (_, _, _, seven)) =
+  let (_, _, is, _, _) = seven-shape front seven in omega only (ap length is)
+
+-- ---- Pairs as items
+
+abbrev pub flat : List (List ℕ × List ℕ) → List (List ℕ)
+flat [] = []
+flat (one ∷ more) = one.0 ∷ (one.1 ∷ flat more)
+
+pub flat-joined : (pairs : List (List ℕ × List ℕ)) → joined (flat pairs) ≡ paired pairs
+flat-joined [] = refl
+flat-joined (one ∷ more) = ap (λ l. one.0 ++ (one.1 ++ l)) (flat-joined more)
+
+pub flat-length : (pairs : List (List ℕ × List ℕ)) → length (flat pairs) ≡ 2 * length pairs
+flat-length [] = refl
+flat-length (one ∷ more) = omega only (flat-length more)
+
+pub flat-each : (Item : List ℕ → Type 0) (pairs : List (List ℕ × List ℕ)) → EachPair Item pairs → Each Item (flat pairs)
+flat-each Item [] _ = tt
+flat-each Item (one ∷ more) (key, value, rest) = (key, (value, flat-each Item more rest))
+
+-- ---- Every item is a front and then some items
+
+-- What may be inside of an item.
+abbrev pub Inside : (depth : ℕ) → List (List ℕ) → Type 0
+Inside zero items = items ≡ []
+Inside (suc depth) items = Each (Item depth) items
+
+abbrev pub Cut : (depth : ℕ) → List ℕ → Type 0
+Cut depth text =
+  (major value : ℕ) × (content front : List ℕ) × (items : List (List ℕ))
+  × Front major value content front × (major ≡ 3 → IsUtf8 content)
+  × (text ≡ front ++ joined items) × (length items ≡ kids major value) × Inside depth items
+
+pub inside-none : (depth : ℕ) → Inside depth []
+inside-none zero = refl
+inside-none (suc depth) = tt
+
+pub leaf-front :
+  (text : List ℕ) → Leaf text
+  → (major value : ℕ) × (content : List ℕ) × Front major value content text × (major ≡ 3 → IsUtf8 content)
+      × (kids major value ≡ 0) × (major ≢ 4) × (major ≢ 5) × (major ≢ 6)
+leaf-front text (inl (n, (word, is))) =
+  (0, n, [], inl (omega only, word, refl, is ∙ sym (append-nil (head 0 n))), (λ e. absurd (omega only e)), refl,
+    (λ e. omega only e), (λ e. omega only e), (λ e. omega only e))
+leaf-front text (inr (inl (n, (word, is)))) =
+  (1, n, [], inl (omega only, word, refl, is ∙ sym (append-nil (head 1 n))), (λ e. absurd (omega only e)), refl,
+    (λ e. omega only e), (λ e. omega only e), (λ e. omega only e))
+leaf-front text (inr (inr (inl (content, (word, is))))) =
+  (2, length content, content, inl (omega only, word, refl, is), (λ e. absurd (omega only e)), refl,
+    (λ e. omega only e), (λ e. omega only e), (λ e. omega only e))
+leaf-front text (inr (inr (inr (inl (content, (word, utf8, is)))))) =
+  (3, length content, content, inl (omega only, word, refl, is), (λ _. utf8), refl,
+    (λ e. omega only e), (λ e. omega only e), (λ e. omega only e))
+leaf-front text (inr (inr (inr (inr (inl one))))) =
+  (7, 0, [], inr (refl, refl, refl, inl one), (λ e. absurd (omega only e)), refl,
+    (λ e. omega only e), (λ e. omega only e), (λ e. omega only e))
+leaf-front text (inr (inr (inr (inr (inr one))))) =
+  (7, 0, [], inr (refl, refl, refl, inr one), (λ e. absurd (omega only e)), refl,
+    (λ e. omega only e), (λ e. omega only e), (λ e. omega only e))
+
+leaf-cut : (depth : ℕ) (text : List ℕ) → Leaf text → Cut depth text
+leaf-cut depth text leaf =
+  let (major, value, content, front, utf8, none, _, _, _) = leaf-front text leaf in
+  (major, value, content, text, [], front, utf8, sym (append-nil text), sym none, inside-none depth)
+
+pub item-front : (depth : ℕ) (text : List ℕ) → Item depth text → Cut depth text
+item-front zero text leaf = leaf-cut zero text leaf
+item-front (suc depth) text (inl leaf) = leaf-cut (suc depth) text leaf
+item-front (suc depth) text (inr (inl (items, (word, each, is)))) =
+  (4, length items, [], head 4 (length items), items,
+    inl (omega only, word, refl, sym (append-nil (head 4 (length items)))), (λ e. absurd (omega only e)), is, refl, each)
+item-front (suc depth) text (inr (inr (inl (pairs, (word, each, _, is))))) =
+  (5, length pairs, [], head 5 (length pairs), flat pairs,
+    inl (omega only, word, refl, sym (append-nil (head 5 (length pairs)))), (λ e. absurd (omega only e)),
+    is ∙ ap (λ l. head 5 (length pairs) ++ l) (sym (flat-joined pairs)), flat-length pairs,
+    flat-each (Item depth) pairs each)
+item-front (suc depth) text (inr (inr (inr (n, content, (word, item, is))))) =
+  (6, n, [], head 6 n, [ content ], inl (omega only, word, refl, sym (append-nil (head 6 n))),
+    (λ e. absurd (omega only e)), is ∙ ap (λ l. head 6 n ++ l) (sym (append-nil content)), refl, (item, tt))
+
+pub item-nonempty : (depth : ℕ) (text : List ℕ) → Item depth text → 1 ≤ length text
+item-nonempty depth text item =
+  let (major, value, content, front, items, is_front, _, is, _, _) = item-front depth text item in
+  omega only (front-nonempty major value content front is_front, ap length is, length-append front (joined items))
+
+-- ---- Cutting
+
+abbrev pub Cutter : (List ℕ → Type 0) → Type 0
+Cutter Item = (a b x y : List ℕ) → Item a → Item b → a ++ x ≡ b ++ y → (a ≡ b) × (x ≡ y)
+
+pub joined-cut :
+  (Item : List ℕ → Type 0) → Cutter Item → (items items' : List (List ℕ)) (x y : List ℕ)
+  → length items ≡ length items' → Each Item items → Each Item items' → joined items ++ x ≡ joined items' ++ y
+  → (items ≡ items') × (x ≡ y)
+joined-cut Item cut [] [] x y _ _ _ is = (refl, is)
+joined-cut Item cut [] (b ∷ more) x y size _ _ _ = absurd (omega only size)
+joined-cut Item cut (a ∷ more) [] x y size _ _ _ = absurd (omega only size)
+joined-cut Item cut (a ∷ more) (b ∷ more') x y size (one, each) (two, each') is =
+  let (first, rest) =
+    cut a b (joined more ++ x) (joined more' ++ y) one two
+      (sym (append_assoc a (joined more) x) ∙ is ∙ append_assoc b (joined more') y) in
+  let (items, last) = joined-cut Item cut more more' x y (omega only size) each each' rest in
+  ((λ i. first i ∷ items i), last)
+
+pub item-cut : (depth : ℕ) → Cutter (Item depth)
+item-cut zero a b x y one two is =
+  let (m, v, c, front, _, _, _, _, _) = leaf-front a one in
+  let (m', v', c', front', _, _, _, _, _) = leaf-front b two in
+  let (_, _, _, same, rest) = front-cut m v m' v' c a c' b x y front front' is in
+  (same, rest)
+item-cut (suc depth) a b x y one two is =
+  let (m, v, c, f, items, front, _, a_is, size, each) = item-front (suc depth) a one in
+  let (m', v', c', f', items', front', _, b_is, size', each') = item-front (suc depth) b two in
+  let (major, value, _, same, rest) =
+    front-cut m v m' v' c f c' f' (joined items ++ x) (joined items' ++ y) front front'
+      (sym (append_assoc f (joined items) x) ∙ ap (λ l. l ++ x) (sym a_is) ∙ is ∙ ap (λ l. l ++ y) b_is
+        ∙ append_assoc f' (joined items') y) in
+  let (all, last) =
+    joined-cut (Item depth) (item-cut depth) items items' x y (size ∙ (λ i. kids (major i) (value i)) ∙ sym size')
+      each each' rest in
+  (a_is ∙ (λ i. same i ++ joined (all i)) ∙ sym b_is, last)
+
+-- ---- A limit that is one higher
+
+pub each-map :
+  (One Other : List ℕ → Type 0) → ((text : List ℕ) → One text → Other text) → (items : List (List ℕ))
+  → Each One items → Each Other items
+each-map One Other to [] _ = tt
+each-map One Other to (item ∷ items) (one, each) = (to item one, each-map One Other to items each)
+
+pub pairs-map :
+  (One Other : List ℕ → Type 0) → ((text : List ℕ) → One text → Other text) → (pairs : List (List ℕ × List ℕ))
+  → EachPair One pairs → EachPair Other pairs
+pairs-map One Other to [] _ = tt
+pairs-map One Other to (one ∷ more) (key, value, each) =
+  (to one.0 key, to one.1 value, pairs-map One Other to more each)
+
+pub item-deeper : (depth : ℕ) (text : List ℕ) → Item depth text → Item (suc depth) text
+item-deeper zero text leaf = inl leaf
+item-deeper (suc depth) text (inl leaf) = inl leaf
+item-deeper (suc depth) text (inr (inl (items, (word, each, is)))) =
+  inr (inl (items, (word, each-map (Item depth) (Item (suc depth)) (item-deeper depth) items each, is)))
+item-deeper (suc depth) text (inr (inr (inl (pairs, (word, each, rising, is))))) =
+  inr (inr (inl (pairs, (word, pairs-map (Item depth) (Item (suc depth)) (item-deeper depth) pairs each, rising, is))))
+item-deeper (suc depth) text (inr (inr (inr (n, content, (word, item, is))))) =
+  inr (inr (inr (n, content, (word, item-deeper depth content item, is))))
+
+-- ---- The same pieces as the reader takes them, from the first byte and the bytes after it
+
+pub seven-small : (first : ℕ) → 224 ≤ first → first < 248 → Seven [ first ]
+seven-small first low high =
+  let small : first - 224 < 24 = omega only (low, high) in
+  let back : 224 + (first - 224) ≡ first = omega only low in
+  inl (first - 224, (inl small, grind only (small, back)))
+
+pub seven-byte : (a : ℕ) → 32 ≤ a → a < 256 → Seven (248 ∷ a ∷ [])
+seven-byte a low high = inl (a, (inr (low, high), grind only (low, high)))
+
+pub front-open :
+  (first major value : ℕ) (more content front rest : List ℕ) → first / 32 ≢ 7 → Front major value content front
+  → first ∷ more ≡ front ++ rest
+  → Sized (first % 32) value × (more ≡ extra (first % 32) value ++ (content ++ rest)) × (first / 32 ≡ major)
+front-open first major value more content front rest not7 (inl (small, word, _, is)) same =
+  let (info, size) = sized value word in
+  let whole : first ∷ more ≡ (major * 32 + info) ∷ (extra info value ++ (content ++ rest)) =
+    same ∙ ap (λ l. l ++ rest) is ∙ append_assoc (head major value) content rest
+      ∙ ap (λ l. l ++ (content ++ rest)) (head-is major info value size) in
+  let first_is : first ≡ major * 32 + info = cc only whole in
+  let info_is : info ≡ first % 32 = omega only (first_is, sized-info info value size) in
+  (subst (λ k. Sized k value) info_is size,
+    subst (λ k. more ≡ extra k value ++ (content ++ rest)) info_is (cc only whole),
+    omega only (first_is, sized-info info value size))
+front-open first major value more content front rest not7 (inr (_, _, _, seven)) same =
+  let (first', more', is, high, _) = seven-shape front seven in
+  let first_is : first ≡ first' = cc only (same ∙ ap (λ l. l ++ rest) is) in
+  let low : first' < 256 = seven-first front seven first' more' is in
+  absurd (not7 (omega only (first_is, high, low)))
+  where
+    seven-first : (front : List ℕ) → Seven front → (first : ℕ) (more : List ℕ) → front ≡ first ∷ more → first < 256
+    seven-first front (inl (n, (inl small, is))) first more same = grind only (small, is, same)
+    seven-first front (inl (n, (inr (low, high), is))) first more same = grind only (low, high, is, same)
+    seven-first front (inr (Half bits, (_, is))) first more same = grind only (is, same)
+    seven-first front (inr (Single bits, (_, _, is))) first more same = grind only (is, same)
+    seven-first front (inr (Double bits, (_, _, is))) first more same = grind only (is, same)
+
+pub front-make :
+  (first value : ℕ) (more content rest : List ℕ) → first < 256 → first / 32 ≢ 7 → Sized (first % 32) value
+  → more ≡ extra (first % 32) value ++ (content ++ rest) → length content ≡ long (first / 32) value
+  → (first ∷ more ≡ (head (first / 32) value ++ content) ++ rest)
+      × Front (first / 32) value content (head (first / 32) value ++ content)
+front-make first value more content rest byte not7 size is count =
+  let major = first / 32 in
+  let info = first % 32 in
+  let first_is : first ≡ major * 32 + info = omega only in
+  let small : major < 7 = omega only (byte, not7) in
+  ((λ i. first_is i ∷ is i) ∙ ap (λ l. l ++ (content ++ rest)) (sym (head-is major info value size))
+      ∙ sym (append_assoc (head major value) content rest),
+    inl (small, sized-word info value size, count, refl))
+
+-- ---- The middle case of the two tests for a shorter floating-point number
+
+pub fits_half-low :
+  (bits exponent fraction : ℕ) → exponent ≡ bits / 8388608 % 256 → fraction ≡ bits % 8388608 → 103 ≤ exponent
+  → exponent < 113 → eqb (fraction % 2 ^ (126 - exponent)) 0 ≡ fits_half bits
+fits_half-low bits exponent fraction e_is f_is low high =
+  subst (λ e. 103 ≤ e → e < 113 → eqb (fraction % 2 ^ (126 - e)) 0 ≡ fits_half bits) (sym e_is)
+    (λ low high. subst (λ f. eqb (f % 2 ^ (126 - bits / 8388608 % 256)) 0 ≡ fits_half bits) (sym f_is)
+      (inner (bits / 8388608 % 256) low high)) low high
+  where
+    inner : (e : ℕ) → 103 ≤ e → e < 113
+      → eqb (bits % 8388608 % 2 ^ (126 - e)) 0
+        ≡ cond (eqb e 0) (eqb (bits % 8388608) 0)
+            (cond (ltb e 103) false
+              (cond (ltb e 113) (eqb (bits % 8388608 % 2 ^ (126 - e)) 0)
+                (cond (ltb e 143) (eqb (bits % 8192) 0) (cond (eqb e 255) (eqb (bits % 8192) 0) false))))
+    inner e low high =
+      let a : eqb e 0 ≡ false = grind only low in
+      let b : ltb e 103 ≡ false = grind only low in
+      let c : ltb e 113 ≡ true = grind only high in
+      cc only (a, b, c)
+
+pub fits_single-low :
+  (bits exponent fraction : ℕ) → exponent ≡ bits / 4503599627370496 % 2048 → fraction ≡ bits % 4503599627370496
+  → 874 ≤ exponent → exponent < 897 → eqb (fraction % 2 ^ (926 - exponent)) 0 ≡ fits_single bits
+fits_single-low bits exponent fraction e_is f_is low high =
+  subst (λ e. 874 ≤ e → e < 897 → eqb (fraction % 2 ^ (926 - e)) 0 ≡ fits_single bits) (sym e_is)
+    (λ low high. subst (λ f. eqb (f % 2 ^ (926 - bits / 4503599627370496 % 2048)) 0 ≡ fits_single bits) (sym f_is)
+      (inner (bits / 4503599627370496 % 2048) low high)) low high
+  where
+    inner : (e : ℕ) → 874 ≤ e → e < 897
+      → eqb (bits % 4503599627370496 % 2 ^ (926 - e)) 0
+        ≡ cond (eqb e 0) (eqb (bits % 4503599627370496) 0)
+            (cond (ltb e 874) false
+              (cond (ltb e 897) (eqb (bits % 4503599627370496 % 2 ^ (926 - e)) 0)
+                (cond (ltb e 1151) (eqb (bits % 536870912) 0) (cond (eqb e 2047) (eqb (bits % 536870912) 0) false))))
+    inner e low high =
+      let a : eqb e 0 ≡ false = grind only low in
+      let b : ltb e 874 ≡ false = grind only low in
+      let c : ltb e 897 ≡ true = grind only high in
+      cc only (a, b, c)

@@ -1,0 +1,110 @@
+-- What a program needs to put an item together and to know what a reader makes of it.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.stack_cbor.specs.Defs use
+    IsArray, IsBytes, IsFloat, IsInteger, IsKind, IsMap, IsNegative, IsSimple, IsTag, IsText, IsUnsigned, Item
+from Rattle.stack_cbor.specs.Lemmas.Encoding use negative-same, unsigned-same
+from Rattle.stack_cbor.specs.Lemmas.Sorts use
+    array-major, bytes-major, major_of, map-major, negative-major, tag-major, text-major, unsigned-major
+from Rattle.stack_cbor.types use
+    Array, Bytes, Double, False, Float, FloatBits, Half, Kind, Map, Negative, Null, Simple, Single, Tag, Text, True,
+    Undefined, Unsigned
+from RattleGenerated.Prelude use pos, ℤ, ◌-ℤ◌
+from native.Bool use eqb, ltb
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Each of these texts is an item, so `parse` takes it
+
+pub unsigned-item : (n : ℕ) (text : List ℕ) → IsUnsigned n text → Item 128 text
+unsigned-item n text is = inl (inl (n, is))
+
+pub negative-item : (n : ℕ) (text : List ℕ) → IsNegative n text → Item 128 text
+negative-item n text is = inl (inr (inl (n, is)))
+
+pub integer-item : (number : ℤ) (text : List ℕ) → IsInteger number text → Item 128 text
+integer-item number text (inl (n, _, is)) = unsigned-item n text is
+integer-item number text (inr (n, _, is)) = negative-item n text is
+
+pub bytes-item : (content text : List ℕ) → IsBytes content text → Item 128 text
+bytes-item content text is = inl (inr (inr (inl (content, is))))
+
+pub text-is-item : (content text : List ℕ) → IsText content text → Item 128 text
+text-is-item content text is = inl (inr (inr (inr (inl (content, is)))))
+
+pub simple-item : (n : ℕ) (text : List ℕ) → IsSimple n text → Item 128 text
+simple-item n text is = inl (inr (inr (inr (inr (inl (n, is))))))
+
+pub float-item : (bits : FloatBits) (text : List ℕ) → IsFloat bits text → Item 128 text
+float-item bits text is = inl (inr (inr (inr (inr (inr (bits, is))))))
+
+pub array-item : (items : List (List ℕ)) (text : List ℕ) → IsArray items text → Item 128 text
+array-item items text is = inr (inl (items, is))
+
+pub map-item : (pairs : List (List ℕ × List ℕ)) (text : List ℕ) → IsMap pairs text → Item 128 text
+map-item pairs text is = inr (inr (inl (pairs, is)))
+
+pub tag-item : (n : ℕ) (content text : List ℕ) → IsTag n content text → Item 128 text
+tag-item n content text is = inr (inr (inr (n, content, is)))
+
+-- ---- One text is one integer
+
+pub integer-same : (a b : ℤ) (text : List ℕ) → IsInteger a text → IsInteger b text → a ≡ b
+integer-same a b text (inl (n, a_is, one)) (inl (m, b_is, two)) = a_is ∙ ap pos (unsigned-same n m text one two) ∙ sym b_is
+integer-same a b text (inr (n, a_is, one)) (inr (m, b_is, two)) =
+  a_is ∙ ap (λ k. pos 0 -ℤ pos (k + 1)) (negative-same n m text one two) ∙ sym b_is
+integer-same a b text (inl (n, _, one)) (inr (m, _, two)) =
+  absurd (cc only (sym (unsigned-major n text one) ∙ negative-major m text two))
+integer-same a b text (inr (n, _, one)) (inl (m, _, two)) =
+  absurd (cc only (sym (negative-major n text one) ∙ unsigned-major m text two))
+
+-- ---- One text has one kind
+
+-- The kind, from the first byte.
+abbrev pub kind_of : List ℕ → Kind
+kind_of [] = Simple
+kind_of (first ∷ more) =
+  cond (ltb (first / 32) 7)
+    (cond (eqb (first / 32) 0) Unsigned (cond (eqb (first / 32) 1) Negative (cond (eqb (first / 32) 2) Bytes
+      (cond (eqb (first / 32) 3) Text (cond (eqb (first / 32) 4) Array (cond (eqb (first / 32) 5) Map Tag))))))
+    (cond (eqb first 244) False (cond (eqb first 245) True (cond (eqb first 246) Null (cond (eqb first 247) Undefined
+      (cond (ltb first 249) Simple Float)))))
+
+by-major :
+  (kind : Kind) (major : ℕ) (text : List ℕ) → major_of text ≡ major
+  → ((major ≡ 1) × (kind ≡ Negative)) ⊎ (((major ≡ 2) × (kind ≡ Bytes)) ⊎ (((major ≡ 3) × (kind ≡ Text))
+      ⊎ (((major ≡ 4) × (kind ≡ Array)) ⊎ (((major ≡ 5) × (kind ≡ Map)) ⊎ ((major ≡ 6) × (kind ≡ Tag))))))
+  → kind_of text ≡ kind
+by-major kind major [] is which = absurd (grind only (is, which))
+by-major kind major (first ∷ more) is which = grind only (is, which)
+
+unsigned-kind : (n : ℕ) (text : List ℕ) → IsUnsigned n text → kind_of text ≡ Unsigned
+unsigned-kind n text (word, is) = grind only (word, is)
+
+simple-kind : (n : ℕ) (text : List ℕ) → (n < 20) ⊎ (24 ≤ n) → IsSimple n text → kind_of text ≡ Simple
+simple-kind n text other (small, is) = grind only (other, small, is)
+
+float-kind : (bits : FloatBits) (text : List ℕ) → IsFloat bits text → kind_of text ≡ Float
+float-kind (Half bits) text (_, is) = ap kind_of is
+float-kind (Single bits) text (_, _, is) = ap kind_of is
+float-kind (Double bits) text (_, _, is) = ap kind_of is
+
+pub kind-is : (kind : Kind) (text : List ℕ) → IsKind kind text → kind_of text ≡ kind
+kind-is Unsigned text (n, is) = unsigned-kind n text is
+kind-is Negative text (n, is) = by-major Negative 1 text (negative-major n text is) (inl (refl, refl))
+kind-is Bytes text (c, is) = by-major Bytes 2 text (bytes-major c text is) (inr (inl (refl, refl)))
+kind-is Text text (c, is) = by-major Text 3 text (text-major c text is) (inr (inr (inl (refl, refl))))
+kind-is Array text (items, is) = by-major Array 4 text (array-major items text is) (inr (inr (inr (inl (refl, refl)))))
+kind-is Map text (pairs, is) = by-major Map 5 text (map-major pairs text is) (inr (inr (inr (inr (inl (refl, refl))))))
+kind-is Tag text (n, c, is) = by-major Tag 6 text (tag-major n c text is) (inr (inr (inr (inr (inr (refl, refl))))))
+kind-is False text (_, is) = ap kind_of is
+kind-is True text (_, is) = ap kind_of is
+kind-is Null text (_, is) = ap kind_of is
+kind-is Undefined text (_, is) = ap kind_of is
+kind-is Simple text (n, other, is) = simple-kind n text other is
+kind-is Float text (bits, is) = float-kind bits text is
+
+pub kind-same : (one other : Kind) (text : List ℕ) → IsKind one text → IsKind other text → one ≡ other
+kind-same one other text a b = sym (kind-is one text a) ∙ kind-is other text b

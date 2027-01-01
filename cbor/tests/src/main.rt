@@ -1,0 +1,272 @@
+//! Write a small key with stack_cbor and read it again, then run the generated cases.
+//! It returns zero, or the number of the first case that fails.
+#![total]
+
+mod cases;
+
+use stack_cbor::{
+    FloatBits, Kind, Value, parse, parse_front, valid, write_array, write_bool, write_bytes, write_int, write_map,
+    write_negative, write_null, write_tag, write_text, write_unsigned,
+};
+
+/// How a key is looked up.
+#[derive(Clone, Copy)]
+enum Key<'a> {
+    Item(&'a [u8]),
+    Text(&'a str),
+    Int(i64),
+}
+
+/// What is written.
+#[derive(Clone, Copy)]
+enum Write<'a> {
+    Unsigned(u64),
+    Negative(u64),
+    Int(i64),
+    Bytes(&'a [u8]),
+    Text(&'a str),
+    Array(u64),
+    Map(u64),
+    Tag(u64),
+    Bool(bool),
+    Null,
+}
+
+fn same(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut a = left;
+    let mut b = right;
+    while let ([x, more_a @ ..], [y, more_b @ ..]) = (a, b) {
+        if *x != *y {
+            return false;
+        }
+        a = more_a;
+        b = more_b;
+    }
+    true
+}
+
+/// Both `valid` and `parse` have to give this answer.
+fn parses(text: &[u8], expected: bool) -> bool {
+    valid(text) == expected && parse(text).is_some() == expected
+}
+
+/// The item at the front has this many bytes, and the rest is what follows.
+fn fronts(text: &[u8], expected: Option<usize>) -> bool {
+    match (parse_front(text), expected) {
+        (Some((value, rest)), Some(size)) => {
+            let Some((one, more)) = text.split_at_checked(size) else { return false; };
+            same(value.encoded(), one) && same(rest, more)
+        }
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn number_of(kind: Kind) -> u8 {
+    match kind {
+        Kind::Unsigned => 0,
+        Kind::Negative => 1,
+        Kind::Bytes => 2,
+        Kind::Text => 3,
+        Kind::Array => 4,
+        Kind::Map => 5,
+        Kind::Tag => 6,
+        Kind::False => 7,
+        Kind::True => 8,
+        Kind::Null => 9,
+        Kind::Undefined => 10,
+        Kind::Simple => 11,
+        Kind::Float => 12,
+    }
+}
+
+fn is_number(found: Option<u64>, expected: Option<u64>) -> bool {
+    match (found, expected) {
+        (Some(a), Some(b)) => a == b,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn is_content(found: Option<&[u8]>, expected: Option<&[u8]>) -> bool {
+    match (found, expected) {
+        (Some(a), Some(b)) => same(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// The value if it is wanted.
+fn when<'a>(wanted: bool, content: &'a [u8]) -> Option<&'a [u8]> {
+    if wanted { Some(content) } else { None }
+}
+
+/// Every accessor, also those that have to give nothing for this kind.
+fn item(text: &[u8], kind: Kind, number: u64, content: &[u8]) -> bool {
+    let Some(value) = parse(text) else { return false; };
+    let k = number_of(kind);
+    if number_of(value.kind()) != k || !same(value.encoded(), text) {
+        return false;
+    }
+    let n = Some(number);
+    let simple = 7 <= k && k <= 11;
+    let said = match value.as_text() { Some(it) => Some(it.as_bytes()), None => None };
+    let (tag, inside) = match value.tag() {
+        Some((tag, it)) => (Some(tag), Some(it.encoded())),
+        None => (None, None),
+    };
+    let found = match value.as_simple() { Some(it) => Some(it as u64), None => None };
+    let float = match value.as_float() {
+        Some(FloatBits::Half(bits)) => if text.len() == 3 { Some(bits as u64) } else { None },
+        Some(FloatBits::Single(bits)) => if text.len() == 5 { Some(bits as u64) } else { None },
+        Some(FloatBits::Double(bits)) => if text.len() == 9 { Some(bits) } else { None },
+        None => None,
+    };
+    let truth = match value.as_bool() {
+        Some(true) => k == 8,
+        Some(false) => k == 7,
+        None => k != 7 && k != 8,
+    };
+    is_number(value.as_u64(), if k == 0 { n } else { None })
+        && is_number(value.as_negative(), if k == 1 { n } else { None })
+        && is_number(tag, if k == 6 { n } else { None })
+        && is_number(found, if simple { n } else { None })
+        && is_number(float, if k == 12 { n } else { None })
+        && is_content(value.as_bytes(), when(k == 2, content))
+        && is_content(said, when(k == 3, content))
+        && is_content(inside, when(k == 6, content))
+        && value.elements().is_some() == (k == 4)
+        && value.members().is_some() == (k == 5)
+        && value.is_null() == (k == 9)
+        && truth
+}
+
+fn signed(text: &[u8], expected: Option<i64>) -> bool {
+    let Some(value) = parse(text) else { return false; };
+    match (value.as_i64(), expected) {
+        (Some(a), Some(b)) => a == b,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// The items of an array, or the keys and values of a map, in order.
+fn steps(text: &[u8], parts: &[&[u8]]) -> bool {
+    let Some(value) = parse(text) else { return false; };
+    let mut left = parts;
+    if let Some(all) = value.elements() {
+        let mut elements = all;
+        while let Some(element) = elements.next() {
+            let [part, more @ ..] = left else { return false; };
+            if !same(element.encoded(), *part) {
+                return false;
+            }
+            left = more;
+        }
+    }
+    if let Some(all) = value.members() {
+        let mut members = all;
+        while let Some((key, one)) = members.next() {
+            let [first, second, more @ ..] = left else { return false; };
+            if !same(key.encoded(), *first) || !same(one.encoded(), *second) {
+                return false;
+            }
+            left = more;
+        }
+    }
+    left.len() == 0
+}
+
+fn finds(text: &[u8], key: Key<'_>, expected: Option<&[u8]>) -> bool {
+    let Some(value) = parse(text) else { return false; };
+    let found = match key {
+        Key::Item(it) => value.get(it),
+        Key::Text(it) => value.get_text(it),
+        Key::Int(it) => value.get_int(it),
+    };
+    is_content(match found { Some(it) => Some(it.encoded()), None => None }, expected)
+}
+
+fn write(out: &mut [u8], at: usize, what: Write<'_>) -> Option<usize> {
+    match what {
+        Write::Unsigned(n) => write_unsigned(out, at, n),
+        Write::Negative(n) => write_negative(out, at, n),
+        Write::Int(n) => write_int(out, at, n),
+        Write::Bytes(it) => write_bytes(out, at, it),
+        Write::Text(it) => write_text(out, at, it),
+        Write::Array(n) => write_array(out, at, n),
+        Write::Map(n) => write_map(out, at, n),
+        Write::Tag(n) => write_tag(out, at, n),
+        Write::Bool(it) => write_bool(out, at, it),
+        Write::Null => write_null(out, at),
+    }
+}
+
+/// Write into a buffer of `size` bytes full of 165. All other bytes have to stay, also when it does not fit.
+fn writes(what: Write<'_>, size: usize, at: usize, expected: Option<&[u8]>) -> bool {
+    let mut buffer = [165u8; 48];
+    let Some((out, _)) = buffer.split_at_mut_checked(size) else { return false; };
+    let end = write(out, at, what);
+    let (text, place) = match (end, expected) {
+        (Some(end), Some(text)) => {
+            if end < at || end - at != text.len() {
+                return false;
+            }
+            (text, at)
+        }
+        (None, None) => (&[] as &[u8], 0),
+        _ => return false,
+    };
+    let Some((before, rest)) = buffer.split_at_checked(place) else { return false; };
+    let Some((written, after)) = rest.split_at_checked(text.len()) else { return false; };
+    let mut kept = true;
+    for &byte in before {
+        kept = kept & (byte == 165);
+    }
+    for &byte in after {
+        kept = kept & (byte == 165);
+    }
+    kept && same(written, text)
+}
+
+/// A COSE key for ES256: {1: 2, 3: -7, -1: 1, -2: x, -3: y}.
+fn write_key(out: &mut [u8], x: &[u8], y: &[u8]) -> Option<usize> {
+    let at = write_map(out, 0, 5)?;
+    let at = write_int(out, at, 1)?;
+    let at = write_int(out, at, 2)?;
+    let at = write_int(out, at, 3)?;
+    let at = write_int(out, at, -7)?;
+    let at = write_int(out, at, -1)?;
+    let at = write_int(out, at, 1)?;
+    let at = write_int(out, at, -2)?;
+    let at = write_bytes(out, at, x)?;
+    let at = write_int(out, at, -3)?;
+    write_bytes(out, at, y)
+}
+
+/// The two coordinates of such a key.
+fn read_key<'a>(key: Value<'a>) -> Option<(&'a [u8], &'a [u8])> {
+    let (2, -7, 1) = (key.get_int(1)?.as_i64()?, key.get_int(3)?.as_i64()?, key.get_int(-1)?.as_i64()?) else {
+        return None;
+    };
+    Some((key.get_int(-2)?.as_bytes()?, key.get_int(-3)?.as_bytes()?))
+}
+
+fn key_returns() -> bool {
+    let mut buffer = [0u8; 100];
+    let Some(end) = write_key(&mut buffer, &[7; 32], &[9; 32]) else { return false; };
+    let Some((text, _)) = buffer.split_at_checked(end) else { return false; };
+    let Some(key) = parse(text) else { return false; };
+    let Some((x, y)) = read_key(key) else { return false; };
+    end == 77 && same(x, &[7; 32]) && same(y, &[9; 32])
+}
+
+fn main() -> u8 {
+    if !key_returns() {
+        return 255;
+    }
+    cases::run()
+}

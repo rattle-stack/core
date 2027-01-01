@@ -1,0 +1,1080 @@
+//! A strict reader and a small writer for deterministic CBOR.
+
+ghost { from Prim.Native.Nat use suc };
+ghost { from native.List use drop, take };
+ghost { from Rattle.core.specs.Text.Utf8 use IsUtf8 };
+ghost { from Rattle.stack_cbor.specs.Lemmas.Frames use Closed, Local, No, Waiting };
+ghost { from Rattle.stack_cbor.specs.Lemmas.Heads use Sized, extra };
+ghost { use Rattle.stack_cbor.specs.Lemmas.Items as items };
+ghost { from Rattle.stack_cbor.specs.Lemmas.Items use Front, Seven };
+ghost { from Rattle.stack_cbor.specs.Lemmas.Sorts use Sort, major_of };
+
+/// The most arrays, maps and tags that may stand around one place of an item.
+pub const DEPTH: usize = 128;
+
+/// What kind of item it is.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    Unsigned,
+    Negative,
+    Bytes,
+    Text,
+    Array,
+    Map,
+    Tag,
+    False,
+    True,
+    Null,
+    Undefined,
+    Simple,
+    Float,
+}
+
+/// The bits of a floating-point number, in the shortest form that has its value.
+#[derive(Clone, Copy)]
+pub enum FloatBits {
+    Half(u16),
+    Single(u32),
+    Double(u64),
+}
+
+/// What comes next in an item that holds others.
+#[derive(Clone, Copy)]
+enum Turn {
+    /// An item of an array, or the content of a tag.
+    AtItem,
+    /// The key of a pair.
+    AtKey,
+    /// The value of a pair whose key has been read.
+    AtValue,
+}
+
+/// An array, map or tag that has been read in part.
+#[derive(Clone, Copy)]
+struct Frame<'a> {
+    /// The text from its first byte on.
+    start: &'a [u8],
+    /// The last key that has been read, or nothing.
+    before: &'a [u8],
+    /// How many items or pairs have not begun.
+    left: u64,
+    turn: Turn,
+}
+
+// ---- Heads. Each function returns what is left after the piece that it reads.
+
+/// Whether a half has the value of this single.
+#[total]
+fn fits_half(bits: u32) -> bool
+    ensures value { result ≡ specs.fits_half bits }
+{
+    let exponent = bits / 8388608 % 256;
+    let fraction = bits % 8388608;
+    if exponent == 0 {
+        return fraction == 0;
+    }
+    if exponent < 103 {
+        return false;
+    }
+    if exponent < 113 {
+        return fraction % (1 << (126 - exponent)) == 0;
+    }
+    if exponent < 143 {
+        return bits % 8192 == 0;
+    }
+    exponent == 255 && bits % 8192 == 0
+}
+
+/// Whether a single has the value of this double.
+#[total]
+fn fits_single(bits: u64) -> bool
+    ensures value { result ≡ specs.fits_single bits }
+{
+    let exponent = bits / 4503599627370496 % 2048;
+    let fraction = bits % 4503599627370496;
+    if exponent == 0 {
+        return fraction == 0;
+    }
+    if exponent < 874 {
+        return false;
+    }
+    if exponent < 897 {
+        return fraction % (1 << (926 - exponent)) == 0;
+    }
+    if exponent < 1151 {
+        return bits % 536870912 == 0;
+    }
+    exponent == 2047 && bits % 536870912 == 0
+}
+
+/// The argument of a head, from the low five bits of its first byte and the bytes after that one. None if there
+/// is a shorter head for it.
+#[total]
+fn argument(info: u8, text: &[u8]) -> Option<(u64, &[u8])>
+    ensures found {
+        (n rest : _) → result ≡ Some (n, rest) → Sized info n × (text.now ≡ extra info n ++ rest.now)
+    }
+    ensures refused {
+        result ≡ None → (n : ℕ) (rest : List ℕ) → Sized info n → text.now ≡ extra info n ++ rest → ⊥
+    }
+{
+    if info < 24 {
+        return Some((info as u64, text));
+    }
+    if info == 24 {
+        let [a, rest @ ..] = text else { return None; };
+        let n = u8::from_be_bytes([*a]);
+        return if n < 24 { None } else { Some((n as u64, rest)) };
+    }
+    if info == 25 {
+        let [a, b, rest @ ..] = text else { return None; };
+        let n = u16::from_be_bytes([*a, *b]);
+        return if n < 256 { None } else { Some((n as u64, rest)) };
+    }
+    if info == 26 {
+        let [a, b, c, d, rest @ ..] = text else { return None; };
+        let n = u32::from_be_bytes([*a, *b, *c, *d]);
+        return if n < 65536 { None } else { Some((n as u64, rest)) };
+    }
+    if info == 27 {
+        let [a, b, c, d, e, f, g, h, rest @ ..] = text else { return None; };
+        let n = u64::from_be_bytes([*a, *b, *c, *d, *e, *f, *g, *h]);
+        return if n < 4294967296 { None } else { Some((n, rest)) };
+    }
+    None
+}
+
+/// After a simple value or a floating-point number, whose first byte is given.
+#[total]
+fn seven(first: u8, text: &[u8]) -> Option<&[u8]>
+    requires { 224 ≤ first }
+    ensures found {
+        (rest : _) → result ≡ Some rest
+            → (front : List ℕ) × (first ∷ text.now ≡ front ++ rest.now) × Seven front
+    }
+    ensures refused {
+        result ≡ None → (front rest : List ℕ) → Seven front → first ∷ text.now ≡ front ++ rest → ⊥
+    }
+{
+    if first < 248 {
+        return Some(text);
+    }
+    if first == 248 {
+        let [a, rest @ ..] = text else { return None; };
+        return if *a < 32 { None } else { Some(rest) };
+    }
+    if first == 249 {
+        let [a, b, rest @ ..] = text else { return None; };
+        let _bits = u16::from_be_bytes([*a, *b]);
+        return Some(rest);
+    }
+    if first == 250 {
+        let [a, b, c, d, rest @ ..] = text else { return None; };
+        let bits = u32::from_be_bytes([*a, *b, *c, *d]);
+        return if fits_half(bits) { None } else { Some(rest) };
+    }
+    if first == 251 {
+        let [a, b, c, d, e, f, g, h, rest @ ..] = text else { return None; };
+        let bits = u64::from_be_bytes([*a, *b, *c, *d, *e, *f, *g, *h]);
+        return if fits_single(bits) { None } else { Some(rest) };
+    }
+    None
+}
+
+/// A head, the bytes of its string, and what is left. Major type 7 has the value 0 here.
+#[derive(Clone, Copy)]
+struct Piece<'a> {
+    major: u8,
+    value: u64,
+    content: &'a [u8],
+    rest: &'a [u8],
+}
+
+/// The head at the front of a text, with the bytes that follow it if it is the head of a string.
+#[total]
+fn piece(text: &[u8]) -> Option<Piece<'_>>
+    ensures found {
+        (it : types.Piece) → result ≡ Some it
+            → (front : List ℕ) × (text.now ≡ front ++ it.rest.now) × Front it.major it.value it.content.now front
+    }
+    ensures refused {
+        result ≡ None → (major value : ℕ) (content front rest : List ℕ) → Front major value content front
+            → text.now ≡ front ++ rest → ⊥
+    }
+{
+    let [first, more @ ..] = text else { return None; };
+    let major = *first / 32;
+    if major == 7 {
+        let Some(rest) = seven(*first, more) else { return None; };
+        return Some(Piece { major, value: 0, content: &[], rest });
+    }
+    let Some((value, after)) = argument(*first % 32, more) else { return None; };
+    if major != 2 && major != 3 {
+        return Some(Piece { major, value, content: &[], rest: after });
+    }
+    if value > after.len() as u64 {
+        return None;
+    }
+    let (content, rest) = after.split_at(value as usize);
+    Some(Piece { major, value, content, rest })
+}
+
+// ---- Reading a whole item
+
+/// What stands before the rest of a text.
+#[total]
+fn front<'a>(text: &'a [u8], rest: &[u8]) -> &'a [u8]
+    ensures value { (one : List ℕ) → text.now ≡ one ++ rest.now → result.now ≡ one }
+{
+    if rest.len() > text.len() {
+        return &[];
+    }
+    text.split_at(text.len() - rest.len()).0
+}
+
+/// Whether the bytes are UTF-8.
+#[total]
+fn is_utf8(bytes: &[u8]) -> bool
+    ensures yes { result ≡ true → IsUtf8 bytes.now }
+    ensures no { result ≡ false → IsUtf8 bytes.now → ⊥ }
+{
+    match core::str::from_utf8(bytes) {
+        Ok(_) => true,
+        Err(_) => false,
+    }
+}
+
+/// Whether the first text comes before the second in bytewise lexicographic order. The keys of a map have to rise
+/// in this order of their encodings.
+#[total]
+pub fn less(one: &[u8], other: &[u8]) -> bool
+    ensures value { result ≡ specs.less one.now other.now }
+{
+    let mut a = one;
+    let mut b = other;
+    while let [y, ys @ ..] = b {
+        let [x, xs @ ..] = a else { return true; };
+        if *x < *y {
+            return true;
+        }
+        if *x > *y {
+            return false;
+        }
+        a = xs;
+        b = ys;
+    }
+    false
+}
+
+/// Whether nothing is left to come in the frame.
+#[total]
+fn closed(frame: Frame<'_>) -> bool
+    ensures yes { result ≡ true → Closed frame.turn frame.left }
+    ensures no { result ≡ false → Waiting frame.turn frame.left }
+{
+    match frame.turn {
+        Turn::AtItem => frame.left == 0,
+        Turn::AtKey => frame.left == 0,
+        Turn::AtValue => false,
+    }
+}
+
+/// The frame of an array, a map or a tag, after its head.
+#[total]
+fn enter<'a>(start: &'a [u8], major: u8, value: u64) -> Frame<'a>
+    requires low { 3 < major }
+    requires high { major < 7 }
+    ensures same { result.start ≡ start }
+    ensures entered {
+        (depth : ℕ) (rest : List ℕ) → start.now ≡ specs.head major value ++ rest
+            → Local depth result.turn result.before.now result.left start.now rest
+    }
+{
+    if major == 5 {
+        return Frame { start, before: &[], left: value, turn: Turn::AtKey };
+    }
+    Frame { start, before: &[], left: if major == 4 { value } else { 1 }, turn: Turn::AtItem }
+}
+
+/// The frame after one more item, whose text is given. None if the item is a key that is not above the one
+/// before it.
+#[total]
+fn advance<'a>(frame: Frame<'a>, one: &'a [u8]) -> Option<Frame<'a>>
+    requires { Waiting frame.turn frame.left }
+    ensures same { (next : types.Frame) → result ≡ Some next → next.start ≡ frame.start }
+    ensures moved {
+        (next : types.Frame) → result ≡ Some next
+            → (depth : ℕ) (place rest : List ℕ) → specs.Item depth one.now → place ≡ one.now ++ rest
+            → Local depth frame.turn frame.before.now frame.left frame.start.now place
+            → Local depth next.turn next.before.now next.left frame.start.now rest
+    }
+    ensures refused {
+        result ≡ None
+            → (depth : ℕ) (place rest : List ℕ) → specs.Item depth one.now → place ≡ one.now ++ rest
+            → Local depth frame.turn frame.before.now frame.left frame.start.now place
+            → No (suc depth) frame.start.now
+    }
+{
+    match frame.turn {
+        Turn::AtItem => {
+            Some(Frame { start: frame.start, before: frame.before, left: frame.left - 1, turn: Turn::AtItem })
+        }
+        Turn::AtKey => {
+            if !less(frame.before, one) {
+                return None;
+            }
+            Some(Frame { start: frame.start, before: one, left: frame.left - 1, turn: Turn::AtValue })
+        }
+        Turn::AtValue => {
+            Some(Frame { start: frame.start, before: frame.before, left: frame.left, turn: Turn::AtKey })
+        }
+    }
+}
+
+/// An item, as its bytes. Only a valid item gives one.
+#[derive(Clone, Copy)]
+pub struct Value<'a> {
+    text: &'a [u8],
+
+    ghost is_value: { specs.Item 128 text.now },
+}
+
+/// Read the item at the front of a text, and return it with what follows it. None if no item in deterministic
+/// form stands there, or if more than 128 arrays, maps and tags stand around a place in it.
+#[total]
+pub fn parse_front(text: &[u8]) -> Option<(Value<'_>, &[u8])>
+    ensures limits { types.DEPTH ≡ 128 }
+    ensures found {
+        (it : types.Value) (rest : _) → result ≡ Some (it, rest)
+            → (text.now ≡ it.text.now ++ rest.now) × specs.Item 128 it.text.now
+    }
+    ensures refused {
+        result ≡ None → (item rest : List ℕ) → specs.Item 128 item → text.now ≡ item ++ rest → ⊥
+    }
+{
+    let empty = Frame { start: text, before: &[], left: 0, turn: Turn::AtItem };
+    // The arrays, maps and tags around the place where the reader is, the innermost at `top`.
+    let mut stack = [empty; DEPTH];
+    let mut top = DEPTH;
+    let mut rest = text;
+    // Whether an item has just ended at `rest`. It began at `start`.
+    let mut whole = false;
+    let mut start = text;
+    'read: loop {
+        if whole {
+            let one = front(start, rest);
+            if top == DEPTH {
+                return Some((Value { text: one }, rest));
+            }
+            let Some(next) = advance(stack[top], one) else { return None; };
+            stack[top] = next;
+            whole = false;
+            continue;
+        }
+        if top < DEPTH {
+            if closed(stack[top]) {
+                start = stack[top].start;
+                top += 1;
+                whole = true;
+                continue;
+            }
+        }
+        let Some(it) = piece(rest) else { return None; };
+        if it.major == 3 {
+            if !is_utf8(it.content) {
+                return None;
+            }
+        }
+        if 3 < it.major && it.major < 7 {
+            if top == 0 {
+                return None;
+            }
+            top -= 1;
+            stack[top] = enter(rest, it.major, it.value);
+        } else {
+            start = rest;
+            whole = true;
+        }
+        rest = it.rest;
+    }
+}
+
+/// Read a text that is one item in deterministic form. None if it is not, or if more than 128 arrays, maps and
+/// tags stand around a place in it.
+#[total]
+pub fn parse(text: &[u8]) -> Option<Value<'_>>
+    ensures parsed {
+        (it : types.Value) → result ≡ Some it → (it.text.now ≡ text.now) × specs.Item 128 text.now
+    }
+    ensures refused { result ≡ None → specs.Item 128 text.now → ⊥ }
+{
+    let Some((value, rest)) = parse_front(text) else { return None; };
+    if rest.len() != 0 { None } else { Some(value) }
+}
+
+/// Whether the text is one item in deterministic form, with at most 128 arrays, maps and tags around any place.
+#[total]
+pub fn valid(text: &[u8]) -> bool
+    ensures yes { result ≡ true → specs.Item 128 text.now }
+    ensures no { result ≡ false → specs.Item 128 text.now → ⊥ }
+{
+    match parse(text) {
+        Some(_) => true,
+        None => false,
+    }
+}
+
+/// How many items follow a head. None if that is more than the bytes that are left, since each item has a byte
+/// of its own.
+#[total]
+fn kids(it: Piece<'_>) -> Option<usize>
+    ensures found {
+        (count : ℕ) → result ≡ Some count
+            → (count ≡ items.kids it.major it.value) × (count ≤ length it.rest.now)
+    }
+    ensures refused { result ≡ None → length it.rest.now < items.kids it.major it.value }
+{
+    let room = it.rest.len();
+    if it.major == 6 {
+        return if room == 0 { None } else { Some(1) };
+    }
+    if it.major != 4 && it.major != 5 {
+        return Some(0);
+    }
+    if it.value > room as u64 {
+        return None;
+    }
+    let count = it.value as usize;
+    if it.major == 4 {
+        return Some(count);
+    }
+    if count > room / 2 { None } else { Some(2 * count) }
+}
+
+/// What is left after the item at the front of a text. This only counts items, so it says something only if there
+/// is one.
+#[total]
+fn skip(text: &[u8]) -> &[u8]
+    ensures value {
+        (one rest : List ℕ) → specs.Item 128 one → text.now ≡ one ++ rest → result.now ≡ rest
+    }
+{
+    let mut rest = text;
+    // How many items have to come.
+    let mut left: usize = 1;
+    while left > 0 {
+        let Some(it) = piece(rest) else { return &[]; };
+        let Some(more) = kids(it) else { return &[]; };
+        if left - 1 > it.rest.len() - more {
+            return &[];
+        }
+        left = left - 1 + more;
+        rest = it.rest;
+    }
+    rest
+}
+
+/// The items of an array that are still to come.
+#[derive(Clone, Copy)]
+pub struct Elements<'a> {
+    rest: &'a [u8],
+
+    ghost is_rest: { (items : List (List ℕ)) × specs.ElementsLeft items rest.now },
+}
+
+/// The pairs of a map that are still to come.
+#[derive(Clone, Copy)]
+pub struct Members<'a> {
+    rest: &'a [u8],
+
+    ghost is_rest: { (pairs : List (List ℕ × List ℕ)) × specs.MembersLeft pairs rest.now },
+}
+
+/// The kind of an item of major type 7.
+#[total]
+fn seven_kind(text: &[u8]) -> Kind
+    requires { Seven text.now }
+    ensures value { specs.IsKind result text.now }
+{
+    let [first, _rest @ ..] = text else { return Kind::Simple; };
+    match *first {
+        0xf4 => Kind::False,
+        0xf5 => Kind::True,
+        0xf6 => Kind::Null,
+        0xf7 => Kind::Undefined,
+        0xf9 => Kind::Float,
+        0xfa => Kind::Float,
+        0xfb => Kind::Float,
+        _ => Kind::Simple,
+    }
+}
+
+/// The number of a simple value, which has one byte or two.
+#[total]
+fn simple(text: &[u8]) -> Option<u8>
+    requires { Seven text.now }
+    ensures found { (n : ℕ) → result ≡ Some n → specs.IsSimple n text.now }
+    ensures refused { result ≡ None → (n : ℕ) → specs.IsSimple n text.now → ⊥ }
+{
+    match text {
+        [first] => if *first < 224 { None } else { Some(*first - 224) },
+        [_first, n] => Some(*n),
+        _ => None,
+    }
+}
+
+/// The bits of a floating-point number, which has three bytes, five or nine.
+#[total]
+fn float(text: &[u8]) -> Option<FloatBits>
+    requires { Seven text.now }
+    ensures found { (bits : types.FloatBits) → result ≡ Some bits → specs.IsFloat bits text.now }
+    ensures refused { result ≡ None → (bits : types.FloatBits) → specs.IsFloat bits text.now → ⊥ }
+{
+    match text {
+        [_first, a, b] => Some(FloatBits::Half(u16::from_be_bytes([*a, *b]))),
+        [_first, a, b, c, d] => Some(FloatBits::Single(u32::from_be_bytes([*a, *b, *c, *d]))),
+        [_first, a, b, c, d, e, f, g, h] => {
+            Some(FloatBits::Double(u64::from_be_bytes([*a, *b, *c, *d, *e, *f, *g, *h])))
+        }
+        _ => None,
+    }
+}
+
+/// The first piece of an item.
+#[total]
+fn first_piece(value: Value<'_>) -> Piece<'_>
+    ensures sorted { Sort result.major result.value result.content.now result.rest.now value.text.now }
+    ensures major { result.major ≡ major_of value.text.now }
+{
+    let text = value.text;
+    match piece(text) {
+        Some(it) => it,
+        // Every item has one.
+        None => Piece { major: 0, value: 0, content: &[], rest: &[] },
+    }
+}
+
+impl<'a> Value<'a> {
+    /// The bytes of the whole item. No other bytes stand for the same value.
+    #[total]
+    pub fn encoded(self) -> &'a [u8]
+        ensures value { result.now ≡ self.text.now }
+    {
+        self.text
+    }
+
+    /// What kind of item it is.
+    #[total]
+    pub fn kind(self) -> Kind
+        ensures value { specs.IsKind result self.text.now }
+    {
+        let it = first_piece(self);
+        match it.major {
+            0 => Kind::Unsigned,
+            1 => Kind::Negative,
+            2 => Kind::Bytes,
+            3 => Kind::Text,
+            4 => Kind::Array,
+            5 => Kind::Map,
+            6 => Kind::Tag,
+            _ => seven_kind(self.text),
+        }
+    }
+
+    /// The number, if it is an unsigned integer. None for any other item.
+    #[total]
+    pub fn as_u64(self) -> Option<u64>
+        ensures found { (n : ℕ) → result ≡ Some n → specs.IsUnsigned n self.text.now }
+        ensures refused { result ≡ None → (n : ℕ) → specs.IsUnsigned n self.text.now → ⊥ }
+    {
+        let it = first_piece(self);
+        if it.major == 0 { Some(it.value) } else { None }
+    }
+
+    /// The argument `n` of a negative integer, which is the number -1 - n. None for any other item.
+    #[total]
+    pub fn as_negative(self) -> Option<u64>
+        ensures found { (n : ℕ) → result ≡ Some n → specs.IsNegative n self.text.now }
+        ensures refused { result ≡ None → (n : ℕ) → specs.IsNegative n self.text.now → ⊥ }
+    {
+        let it = first_piece(self);
+        if it.major == 1 { Some(it.value) } else { None }
+    }
+
+    /// The number, if it is an integer of either sign that fits in an `i64`. None for any other item.
+    #[total]
+    pub fn as_i64(self) -> Option<i64>
+        ensures found { (number : ℤ) → result ≡ Some number → specs.IsInteger number self.text.now }
+        ensures refused {
+            result ≡ None → (number : ℤ) → specs.IsInteger number self.text.now
+                → (number <ℤ pos 0 -ℤ pos (2 ^ 63)) ⊎ (pos (2 ^ 63) ≤ℤ number)
+        }
+    {
+        let it = first_piece(self);
+        if it.major > 1 || it.value > 9223372036854775807 {
+            return None;
+        }
+        let n = it.value as i64;
+        if it.major == 0 { Some(n) } else { Some(-1 - n) }
+    }
+
+    /// The content of a byte string. None for any other item.
+    #[total]
+    pub fn as_bytes(self) -> Option<&'a [u8]>
+        ensures found { (content : _) → result ≡ Some content → specs.IsBytes content.now self.text.now }
+        ensures refused { result ≡ None → (content : List ℕ) → specs.IsBytes content self.text.now → ⊥ }
+    {
+        let it = first_piece(self);
+        if it.major == 2 { Some(it.content) } else { None }
+    }
+
+    /// The content of a text string. None for any other item.
+    #[total]
+    pub fn as_text(self) -> Option<&'a str>
+        ensures found { (content : _) → result ≡ Some content → specs.IsText content.now self.text.now }
+        ensures refused { result ≡ None → (content : List ℕ) → specs.IsText content self.text.now → ⊥ }
+    {
+        let it = first_piece(self);
+        if it.major != 3 {
+            return None;
+        }
+        match core::str::from_utf8(it.content) {
+            Ok(content) => Some(content),
+            Err(_) => None,
+        }
+    }
+
+    /// The items of an array. None for any other item.
+    #[total]
+    pub fn elements(self) -> Option<Elements<'a>>
+        ensures found {
+            (it : types.Elements) → result ≡ Some it
+                → (items : List (List ℕ)) × specs.IsArray items self.text.now × specs.ElementsLeft items it.rest.now
+        }
+        ensures all {
+            (it : types.Elements) → result ≡ Some it → (items : List (List ℕ)) → specs.IsArray items self.text.now
+                → specs.ElementsLeft items it.rest.now
+        }
+        ensures refused { result ≡ None → (items : List (List ℕ)) → specs.IsArray items self.text.now → ⊥ }
+    {
+        let it = first_piece(self);
+        if it.major == 4 { Some(Elements { rest: it.rest }) } else { None }
+    }
+
+    /// The pairs of a map. None for any other item.
+    #[total]
+    pub fn members(self) -> Option<Members<'a>>
+        ensures found {
+            (it : types.Members) → result ≡ Some it
+                → (pairs : List (List ℕ × List ℕ)) × specs.IsMap pairs self.text.now
+                    × specs.MembersLeft pairs it.rest.now
+        }
+        ensures all {
+            (it : types.Members) → result ≡ Some it → (pairs : List (List ℕ × List ℕ))
+                → specs.IsMap pairs self.text.now → specs.MembersLeft pairs it.rest.now
+        }
+        ensures refused { result ≡ None → (pairs : List (List ℕ × List ℕ)) → specs.IsMap pairs self.text.now → ⊥ }
+    {
+        let it = first_piece(self);
+        if it.major == 5 { Some(Members { rest: it.rest }) } else { None }
+    }
+
+    /// The number of a tag, and the item that it encloses. None for any other item.
+    #[total]
+    pub fn tag(self) -> Option<(u64, Value<'a>)>
+        ensures found {
+            (n : ℕ) (it : types.Value) → result ≡ Some (n, it) → specs.IsTag n it.text.now self.text.now
+        }
+        ensures refused { result ≡ None → (n : ℕ) (content : List ℕ) → specs.IsTag n content self.text.now → ⊥ }
+    {
+        let it = first_piece(self);
+        if it.major == 6 { Some((it.value, Value { text: it.rest })) } else { None }
+    }
+
+    /// The number of a simple value, such as 20 for false. None for any other item.
+    #[total]
+    pub fn as_simple(self) -> Option<u8>
+        ensures found { (n : ℕ) → result ≡ Some n → specs.IsSimple n self.text.now }
+        ensures refused { result ≡ None → (n : ℕ) → specs.IsSimple n self.text.now → ⊥ }
+    {
+        let it = first_piece(self);
+        if it.major != 7 {
+            return None;
+        }
+        simple(self.text)
+    }
+
+    /// The value of true or false. None for any other item.
+    #[total]
+    pub fn as_bool(self) -> Option<bool>
+        ensures found { (it : Bool) → result ≡ Some it → specs.IsSimple (cond it 21 20) self.text.now }
+        ensures refused { result ≡ None → (it : Bool) → specs.IsSimple (cond it 21 20) self.text.now → ⊥ }
+    {
+        match self.as_simple() {
+            Some(20) => Some(false),
+            Some(21) => Some(true),
+            _ => None,
+        }
+    }
+
+    /// Whether the item is null.
+    #[total]
+    pub fn is_null(self) -> bool
+        ensures yes { result ≡ true → specs.IsSimple 22 self.text.now }
+        ensures no { result ≡ false → specs.IsSimple 22 self.text.now → ⊥ }
+    {
+        match self.as_simple() {
+            Some(22) => true,
+            _ => false,
+        }
+    }
+
+    /// The bits of a floating-point number, in the format that it is written in. None for any other item.
+    #[total]
+    pub fn as_float(self) -> Option<FloatBits>
+        ensures found { (bits : types.FloatBits) → result ≡ Some bits → specs.IsFloat bits self.text.now }
+        ensures refused { result ≡ None → (bits : types.FloatBits) → specs.IsFloat bits self.text.now → ⊥ }
+    {
+        let it = first_piece(self);
+        if it.major != 7 {
+            return None;
+        }
+        float(self.text)
+    }
+
+    /// The value that a map has for a key, which is given as a whole encoded item. None if the map does not have
+    /// the key, and for any item that is not a map.
+    #[total]
+    pub fn get(self, key: &[u8]) -> Option<Value<'a>>
+        ensures map {
+            (it : types.Value) → result ≡ Some it
+                → (pairs : List (List ℕ × List ℕ)) × specs.IsMap pairs self.text.now
+        }
+        ensures found {
+            (it : types.Value) → result ≡ Some it → (pairs : List (List ℕ × List ℕ))
+                → specs.IsMap pairs self.text.now → specs.Has key.now it.text.now pairs
+        }
+        ensures missing {
+            result ≡ None → (pairs : List (List ℕ × List ℕ)) → specs.IsMap pairs self.text.now
+                → (value : List ℕ) → specs.Has key.now value pairs → ⊥
+        }
+    {
+        let Some(start) = self.members() else { return None; };
+        find(start, &[], key)
+    }
+
+    /// The value that a map has for a text string as the key. None if the map does not have the key, and for any
+    /// item that is not a map.
+    #[total]
+    pub fn get_text(self, key: &str) -> Option<Value<'a>>
+        ensures map {
+            (it : types.Value) → result ≡ Some it
+                → (pairs : List (List ℕ × List ℕ)) × specs.IsMap pairs self.text.now
+        }
+        ensures found {
+            (it : types.Value) → result ≡ Some it → (pairs : List (List ℕ × List ℕ))
+                → specs.IsMap pairs self.text.now → specs.Has (specs.text_item key.now) it.text.now pairs
+        }
+        ensures missing {
+            result ≡ None → (pairs : List (List ℕ × List ℕ)) → specs.IsMap pairs self.text.now
+                → (value : List ℕ) → specs.Has (specs.text_item key.now) value pairs → ⊥
+        }
+    {
+        let Some(start) = self.members() else { return None; };
+        let content = key.as_bytes();
+        let front = head(3, content.len() as u64);
+        find(start, front.bytes.split_at(front.size).0, content)
+    }
+
+    /// The value that a map has for an integer as the key. None if the map does not have the key, and for any item
+    /// that is not a map.
+    #[total]
+    pub fn get_int(self, key: i64) -> Option<Value<'a>>
+        ensures map {
+            (it : types.Value) → result ≡ Some it
+                → (pairs : List (List ℕ × List ℕ)) × specs.IsMap pairs self.text.now
+        }
+        ensures found {
+            (it : types.Value) → result ≡ Some it → (pairs : List (List ℕ × List ℕ))
+                → specs.IsMap pairs self.text.now
+                → (one : List ℕ) × specs.IsInteger key one × specs.Has one it.text.now pairs
+        }
+        ensures missing {
+            result ≡ None → (pairs : List (List ℕ × List ℕ)) → specs.IsMap pairs self.text.now
+                → (one value : List ℕ) → specs.IsInteger key one → specs.Has one value pairs → ⊥
+        }
+    {
+        let Some(start) = self.members() else { return None; };
+        let front = integer(key);
+        find(start, front.bytes.split_at(front.size).0, &[])
+    }
+}
+
+impl<'a> Elements<'a> {
+    /// The next item. None at the end.
+    #[total]
+    pub fn next(&mut self) -> Option<Value<'a>>
+        ensures found {
+            (it : types.Value) → result ≡ Some it → (items : List (List ℕ))
+                → specs.ElementsLeft items self.old.rest.now
+                → (more : List (List ℕ)) × (items ≡ it.text.now ∷ more) × specs.ElementsLeft more self.new.rest.now
+        }
+        ensures shorter {
+            (it : types.Value) → result ≡ Some it → length self.new.rest.now < length self.old.rest.now
+        }
+        ensures done { result ≡ None → specs.ElementsLeft [] self.old.rest.now × (self.new ≡ self.old) }
+    {
+        let text = self.rest;
+        if text.len() == 0 {
+            return None;
+        }
+        let rest = skip(text);
+        *self = Elements { rest };
+        Some(Value { text: front(text, rest) })
+    }
+}
+
+impl<'a> Members<'a> {
+    /// The key and the value of the next pair. None at the end. The keys rise in the order of `less`.
+    #[total]
+    pub fn next(&mut self) -> Option<(Value<'a>, Value<'a>)>
+        ensures found {
+            (key it : types.Value) → result ≡ Some (key, it) → (pairs : List (List ℕ × List ℕ))
+                → specs.MembersLeft pairs self.old.rest.now
+                → (more : List (List ℕ × List ℕ)) × (pairs ≡ (key.text.now, it.text.now) ∷ more)
+                    × specs.MembersLeft more self.new.rest.now
+        }
+        ensures shorter {
+            (key it : types.Value) → result ≡ Some (key, it)
+                → length self.new.rest.now < length self.old.rest.now
+        }
+        ensures done { result ≡ None → specs.MembersLeft [] self.old.rest.now × (self.new ≡ self.old) }
+    {
+        let text = self.rest;
+        if text.len() == 0 {
+            return None;
+        }
+        let middle = skip(text);
+        let rest = skip(middle);
+        *self = Members { rest };
+        Some((Value { text: front(text, middle) }, Value { text: front(middle, rest) }))
+    }
+}
+
+/// The first `size` bytes are a head.
+#[derive(Clone, Copy)]
+struct Head {
+    bytes: [u8; 9],
+    size: usize,
+}
+
+/// The shortest head with this major type and argument.
+#[total]
+fn head(major: u8, n: u64) -> Head
+    requires { major < 8 }
+    ensures size { result.size ≤ 9 }
+    ensures value { take result.size result.bytes ≡ specs.head major n }
+{
+    let first = major * 32;
+    if n < 24 {
+        return Head { bytes: [first + n as u8, 0, 0, 0, 0, 0, 0, 0, 0], size: 1 };
+    }
+    if n < 256 {
+        return Head { bytes: [first + 24, n as u8, 0, 0, 0, 0, 0, 0, 0], size: 2 };
+    }
+    if n < 65536 {
+        let [a, b] = (n as u16).to_be_bytes();
+        return Head { bytes: [first + 25, a, b, 0, 0, 0, 0, 0, 0], size: 3 };
+    }
+    if n < 4294967296 {
+        let [a, b, c, d] = (n as u32).to_be_bytes();
+        return Head { bytes: [first + 26, a, b, c, d, 0, 0, 0, 0], size: 5 };
+    }
+    let [a, b, c, d, e, f, g, h] = n.to_be_bytes();
+    Head { bytes: [first + 27, a, b, c, d, e, f, g, h], size: 9 }
+}
+
+/// The item that is an integer.
+#[total]
+fn integer(number: i64) -> Head
+    ensures size { result.size ≤ 9 }
+    ensures value { specs.IsInteger number (take result.size result.bytes) }
+{
+    if number >= 0 { head(0, number as u64) } else { head(1, (-1 - number) as u64) }
+}
+
+/// Whether a text is `front` and then `back`.
+#[total]
+fn same(text: &[u8], front: &[u8], back: &[u8]) -> bool
+    ensures yes { result ≡ true → text.now ≡ front.now ++ back.now }
+    ensures no { result ≡ false → text.now ≢ front.now ++ back.now }
+{
+    if text.len() < front.len() {
+        return false;
+    }
+    let (one, rest) = text.split_at(front.len());
+    one == front && rest == back
+}
+
+/// The value of the pair whose key is `front` and then `back`.
+#[total]
+fn find<'a>(start: Members<'a>, front: &[u8], back: &[u8]) -> Option<Value<'a>>
+    ensures found {
+        (it : types.Value) → result ≡ Some it → (pairs : List (List ℕ × List ℕ))
+            → specs.MembersLeft pairs start.rest.now → specs.Has (front.now ++ back.now) it.text.now pairs
+    }
+    ensures missing {
+        result ≡ None → (pairs : List (List ℕ × List ℕ)) → specs.MembersLeft pairs start.rest.now
+            → (value : List ℕ) → specs.Has (front.now ++ back.now) value pairs → ⊥
+    }
+{
+    let mut members = start;
+    while let Some((key, value)) = members.next() {
+        if same(key.text, front, back) {
+            return Some(value);
+        }
+    }
+    None
+}
+
+// ---- Writing
+
+/// Write `bytes` over `out` from place `at` on.
+#[total]
+fn put(out: &mut [u8], at: usize, bytes: &[u8])
+    requires { at + length bytes.now ≤ length out.old }
+    ensures value { out.new ≡ take at out.old ++ (bytes.now ++ drop (at + length bytes.now) out.old) }
+{
+    out[at..at + bytes.len()].copy_from_slice(bytes);
+}
+
+/// Write `front` and then `back` from place `at` on, if both fit. This gives the place after them.
+#[total]
+fn put_both(out: &mut [u8], at: usize, front: &[u8], back: &[u8]) -> Option<usize>
+    ensures written {
+        (end : ℕ) → result ≡ Some end
+            → specs.Written (λ text. text ≡ front.now ++ back.now) at out.old out.new end
+    }
+    ensures refused { result ≡ None → specs.NoRoom (λ text. text ≡ front.now ++ back.now) at out.old out.new }
+{
+    if at > out.len() {
+        return None;
+    }
+    let room = out.len() - at;
+    if front.len() > room || back.len() > room - front.len() {
+        return None;
+    }
+    let middle = at + front.len();
+    put(out, at, front);
+    put(out, middle, back);
+    Some(middle + back.len())
+}
+
+/// Write an unsigned integer from place `at` on. This gives the place after it. None if it does not fit, and then
+/// the buffer is as it was.
+#[total]
+pub fn write_unsigned(out: &mut [u8], at: usize, n: u64) -> Option<usize>
+    ensures written { (end : ℕ) → result ≡ Some end → specs.Written (specs.IsUnsigned n) at out.old out.new end }
+    ensures refused { result ≡ None → specs.NoRoom (specs.IsUnsigned n) at out.old out.new }
+{
+    let front = head(0, n);
+    put_both(out, at, front.bytes.split_at(front.size).0, &[])
+}
+
+/// Write the negative integer -1 - n.
+#[total]
+pub fn write_negative(out: &mut [u8], at: usize, n: u64) -> Option<usize>
+    ensures written { (end : ℕ) → result ≡ Some end → specs.Written (specs.IsNegative n) at out.old out.new end }
+    ensures refused { result ≡ None → specs.NoRoom (specs.IsNegative n) at out.old out.new }
+{
+    let front = head(1, n);
+    put_both(out, at, front.bytes.split_at(front.size).0, &[])
+}
+
+/// Write an integer of either sign.
+#[total]
+pub fn write_int(out: &mut [u8], at: usize, number: i64) -> Option<usize>
+    ensures written {
+        (end : ℕ) → result ≡ Some end → specs.Written (specs.IsInteger number) at out.old out.new end
+    }
+    ensures refused { result ≡ None → specs.NoRoom (specs.IsInteger number) at out.old out.new }
+{
+    let front = integer(number);
+    put_both(out, at, front.bytes.split_at(front.size).0, &[])
+}
+
+/// Write a byte string.
+#[total]
+pub fn write_bytes(out: &mut [u8], at: usize, content: &[u8]) -> Option<usize>
+    ensures written {
+        (end : ℕ) → result ≡ Some end → specs.Written (specs.IsBytes content.now) at out.old out.new end
+    }
+    ensures refused { result ≡ None → specs.NoRoom (specs.IsBytes content.now) at out.old out.new }
+{
+    let front = head(2, content.len() as u64);
+    put_both(out, at, front.bytes.split_at(front.size).0, content)
+}
+
+/// Write a text string.
+#[total]
+pub fn write_text(out: &mut [u8], at: usize, content: &str) -> Option<usize>
+    ensures written {
+        (end : ℕ) → result ≡ Some end → specs.Written (specs.IsText content.now) at out.old out.new end
+    }
+    ensures refused { result ≡ None → specs.NoRoom (specs.IsText content.now) at out.old out.new }
+{
+    let bytes = content.as_bytes();
+    let front = head(3, bytes.len() as u64);
+    put_both(out, at, front.bytes.split_at(front.size).0, bytes)
+}
+
+/// Write the head of an array. Its items have to follow, `count` of them.
+#[total]
+pub fn write_array(out: &mut [u8], at: usize, count: u64) -> Option<usize>
+    ensures written { (end : ℕ) → result ≡ Some end → specs.Written (specs.IsHead 4 count) at out.old out.new end }
+    ensures refused { result ≡ None → specs.NoRoom (specs.IsHead 4 count) at out.old out.new }
+{
+    let front = head(4, count);
+    put_both(out, at, front.bytes.split_at(front.size).0, &[])
+}
+
+/// Write the head of a map. Its pairs have to follow, `count` of them, each a key and then its value. The keys have
+/// to rise in the order of `less`.
+#[total]
+pub fn write_map(out: &mut [u8], at: usize, count: u64) -> Option<usize>
+    ensures written { (end : ℕ) → result ≡ Some end → specs.Written (specs.IsHead 5 count) at out.old out.new end }
+    ensures refused { result ≡ None → specs.NoRoom (specs.IsHead 5 count) at out.old out.new }
+{
+    let front = head(5, count);
+    put_both(out, at, front.bytes.split_at(front.size).0, &[])
+}
+
+/// Write the head of a tag. The item that it encloses has to follow.
+#[total]
+pub fn write_tag(out: &mut [u8], at: usize, number: u64) -> Option<usize>
+    ensures written { (end : ℕ) → result ≡ Some end → specs.Written (specs.IsHead 6 number) at out.old out.new end }
+    ensures refused { result ≡ None → specs.NoRoom (specs.IsHead 6 number) at out.old out.new }
+{
+    let front = head(6, number);
+    put_both(out, at, front.bytes.split_at(front.size).0, &[])
+}
+
+/// Write true or false.
+#[total]
+pub fn write_bool(out: &mut [u8], at: usize, it: bool) -> Option<usize>
+    ensures written {
+        (end : ℕ) → result ≡ Some end → specs.Written (specs.IsSimple (cond it 21 20)) at out.old out.new end
+    }
+    ensures refused { result ≡ None → specs.NoRoom (specs.IsSimple (cond it 21 20)) at out.old out.new }
+{
+    put_both(out, at, &[if it { 0xf5 } else { 0xf4 }], &[])
+}
+
+/// Write null.
+#[total]
+pub fn write_null(out: &mut [u8], at: usize) -> Option<usize>
+    ensures written { (end : ℕ) → result ≡ Some end → specs.Written (specs.IsSimple 22) at out.old out.new end }
+    ensures refused { result ≡ None → specs.NoRoom (specs.IsSimple 22) at out.old out.new }
+{
+    put_both(out, at, &[0xf6], &[])
+}

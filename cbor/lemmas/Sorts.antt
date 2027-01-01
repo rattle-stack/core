@@ -1,0 +1,125 @@
+-- What the first piece of an item says about the whole item.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌<◌
+from Rattle.stack_cbor.specs.Defs use
+    ElementsLeft, IsArray, IsBytes, IsMap, IsNegative, IsTag, IsText, IsUnsigned, Item, MembersLeft, Word, head,
+    joined, paired
+from Rattle.stack_cbor.specs.Lemmas.Frames use No
+from Rattle.stack_cbor.specs.Lemmas.Heads use head-is, sized, sized-info
+from Rattle.stack_cbor.specs.Lemmas.Items use Front, Seven, front-cut, seven-shape
+from Rattle.stack_cbor.types use Double, Half, Single
+from native.List use length
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The major type, from the first byte.
+abbrev pub major_of : List ℕ → ℕ
+major_of [] = 0
+major_of (first ∷ more) = first / 32
+
+pub front-major :
+  (major value : ℕ) (content front rest : List ℕ) → Front major value content front → major_of (front ++ rest) ≡ major
+front-major major value content front rest (inl (_, word, _, is)) =
+  let (info, size) = sized value word in
+  ap (λ l. major_of (l ++ rest)) is ∙ ap (λ l. major_of ((l ++ content) ++ rest)) (head-is major info value size)
+    ∙ omega only (sized-info info value size)
+front-major major value content front rest (inr (at, _, _, seven)) =
+  let (first, more, is, low, _) = seven-shape front seven in
+  ap (λ l. major_of (l ++ rest)) is ∙ omega only (at, low, seven-below front seven first more is)
+  where
+    seven-below : (front : List ℕ) → Seven front → (first : ℕ) (more : List ℕ) → front ≡ first ∷ more → first < 256
+    seven-below front (inl (n, (inl small, is))) first more same = grind only (small, is, same)
+    seven-below front (inl (n, (inr (low, high), is))) first more same = grind only (low, high, is, same)
+    seven-below front (inr (Half bits, (_, is))) first more same = grind only (is, same)
+    seven-below front (inr (Single bits, (_, _, is))) first more same = grind only (is, same)
+    seven-below front (inr (Double bits, (_, _, is))) first more same = grind only (is, same)
+
+-- What the item is, for each major type.
+abbrev pub Sort : (major value : ℕ) (content rest text : List ℕ) → Type 0
+Sort zero value content rest text = IsUnsigned value text
+Sort (suc zero) value content rest text = IsNegative value text
+Sort (suc (suc zero)) value content rest text = IsBytes content text
+Sort (suc (suc (suc zero))) value content rest text = IsText content text
+Sort (suc (suc (suc (suc zero)))) value content rest text =
+  (items : List (List ℕ)) × IsArray items text × ElementsLeft items rest
+Sort (suc (suc (suc (suc (suc zero))))) value content rest text =
+  (pairs : List (List ℕ × List ℕ)) × IsMap pairs text × MembersLeft pairs rest
+Sort (suc (suc (suc (suc (suc (suc zero)))))) value content rest text = IsTag value rest text
+Sort (suc (suc (suc (suc (suc (suc (suc more))))))) value content rest text = Seven text
+
+small-front : (major n : ℕ) → major < 2 → Word n → Front major n [] (head major n)
+small-front major n small word = inl (omega only small, word, grind only small, sym (append-nil (head major n)))
+
+large-front : (major n : ℕ) → 3 < major → major < 7 → Word n → Front major n [] (head major n)
+large-front major n low small word = inl (small, word, grind only low, sym (append-nil (head major n)))
+
+-- The same piece, seen from the kind of the item.
+same_piece :
+  (major value major' value' : ℕ) (content front rest content' front' rest' text : List ℕ)
+  → Front major value content front → text ≡ front ++ rest → Front major' value' content' front' → text ≡ front' ++ rest'
+  → Sort major' value' content' rest' text → Sort major value content rest text
+same_piece m v m' v' c f r c' f' r' text here is there is' sort =
+  let (a, b, d, _, e) = front-cut m v m' v' c f c' f' r r' here there (sym is ∙ is') in
+  subst (λ m. Sort m v c r text) (sym a) (subst (λ v. Sort m' v c r text) (sym b)
+    (subst (λ c. Sort m' v' c r text) (sym d) (subst (λ r. Sort m' v' c' r text) (sym e) sort)))
+
+pub sort :
+  (major value : ℕ) (content front rest text : List ℕ) → Item 128 text → Front major value content front
+  → text ≡ front ++ rest → Sort major value content rest text
+sort m v c f r text (inl (inl (n, (word, t)))) here is =
+  same_piece m v 0 n c f r [] (head 0 n) [] text here is (small-front 0 n omega word) (t ∙ sym (append-nil (head 0 n))) (word, t)
+sort m v c f r text (inl (inr (inl (n, (word, t))))) here is =
+  same_piece m v 1 n c f r [] (head 1 n) [] text here is (small-front 1 n omega word) (t ∙ sym (append-nil (head 1 n))) (word, t)
+sort m v c f r text (inl (inr (inr (inl (s, (word, t)))))) here is =
+  same_piece m v 2 (length s) c f r s text [] text here is (inl (omega, word, refl, t)) (sym (append-nil text)) (word, t)
+sort m v c f r text (inl (inr (inr (inr (inl (s, (word, utf8, t))))))) here is =
+  same_piece m v 3 (length s) c f r s text [] text here is (inl (omega, word, refl, t)) (sym (append-nil text)) (word, utf8, t)
+sort m v c f r text (inl (inr (inr (inr (inr (inl one)))))) here is =
+  same_piece m v 7 0 c f r [] text [] text here is (inr (refl, refl, refl, inl one)) (sym (append-nil text)) (inl one)
+sort m v c f r text (inl (inr (inr (inr (inr (inr one)))))) here is =
+  same_piece m v 7 0 c f r [] text [] text here is (inr (refl, refl, refl, inr one)) (sym (append-nil text)) (inr one)
+sort m v c f r text (inr (inl (items, (word, each, t)))) here is =
+  same_piece m v 4 (length items) c f r [] (head 4 (length items)) (joined items) text here is
+    (large-front 4 (length items) omega omega word) t (items, (word, each, t), (each, refl))
+sort m v c f r text (inr (inr (inl (pairs, (word, each, rising, t))))) here is =
+  same_piece m v 5 (length pairs) c f r [] (head 5 (length pairs)) (paired pairs) text here is
+    (large-front 5 (length pairs) omega omega word) t (pairs, (word, each, rising, t), (each, refl))
+sort m v c f r text (inr (inr (inr (n, s, (word, item, t))))) here is =
+  same_piece m v 6 n c f r [] (head 6 n) s text here is (large-front 6 n omega omega word) t (word, item, t)
+
+-- An item is not where none is.
+pub no-item : (text : List ℕ) → Item 128 text → No 128 text → ⊥
+no-item text item none = none text [] item (sym (append-nil text))
+
+-- ---- The major type of each kind
+
+pub major-head : (major n : ℕ) (rest : List ℕ) → Word n → major_of (head major n ++ rest) ≡ major
+major-head major n rest word =
+  let (info, size) = sized n word in
+  ap (λ l. major_of (l ++ rest)) (head-is major info n size) ∙ omega only (sized-info info n size)
+
+pub unsigned-major : (n : ℕ) (text : List ℕ) → IsUnsigned n text → major_of text ≡ 0
+unsigned-major n text (word, is) = ap major_of (is ∙ sym (append-nil (head 0 n))) ∙ major-head 0 n [] word
+
+pub negative-major : (n : ℕ) (text : List ℕ) → IsNegative n text → major_of text ≡ 1
+negative-major n text (word, is) = ap major_of (is ∙ sym (append-nil (head 1 n))) ∙ major-head 1 n [] word
+
+pub bytes-major : (content text : List ℕ) → IsBytes content text → major_of text ≡ 2
+bytes-major content text (word, is) = ap major_of is ∙ major-head 2 (length content) content word
+
+pub text-major : (content text : List ℕ) → IsText content text → major_of text ≡ 3
+text-major content text (word, _, is) = ap major_of is ∙ major-head 3 (length content) content word
+
+pub array-major : (items : List (List ℕ)) (text : List ℕ) → IsArray items text → major_of text ≡ 4
+array-major items text (word, _, is) = ap major_of is ∙ major-head 4 (length items) (joined items) word
+
+pub map-major : (pairs : List (List ℕ × List ℕ)) (text : List ℕ) → IsMap pairs text → major_of text ≡ 5
+map-major pairs text (word, _, _, is) = ap major_of is ∙ major-head 5 (length pairs) (paired pairs) word
+
+pub tag-major : (n : ℕ) (content text : List ℕ) → IsTag n content text → major_of text ≡ 6
+tag-major n content text (word, _, is) = ap major_of is ∙ major-head 6 n content word
+
+pub seven-major : (text : List ℕ) → Seven text → major_of text ≡ 7
+seven-major text seven =
+  ap major_of (sym (append-nil text)) ∙ front-major 7 0 [] text [] (inr (refl, refl, refl, seven))

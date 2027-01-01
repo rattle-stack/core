@@ -17,6 +17,7 @@ A proof is only as good as its contract, so we [attacked our own contracts](docs
 | [Binary](binary/) | Read and write 16-bit and 32-bit fields in either byte order. A short write leaves every byte untouched. | bytes |
 | [Frames](frames/) | Write a length header and tell a split message from an oversized or truncated one. | binary |
 | [JSON](json/) | Read JSON without copying it. It accepts exactly the texts of RFC 8259, up to 128 levels, and tells you when an object has a name twice. Fractions and exponents stay text. | None |
+| [CBOR](cbor/) | A strict reader and a small writer for CBOR in the deterministic form of RFC 8949. One value has one encoding, and that is proved. The reader copies nothing and takes up to 128 levels. | None |
 | [Text](text/) | Find the first delimiter inside a field, match a prefix or decode a single UTF-8 scalar. | None |
 | [ASCII](ascii/) | Read digits and extend a decimal number without losing the prefix on overflow. | None |
 | [Queue](queue/) | Push, peek and pop in a caller-owned ring buffer, including when the tail wraps. | None |

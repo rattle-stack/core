@@ -1,0 +1,195 @@
+-- The steps of the reader: from the piece at the front of what is left to the frames around the next place.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_same, drop_at
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from Rattle.stack_cbor.specs.Defs use Item, Leaf, Word, head, joined
+from Rattle.stack_cbor.specs.Lemmas.Frames use Closed, Local, No, Ready, Under, Waiting, close, fails
+from Rattle.stack_cbor.specs.Lemmas.Items use Front, front-cut, item-front, leaf-front, long
+from Rattle.stack_cbor.types use Frame
+from native.List use
+    drop, drop-set_of_lt, drop_of_length-le, get_elem?, length, length-drop, length-eq-zero_iff, length-replicate,
+    length-set, replicate, set
+from std.Bool use Bool, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- From a piece to an item
+
+pub leaf-item : (depth : ℕ) (text : List ℕ) → Leaf text → Item depth text
+leaf-item zero text leaf = leaf
+leaf-item (suc depth) text leaf = inl leaf
+
+pub front-leaf :
+  (major value : ℕ) (content front : List ℕ) → Front major value content front → ((major ≤ 3) ⊎ (7 ≤ major))
+  → (major ≡ 3 → IsUtf8 content) → Leaf front
+front-leaf major value content front (inr (_, _, _, inl simple)) _ _ = inr (inr (inr (inr (inl simple))))
+front-leaf major value content front (inr (_, _, _, inr float)) _ _ = inr (inr (inr (inr (inr float))))
+front-leaf major value content front (inl (small, word, size, is)) (inr high) _ = absurd (omega only (small, high))
+front-leaf major value content front (inl (small, word, size, is)) (inl low) utf8 =
+  let cases : (major ≡ 0) ⊎ ((major ≡ 1) ⊎ ((major ≡ 2) ⊎ (major ≡ 3))) = omega only low in
+  elim cases
+    [ inl zero' ↦
+        inl (value, (word, is ∙ (λ i. head (zero' i) value ++ none zero' (omega only zero') i) ∙ append-nil (head 0 value)))
+    | inr (inl one) ↦
+        inr (inl (value, (word, is ∙ (λ i. head (one i) value ++ none' one i) ∙ append-nil (head 1 value))))
+    | inr (inr (inl two)) ↦
+        let all : length content ≡ value = size ∙ ap (λ m. long m value) two in
+        inr (inr (inl (content, (subst Word (sym all) word, is ∙ (λ i. head (two i) (sym all i) ++ content)))))
+    | inr (inr (inr three)) ↦
+        let all : length content ≡ value = size ∙ ap (λ m. long m value) three in
+        inr (inr (inr (inl (content, (subst Word (sym all) word, utf8 three, is ∙ (λ i. head (three i) (sym all i) ++ content)))))) ]
+  where
+    none : major ≡ 0 → major < 2 → content ≡ []
+    none at _ = (length-eq-zero_iff content).0 (size ∙ ap (λ m. long m value) at)
+    none' : major ≡ 1 → content ≡ []
+    none' at = (length-eq-zero_iff content).0 (size ∙ ap (λ m. long m value) at)
+
+-- The head of an array, a map or a tag.
+pub front-head :
+  (major value : ℕ) (content front : List ℕ) → Front major value content front → 3 < major → major < 7
+  → front ≡ head major value
+front-head major value content front (inr (at, _, _, _)) low high = absurd (omega only (at, high))
+front-head major value content front (inl (_, _, size, is)) low high =
+  let nothing : long major value ≡ 0 = grind only low in
+  is ∙ ap (λ l. head major value ++ l) ((length-eq-zero_iff content).0 (size ∙ nothing)) ∙ append-nil (head major value)
+
+-- ---- Where no item stands
+
+pub no-piece :
+  (depth : ℕ) (text : List ℕ)
+  → ((major value : ℕ) (content front rest : List ℕ) → Front major value content front → text ≡ front ++ rest → ⊥)
+  → No depth text
+no-piece depth text none one after item is =
+  let (major, value, content, front, items, is_front, _, one_is, _, _) = item-front depth one item in
+  none major value content front (joined items ++ after) is_front
+    (is ∙ ap (λ l. l ++ after) one_is ∙ append_assoc front (joined items) after)
+
+pub no-utf8 :
+  (depth major value : ℕ) (content front rest text : List ℕ) → Front major value content front → major ≡ 3
+  → text ≡ front ++ rest → (IsUtf8 content → ⊥) → No depth text
+no-utf8 depth major value content front rest text here three text_is wrong one after item is =
+  let (major', value', content', front', items, there, utf8, one_is, _, _) = item-front depth one item in
+  let (at, _, same, _, _) =
+    front-cut major value major' value' content front content' front' rest (joined items ++ after) here there
+      (sym text_is ∙ is ∙ ap (λ l. l ++ after) one_is ∙ append_assoc front' (joined items) after) in
+  wrong (subst IsUtf8 (sym same) (utf8 (sym at ∙ three)))
+
+pub no-depth :
+  (major value : ℕ) (content front rest text : List ℕ) → Front major value content front → 3 < major → major < 7
+  → text ≡ front ++ rest → No 0 text
+no-depth major value content front rest text here low high text_is one after item is =
+  let (major', value', content', there, _, _, not4, not5, not6) = leaf-front one item in
+  let (at, _, _, _, _) =
+    front-cut major value major' value' content front content' one rest after here there (sym text_is ∙ is) in
+  let which : (major ≡ 4) ⊎ ((major ≡ 5) ⊎ (major ≡ 6)) = omega only (low, high) in
+  elim which
+    [ inl four ↦ not4 (sym at ∙ four)
+    | inr (inl five) ↦ not5 (sym at ∙ five)
+    | inr (inr six) ↦ not6 (sym at ∙ six) ]
+
+-- ---- The frames from `top` on
+
+pub split_at_top :
+  (stack : List Frame) (top : ℕ) (f : Frame) → get_elem? stack top ≡ some f → drop top stack ≡ f ∷ drop (top + 1) stack
+split_at_top stack top f is =
+  let next : suc top ≡ top + 1 = omega only in drop_at stack top is ∙ ap (λ n. f ∷ drop n stack) next
+
+pub written :
+  (stack : List Frame) (top : ℕ) (f : Frame) → top < length stack → drop top (set stack top f) ≡ f ∷ drop (top + 1) stack
+written stack top f inside =
+  split_at_top (set stack top f) top f (at_set_same stack top f inside)
+    ∙ ap (λ l. f ∷ l) (drop-set_of_lt (top + 1) stack top f omega)
+
+-- The first frame has something to come, or there is none.
+abbrev pub Goes : List Frame → Type 0
+Goes [] = Unit {0}
+Goes (f ∷ frames) = Waiting f.turn f.left
+
+pub under :
+  (depth : ℕ) (text place : List ℕ) (frames : List Frame) → Goes frames → Ready depth text place frames
+  → Under depth text place frames
+under depth text place [] _ ready = ready
+under depth text place (f ∷ frames) goes (local, rest) = (goes, local, rest)
+
+pub ready :
+  (depth : ℕ) (text place : List ℕ) (frames : List Frame) → Under depth text place frames
+  → Ready depth text place frames
+ready depth text place [] is = is
+ready depth text place (f ∷ frames) (_, local, rest) = (local, rest)
+
+pub goes-top :
+  (stack : List Frame) (top : ℕ) → length stack ≡ 128
+  → (((f : Frame) × (get_elem? stack top ≡ some f) × Waiting f.turn f.left) ⊎ (128 ≤ top)) → Goes (drop top stack)
+goes-top stack top size (inl (f, is, goes)) = subst Goes (sym (split_at_top stack top f is)) goes
+goes-top stack top size (inr end) =
+  subst Goes (sym (drop_of_length-le stack (omega only (size, end)))) tt
+
+pub fails-at :
+  (top : ℕ) (text place : List ℕ) (stack : List Frame) → length stack ≡ 128 → top ≤ 128
+  → Under top text place (drop top stack) → No top place → No 128 text
+fails-at top text place stack size low under none =
+  fails top 128 text place (drop top stack) (omega only (length-drop top stack, size, low)) under none
+
+-- ---- What holds between two steps
+
+-- The frames from `top` on are around the place where the next item has to begin. That is `start` if an item has
+-- just ended, and otherwise `rest`.
+abbrev pub State : (text : List ℕ) (stack : List Frame) (top : ℕ) (rest : List ℕ) (whole : Bool) (start : List ℕ) → Type 0
+State text stack top rest whole start =
+  (length stack ≡ 128) × (top ≤ 128)
+  × (whole ≡ true → Under top text start (drop top stack) × ((one : List ℕ) × Item top one × (start ≡ one ++ rest)))
+  × (whole ≡ false → Ready top text rest (drop top stack))
+
+pub root :
+  (top : ℕ) (text start : List ℕ) (stack : List Frame) → length stack ≡ 128 → top ≡ 128
+  → Under top text start (drop top stack) → start ≡ text
+root top text start stack size end is =
+  subst (Under top text start) (drop_of_length-le stack (omega only (size, end))) is
+
+pub state-moved :
+  (text rest start : List ℕ) (stack : List Frame) (top : ℕ) (f next : Frame) → length stack ≡ 128 → top < 128
+  → next.start ≡ f.start
+  → Local top next.turn next.before.now next.left f.start.now rest
+  → Under (suc top) text f.start.now (drop (top + 1) stack)
+  → State text (set stack top next) top rest false start
+state-moved text rest start stack top f next size low same local above =
+  (length-set stack top next ∙ size, omega only low, (λ e. absurd (cc only e)),
+    (λ _. subst (Ready top text rest) (sym (written stack top next (omega only (size, low))))
+      (subst (λ s. Local top next.turn next.before.now next.left s.now rest × Under (suc top) text s.now (drop (top + 1) stack))
+        (sym same) (local, above))))
+
+pub state-closed :
+  (text rest start : List ℕ) (stack : List Frame) (top : ℕ) (f : Frame) → length stack ≡ 128 → top < 128
+  → get_elem? stack top ≡ some f → Closed f.turn f.left → Ready top text rest (drop top stack)
+  → State text stack (top + 1) rest true f.start.now
+state-closed text rest start stack top f size low f_is end is =
+  let (local, above) = subst (Ready top text rest) (split_at_top stack top f f_is) is in
+  let whole = close top f.turn f.before.now f.left f.start.now rest end local in
+  let next : suc top ≡ top + 1 = omega only in
+  (size, omega only low,
+    (λ _. (subst (λ d. Under d text f.start.now (drop (top + 1) stack)) next above,
+      subst (λ d. (one : List ℕ) × Item d one × (f.start.now ≡ one ++ rest)) next whole)),
+    (λ e. absurd (cc only e)))
+
+pub state-entered :
+  (text place rest start : List ℕ) (stack : List Frame) (top below' : ℕ) (f : Frame) → length stack ≡ 128 → top ≤ 128
+  → top ≡ suc below' → Under top text place (drop top stack) → f.start.now ≡ place
+  → Local below' f.turn f.before.now f.left place rest
+  → State text (set stack below' f) below' rest false start
+state-entered text place rest start stack top below' f size low next is same local =
+  let next' : top ≡ below' + 1 = omega only next in
+  (length-set stack below' f ∙ size, omega only (low, next), (λ e. absurd (cc only e)),
+    (λ _. subst (Ready below' text rest) (sym (written stack below' f (omega only (size, low, next))))
+      (subst (λ s. Local below' f.turn f.before.now f.left s rest × Under (suc below') text s (drop (below' + 1) stack))
+        (sym same)
+        (local, subst (λ n. Under (suc below') text place (drop n stack)) next'
+          (subst (λ d. Under d text place (drop top stack)) next is)))))
+
+pub state-first : (text : List ℕ) (f : Frame) → State text (replicate 128 f) 128 text false text
+state-first text f =
+  let size : length (replicate 128 f) ≡ 128 = length-replicate 128 f in
+  (size, omega only, (λ e. absurd (cc only e)),
+    (λ _. subst (Ready 128 text text) (sym (drop_of_length-le (replicate 128 f) {i = 128} (omega only size))) refl))

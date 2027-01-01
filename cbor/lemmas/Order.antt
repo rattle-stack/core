@@ -1,0 +1,52 @@
+-- The order of keys, and why a map has only one value for a key.
+
+from Prim.Native.Nat use ℕ, ◌<◌
+from Rattle.stack_cbor.specs.Defs use Has, Rising, less
+from std.Bool use true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The two ways in which one text is less than another that starts with a byte.
+less-cases :
+  (x y : ℕ) (xs ys : List ℕ) → less (x ∷ xs) (y ∷ ys) ≡ true → (x < y) ⊎ ((x ≡ y) × (less xs ys ≡ true))
+less-cases x y xs ys is = grind only is
+
+pub less-itself : (one : List ℕ) → less one one ≡ true → ⊥
+less-itself [] is = absurd (cc only is)
+less-itself (x ∷ xs) is =
+  elim (less-cases x x xs xs is) [ inl low ↦ omega only low | inr same ↦ less-itself xs same.1 ]
+
+pub less-trans : (a b c : List ℕ) → less a b ≡ true → less b c ≡ true → less a c ≡ true
+less-trans a b [] _ is = absurd (cc only is)
+less-trans [] b (z ∷ c) _ _ = refl
+less-trans (x ∷ a) [] (z ∷ c) is _ = absurd (cc only is)
+less-trans (x ∷ a) (y ∷ b) (z ∷ c) one two =
+  elim (less-cases x y a b one)
+    [ inl low ↦ elim (less-cases y z b c two)
+        [ inl low' ↦ grind only (low, low') | inr same ↦ grind only (low, same.0) ]
+    | inr same ↦ elim (less-cases y z b c two)
+        [ inl low ↦ grind only (same.0, low)
+        | inr same' ↦ grind only (same.0, same'.0, less-trans a b c same.1 same'.1) ] ]
+
+-- Every key is above what comes before.
+pub rising-above :
+  (before key value : List ℕ) (pairs : List (List ℕ × List ℕ)) → Rising before pairs → Has key value pairs
+  → less before key ≡ true
+rising-above before key value [] _ has = absurd has
+rising-above before key value (one ∷ more) (first, rest) (inl (is, _)) = subst (λ k. less before k ≡ true) (sym is) first
+rising-above before key value (one ∷ more) (first, rest) (inr has) =
+  less-trans before one.0 key first (rising-above one.0 key value more rest has)
+
+-- A map has at most one value for a key.
+pub has-one :
+  (before key value other : List ℕ) (pairs : List (List ℕ × List ℕ)) → Rising before pairs
+  → Has key value pairs → Has key other pairs → value ≡ other
+has-one before key value other [] _ has _ = absurd has
+has-one before key value other (one ∷ more) (_, rest) (inl (_, a)) (inl (_, b)) = a ∙ sym b
+has-one before key value other (one ∷ more) (_, rest) (inl (is, _)) (inr has) =
+  absurd (less-itself key (subst (λ k. less k key ≡ true) (sym is) (rising-above one.0 key other more rest has)))
+has-one before key value other (one ∷ more) (_, rest) (inr has) (inl (is, _)) =
+  absurd (less-itself key (subst (λ k. less k key ≡ true) (sym is) (rising-above one.0 key value more rest has)))
+has-one before key value other (one ∷ more) (_, rest) (inr has) (inr has') =
+  has-one one.0 key value other more rest has has'
