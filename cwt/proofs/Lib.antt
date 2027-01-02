@@ -1,14 +1,20 @@
-from RattleGenerated.Prelude use ThisTarget
+from RattleGenerated.Prelude use Ok, ThisTarget, usize_bits
+from RattleLanguage.Target use address_space
+from RattleStatements.ThisTarget use usize_bits_cases
 mod proofs ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use ℕ
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
 from Rattle.core.specs.Lemmas.Auto use with_elements
-from Rattle.stack_cbor.specs.Defs use Each, Has, IsBytes, IsMap, IsTag, IsText, IsUnsigned
+from Rattle.stack_cbor.specs.Defs use Each, IsBytes, IsMap, IsTag, IsText, IsUnsigned, head, text_item
 from Rattle.stack_cbor.specs.Lemmas.Encoding use tag-same
-from Rattle.stack_cose.specs.Defs use Ed25519Fits, Ed25519Right, Es256Fits, WellFormed, ed25519_numbers, es256_numbers, shown
+from Rattle.stack_cose.specs.Defs use
+    BecauseSign, Ed25519Fits, Ed25519Right, Es256Fits, Put, bstr, ed25519_numbers, es256_numbers, message_size, over, shown,
+    signed_message, signed_message_es256, to_be_signed
+from Rattle.stack_cose.specs.Defs use BecauseSignEs256 as BecauseCose
 from Rattle.stack_cose.specs.Lemmas.Maps use no-elements
 from Rattle.stack_cose.specs.Lemmas.Messages use well-formed-read
-from Rattle.stack_cose.types use Tagged, Untagged
+from Rattle.stack_cose.specs.Lemmas.Writing use head-length, input-length, over-take, put-over, put-then
+from Rattle.stack_cose.types use Inside, Tagged
 from Rattle.stack_cwt.crate.needs use
     all_texts-loop-elements-preserved-goal,
     all_texts-returns-goal,
@@ -27,6 +33,15 @@ from Rattle.stack_cwt.crate.needs use
     issuer_right-returns-goal,
     plain-returns-else-read-goal,
     plain-returns-goal,
+    put_date-returns-clause-text-goal,
+    put_id-returns-clause-text-goal,
+    put_text-returns-clause-text-goal,
+    sign_ed25519-returns-clause-accepted-goal,
+    sign_ed25519-returns-clause-left-goal,
+    sign_ed25519-returns-clause-refused-goal,
+    sign_es256-returns-clause-accepted-goal,
+    sign_es256-returns-clause-left-goal,
+    sign_es256-returns-clause-refused-goal,
     some_says-returns-goal,
     text_claim-returns-else-as_text-clause-refused-goal,
     verify_ed25519-returns-clause-accepted-goal,
@@ -34,21 +49,26 @@ from Rattle.stack_cwt.crate.needs use
     verify_ed25519-returns-clause-refused-goal,
     verify_es256-returns-clause-accepted-goal,
     verify_es256-returns-clause-complete-goal,
-    verify_es256-returns-clause-refused-goal
+    verify_es256-returns-clause-refused-goal,
+    write_claims-returns-clause-end-goal,
+    write_claims-returns-clause-text-goal
 from Rattle.stack_cwt.specs.Defs use
-    Absent, Accepted, Any, Audiences, AudienceRight, Because, BecauseEd25519, BecauseEs256, Begun, ClaimsRight, Fault, Found, Framed, HasExpiry, IsFor, IssuerRight,
-    NoHeaderClaims, Said, SignedToken, Tells, TextItem, Typed, Unexpired, aud, cwt_claims, iss, said
+    Absent, Any, AudienceRight, Audiences, BecauseEd25519, BecauseEs256, BecauseSignEd25519, BecauseSignEs256, Begun,
+    ClaimsRight, Fault, Found, Framed, HasExpiry, IsFor, IssuerRight, NoHeaderClaims, SignedToken, Tells, TextItem, Unexpired,
+    aud, bytes_value, claim_text, claims_size, cti, date_size, date_value, eddsa_header, es256_header, exp, iat, iss, nbf,
+    payload_of, said, string_size, sub, text_value, token_es256
 from Rattle.stack_cwt.specs.Lemmas.Rules use
-    accepted-is, because-fault, complete-is, empty, found-tells, headers-same, held-not, none-there, so-next, some-there,
-    typed-tells
-from Rattle.stack_cwt.types use
-    Audience, Claim, Claims, Cose, Expired, HeaderClaims, Issuer, NoExpiry, Payload, Refusal, TooEarly
-from Rattle.stack_ed25519.specs.Defs use has_small_order
-from native.List use length
+    accepted-is, because-fault, complete-is, found-tells, headers-same, held-not, none-there, so-next, some-there, typed-tells
+from Rattle.stack_cwt.specs.Lemmas.Making use
+    bytes-length, date-length, ed25519-accepted, ed25519-reason, es256-accepted, es256-reason, left-by, payload-length,
+    payload-pieces, put-claim, put-nothing, put-written, room-left, text-length, word-fits
+from Rattle.stack_cwt.types use Audience, Claim, Claims, Cose, Expired, Issuer, Key, NoExpiry, Signature, TooEarly
+from Rattle.stack_ed25519.specs.Defs use has_small_order, public_key
+from native.List use length, length-append, take
 from std.Bool use Bool, false, true
-from std.List use List, [], ◌∷◌
+from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
-from std.Option use Option, none, some
+from std.Option use none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 pub ruleset default_tactic = (with_elements)
@@ -432,3 +452,324 @@ verify_es256-returns-clause-complete known p b one =
     (length known.args.work.old) known.match-verify_es256.value
     (λ input signature it. ((λ none_such. none_such), it))
     (verify_es256-returns-clause-accepted known) (verify_es256-returns-clause-refused known) p b one
+
+pub put_text-returns-clause-text {𝓁} : put_text-returns-clause-text-goal {𝓁}
+put_text-returns-clause-text known =
+  let at = known.args.at in
+  let key = known.args.key in
+  let old = known.args.out.old in
+  let claim = known.args.claim in
+  let Goal : List ℕ → Type 0 = Put (claim_text (key ∷ []) (text_value claim)) at old in
+  elim known.match-claim.branch
+    [ inl way ↦
+        let it = way.in-Some.field-0 in
+        let room : at + length (claim_text (key ∷ []) (text_value (some it))) ≤ length old =
+          omega only (text-length key (some it), ap (λ c. string_size (shown c)) way.in-Some.is, known.requires.1) in
+        elim way.match-write_text.branch
+          [ inl here ↦
+              let end = here.in-Some-write_text.field-0 in
+              subst Goal (sym (known.end-out ∙ way.out-is))
+                (subst (λ c. Put (claim_text (key ∷ []) (text_value c)) at old way.borrow-write_text.new) (sym way.in-Some.is)
+                  (put-claim key at way.put_key-middle.result (text_item it.now) old way.borrow-put_key.new way.borrow-write_text.new
+                    way.put_key-middle.ensures.end (omega only room) way.put_key-middle.ensures.text
+                    (put-written (IsText it.now) (text_item it.now) _ _ _ end (λ text is. is.2)
+                      (way.write_text.ensures.written end here.in-Some-write_text.is))))
+          | inr here ↦
+              let none_left = (way.write_text.ensures.refused here.in-None.is).1 (text_item it.now)
+                (word-fits _ (address_space known.target) usize_bits usize_bits_cases way.ranges-text.text-facts known.target-width, way.as_bytes-_bytes.ensures.is_utf8, refl) in
+              absurd (omega only (none_left, room, way.borrow-put_key.length, way.put_key-middle.ensures.end)) ]
+    | inr way ↦
+        subst Goal (sym (known.end-out ∙ way.out-is))
+          (subst (λ c. Put (claim_text (key ∷ []) (text_value c)) at old old) (sym way.in-None-claim.is) (put-nothing at old)) ]
+
+pub put_id-returns-clause-text {𝓁} : put_id-returns-clause-text-goal {𝓁}
+put_id-returns-clause-text known =
+  let at = known.args.at in
+  let key = known.args.key in
+  let old = known.args.out.old in
+  let claim = known.args.claim in
+  let Goal : List ℕ → Type 0 = Put (claim_text (key ∷ []) (bytes_value claim)) at old in
+  elim known.match-claim.branch
+    [ inl way ↦
+        let it = way.in-Some.field-0 in
+        let room : at + length (claim_text (key ∷ []) (bytes_value (some it))) ≤ length old =
+          omega only (bytes-length key (some it), ap (λ c. string_size (shown c)) way.in-Some.is, known.requires.1) in
+        elim way.match-write_bytes.branch
+          [ inl here ↦
+              let end = here.in-Some-write_bytes.field-0 in
+              subst Goal (sym (known.end-out ∙ way.out-is))
+                (subst (λ c. Put (claim_text (key ∷ []) (bytes_value c)) at old way.borrow-write_bytes.new) (sym way.in-Some.is)
+                  (put-claim key at way.put_key-middle.result (bstr it.now) old way.borrow-put_key.new way.borrow-write_bytes.new
+                    way.put_key-middle.ensures.end (omega only room) way.put_key-middle.ensures.text
+                    (put-written (IsBytes it.now) (bstr it.now) _ _ _ end (λ text is. is.1)
+                      (way.write_bytes.ensures.written end here.in-Some-write_bytes.is))))
+          | inr here ↦
+              let none_left = (way.write_bytes.ensures.refused here.in-None.is).1 (bstr it.now)
+                (word-fits _ (address_space known.target) usize_bits usize_bits_cases way.ranges-bytes.bytes-length known.target-width, refl) in
+              absurd (omega only (none_left, room, way.borrow-put_key.length, way.put_key-middle.ensures.end)) ]
+    | inr way ↦
+        subst Goal (sym (known.end-out ∙ way.out-is))
+          (subst (λ c. Put (claim_text (key ∷ []) (bytes_value c)) at old old) (sym way.in-None-claim.is) (put-nothing at old)) ]
+
+pub put_date-returns-clause-text {𝓁} : put_date-returns-clause-text-goal {𝓁}
+put_date-returns-clause-text known =
+  let at = known.args.at in
+  let key = known.args.key in
+  let old = known.args.out.old in
+  let claim = known.args.claim in
+  let Goal : List ℕ → Type 0 = Put (claim_text (key ∷ []) (date_value claim)) at old in
+  elim known.match-claim.branch
+    [ inl way ↦
+        let it = way.in-Some.field-0 in
+        let room : at + length (claim_text (key ∷ []) (date_value (some it))) ≤ length old =
+          omega only (date-length key (some it), ap date_size way.in-Some.is, known.requires.1) in
+        elim way.match-write_unsigned.branch
+          [ inl here ↦
+              let end = here.in-Some-write_unsigned.field-0 in
+              subst Goal (sym (known.end-out ∙ way.out-is))
+                (subst (λ c. Put (claim_text (key ∷ []) (date_value c)) at old way.borrow-write_unsigned.new) (sym way.in-Some.is)
+                  (put-claim key at way.put_key-middle.result (head 0 it) old way.borrow-put_key.new way.borrow-write_unsigned.new
+                    way.put_key-middle.ensures.end (omega only room) way.put_key-middle.ensures.text
+                    (put-written (IsUnsigned it) (head 0 it) _ _ _ end (λ text is. is.1)
+                      (way.write_unsigned.ensures.written end here.in-Some-write_unsigned.is))))
+          | inr here ↦
+              let none_left = (way.write_unsigned.ensures.refused here.in-None.is).1 (head 0 it)
+                (way.ranges-date.date, refl) in
+              absurd (omega only (none_left, room, way.borrow-put_key.length, way.put_key-middle.ensures.end)) ]
+    | inr way ↦
+        subst Goal (sym (known.end-out ∙ way.out-is))
+          (subst (λ c. Put (claim_text (key ∷ []) (date_value c)) at old old) (sym way.in-None-claim.is) (put-nothing at old)) ]
+
+pub write_claims-returns-clause-end {𝓁} : write_claims-returns-clause-end-goal {𝓁}
+write_claims-returns-clause-end known =
+  let size = payload-length known.args.claims.now in
+  let end : known.put_id.result ≡ claims_size known.args.claims.now =
+    omega only (known.put_head-a.ensures.end, known.put_text-b.ensures.end, known.put_text-c.ensures.end, known.put_text-d.ensures.end,
+      known.put_date-e.ensures.end, known.put_date-f.ensures.end, known.put_date-g.ensures.end, known.put_id.ensures.end) in
+  (end ∙ sym size, end)
+
+pub write_claims-returns-clause-text {𝓁} : write_claims-returns-clause-text-goal {𝓁}
+write_claims-returns-clause-text known =
+  let claims = known.args.claims.now in
+  let old = known.args.out.old in
+  let n = known.count.result in
+  let h = head 5 n in
+  let a = claim_text iss (text_value claims.issuer) in
+  let b = claim_text sub (text_value claims.subject) in
+  let c = claim_text aud (text_value claims.audience) in
+  let d = claim_text exp (date_value claims.expires) in
+  let e = claim_text nbf (date_value claims.not_before) in
+  let f = claim_text iat (date_value claims.issued_at) in
+  let g = claim_text cti (bytes_value claims.id) in
+  let few : n < 24 = known.count.ensures.small in
+  let z0 = head-length 5 n in
+  let z1 = text-length 1 claims.issuer in
+  let z2 = text-length 2 claims.subject in
+  let z3 = text-length 3 claims.audience in
+  let z4 = date-length 4 claims.expires in
+  let z5 = date-length 5 claims.not_before in
+  let z6 = date-length 6 claims.issued_at in
+  let z7 = bytes-length 7 claims.id in
+  let first : length h ≡ 1 = grind only (z0, few) in
+  let l1 = length-append a (b ++ (c ++ (d ++ (e ++ (f ++ g))))) in
+  let l2 = length-append b (c ++ (d ++ (e ++ (f ++ g)))) in
+  let l3 = length-append c (d ++ (e ++ (f ++ g))) in
+  let l4 = length-append d (e ++ (f ++ g)) in
+  let l5 = length-append e (f ++ g) in
+  let l6 = length-append f g in
+  let p0 = known.put_head-a in
+  let p1 = known.put_text-b in
+  let p2 = known.put_text-c in
+  let p3 = known.put_text-d in
+  let p4 = known.put_date-e in
+  let p5 = known.put_date-f in
+  let p6 = known.put_date-g in
+  let p7 = known.put_id in
+  let total = known.requires in
+  let m0 : length known.borrow-put_head.new ≡ length old = known.borrow-put_head.length in
+  let m1 : length known.borrow-put_text.new ≡ length old = known.borrow-put_text.length ∙ m0 in
+  let m2 : length known.borrow-put_text-2.new ≡ length old = known.borrow-put_text-2.length ∙ m1 in
+  let m3 : length known.borrow-put_text-3.new ≡ length old = known.borrow-put_text-3.length ∙ m2 in
+  let m4 : length known.borrow-put_date.new ≡ length old = known.borrow-put_date.length ∙ m3 in
+  let m5 : length known.borrow-put_date-2.new ≡ length old = known.borrow-put_date-2.length ∙ m4 in
+  let e1 : p1.result ≡ 1 + length a = omega only (p0.ensures.end, p1.ensures.end, z1) in
+  let e2 : p2.result ≡ 1 + length a + length b = omega only (e1, p2.ensures.end, z2) in
+  let e3 : p3.result ≡ 1 + length a + length b + length c = omega only (e2, p3.ensures.end, z3) in
+  let e4 : p4.result ≡ 1 + length a + length b + length c + length d = omega only (e3, p4.ensures.end, z4) in
+  let e5 : p5.result ≡ 1 + length a + length b + length c + length d + length e = omega only (e4, p5.ensures.end, z5) in
+  let e6 : p6.result ≡ 1 + length a + length b + length c + length d + length e + length f = omega only (e5, p6.ensures.end, z6) in
+  let all : 1 + length a + length b + length c + length d + length e + length f + length g ≤ length old =
+    omega only (total, z1, z2, z3, z4, z5, z6, z7) in
+  let s6 = put-then p5.result p6.result f g _ _ _ (omega only (e5, e6)) (omega only (e5, all, m5)) p6.ensures.text p7.ensures.text in
+  let s5 = put-then p4.result p5.result e (f ++ g) _ _ _ (omega only (e4, e5)) (omega only (e4, all, l6, m4)) p5.ensures.text s6 in
+  let s4 = put-then p3.result p4.result d (e ++ (f ++ g)) _ _ _ (omega only (e3, e4)) (omega only (e3, all, l5, l6, m3))
+    p4.ensures.text s5 in
+  let s3 = put-then p2.result p3.result c (d ++ (e ++ (f ++ g))) _ _ _ (omega only (e2, e3)) (omega only (e2, all, l4, l5, l6, m2))
+    p3.ensures.text s4 in
+  let s2 = put-then p1.result p2.result b (c ++ (d ++ (e ++ (f ++ g)))) _ _ _ (omega only (e1, e2))
+    (omega only (e1, all, l3, l4, l5, l6, m1)) p2.ensures.text s3 in
+  let s1 = put-then p0.result p1.result a (b ++ (c ++ (d ++ (e ++ (f ++ g))))) _ _ _ (omega only (p0.ensures.end, e1))
+    (omega only (p0.ensures.end, all, l2, l3, l4, l5, l6, m0)) p1.ensures.text s2 in
+  let s0 = put-then 0 p0.result h (a ++ (b ++ (c ++ (d ++ (e ++ (f ++ g)))))) old known.borrow-put_head.new known.borrow-put_id.new
+    (omega only (p0.ensures.end, first)) (omega only (first, all, l1, l2, l3, l4, l5, l6)) p0.ensures.text s1 in
+  let whole : payload_of claims ≡ h ++ (a ++ (b ++ (c ++ (d ++ (e ++ (f ++ g)))))) =
+    payload-pieces claims ∙ ap (λ k. head 5 k ++ (a ++ (b ++ (c ++ (d ++ (e ++ (f ++ g))))))) (sym known.count.ensures.value) in
+  known.end-out ∙ put-over (payload_of claims) old known.borrow-put_id.new
+    (subst (λ t. Put t 0 old known.borrow-put_id.new) (sym whole) s0)
+
+-- ---- Signing
+
+-- The payload that stack_cose gets is that of the definitions.
+payload-is :
+  (payload old middle front : List ℕ) (n : ℕ) → n ≡ length payload → middle ≡ over payload old → front ≡ take n middle
+  → front ≡ payload
+payload-is payload old middle front n size middle_is front_is =
+  front_is ∙ (λ i. take (size i) (middle_is i)) ∙ over-take payload old
+
+pub sign_ed25519-returns-clause-accepted {𝓁} : sign_ed25519-returns-clause-accepted-goal {𝓁}
+sign_ed25519-returns-clause-accepted known size is policy now suits =
+  let seed = known.args.seed.now in
+  let claims = known.args.claims.now in
+  let w = known.write_claims-end in
+  let b = payload-is (payload_of claims) known.args.work.old known.borrow-write_claims.new known.split_at_mut-payload.result.0.old w.result
+    w.ensures.end.0 w.ensures.text known.split_at_mut-payload.ensures.front in
+  elim known.match-sign_ed25519.branch
+    [ inl way ↦
+        let same : way.in-Ok.field-0 ≡ size = cc only (way.value-is, is) in
+        let done : known.sign_ed25519.result ≡ Ok size = way.in-Ok.is ∙ ap Ok same in
+        let token_is = ap (take size) known.end-out ∙ (known.sign_ed25519.ensures.made size done).1
+          ∙ ap (λ b. signed_message seed Tagged eddsa_header none Inside [] b) b in
+        let signed : SignedToken (Ed25519Right (public_key seed)) ed25519_numbers Tagged (take size known.args.out.new) eddsa_header
+            (payload_of claims) =
+          subst (λ o. SignedToken (Ed25519Right (public_key seed)) ed25519_numbers Tagged (take size o) eddsa_header (payload_of claims))
+            (sym known.end-out)
+            (subst (SignedToken (Ed25519Right (public_key seed)) ed25519_numbers Tagged (take size known.borrow-sign_ed25519.new) eddsa_header)
+              b (known.sign_ed25519.ensures.right size done)) in
+        ed25519-accepted seed (take size known.args.out.new) policy now claims token_is signed w.ensures.right suits
+    | inr way ↦ elim way.match-sign_ed25519-in-Err.branch
+        [ inl here ↦ absurd (cc only (way.value-is, here.value-is, is))
+        | inr here ↦ absurd (cc only (way.value-is, here.value-is, is)) ] ]
+
+pub sign_ed25519-returns-clause-refused {𝓁} : sign_ed25519-returns-clause-refused-goal {𝓁}
+sign_ed25519-returns-clause-refused known why is =
+  let seed = known.args.seed.now in
+  let claims = known.args.claims.now in
+  let work : ℕ = length known.args.work.old in
+  let out : ℕ = length known.args.out.old in
+  let w = known.write_claims-end in
+  let payload = payload_of claims in
+  let b = payload-is payload known.args.work.old known.borrow-write_claims.new known.split_at_mut-payload.result.0.old w.result
+    w.ensures.end.0 w.ensures.text known.split_at_mut-payload.ensures.front in
+  let rest = known.split_at_mut-payload.result.1.old in
+  let (one, two) = known.roomy.ensures.yes known.if-not-roomy.is in
+  let size = payload-length claims in
+  elim known.match-sign_ed25519.branch
+    [ inl way ↦ absurd (cc only (way.value-is, is))
+    | inr way ↦
+        let reason = way.in-Err.field-0 in
+        let (because, kept) = known.sign_ed25519.ensures.refused reason way.in-Err.is in
+        let which = ed25519-reason reason seed payload (length rest) out
+          (room-left payload known.borrow-write_claims.new rest work claims w.result one known.len.ensures.value
+            known.borrow-write_claims.length w.ensures.end.1 known.split_at_mut-payload.ensures.rest size
+            (input-length eddsa_header [] payload))
+          (subst (λ n. message_size Tagged 3 none (some n) ≤ out) (sym size) (omega only (two, known.len-2.ensures.value)))
+          (subst (λ b. BecauseSign reason seed Tagged eddsa_header none Inside [] [] b (length rest) out) b because) in
+        let same = known.end-out ∙ kept in
+        elim way.match-sign_ed25519-in-Err.branch
+          [ inl here ↦
+              let why_is : Signature ≡ why = cc only (way.value-is, here.value-is, is) in
+              subst (λ w. BecauseSignEd25519 w seed claims work out × (known.args.out.new ≡ known.args.out.old)) why_is
+                (elim which [ inl key ↦ absurd (cc only (key.0, here.in-Signature.is)) | inr wrong ↦ wrong.1 ], same)
+          | inr here ↦
+              let why_is : Key ≡ why = cc only (way.value-is, here.value-is, is) in
+              subst (λ w. BecauseSignEd25519 w seed claims work out × (known.args.out.new ≡ known.args.out.old)) why_is
+                (elim which [ inl key ↦ key.1 | inr wrong ↦ absurd (grind only (wrong.0, here.in_default.is)) ], same) ] ]
+
+pub sign_es256-returns-clause-accepted {𝓁} : sign_es256-returns-clause-accepted-goal {𝓁}
+sign_es256-returns-clause-accepted known size is =
+  let secret = known.args.secret.now in
+  let claims = known.args.claims.now in
+  let w = known.write_claims-end in
+  let b = payload-is (payload_of claims) known.args.work.old known.borrow-write_claims.new known.split_at_mut-payload.result.0.old w.result
+    w.ensures.end.0 w.ensures.text known.split_at_mut-payload.ensures.front in
+  let token = take size known.args.out.new in
+  elim known.match-sign_es256.branch
+    [ inl way ↦
+        let same : way.in-Ok.field-0 ≡ size = cc only (way.value-is, is) in
+        let done : known.sign_es256.result ≡ Ok size = way.in-Ok.is ∙ ap Ok same in
+        let out_is : take size known.borrow-sign_es256.new ≡ token = ap (take size) (sym known.end-out) in
+        let token_is : token_es256 secret claims ≡ some token =
+          ap (signed_message_es256 secret Tagged es256_header none Inside []) (sym b) ∙ (known.sign_es256.ensures.made size done).1
+            ∙ ap some out_is in
+        let (key, key_is, signed) = known.sign_es256.ensures.right size done in
+        let signed' : SignedToken (Es256Fits key) es256_numbers Tagged token es256_header (payload_of claims) =
+          subst (λ t. SignedToken (Es256Fits key) es256_numbers Tagged t es256_header (payload_of claims)) out_is
+            (subst (SignedToken (Es256Fits key) es256_numbers Tagged (take size known.borrow-sign_es256.new) es256_header) b signed) in
+        (key, key_is, λ policy now suits.
+          es256-accepted secret key token policy now claims token_is signed' w.ensures.right suits)
+    | inr way ↦ absurd (cc only (way.value-is, is)) ]
+
+pub sign_es256-returns-clause-refused {𝓁} : sign_es256-returns-clause-refused-goal {𝓁}
+sign_es256-returns-clause-refused known why is =
+  let secret = known.args.secret.now in
+  let claims = known.args.claims.now in
+  let work : ℕ = length known.args.work.old in
+  let out : ℕ = length known.args.out.old in
+  let w = known.write_claims-end in
+  let payload = payload_of claims in
+  let b = payload-is payload known.args.work.old known.borrow-write_claims.new known.split_at_mut-payload.result.0.old w.result
+    w.ensures.end.0 w.ensures.text known.split_at_mut-payload.ensures.front in
+  let rest = known.split_at_mut-payload.result.1.old in
+  let (one, two) = known.roomy.ensures.yes known.if-not-roomy.is in
+  let size = payload-length claims in
+  elim known.match-sign_es256.branch
+    [ inl way ↦ absurd (cc only (way.value-is, is))
+    | inr way ↦
+        let reason = way.in-Err.field-0 in
+        let (because, kept) = known.sign_es256.ensures.refused reason way.in-Err.is in
+        let long = input-length es256_header [] payload in
+        let key = es256-reason reason secret payload (length rest) out
+          (omega only (long, room-left payload known.borrow-write_claims.new rest work claims w.result one known.len.ensures.value
+            known.borrow-write_claims.length w.ensures.end.1 known.split_at_mut-payload.ensures.rest size long))
+          (subst (λ n. message_size Tagged 3 none (some n) ≤ out) (sym size) (omega only (two, known.len-2.ensures.value)))
+          (subst (λ b. BecauseCose reason secret Tagged es256_header none Inside [] [] b (length rest) out) b because) in
+        let why_is : Key ≡ why = cc only (way.value-is, is) in
+        subst (λ w. BecauseSignEs256 w secret claims work out × (known.args.out.new ≡ known.args.out.old)) why_is
+          (key, known.end-out ∙ kept) ]
+
+pub sign_ed25519-returns-clause-left {𝓁} : sign_ed25519-returns-clause-left-goal {𝓁}
+sign_ed25519-returns-clause-left known =
+  let claims = known.args.claims.now in
+  let old = known.args.work.old in
+  let w = known.write_claims-end in
+  let s = known.split_at_mut-payload in
+  let b = payload-is (payload_of claims) old known.borrow-write_claims.new s.result.0.old w.result w.ensures.end.0 w.ensures.text
+    s.ensures.front in
+  let rest = s.result.1.old in
+  let left = subst (λ b. (known.borrow-sign_ed25519-2.new ≡ rest) ⊎ (known.borrow-sign_ed25519-2.new ≡ over (to_be_signed eddsa_header [] b) rest)) b
+    known.sign_ed25519.ensures.left in
+  (inr (left-by (payload_of claims) (to_be_signed eddsa_header [] (payload_of claims)) old known.borrow-write_claims.new s.result.0.old rest
+      known.borrow-sign_ed25519-2.new known.args.work.new w.result w.ensures.end.0 w.ensures.text s.ensures.front s.ensures.rest left
+      (known.end-work ∙ s.ensures.writes_back ∙ (λ i. known.end-payload i ++ known.end-rest i))),
+    λ is. elim known.match-sign_ed25519.branch
+      [ inl way ↦ absurd (cc only (way.value-is, is))
+      | inr way ↦ elim way.match-sign_ed25519-in-Err.branch
+          [ inl here ↦ absurd (cc only (way.value-is, here.value-is, is))
+          | inr here ↦ absurd (cc only (way.value-is, here.value-is, is)) ] ])
+
+pub sign_es256-returns-clause-left {𝓁} : sign_es256-returns-clause-left-goal {𝓁}
+sign_es256-returns-clause-left known =
+  let claims = known.args.claims.now in
+  let old = known.args.work.old in
+  let w = known.write_claims-end in
+  let s = known.split_at_mut-payload in
+  let b = payload-is (payload_of claims) old known.borrow-write_claims.new s.result.0.old w.result w.ensures.end.0 w.ensures.text
+    s.ensures.front in
+  let rest = s.result.1.old in
+  let left = subst (λ b. (known.borrow-sign_es256-2.new ≡ rest) ⊎ (known.borrow-sign_es256-2.new ≡ over (to_be_signed es256_header [] b) rest)) b
+    known.sign_es256.ensures.left in
+  (inr (left-by (payload_of claims) (to_be_signed es256_header [] (payload_of claims)) old known.borrow-write_claims.new s.result.0.old rest
+      known.borrow-sign_es256-2.new known.args.work.new w.result w.ensures.end.0 w.ensures.text s.ensures.front s.ensures.rest left
+      (known.end-work ∙ s.ensures.writes_back ∙ (λ i. known.end-payload i ++ known.end-rest i))),
+    λ is. elim known.match-sign_es256.branch
+      [ inl way ↦ absurd (cc only (way.value-is, is)) | inr way ↦ absurd (cc only (way.value-is, is)) ])

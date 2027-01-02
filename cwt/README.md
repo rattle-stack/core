@@ -1,8 +1,8 @@
 # stack_cwt
 
-Checks CBOR Web Tokens (CWT, [RFC 8392](https://www.rfc-editor.org/rfc/rfc8392)) that are signed as COSE_Sign1 with Ed25519 or
-with ES256, which is ECDSA on P-256 with SHA-256: the signature, the header and the seven claims of RFC 8392. It is the CBOR sibling
-of [`stack_jwt`](../jwt), and the rules for the claims are the same where CBOR allows it.
+Checks and makes CBOR Web Tokens (CWT, [RFC 8392](https://www.rfc-editor.org/rfc/rfc8392)) that are signed as COSE_Sign1 with
+Ed25519 or with ES256, which is ECDSA on P-256 with SHA-256: the signature, the header and the seven claims of RFC 8392. It is the
+CBOR sibling of [`stack_jwt`](../jwt), and the rules for the claims are the same where CBOR allows it.
 
 Each public function is proved against a [definition](specs/Defs.antt) that quotes the RFC, for every input. Nothing allocates
 and nothing can panic. The signed message comes from [`stack_cose`](../cose) and CBOR from [`stack_cbor`](../cbor).
@@ -10,7 +10,9 @@ and nothing can panic. The signed message comes from [`stack_cose`](../cose) and
 **Read this before use.**
 
 - **The library is not audited. Do not protect real secrets with it.**
-- **The proofs cover the output, not timing or other side channels.**
+- **The proofs cover the output, not timing or other side channels.** The [timing test](../timing/cwtsign/) runs the compiled
+  `sign_es256` with six secrets and compares the steps. `sign_ed25519` checks its own signature, and the steps of that check
+  depend on the public key. The [signer](../timing/ed25519/) that it uses has a test of its own.
 - **No theorem here is about security.** That Ed25519 and ECDSA are hard to forge is an assumption.
 - **Only deterministic CBOR.** RFC 8392 does not ask issuers for that, so some right tokens from other programs are refused.
   See [below](#only-deterministic-cbor).
@@ -32,7 +34,10 @@ and nothing can panic. The signed message comes from [`stack_cose`](../cose) and
 - **The bytes of a token do not identify it.** Anyone can change the unprotected header, and with ES256 also the signature,
   and the token is still right. Use `cti` if you have to recognise a token. Nothing here remembers one.
 - **Limit the size of what you read.** Nothing here does, and the time grows with it.
-- Making tokens is not here, and neither are tokens with a MAC or encrypted tokens.
+- **Check a new ES256 token before you send it**, with `verify_es256` and the public key that you stored when you made the secret.
+  If the computer makes a mistake while it signs, a wrong signature can give the secret away. `sign_es256` does not check itself.
+- **A token without `exp` never expires.** `NewClaims::until(exp)` sets one. Without it you have to write `expires: None` yourself.
+- Tokens with a MAC and encrypted tokens are not here, neither checking nor making them.
 
 ## Use
 
@@ -46,12 +51,33 @@ let Ok(claims) = verify_es256(&public_key, token, &policy, now, &mut work) else 
 // sub, iat and cti were not: that is up to you. Read other claims with claims.set.get_int(-70000).
 ```
 
+And to make one:
+
+```rattle
+use stack_cwt::{NewClaims, sign_es256};
+
+let Some(end) = now.checked_add(600) else { return false; };
+let mut claims = NewClaims::until(end);
+claims.issuer = Some("coap://as.example.com");
+claims.audience = Some("coap://light.example.com");
+claims.not_before = Some(now);
+let mut work = [0u8; 512];
+let mut out = [0u8; 512];
+let Ok(size) = sign_es256(&secret, &claims, &mut work, &mut out) else { return false; };
+let (token, _) = out.split_at(size);
+```
+
 | Function | Contract |
 |---|---|
 | `verify_ed25519(public_key: &[u8; 32], token, policy, now, work) -> Result<Claims, Refusal>` | `Ok(claims)` only if `specs.AcceptedEd25519` holds for the token and these claims. Every token for which it holds is accepted, with these claims, if `work` is long enough. `Err(why)` only if `specs.BecauseEd25519 why` holds |
 | `verify_es256(public_key: &[u8; 64], token, policy, now, work) -> Result<Claims, Refusal>` | The same for `specs.AcceptedEs256` and `specs.BecauseEs256`. The key is x and then y, each in 32 bytes, the highest first |
 | `work_len(token) -> Option<usize>` | A length of `work` that is always enough for a token of this length. None if it does not fit a `usize` |
 | `Policy::new(issuer, audience) -> Policy` | `exp` is required, and there is no leeway |
+| `sign_ed25519(seed: &[u8; 32], claims, work, out) -> Result<usize, SignRefusal>` | `out` starts with the token `specs.token_ed25519`, the result is its length, and the rest of `out` is unchanged. `specs.AcceptedEd25519` holds for it, the public key of the seed, these claims, and every policy and time with `specs.Suits`. With `Err(why)`, `specs.BecauseSignEd25519 why` holds and `out` is unchanged |
+| `sign_es256(secret: &[u8; 32], claims, work, out) -> Result<usize, SignRefusal>` | The same for `specs.token_es256`, `specs.AcceptedEs256` and `specs.BecauseSignEs256`. The secret is a number from 1 to n - 1, the highest byte first |
+| `token_len(claims) -> Option<usize>` | The exact length of the token. None if it does not fit a `usize` |
+| `sign_work_len(claims) -> Option<usize>` | The length of `work` that the signers need, also exact. This is not `work_len` |
+| `NewClaims::until(expires) -> NewClaims` | Only `exp` is given |
 
 None of them has a `requires`. `now` is the time in whole seconds since 1970, from the caller. `Policy` has the fields
 `issuer`, `audience`, `expiry_required` and `leeway`, and you can fill them in yourself.
@@ -59,6 +85,40 @@ None of them has a `requires`. `now` is the time in whole seconds since 1970, fr
 `Claims` borrows from the token and copies nothing. It has `issuer`, `subject`, `expires`, `not_before`, `issued_at` and `id`, each
 `None` if the claim is not there. `set` is the whole map and `protected` is the protected header, both as a `Value` of
 `stack_cbor`. All of it was signed.
+
+## Making tokens
+
+`NewClaims` has the fields `issuer`, `subject`, `audience`, `expires`, `not_before`, `issued_at` and `id`. Each is an `Option`, and
+`None` leaves the claim out. Texts are `&str`, so they are UTF-8. `audience` is one text, not a list.
+
+The token is a COSE_Sign1 message in the tag 18, as in appendix A.3 of the RFC. Its protected header is {1: -8} for Ed25519 and
+{1: -7} for ES256, and its unprotected header is empty. The payload is the map of the claims in deterministic CBOR. The same secret
+and claims always give the same token.
+
+**What is made here is accepted here.** The clause `accepted` of each signer says that `verify_*` has to accept the token, with the
+public key of the same secret, whenever `specs.Suits` holds for the policy and the time. It then gives back the issuer, subject,
+dates and id that went in, and the payload. The audience is in the payload, and it is the one in the policy. `Suits` has five lines:
+
+- `now < exp + leeway`, if there is an `exp`
+- `nbf <= now + leeway`, if there is an `nbf`
+- there is an `exp`, if the policy requires one
+- the issuer is the one in the policy, if the policy has one
+- the audience is the one in the policy, and there is none if the policy has none
+
+`accepted-suits` in `Lemmas.Making` proves that none of them can be left out. The signers do not compare the claims with each other
+or with a clock. They also sign claims that nobody will accept, such as an `exp` before `nbf`.
+
+`out` needs `token_len(&claims)` bytes, and `work` needs `sign_work_len(&claims)`. One byte less gives `Room`. Afterwards `work`
+is unchanged, or it starts with the payload, or with the payload and then the text that was signed. No part of the secret is in it.
+The clause `left` says so. If the claims are secret, clear it.
+
+| `SignRefusal` | What is proved |
+|---|---|
+| `Room` | `work` or `out` is too short. Both buffers are unchanged |
+| `Key` | `sign_es256`: there is no signature, because the secret is 0 or not below n. The definition also gives none if 8 candidates for the nonce in a row are refused, which nobody has seen. `sign_ed25519`: the public key has small order |
+| `Signature` | Only `sign_ed25519`: its check of its own signature failed. That this never happens for a right computer is not proved here. `sign_es256` never gives this reason |
+
+With every refusal `out` is unchanged.
 
 ## What makes a token right
 
@@ -98,7 +158,9 @@ None of them has a `requires`. `now` is the time in whole seconds since 1970, fr
 | `iat` | Its type is checked, and it is returned. It is not compared with the time |
 | Texts that should be URIs | Not checked for that |
 | COSE_Mac0, COSE_Encrypt0, COSE_Sign and the others | Not here. With their tags they are refused as `Cose(Tag)`. Without a tag a COSE_Mac0 looks like a COSE_Sign1, and the algorithm in its header refuses it |
-| Making tokens | Not here. Write the map with `stack_cbor` and sign it with `stack_cose` |
+| Making tokens | Here, with the seven claims and nothing else. For a key id, a `typ`, a list of audiences, the tag 61 or a claim of your own, write the map with `stack_cbor` and sign it with `stack_cose` |
+| A token without `exp` | Can be made, because the RFC leaves every claim to the caller. `Policy::new` refuses it |
+| The numbers -8 and -7 in new tokens | RFC 9864 prefers -19 and -9. The older ones are those of the RFC's examples, and more programs know them |
 
 ## Only deterministic CBOR
 
@@ -155,6 +217,12 @@ text has the claims in it. The clause `left` says so. If the claims are secret, 
   `typed-seven` say what every accepted token is like, and `enough-accepted` says that nothing else is asked for. `for-only` says
   that an audience is that text or a list with it, and that there is no wildcard. `ed25519-is` and `es256-is` say that the key is
   the caller's. `said-each`, `refused-each` and `left-each` are about the claims that you get, the reasons and the buffer.
+- `Lemmas.Making`: `payload-map` and `payload-says` say that the payload of a new token is a right map and says what the caller
+  gave, and nothing of a claim that was not given. `accepted-suits` is above. `rfc-payload` says that the claims of appendix A.1
+  give exactly the bytes of that appendix, and `rfc-suits` that they suit the policy of the example from `nbf` until the second
+  before `exp`.
+- `there_and_back` and `there_and_back_es256` in the [tests](tests/src/main.rt) make a token and check it. They prove from the
+  contracts that what suits is accepted, and that the claims come back as they were.
 - `live` in the [tests](tests/src/main.rt) is a small function that proves, from the contracts, that what it lets in has not
   expired.
 
@@ -169,6 +237,12 @@ The official cases are the signed CWT of appendix A.3 at the seconds around `nbf
 policies that do not fit, and the CWT with a MAC of A.4, which is refused. Our own cases cover the edges of the dates, wrong types
 for each claim, audiences, keys, tags, headers and payloads that are not deterministic, and 200 random tokens. The test keys are
 public, so never use them for anything else.
+
+For the signers, the model makes the same token byte by byte, and the same bytes in `work`. With the claims and the private key of
+the RFC the payload is that of A.3. The whole token is not: the one in the RFC has a key id, and its nonce is another one. Our own
+cases have each claim alone and left out, texts of 0, 23, 24, 255, 256, 65535 and 65536 bytes, dates at each length of a CBOR number
+up to 2^64 - 1, secrets at the borders of the range, and 40 random sets of claims. Except for the long texts, each is made with long
+buffers and with exact ones, is refused with one byte less in either of them, and is then checked with `verify_*`.
 
 On a [Linux proof host](../README.md#build-and-check), run the actual consumer and its negative control.
 

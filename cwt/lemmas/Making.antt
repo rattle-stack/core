@@ -1,0 +1,563 @@
+-- A token that the signers make is right: its payload is a map in deterministic CBOR that says what the caller gave, and the whole is
+-- accepted for the public key of the same secret under every policy and time that suit the claims, and under no others.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_cbor.specs.Defs use
+    EachPair, Has, IsBytes, IsMap, IsText, IsUnsigned, Item, Rising, Word, Written, head, less, paired, text_item
+from Rattle.stack_cbor.specs.Lemmas.Building use kind-same
+from Rattle.stack_cbor.specs.Lemmas.Encoding use tag-same, text-same
+from Rattle.stack_cbor.specs.Lemmas.Order use less-itself, less-trans
+from Rattle.stack_cbor.specs.Lemmas.Reading use leaf-item
+from Rattle.stack_cbor.types use Array as ArrayKind, Text as TextKind
+from Rattle.stack_cose.specs.Defs use
+    BecauseSign, BecauseSignEs256, Content, CritRight, Ed25519Right, Es256Fits, Headers, Integer, IsHeader, IsPayload, Names,
+    ParameterRight, ParametersRight, Put, Shape, Shared, alg, bstr, crit, ed25519_numbers, es256_numbers, head_size, input_size,
+    kid_map, kid_pairs, made, made_with, message_size, over, shown, to_be_signed
+from Rattle.stack_cose.specs.Lemmas.Making use kid-is-map, kid-parameters, length-signature, made-shape
+from Rattle.stack_cose.specs.Lemmas.Messages use maps-same
+from Rattle.stack_cose.specs.Lemmas.Maps use one-value
+from Rattle.stack_cose.specs.Lemmas.Signing use made-because, signature-good
+from Rattle.stack_cose.specs.Lemmas.Writing use bstr-length, head-length, made-length, over-drop, over-take, put-then
+from Rattle.stack_cose.types use Inside, Tagged
+from Rattle.stack_cose.types use
+    Algorithm, Cbor, Critical, Header, Key as CoseKey, Parameter, Payload as CosePayload, Refusal as CoseRefusal,
+    Room as CoseRoom, Signature as CoseSignature, Structure, Tag, Twice
+from Rattle.stack_cwt.specs.Defs use
+    Absent, Accepted, AcceptedEd25519, AcceptedEs256, AudienceRight, Audiences, BytesFit, ClaimsFit, ClaimsRight, DateFits,
+    Found, Held, IsFor, IssuerRight, IssuerSuits, Said, SignedToken, Suits, TextFits, Typed, aud, bytes_value, claim_text,
+    claims_map, claims_size, cti, date_size, date_value, eddsa_header, es256_header, exp, given, iat, iss, nbf, payload_of,
+    present, saying, sign_work_size, string_size, sub, text_value, token_ed25519, token_es256
+from Rattle.stack_cwt.specs.Lemmas.Examples use payload as rfc_payload, policy as rfc_policy, says as rfc_says
+from Rattle.stack_cwt.specs.Lemmas.Examples use audience as rfc_audience, issuer as rfc_issuer, subject as rfc_subject
+from Rattle.stack_cwt.specs.Lemmas.Rules use headers-same, held-same, typed-same
+from Rattle.stack_cwt.types use NewClaims, Policy
+from Rattle.stack_ed25519.specs.Defs use has_small_order, public_key, sign
+from Rattle.stack_ed25519.specs.Defs use verify as ed25519_verify
+from Rattle.stack_p256sign.specs.Defs use sign as p256_sign
+from RattleOwnership.References use RefValue
+from native.List use drop, drop-drop, length, length-append, length-drop, take, take-append-drop
+from std.Bool use false, true
+from std.List use List, append-nil, append_assoc, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Keys with and without a value
+
+abbrev pub Slots : Type 0
+Slots = List (List ℕ × Option (List ℕ))
+
+-- Each key is above the one before it, whether it has a value or not.
+abbrev pub Climbs : (before : List ℕ) → Slots → Type 0
+Climbs before [] = Unit {0}
+Climbs before (one ∷ more) = (less before one.0 ≡ true) × Climbs one.0 more
+
+climbs-lower : (b k : List ℕ) (slots : Slots) → less b k ≡ true → Climbs k slots → Climbs b slots
+climbs-lower b k [] _ _ = tt
+climbs-lower b k (one ∷ more) low (up, rest) = (less-trans b k one.0 low up, rest)
+
+rising-present : (b : List ℕ) (slots : Slots) → Climbs b slots → Rising b (present slots)
+rising-present b [] _ = tt
+rising-present b ((k, none) ∷ more) (up, rest) = rising-present b more (climbs-lower b k more up rest)
+rising-present b ((k, some v) ∷ more) (up, rest) = (up, rising-present k more rest)
+
+abbrev ValueItem : Option (List ℕ) → Type 0
+ValueItem none = Unit {0}
+ValueItem (some value) = Item 127 value
+
+abbrev EachSlot : Slots → Type 0
+EachSlot [] = Unit {0}
+EachSlot (one ∷ more) = Item 127 one.0 × ValueItem one.1 × EachSlot more
+
+each-present : (slots : Slots) → EachSlot slots → EachPair (Item 127) (present slots)
+each-present [] _ = tt
+each-present ((k, none) ∷ more) (_, _, rest) = each-present more rest
+each-present ((k, some v) ∷ more) (key, value, rest) = (key, value, each-present more rest)
+
+abbrev HasSlot : (key : List ℕ) (value : Option (List ℕ)) → Slots → Type 0
+HasSlot key value [] = ⊥
+HasSlot key value (one ∷ more) = ((key ≡ one.0) × (value ≡ one.1)) ⊎ HasSlot key value more
+
+slot-above : (b k : List ℕ) (o : Option (List ℕ)) (slots : Slots) → Climbs b slots → HasSlot k o slots → less b k ≡ true
+slot-above b k o [] _ has = absurd has
+slot-above b k o (one ∷ more) (up, _) (inl (is, _)) = subst (λ k. less b k ≡ true) (sym is) up
+slot-above b k o (one ∷ more) (up, rest) (inr has) = less-trans b one.0 k up (slot-above one.0 k o more rest has)
+
+slot-one :
+  (b k : List ℕ) (o o' : Option (List ℕ)) (slots : Slots) → Climbs b slots → HasSlot k o slots → HasSlot k o' slots → o ≡ o'
+slot-one b k o o' [] _ has _ = absurd has
+slot-one b k o o' (one ∷ more) _ (inl (_, is)) (inl (_, is')) = is ∙ sym is'
+slot-one b k o o' (one ∷ more) (_, rest) (inl (is, _)) (inr has) =
+  absurd (less-itself k (subst (λ j. less j k ≡ true) (sym is) (slot-above one.0 k o' more rest has)))
+slot-one b k o o' (one ∷ more) (_, rest) (inr has) (inl (is, _)) =
+  absurd (less-itself k (subst (λ j. less j k ≡ true) (sym is) (slot-above one.0 k o more rest has)))
+slot-one b k o o' (one ∷ more) (_, rest) (inr has) (inr has') = slot-one one.0 k o o' more rest has has'
+
+slot-from : (k v : List ℕ) (slots : Slots) → Has k v (present slots) → HasSlot k (some v) slots
+slot-from k v [] has = absurd has
+slot-from k v ((j, none) ∷ more) has = inr (slot-from k v more has)
+slot-from k v ((j, some w) ∷ more) (inl (is, same)) = inl (is, ap some same)
+slot-from k v ((j, some w) ∷ more) (inr has) = inr (slot-from k v more has)
+
+slot-to : (k v : List ℕ) (slots : Slots) → HasSlot k (some v) slots → Has k v (present slots)
+slot-to k v [] has = absurd has
+slot-to k v ((j, none) ∷ more) (inl (_, is)) = absurd (cc only is)
+slot-to k v ((j, none) ∷ more) (inr has) = slot-to k v more has
+slot-to k v ((j, some w) ∷ more) (inl (is, same)) = inl (is, cc only same)
+slot-to k v ((j, some w) ∷ more) (inr has) = inr (slot-to k v more has)
+
+slot-empty : (b k : List ℕ) (slots : Slots) → Climbs b slots → HasSlot k none slots → (v : List ℕ) → Has k v (present slots) → ⊥
+slot-empty b k slots up empty v has = absurd (cc only (slot-one b k none (some v) slots up empty (slot-from k v slots has)))
+
+-- The text of the pairs, claim by claim.
+abbrev texts : Slots → List ℕ
+texts [] = []
+texts (one ∷ more) = claim_text one.0 one.1 ++ texts more
+
+paired-present : (slots : Slots) → paired (present slots) ≡ texts slots
+paired-present [] = refl
+paired-present ((k, none) ∷ more) = paired-present more
+paired-present ((k, some v) ∷ more) = ap (λ l. k ++ (v ++ l)) (paired-present more) ∙ sym (append_assoc k v (texts more))
+
+few-present : (slots : Slots) → length (present slots) ≤ length slots
+few-present [] = omega
+few-present ((k, none) ∷ more) = omega only (few-present more)
+few-present ((k, some v) ∷ more) = omega only (few-present more)
+
+-- ---- One claim
+
+text-held :
+  (k : List ℕ) (slots : Slots) (it : Option (RefValue (List ℕ))) → Climbs [] slots → HasSlot k (text_value it) slots
+  → TextFits (shown it) → Held IsText k (present slots) (shown it)
+text-held k slots none up has _ = slot-empty [] k slots up has
+text-held k slots (some text) up has (word, utf8) =
+  (text_item text.now, slot-to k (text_item text.now) slots has, (word, utf8, refl))
+
+bytes-held :
+  (k : List ℕ) (slots : Slots) (it : Option (RefValue (List ℕ))) → Climbs [] slots → HasSlot k (bytes_value it) slots
+  → BytesFit (shown it) → Held IsBytes k (present slots) (shown it)
+bytes-held k slots none up has _ = slot-empty [] k slots up has
+bytes-held k slots (some content) up has word = (bstr content.now, slot-to k (bstr content.now) slots has, (word, refl))
+
+date-held :
+  (k : List ℕ) (slots : Slots) (it : Option ℕ) → Climbs [] slots → HasSlot k (date_value it) slots → DateFits it
+  → Held IsUnsigned k (present slots) it
+date-held k slots none up has _ = slot-empty [] k slots up has
+date-held k slots (some date) up has word = (head 0 date, slot-to k (head 0 date) slots has, (word, refl))
+
+key-item : (n : ℕ) → n < 24 → Item 127 (n ∷ [])
+key-item n few = leaf-item 127 (n ∷ []) (inl (n, (omega only few, grind)))
+
+text-item : (it : Option (RefValue (List ℕ))) → TextFits (shown it) → ValueItem (text_value it)
+text-item none _ = tt
+text-item (some text) (word, utf8) =
+  leaf-item 127 (text_item text.now) (inr (inr (inr (inl (text.now, (word, utf8, refl))))))
+
+bytes-item : (it : Option (RefValue (List ℕ))) → BytesFit (shown it) → ValueItem (bytes_value it)
+bytes-item none _ = tt
+bytes-item (some content) word = leaf-item 127 (bstr content.now) (inr (inr (inl (content.now, (word, refl)))))
+
+date-item : (it : Option ℕ) → DateFits it → ValueItem (date_value it)
+date-item none _ = tt
+date-item (some date) word = leaf-item 127 (head 0 date) (inl (date, (word, refl)))
+
+pub text-length :
+  (key : ℕ) (it : Option (RefValue (List ℕ))) → length (claim_text (key ∷ []) (text_value it)) ≡ string_size (shown it)
+text-length key none = refl
+text-length key (some text) =
+  omega only (length-append (head 3 (length text.now)) text.now, head-length 3 (length text.now))
+
+pub bytes-length :
+  (key : ℕ) (it : Option (RefValue (List ℕ))) → length (claim_text (key ∷ []) (bytes_value it)) ≡ string_size (shown it)
+bytes-length key none = refl
+bytes-length key (some content) = omega only (bstr-length content.now)
+
+pub date-length : (key : ℕ) (it : Option ℕ) → length (claim_text (key ∷ []) (date_value it)) ≡ date_size it
+date-length key none = refl
+date-length key (some date) = omega only (head-length 0 date)
+
+-- ---- The payload
+
+climbs : (claims : NewClaims) → Climbs [] (given claims)
+climbs claims = (refl, (refl, (refl, (refl, (refl, (refl, (refl, tt)))))))
+
+pub few-claims : (claims : NewClaims) → length (claims_map claims) ≤ 7
+few-claims claims = few-present (given claims)
+
+-- It is a map in deterministic CBOR.
+pub payload-map : (claims : NewClaims) → ClaimsFit claims → IsMap (claims_map claims) (payload_of claims)
+payload-map claims fit =
+  (omega only (few-claims claims),
+    each-present (given claims)
+      (key-item 1 omega, text-item claims.issuer fit.issuer, (key-item 2 omega, text-item claims.subject fit.subject,
+        (key-item 3 omega, text-item claims.audience fit.audience, (key-item 4 omega, date-item claims.expires fit.expires,
+        (key-item 5 omega, date-item claims.not_before fit.not_before, (key-item 6 omega, date-item claims.issued_at fit.issued_at,
+        (key-item 7 omega, bytes-item claims.id fit.id, tt))))))),
+    rising-present [] (given claims) (climbs claims), refl)
+
+audience-held : (claims : NewClaims) → ClaimsFit claims → Held IsText aud (claims_map claims) (shown claims.audience)
+audience-held claims fit =
+  text-held aud (given claims) claims.audience (climbs claims) (inr (inr (inl (refl, refl)))) fit.audience
+
+-- It says what the caller gave, and nothing of a claim that was not given.
+pub payload-says : (claims : NewClaims) → ClaimsFit claims → Typed (claims_map claims) (saying claims)
+payload-says claims fit =
+  let slots = given claims in
+  let up = climbs claims in
+  record {
+    issuer = text-held iss slots claims.issuer up (inl (refl, refl)) fit.issuer;
+    subject = text-held sub slots claims.subject up (inr (inl (refl, refl))) fit.subject;
+    audience = some-text (shown claims.audience) (audience-held claims fit);
+    expires = date-held exp slots claims.expires up (inr (inr (inr (inl (refl, refl))))) fit.expires;
+    not_before = date-held nbf slots claims.not_before up (inr (inr (inr (inr (inl (refl, refl)))))) fit.not_before;
+    issued_at = date-held iat slots claims.issued_at up (inr (inr (inr (inr (inr (inl (refl, refl))))))) fit.issued_at;
+    id = bytes-held cti slots claims.id up (inr (inr (inr (inr (inr (inr (inl (refl, refl)))))))) fit.id;
+  }
+  where
+    some-text :
+      (it : Option (List ℕ)) → Held IsText aud (claims_map claims) it
+      → Absent aud (claims_map claims) ⊎ Found aud Audiences (claims_map claims)
+    some-text none not = inl not
+    some-text (some text) (value, has, is) = inr (value, has, inl (text, is))
+
+-- ---- The text of the payload, claim by claim, and its length
+
+abbrev pub Pieces : NewClaims → List ℕ
+Pieces claims =
+  claim_text iss (text_value claims.issuer) ++ (claim_text sub (text_value claims.subject)
+    ++ (claim_text aud (text_value claims.audience) ++ (claim_text exp (date_value claims.expires)
+    ++ (claim_text nbf (date_value claims.not_before) ++ (claim_text iat (date_value claims.issued_at)
+    ++ claim_text cti (bytes_value claims.id))))))
+
+pub payload-pieces : (claims : NewClaims) → payload_of claims ≡ head 5 (length (claims_map claims)) ++ Pieces claims
+payload-pieces claims =
+  let last = claim_text cti (bytes_value claims.id) in
+  ap (λ l. head 5 (length (claims_map claims)) ++ l) (paired-present (given claims)
+    ∙ ap (λ l. claim_text iss (text_value claims.issuer) ++ (claim_text sub (text_value claims.subject)
+        ++ (claim_text aud (text_value claims.audience) ++ (claim_text exp (date_value claims.expires)
+        ++ (claim_text nbf (date_value claims.not_before) ++ (claim_text iat (date_value claims.issued_at) ++ l))))))
+      (append-nil last))
+
+pub payload-length : (claims : NewClaims) → length (payload_of claims) ≡ claims_size claims
+payload-length claims =
+  let a = claim_text iss (text_value claims.issuer) in
+  let b = claim_text sub (text_value claims.subject) in
+  let c = claim_text aud (text_value claims.audience) in
+  let d = claim_text exp (date_value claims.expires) in
+  let e = claim_text nbf (date_value claims.not_before) in
+  let f = claim_text iat (date_value claims.issued_at) in
+  let g = claim_text cti (bytes_value claims.id) in
+  let n = length (claims_map claims) in
+  let few : length (claims_map claims) ≤ 7 = few-claims claims in
+  let first : head_size n ≡ 1 = grind only few in
+  ap length (payload-pieces claims)
+    ∙ omega only (first, head-length 5 n, length-append (head 5 n) (Pieces claims), length-append a (b ++ (c ++ (d ++ (e ++ (f ++ g))))),
+        length-append b (c ++ (d ++ (e ++ (f ++ g)))), length-append c (d ++ (e ++ (f ++ g))), length-append d (e ++ (f ++ g)),
+        length-append e (f ++ g), length-append f g, text-length 1 claims.issuer, text-length 2 claims.subject,
+        text-length 3 claims.audience, date-length 4 claims.expires, date-length 5 claims.not_before, date-length 6 claims.issued_at,
+        bytes-length 7 claims.id)
+
+-- The claims of RFC 8392, appendix A.1, give the payload of that appendix, and say what it says.
+abbrev pub rfc_claims : NewClaims
+rfc_claims = record {
+  issuer = some (record { now = rfc_issuer });
+  subject = some (record { now = rfc_subject });
+  audience = some (record { now = rfc_audience });
+  expires = some 1444064944;
+  not_before = some 1443944944;
+  issued_at = some 1443944944;
+  id = some (record { now = 11 ∷ 113 ∷ [] });
+}
+
+pub rfc-payload : payload_of rfc_claims ≡ rfc_payload
+rfc-payload = refl
+
+pub rfc-saying : saying rfc_claims ≡ rfc_says
+rfc-saying = refl
+
+-- The policy of the example suits them from `nbf` until the second before `exp`.
+pub rfc-suits : (now : ℕ) → 1443944944 ≤ now → now < 1444064944 → Suits rfc_policy now rfc_claims
+rfc-suits now from until = record {
+  has_expiry = tt;
+  unexpired = omega only until;
+  begun = omega only from;
+  issuer = refl;
+  audience = refl;
+}
+
+-- ---- The header {1: number}
+
+abbrev pub only_alg : (number : ℕ) → List (List ℕ × List ℕ)
+only_alg number = (alg, number ∷ []) ∷ []
+
+pub eddsa-only : IsHeader (only_alg 39) eddsa_header
+eddsa-only = (omega, (key-item 1 omega, leaf-item 127 (39 ∷ []) (inr (inl (7, (omega, refl)))), tt), (refl, tt), refl)
+
+pub es256-only : IsHeader (only_alg 38) es256_header
+es256-only = (omega, (key-item 1 omega, leaf-item 127 (38 ∷ []) (inr (inl (6, (omega, refl)))), tt), (refl, tt), refl)
+
+eddsa-integer : Integer (39 ∷ [])
+eddsa-integer = inr (7, (omega, refl))
+
+es256-integer : Integer (38 ∷ [])
+es256-integer = inr (6, (omega, refl))
+
+its-label : (n : ℕ) (label value : List ℕ) → Has label value (only_alg n) → label ≡ alg
+its-label n label value (inl (is, _)) = is
+its-label n label value (inr nowhere) = absurd nowhere
+
+alg-right : (n : ℕ) → Integer (n ∷ []) → ParameterRight alg (n ∷ [])
+alg-right n is = record {
+  is_label = inl (inl (1, (omega, refl)));
+  alg_right = λ _. inl is;
+  content_type_right = λ e. absurd (cc only e);
+  kid_right = λ e. absurd (cc only e);
+  iv_right = λ e. absurd (cc only e);
+  partial_iv_right = λ e. absurd (cc only e);
+}
+
+only-parameters : (n : ℕ) → Integer (n ∷ []) → ParametersRight (only_alg n) (kid_pairs none)
+only-parameters n is =
+  kid-parameters (only_alg n) none tt (alg-right n is, tt)
+    (λ (one : (v : List ℕ) × Has (5 ∷ []) v (only_alg n)) _. absurd (cc only (its-label n (5 ∷ []) one.0 one.1)))
+
+only-once : (n : ℕ) → Shared (only_alg n) (kid_pairs none) → ⊥
+only-once n (_, _, _, _, nowhere) = nowhere
+
+only-critical : (n : ℕ) → CritRight [] (only_alg n) (kid_pairs none)
+only-critical n = ((λ value has. absurd (cc only (its-label n crit value has))), λ value nowhere. nowhere)
+
+-- ---- The whole token
+
+new-headers :
+  (n : ℕ) (p b signature token : List ℕ) → IsHeader (only_alg n) p → Word (length p) → Word (length b) → length signature ≡ 64
+  → token ≡ made Tagged p none (some b) signature
+  → Headers Tagged p (kid_map none) (some b) signature token (only_alg n) (kid_pairs none)
+new-headers n p b signature token header one two long is = record {
+  shape = subst (Shape Tagged p (kid_map none) (some b) signature) (sym is)
+    (made-shape Tagged p none (some b) signature one tt two (omega only long));
+  is_signed = header;
+  is_other = kid-is-map 127 none tt;
+}
+
+suits-right :
+  (policy : Policy) (now : ℕ) (claims : NewClaims) → ClaimsFit claims → Suits policy now claims
+  → ClaimsRight policy now (claims_map claims) (saying claims)
+suits-right policy now claims fit suits =
+  let typed = payload-says claims fit in
+  record {
+    typed = typed;
+    has_expiry = suits.has_expiry;
+    unexpired = suits.unexpired;
+    begun = suits.begun;
+    issuer = iss-right policy.issuer typed.issuer suits.issuer;
+    audience = aud-right policy.audience (subst (Held IsText aud (claims_map claims)) suits.audience (audience-held claims fit));
+  }
+  where
+    iss-right :
+      (wanted : Option (RefValue (List ℕ))) → Held IsText iss (claims_map claims) (shown claims.issuer)
+      → IssuerSuits wanted claims.issuer → IssuerRight wanted (claims_map claims)
+    iss-right none _ _ = tt
+    iss-right (some wanted) held is = subst (Held IsText iss (claims_map claims)) is held
+    aud-right :
+      (wanted : Option (RefValue (List ℕ))) → Held IsText aud (claims_map claims) (shown wanted)
+      → AudienceRight wanted (claims_map claims)
+    aud-right none not = not
+    aud-right (some wanted) (value, has, is) = (value, has, inl is)
+
+-- The length of a payload that is in a message fits 64 bits.
+content-word : (carried : Option (List ℕ)) (b third : List ℕ) → Content none carried b → IsPayload carried third → Word (length b)
+content-word none b third nowhere _ = absurd nowhere
+content-word (some c) b third same (word, _) = subst (λ l. Word (length l)) (sym same) word
+
+-- A message of these claims with one of the two headers is a right token, whatever makes its signature right.
+pub new-accepted :
+  (Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (n : ℕ) (p signature token : List ℕ)
+  (policy : Policy) (now : ℕ) (claims : NewClaims)
+  → IsHeader (only_alg n) p → Word (length p) → length signature ≡ 64
+  → token ≡ made Tagged p none (some (payload_of claims)) signature → SignedToken Right numbers Tagged token p (payload_of claims)
+  → ClaimsFit claims → Suits policy now claims → Accepted Right numbers policy now token p (payload_of claims) (saying claims)
+new-accepted Right numbers n p signature token policy now claims header short long is signed fit suits =
+  let b = payload_of claims in
+  let word = content-word signed.carried b signed.well.headers.shape.third signed.content signed.well.headers.shape.is_payload in
+  let headers = new-headers n p b signature token header short word long is in
+  let same = headers-same Tagged p p (kid_map none) signed.unprotected (some b) signed.carried signature signed.signature token
+    (only_alg n) signed.well.signed (kid_pairs none) signed.well.other headers signed.well.headers in
+  record {
+    message = token;
+    form = Tagged;
+    framed = inr (inl ((18, headers.shape.array, headers.shape.placed),
+      (λ content tag. absurd (cc only (tag-same 127 18 61 headers.shape.array content token headers.shape.placed tag).0)), refl, refl));
+    signed = signed;
+    plain =
+      (subst (Absent (15 ∷ [])) same.signed_same (λ value has. absurd (cc only (its-label n (15 ∷ []) value has))),
+        subst (Absent (15 ∷ [])) same.other_same (λ value nowhere. nowhere));
+    pairs = claims_map claims;
+    map = payload-map claims fit;
+    right = suits-right policy now claims fit suits;
+  }
+
+pub ed25519-accepted :
+  (seed token : List ℕ) (policy : Policy) (now : ℕ) (claims : NewClaims) → token ≡ token_ed25519 seed claims
+  → SignedToken (Ed25519Right (public_key seed)) ed25519_numbers Tagged token eddsa_header (payload_of claims) → ClaimsFit claims
+  → Suits policy now claims
+  → AcceptedEd25519 (public_key seed) policy now token eddsa_header (payload_of claims) (saying claims)
+ed25519-accepted seed token policy now claims is signed fit suits =
+  let input = to_be_signed eddsa_header [] (payload_of claims) in
+  new-accepted (Ed25519Right (public_key seed)) ed25519_numbers 39 eddsa_header (sign seed input) token policy now claims eddsa-only
+    omega (length-signature seed input) is signed fit suits
+
+pub es256-accepted :
+  (secret key token : List ℕ) (policy : Policy) (now : ℕ) (claims : NewClaims) → token_es256 secret claims ≡ some token
+  → SignedToken (Es256Fits key) es256_numbers Tagged token es256_header (payload_of claims) → ClaimsFit claims
+  → Suits policy now claims → AcceptedEs256 key policy now token es256_header (payload_of claims) (saying claims)
+es256-accepted secret key token policy now claims is signed fit suits = pick (p256_sign secret input) refl is
+  where
+    input : List ℕ
+    input = to_be_signed es256_header [] (payload_of claims)
+    pick : (signature : Option (List ℕ)) → p256_sign secret input ≡ signature
+      → made_with Tagged es256_header none (some (payload_of claims)) signature ≡ some token
+      → AcceptedEs256 key policy now token es256_header (payload_of claims) (saying claims)
+    pick none _ is = absurd (cc only is)
+    pick (some signature) signature_is is =
+      new-accepted (Es256Fits key) es256_numbers 38 es256_header signature token policy now claims es256-only omega
+        (signature-good secret input signature signature_is).1 (sym (cc only is)) signed fit suits
+
+-- The other way round: where such a token is accepted, the policy and the time suit the claims, and the claims that come back are
+-- those that went in. So `Suits` asks for nothing that is not needed.
+pub accepted-suits :
+  (Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (policy : Policy) (now : ℕ) (token p : List ℕ)
+  (claims : NewClaims) (one : Said) → ClaimsFit claims → Accepted Right numbers policy now token p (payload_of claims) one
+  → (one ≡ saying claims) × Suits policy now claims
+accepted-suits Right numbers policy now token p claims one fit is =
+  let b = payload_of claims in
+  let map = payload-map claims fit in
+  let pairs_same = maps-same is.pairs (claims_map claims) b is.map map in
+  let right : ClaimsRight policy now (claims_map claims) one = subst (λ l. ClaimsRight policy now l one) pairs_same is.right in
+  let same : one ≡ saying claims = typed-same (claims_map claims) b one (saying claims) map right.typed (payload-says claims fit) in
+  let right' : ClaimsRight policy now (claims_map claims) (saying claims) = subst (ClaimsRight policy now (claims_map claims)) same right in
+  (same, record {
+    has_expiry = right'.has_expiry;
+    unexpired = right'.unexpired;
+    begun = right'.begun;
+    issuer = iss-suits policy.issuer right'.issuer;
+    audience = aud-suits policy.audience right'.audience;
+  })
+  where
+    iss-suits : (wanted : Option (RefValue (List ℕ))) → IssuerRight wanted (claims_map claims) → IssuerSuits wanted claims.issuer
+    iss-suits none _ = tt
+    iss-suits (some wanted) found =
+      held-same IsText iss (payload_of claims) (claims_map claims) (shown claims.issuer) (some wanted.now) text-same
+        (payload-map claims fit) (payload-says claims fit).issuer found
+    only-text : (wanted content value : List ℕ) → IsText content value → IsFor wanted value → IsText wanted value
+    only-text wanted content value _ (inl is) = is
+    only-text wanted content value text (inr (items, list, _)) =
+      absurd (cc only (kind-same TextKind ArrayKind value (content, text) (items, list)))
+    aud-suits : (wanted : Option (RefValue (List ℕ))) → AudienceRight wanted (claims_map claims) → shown claims.audience ≡ shown wanted
+    aud-suits none not =
+      held-same IsText aud (payload_of claims) (claims_map claims) (shown claims.audience) none text-same (payload-map claims fit)
+        (audience-held claims fit) not
+    aud-suits (some wanted) (value, has, is) =
+      let (content, text) = its-text (shown claims.audience) (audience-held claims fit) in
+      held-same IsText aud (payload_of claims) (claims_map claims) (shown claims.audience) (some wanted.now) text-same
+        (payload-map claims fit) (audience-held claims fit) (value, has, only-text wanted.now content value text is)
+      where
+        its-text : (it : Option (List ℕ)) → Held IsText aud (claims_map claims) it → (content : List ℕ) × IsText content value
+        its-text none not = absurd (not value has)
+        its-text (some text) (other, there, is) =
+          (text, subst (IsText text) (one-value (claims_map claims) (payload_of claims) aud other value (payload-map claims fit) there has) is)
+
+-- ---- The reasons
+
+-- With this header and buffers of the right size, stack_cose refuses for two reasons only.
+pub ed25519-reason :
+  (why : CoseRefusal) (seed b : List ℕ) (work out : ℕ) → length (to_be_signed eddsa_header [] b) ≤ work
+  → message_size Tagged 3 none (some (length b)) ≤ out → BecauseSign why seed Tagged eddsa_header none Inside [] [] b work out
+  → ((why ≡ CoseKey) × (has_small_order (public_key seed) ≡ true))
+    ⊎ ((why ≡ CoseSignature)
+      × (ed25519_verify (public_key seed) (to_be_signed eddsa_header [] b) (sign seed (to_be_signed eddsa_header [] b)) ≡ false))
+ed25519-reason CoseKey seed b work out _ _ is = inl (refl, is)
+ed25519-reason CoseSignature seed b work out _ _ is = inr (refl, is)
+ed25519-reason CoseRoom seed b work out one two (inl short) = absurd (omega only (short, one))
+ed25519-reason CoseRoom seed b work out one two (inr short) =
+  let input = to_be_signed eddsa_header [] b in
+  absurd (omega only (short, two, made-length Tagged eddsa_header none (some b) (sign seed input) (length-signature seed input)))
+ed25519-reason Header seed b work out _ _ wrong = absurd (wrong (only_alg 39) eddsa-only)
+ed25519-reason Parameter seed b work out _ _ (pairs, map, wrong) =
+  let same = maps-same pairs (only_alg 39) eddsa_header map eddsa-only in
+  absurd (wrong (subst (λ l. ParametersRight l (kid_pairs none)) (sym same) (only-parameters 39 eddsa-integer)))
+ed25519-reason Twice seed b work out _ _ (pairs, map, (_, _, _, _, nowhere)) = absurd nowhere
+ed25519-reason Algorithm seed b work out _ _ (pairs, map, wrong) =
+  let same = maps-same pairs (only_alg 39) eddsa_header map eddsa-only in
+  absurd (wrong (subst (Names ed25519_numbers) (sym same) (inl (inl (refl, refl)))))
+ed25519-reason Critical seed b work out _ _ (pairs, map, wrong) =
+  let same = maps-same pairs (only_alg 39) eddsa_header map eddsa-only in
+  absurd (wrong (subst (λ l. CritRight [] l (kid_pairs none)) (sym same) (only-critical 39)))
+ed25519-reason Cbor seed b work out _ _ wrong = absurd wrong
+ed25519-reason Tag seed b work out _ _ wrong = absurd wrong
+ed25519-reason Structure seed b work out _ _ wrong = absurd wrong
+ed25519-reason CosePayload seed b work out _ _ wrong = absurd wrong
+
+-- And with ES256 only because there is no signature.
+pub es256-reason :
+  (why : CoseRefusal) (secret b : List ℕ) (work out : ℕ) → input_size 3 0 (length b) ≤ work
+  → message_size Tagged 3 none (some (length b)) ≤ out
+  → BecauseSignEs256 why secret Tagged es256_header none Inside [] [] b work out
+  → p256_sign secret (to_be_signed es256_header [] b) ≡ none
+es256-reason why secret b work out one two is = pick (p256_sign secret (to_be_signed es256_header [] b)) refl
+  where
+    pick : (signature : Option (List ℕ)) → p256_sign secret (to_be_signed es256_header [] b) ≡ signature
+      → p256_sign secret (to_be_signed es256_header [] b) ≡ none
+    pick none none_is = none_is
+    pick (some signature) signature_is =
+      absurd (made-because why secret Tagged es256_header none Inside [] b [] (only_alg 38) signature work out es256-only
+        (only-parameters 38 es256-integer) (only-once 38) (inl (inl (refl, refl))) (only-critical 38) signature_is one two is)
+
+-- ---- What is left in the buffer
+
+pub left-by :
+  (payload input old middle front rest rest' new : List ℕ) (n : ℕ) → n ≡ length payload → middle ≡ over payload old
+  → front ≡ take n middle → rest ≡ drop n middle → (rest' ≡ rest) ⊎ (rest' ≡ over input rest) → new ≡ front ++ rest'
+  → (new ≡ over payload old) ⊎ (new ≡ over (payload ++ input) old)
+left-by payload input old middle front rest rest' new n size middle_is front_is rest_is which new_is =
+  let front' : front ≡ payload = front_is ∙ (λ i. take (size i) (middle_is i)) ∙ over-take payload old in
+  let after : rest ≡ drop (length payload) old = rest_is ∙ (λ i. drop (size i) (middle_is i)) ∙ over-drop payload old in
+  elim which
+    [ inl is ↦ inl (new_is ∙ (λ i. front' i ++ (is ∙ after) i))
+    | inr is ↦ inr (new_is ∙ (λ i. front' i ++ (is ∙ ap (over input) after) i)
+        ∙ ap (λ l. payload ++ (input ++ l)) (drop-drop (length input) (length payload) old
+          ∙ ap (λ k. drop k old) (sym (length-append payload input)))
+        ∙ sym (append_assoc payload input (drop (length (payload ++ input)) old))) ]
+
+-- ---- Steps of the code
+
+-- A key that was written, and then its value.
+pub put-claim :
+  (key at middle : ℕ) (value old one two : List ℕ) → middle ≡ at + 1 → at + (1 + length value) ≤ length old
+  → Put (key ∷ []) at old one → Put value middle one two → Put ((key ∷ []) ++ value) at old two
+put-claim key at middle value old one two place room first second =
+  put-then at middle (key ∷ []) value old one two place room first second
+
+-- What the writers of stack_cbor say, if only one text is of this kind.
+pub put-written :
+  (Kind : List ℕ → Type 0) (value old new : List ℕ) (at end : ℕ) → ((text : List ℕ) → Kind text → text ≡ value)
+  → Written Kind at old new end → Put value at old new
+put-written Kind value old new at end only (text, kind, end_is, _, new_is) =
+  subst (λ t. Put t at old new) (only text kind) (new_is ∙ ap (λ n. take at old ++ (text ++ drop n old)) end_is)
+
+pub put-nothing : (at : ℕ) (old : List ℕ) → Put [] at old old
+put-nothing at old = sym (take-append-drop at old) ∙ ap (λ n. take at old ++ drop n old) omega
+
+-- A slice is shorter than half of the addresses, so its length fits 64 bits.
+pub word-fits : (n space bits : ℕ) → (bits ≡ 32) ⊎ (bits ≡ 64) → 2 * n < space → space ≡ 2 ^ bits → Word n
+word-fits n space bits (inl small) room is = omega only (room, is ∙ ap (λ b. 2 ^ b) small)
+word-fits n space bits (inr large) room is = omega only (room, is ∙ ap (λ b. 2 ^ b) large)
+
+-- What follows the payload in `work` has room for the text that is signed.
+pub room-left :
+  (b middle rest : List ℕ) (work : ℕ) (claims : NewClaims) (n : ℕ) {len : ℕ} → sign_work_size claims ≤ len → len ≡ work
+  → length middle ≡ work → n ≡ claims_size claims → rest ≡ drop n middle → length b ≡ claims_size claims → {size : ℕ}
+  → size ≡ input_size 3 0 (length b) → size ≤ length rest
+room-left b middle rest work claims n room len_is middle_is n_is rest_is b_is size_is =
+  let same = ap (input_size 3 0) b_is in
+  omega only (room, len_is, middle_is, n_is, ap length rest_is, length-drop n middle, size_is, same)

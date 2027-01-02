@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """An independent model of stack_cwt, which makes the cases in src/cases.rt and checks lemmas/Examples.antt.
+It checks tokens, and it makes them.
 
 The model follows RFC 8392 with plain Python values. The signed message and CBOR come from the models in
 cose/tests/reference.py and cbor/tests/reference.py. It needs no other package and no network. VECTORS.txt says where the
@@ -29,6 +30,7 @@ RFC_CLAIMS = bytes.fromhex(
     '6d041a5612aeb0051a5610d9f0061a5610d9f007420b71')
 RFC_KEY = bytes.fromhex('143329cce7868e416927599cf65a34f3ce2ffda55a7eca69ed8919a394d42f0f'
                         '60f7f1a780d8a783bfb7a2dd6b2796e8128dbbcef9d3d168db9529971a36e7b9')
+RFC_SECRET = bytes.fromhex('6c1382765aec5358f117733d281c1c7bdc39884d04a45a1e6c67c858bc206c19')
 RFC_TOKEN = bytes.fromhex(
     'd28443a10126a104524173796d6d657472696345434453413235365850a70175636f61703a2f2f61732e6578616d706c652e636f6d02656572'
     '696b77037818636f61703a2f2f6c696768742e6578616d706c652e636f6d041a5612aeb0051a5610d9f0061a5610d9f007420b7158405427c1'
@@ -347,7 +349,130 @@ def random_rows(random_, count):
     return rows
 
 
+# ---- Making tokens
+
+SIGN_REASONS = ['', 'Room', 'Key']
+NAMES = ('issuer', 'subject', 'audience', 'expires', 'not_before', 'issued_at', 'id')
+
+
+def payload_of(given):
+    """The claims that are given, by the keys 1 to 7. A `str` is a text, `bytes` are a byte string, and an `int` is a date."""
+    encode = {str: tstr, bytes: bstr, int: integer}
+    pairs = [(key, given[name]) for key, name in enumerate(NAMES, 1) if given.get(name) is not None]
+    return bytes([0xa0 + len(pairs)]) + b''.join(bytes([key]) + encode[type(value)](value) for key, value in pairs)
+
+
+def issue(ed, secret, given):
+    """(reason, token, what was written to `work`) with buffers that are long enough."""
+    payload = payload_of(given)
+    protected = b'\xa1\x01' + (b'\x27' if ed else b'\x26')
+    why, token, signed = cose.sign(ed, secret, protected, None, payload, False, True, b'', (), 10**6, 10**6)
+    return why, token, payload + signed
+
+
+def fitting(given):
+    """A policy and a time that should let the token in, and whether they do. There is none for `exp` 0 or `nbf` not before `exp`."""
+    exp, nbf = given.get('expires'), given.get('not_before')
+    now = (nbf or 0) if exp is None else max(exp - 1, 0)
+    texts = [None if given.get(name) is None else given[name].encode() for name in ('issuer', 'audience')]
+    return (*texts, exp is not None, 0), now
+
+
+RFC_GIVEN = {'issuer': RFC_ISSUER.decode(), 'subject': 'erikw', 'audience': RFC_AUDIENCE.decode(), 'expires': EXP, 'not_before': NBF,
+             'issued_at': NBF, 'id': b'\x0b\x71'}
+ES_SECRET = cose.SECRET.to_bytes(32, 'big')
+
+
+def issued():
+    """(name, Ed25519 or not, secret, public key, claims)."""
+    rows = []
+
+    def both(name, **given):
+        rows.append((name, True, cose.SEED, cose.PUBLIC, given))
+        rows.append((name, False, ES_SECRET, cose.POINT, given))
+
+    rows.append(('the claims and the key of RFC 8392 A.3', False, RFC_SECRET, RFC_KEY, RFC_GIVEN))
+    both('the claims of RFC 8392 A.1', **RFC_GIVEN)
+    both('no claims')
+    both('only exp', expires=NOW)
+    for name, value in RFC_GIVEN.items():
+        both(f'only {name}', **{name: value})
+        both(f'all but {name}', **(RFC_GIVEN | {name: None}))
+    for date in (0, 1, 23, 24, 255, 256, 65535, 65536, 2**32 - 1, 2**32, 2**63, 2**64 - 1):
+        both(f'the date {date} as exp', expires=date)
+        both(f'the date {date} as nbf and iat', not_before=date, issued_at=date)
+    both('exp is not after nbf', expires=NOW, not_before=NOW)
+    both('empty texts', issuer='', subject='', audience='', id=b'')
+    both('texts that are not ASCII', issuer='Zo\u00eb', subject='\u6771 \U0001f511', audience='\u00e9"\\')
+    both('every byte as cti', id=bytes(range(256)))
+    for name, value in (('0', 0), ('1', 1), ('n - 1', cose.p256.N - 1), ('n', cose.p256.N), ('n + 1', cose.p256.N + 1), ('2^256 - 1', 2**256 - 1)):
+        right = 0 < value < cose.p256.N
+        key = cose.p256.pair(*cose.p256.multiply(value, cose.p256.G)) if right else cose.POINT
+        rows.append((f'the secret {name}', False, value.to_bytes(32, 'big'), key, RFC_GIVEN))
+    return rows
+
+
+def random_issued(random_, count):
+    rows = []
+    for number in range(count):
+        ed = random_.random() < 0.5
+
+        def text():
+            return ''.join(random_.choice('ab/:\u00eb\u6771') for _ in range(random_.randrange(40)))
+
+        def date():
+            return random_.randrange(2**random_.randrange(1, 65))
+
+        given = {'issuer': text(), 'subject': text(), 'audience': text(), 'expires': date(), 'not_before': date(), 'issued_at': date(),
+                 'id': random_.randbytes(random_.randrange(40))}
+        given = {name: value for name, value in given.items() if random_.random() < 0.7}
+        rows.append((f'random claims {number}', ed, cose.SEED if ed else ES_SECRET, cose.PUBLIC if ed else cose.POINT, given))
+    return rows
+
+
+def long_rows():
+    """(name, Ed25519 or not, the claim, its length). The claim is the letter a, again and again, and `exp` is there too."""
+    rows = []
+    for size in (23, 24, 255, 256, 65535, 65536):
+        for name in ('issuer', 'subject', 'audience', 'id'):
+            rows.append((f'{name} of {size} bytes', True, name, size))
+        rows.append((f'issuer of {size} bytes', False, 'issuer', size))
+    return rows
+
+
 # ---- The Rattle cases
+
+def string(text):
+    return '"' + text.replace('\\', '\\\\').replace('"', '\\"') + '"'
+
+
+def new_claims(given):
+    shown = {str: string, bytes: literal, int: str}
+    values = (given.get(name) for name in NAMES)
+    return 'NewClaims { ' + ', '.join(f'{name}: ' + ('None' if value is None else f'Some({shown[type(value)](value)})')
+                                      for name, value in zip(NAMES, values)) + ' }'
+
+
+def issue_line(row):
+    name, ed, secret, key, given = row
+    why, token, work = issue(ed, secret, given)
+    policy, now = fitting(given)
+    fits = not why and verify(ed, key, token, policy, now)[0] == ''
+    return name, (f'issues({str(ed).lower()}, {literal(secret)}, {literal(key)}, {new_claims(given)}, {SIGN_REASONS.index(why)}, '
+                  f'{literal(token)}, {literal(work)}, {now}, {str(fits).lower()})')
+
+
+def long_line(row):
+    name, ed, claim, size = row
+    content = 'a' * size
+    why, token, work = issue(ed, cose.SEED if ed else ES_SECRET, {claim: content.encode() if claim == 'id' else content, 'expires': NOW})
+    run = content.encode()
+    (one, two), (front, middle, end) = token.split(run), work.split(run)
+    if why or b'a' in (one[-1:], two[:1], front[-1:], middle[:1], middle[-1:], end[:1]):
+        raise ValueError(f'{name}: {why}')
+    return name, (f'long({str(ed).lower()}, {NAMES.index(claim) + 1}, {size}, {literal(one)}, {literal(two)}, {literal(front)}, '
+                  f'{literal(middle)}, {literal(end)})')
+
 
 def option(found):
     return 'None' if found is None else f'Some({found if isinstance(found, int) else literal(found)})'
@@ -369,19 +494,26 @@ def groups():
     return [('official', official()), ('own', own()), ('random_cases', random_rows(random.Random(8392), 200))]
 
 
+def signer_groups():
+    return [('issued', issued(), issue_line), ('random_issued', random_issued(random.Random(8392), 40), issue_line),
+            ('long_texts', long_rows(), long_line)]
+
+
 def cases():
     out = ['//! Generated by cwt/tests/reference.py. The keys here are public: never use them.', '',
-           'use super::{Expected, checks, refusal};', 'use stack_cwt::Policy;', '',
+           'use super::{Expected, checks, issues, long, refusal};', 'use stack_cwt::{NewClaims, Policy};', '',
            '/// RFC 8392, appendix A.2.3: x and then y.',
            'pub const ES256_KEY: [u8; 64] = [' + ', '.join(map(str, RFC_KEY)) + '];', '',
-           '/// RFC 8392, appendix A.3.', f'pub const RFC_TOKEN: &[u8] = {literal(RFC_TOKEN)};', '']
+           '/// RFC 8392, appendix A.3.', f'pub const RFC_TOKEN: &[u8] = {literal(RFC_TOKEN)};', '',
+           '/// The secrets of the long texts.', f'pub const ED25519_SEED: &[u8] = {literal(cose.SEED)};',
+           f'pub const ES256_SECRET: &[u8] = {literal(ES_SECRET)};', '']
     calls, count = [], 0
-    for group, rows in groups():
+    for group, rows, shown in [(*group, line) for group in groups()] + signer_groups():
         count += len(rows)
         for start in range(0, len(rows), 20):
             name = f'{group}_{start // 20 + 1}'
             calls.append(name)
-            body = ''.join(f'    // {title}\n    if !{text} {{ return false; }}\n' for title, text in map(line, rows[start:start + 20]))
+            body = ''.join(f'    // {title}\n    if !{text} {{ return false; }}\n' for title, text in map(shown, rows[start:start + 20]))
             out.append(f'fn {name}() -> bool {{\n{body}    true\n}}\n')
     out.append('/// Zero, or the number of the first group with a case that fails.\npub fn all() -> u8 {')
     out += [f'    if !{name}() {{ return {number}; }}' for number, name in enumerate(calls, 10)]
@@ -399,6 +531,18 @@ def check_model():
     found = verify(False, RFC_KEY, RFC_TOKEN, (RFC_ISSUER, RFC_AUDIENCE, True, 0), NBF)
     if found[2] != RFC_CLAIMS or found[3] != {1: RFC_ISSUER, 2: b'erikw', 3: [RFC_AUDIENCE], 4: EXP, 5: NBF, 6: NBF, 7: b'\x0b\x71'}:
         raise ValueError('the claims of RFC 8392 A.3 are others')
+    if cose.p256.pair(*cose.p256.multiply(int.from_bytes(RFC_SECRET, 'big'), cose.p256.G)) != RFC_KEY:
+        raise ValueError('the private key of RFC 8392 A.2.3 has another public key')
+    # The token of A.3 has a key id and another nonce. The payload is the same.
+    if payload_of(RFC_GIVEN) != RFC_CLAIMS or RFC_CLAIMS not in issue(False, RFC_SECRET, RFC_GIVEN)[1]:
+        raise ValueError('the payload of RFC 8392 A.3 is another one')
+    for _, ed, secret, key, given in issued() + random_issued(random.Random(8392), 40):
+        why, token, _ = issue(ed, secret, given)
+        policy, now = fitting(given)
+        exp, nbf = given.get('expires'), given.get('not_before', 0) or 0
+        found = verify(ed, key, token, policy, now) if not why else None
+        if found and (not found[0]) != (exp is None or nbf < exp):
+            raise ValueError(f'{given}: {found[0]}')
     text = ' '.join((HERE.parent / 'lemmas/Examples.antt').read_text(encoding='utf-8').split())
     for name, data in (('payload', RFC_CLAIMS), ('token', RFC_TOKEN), ('signature', RFC_TOKEN[-64:]), ('issuer', RFC_ISSUER),
                        ('audience', RFC_AUDIENCE)):

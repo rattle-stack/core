@@ -4,8 +4,13 @@
 
 mod cases;
 
-use stack_cwt::{Claims, Policy, Refusal, verify_ed25519, verify_es256, work_len};
+use stack_cwt::{
+    Claims, NewClaims, Policy, Refusal, SignRefusal, sign_ed25519, sign_es256, sign_work_len, token_len, verify_ed25519, verify_es256,
+    work_len,
+};
 
+ghost { from Rattle.stack_cose.specs.Defs use input_size };
+ghost { use Rattle.stack_cwt.specs.Defs as cwt_specs };
 ghost { use Rattle.stack_cwt.types as cwt };
 
 /// Check a token for an issuer and an audience. What comes back was accepted, and it has an expiry that is still to come.
@@ -156,6 +161,183 @@ fn checks(
     check(ed, key, token, &policy, now, refusal(10), work) && holds(&short, &[])
 }
 
+// ---- Making tokens
+
+/// Make a token and check it with the public key of the same seed. `Ok(None)` would say that the token was refused. Proved from the
+/// contracts of both: if the policy and the time suit the claims, that does not happen, and the claims that come back are those that
+/// went in.
+fn there_and_back<'a>(
+    seed: &[u8; 32], claims: &NewClaims<'_>, policy: &Policy<'_>, now: u64, work: &mut [u8], out: &'a mut [u8],
+) -> Result<Option<Claims<'a>>, SignRefusal>
+    ensures back {
+        cwt_specs.Suits policy.now now claims.now → input_size (length out.old) 0 0 ≤ length work.old
+            → ((why : cwt.SignRefusal) × (result ≡ Err why))
+                ⊎ ((found : cwt.Claims) × (result ≡ Ok (Some found)) × (cwt_specs.said found ≡ cwt_specs.saying claims.now))
+    }
+{
+    let size = sign_ed25519(seed, claims, work, out)?;
+    let (token, _) = out.split_at(size);
+    let key = stack_ed25519::public_key(seed);
+    match verify_ed25519(&key, token, policy, now, work) {
+        Ok(found) => Ok(Some(found)),
+        Err(_) => Ok(None),
+    }
+}
+
+/// The same with ES256.
+fn there_and_back_es256<'a>(
+    secret: &[u8; 32], claims: &NewClaims<'_>, policy: &Policy<'_>, now: u64, work: &mut [u8], out: &'a mut [u8],
+) -> Result<Option<Claims<'a>>, SignRefusal>
+    ensures back {
+        cwt_specs.Suits policy.now now claims.now → input_size (length out.old) 0 0 ≤ length work.old
+            → ((why : cwt.SignRefusal) × (result ≡ Err why))
+                ⊎ ((found : cwt.Claims) × (result ≡ Ok (Some found)) × (cwt_specs.said found ≡ cwt_specs.saying claims.now))
+    }
+{
+    let size = sign_es256(secret, claims, work, out)?;
+    let (token, _) = out.split_at(size);
+    let Some(key) = stack_p256sign::public_key(secret) else { return Ok(None); };
+    match verify_es256(&key, token, policy, now, work) {
+        Ok(found) => Ok(Some(found)),
+        Err(_) => Ok(None),
+    }
+}
+
+/// The example of the README.
+fn example(secret: &[u8; 32], now: u64) -> bool {
+    let Some(end) = now.checked_add(600) else { return false; };
+    let mut claims = NewClaims::until(end);
+    claims.issuer = Some("coap://as.example.com");
+    claims.audience = Some("coap://light.example.com");
+    claims.not_before = Some(now);
+    let mut work = [0u8; 512];
+    let mut out = [0u8; 512];
+    let Ok(size) = sign_es256(secret, &claims, &mut work, &mut out) else { return false; };
+    let (token, _) = out.split_at(size);
+    let Some(key) = stack_p256sign::public_key(secret) else { return false; };
+    live(&key, token, b"coap://as.example.com", b"coap://light.example.com", now, &mut work).is_some()
+}
+
+fn bytes_of<'a>(text: Option<&'a str>) -> Option<&'a [u8]> {
+    match text {
+        Some(text) => Some(text.as_bytes()),
+        None => None,
+    }
+}
+
+/// Sign with one of the two functions.
+fn sign(ed: bool, secret: &[u8], claims: &NewClaims<'_>, work: &mut [u8], out: &mut [u8]) -> Option<Result<usize, SignRefusal>> {
+    let secret = secret.as_array::<32>()?;
+    Some(if ed { sign_ed25519(secret, claims, work, out) } else { sign_es256(secret, claims, work, out) })
+}
+
+/// Whether this is the length, or zero and the reason 1 for Room, 2 for Key and 3 for Signature.
+fn answers(found: Option<Result<usize, SignRefusal>>, size: usize, why: u8) -> bool {
+    match found {
+        Some(Ok(length)) => why == 0 && length == size,
+        Some(Err(SignRefusal::Room)) => why == 1,
+        Some(Err(SignRefusal::Key)) => why == 2,
+        Some(Err(SignRefusal::Signature)) => why == 3,
+        None => false,
+    }
+}
+
+/// Make a token with long buffers, with buffers that are just long enough, and with each of the two a byte too short. The token
+/// and what is left in `work` have to be the given bytes, and all else stays. Then check the token.
+fn issues(
+    ed: bool, secret: &[u8], key: &[u8], claims: NewClaims<'_>, why: u8, token: &[u8], whole: &[u8], now: u64, fits: bool,
+) -> bool {
+    let mut work = [165u8; 1000];
+    let mut out = [165u8; 600];
+    if !answers(sign(ed, secret, &claims, &mut work, &mut out), token.len(), why) || !holds(&work, whole) || !holds(&out, token) {
+        return false;
+    }
+    let Some(size) = token_len(&claims) else { return false; };
+    let Some(room) = sign_work_len(&claims) else { return false; };
+    if room != whole.len() || size == 0 || room == 0 || (why == 0 && size != token.len()) {
+        return false;
+    }
+    let mut work = [165u8; 1000];
+    let mut out = [165u8; 600];
+    let Some((work_front, _)) = work.split_at_mut_checked(room) else { return false; };
+    let Some((out_front, _)) = out.split_at_mut_checked(size) else { return false; };
+    if !answers(sign(ed, secret, &claims, work_front, out_front), token.len(), why) || !holds(&work, whole) || !holds(&out, token) {
+        return false;
+    }
+    let mut work = [165u8; 1000];
+    let mut out = [165u8; 600];
+    let Some((work_front, _)) = work.split_at_mut_checked(room - 1) else { return false; };
+    if !answers(sign(ed, secret, &claims, work_front, &mut out), 0, 1) || !holds(&work, &[]) || !holds(&out, &[]) {
+        return false;
+    }
+    let Some((out_front, _)) = out.split_at_mut_checked(size - 1) else { return false; };
+    if !answers(sign(ed, secret, &claims, &mut work, out_front), 0, 1) || !holds(&work, &[]) || !holds(&out, &[]) {
+        return false;
+    }
+    if why != 0 {
+        return true;
+    }
+    let policy = Policy {
+        issuer: bytes_of(claims.issuer), audience: bytes_of(claims.audience), expiry_required: claims.expires.is_some(), leeway: 0,
+    };
+    let found = if ed {
+        let Some(key) = key.as_array::<32>() else { return false; };
+        verify_ed25519(key, token, &policy, now, &mut work)
+    } else {
+        let Some(key) = key.as_array::<64>() else { return false; };
+        verify_es256(key, token, &policy, now, &mut work)
+    };
+    match found {
+        Ok(it) => fits
+            && same_text(it.issuer, bytes_of(claims.issuer))
+            && same_text(it.subject, bytes_of(claims.subject))
+            && same_date(it.expires, claims.expires)
+            && same_date(it.not_before, claims.not_before)
+            && same_date(it.issued_at, claims.issued_at)
+            && same_bytes(it.id, claims.id),
+        Err(_) => !fits,
+    }
+}
+
+/// What comes after this text in the buffer, if it starts with it.
+fn after<'a>(buffer: Option<&'a [u8]>, text: &[u8]) -> Option<&'a [u8]> {
+    let (front, rest) = buffer?.split_at_checked(text.len())?;
+    if same(front, text) { Some(rest) } else { None }
+}
+
+/// The same for so many letters a.
+fn after_run<'a>(buffer: Option<&'a [u8]>, size: usize) -> Option<&'a [u8]> {
+    let (front, rest) = buffer?.split_at_checked(size)?;
+    let mut right = true;
+    for &byte in front {
+        right = right & (byte == 97);
+    }
+    if right { Some(rest) } else { None }
+}
+
+/// Make a token with `exp` and one claim of `size` letters a: 1 is the issuer, 2 the subject, 3 the audience, and 7 `cti`. The token
+/// is `one`, the letters and `two`. In `work` are `front`, the letters, `middle`, the letters and `end`.
+fn long(ed: bool, claim: u8, size: usize, one: &[u8], two: &[u8], front: &[u8], middle: &[u8], end: &[u8]) -> bool {
+    let letters = [97u8; 65536];
+    let Some((bytes, _)) = letters.split_at_checked(size) else { return false; };
+    let Ok(text) = core::str::from_utf8(bytes) else { return false; };
+    let mut claims = NewClaims::until(1800000000);
+    match claim {
+        1 => claims.issuer = Some(text),
+        2 => claims.subject = Some(text),
+        3 => claims.audience = Some(text),
+        _ => claims.id = Some(bytes),
+    }
+    let secret: &[u8] = if ed { cases::ED25519_SEED } else { cases::ES256_SECRET };
+    let mut work = [165u8; 131300];
+    let mut out = [165u8; 65800];
+    let Some(Ok(length)) = sign(ed, secret, &claims, &mut work, &mut out) else { return false; };
+    let Some(expected) = token_len(&claims) else { return false; };
+    let Some(token_end) = after(after_run(after(Some(&out), one), size), two) else { return false; };
+    let Some(work_end) = after(after_run(after(after_run(after(Some(&work), front), size), middle), size), end) else { return false; };
+    length == expected && holds(token_end, &[]) && holds(work_end, &[])
+}
+
 fn main() -> u8 {
     let mut work = [0u8; 300];
     let es = cases::ES256_KEY;
@@ -169,6 +351,23 @@ fn main() -> u8 {
         || live(&es, token, issuer, audience, 1444064944, &mut work).is_some()
     {
         return 1;
+    }
+    let mut out = [0u8; 200];
+    let mut claims = NewClaims::until(1800000000);
+    claims.issuer = Some("coap://as.example.com");
+    let Some(seed) = cases::ED25519_SEED.as_array::<32>() else { return 2; };
+    let Some(secret) = cases::ES256_SECRET.as_array::<32>() else { return 3; };
+    let policy = Policy::new(Some(issuer), None);
+    match there_and_back(seed, &claims, &policy, 1799999999, &mut work, &mut out) {
+        Ok(Some(found)) => if !same_text(found.issuer, Some(issuer)) { return 2; },
+        _ => return 2,
+    }
+    match there_and_back_es256(secret, &claims, &policy, 1799999999, &mut work, &mut out) {
+        Ok(Some(found)) => if !same_text(found.issuer, Some(issuer)) { return 3; },
+        _ => return 3,
+    }
+    if !example(secret, 1800000000) {
+        return 4;
     }
     cases::all()
 }

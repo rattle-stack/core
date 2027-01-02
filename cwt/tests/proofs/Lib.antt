@@ -1,15 +1,23 @@
-from RattleGenerated.Prelude use ThisTarget
+from RattleGenerated.Prelude use Ok, Some, ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use ℕ, ◌<◌
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
 from Rattle.core.specs.Lemmas.Auto use with_elements
-from Rattle.cwt_vectors.crate.needs use live-returns-clause-live-goal
-from Rattle.stack_cwt.specs.Defs use HasExpiry, Unexpired
+from Rattle.cwt_vectors.crate.needs use
+    live-returns-clause-live-goal,
+    there_and_back-returns-clause-back-goal,
+    there_and_back_es256-returns-clause-back-goal
+from Rattle.stack_cose.specs.Defs use head_size, input_size
+from Rattle.stack_cwt.specs.Defs use
+    AcceptedEd25519, AcceptedEs256, HasExpiry, Unexpired, eddsa_header, es256_header, payload_of, saying
 from Rattle.stack_cwt.types use Claims, Policy
+from Rattle.stack_ed25519.specs.Defs use public_key
+from native.List use length, length-take, take
 from std.Bool use true
+from std.List use List
 from std.Logic use inl, inr
 from std.Option use Option, none, some
-from std.Path use refl, subst, ◌≡◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 pub ruleset default_tactic = (with_elements)
 
@@ -32,3 +40,67 @@ live-returns-clause-live known claims is =
         subst (λ (c : Claims). (date : ℕ) × (c.expires ≡ some date) × (known.args.now < date)) same
           (to-come policy known.args.now found.expires asked zero right.has_expiry right.unexpired)
     | inr way ↦ absurd (cc only (way.value-is, is)) ]
+
+-- ---- A token that was made and then checked
+
+-- A longer token needs no shorter buffer.
+grows : (a b : ℕ) → a ≤ b → head_size a ≤ head_size b
+grows a b less = grind only less
+
+enough-room : (a b c : ℕ) → a ≤ b → input_size b 0 0 ≤ c → input_size a 0 0 ≤ c
+enough-room a b c less room = omega only (less, room, grows a b less)
+
+short-take : (n : ℕ) (out new : List ℕ) → n ≤ length out → length new ≡ length out → length (take n new) ≤ length out
+short-take n out new less same = omega only (length-take n new, less, same)
+
+pub there_and_back-returns-clause-back {𝓁} : there_and_back-returns-clause-back-goal {𝓁}
+there_and_back-returns-clause-back known suits room =
+  let claims = known.args.claims.now in
+  let policy = known.args.policy.now in
+  let now = known.args.now in
+  let signed = known.sign_ed25519-size in
+  let size = known.in_ok-size.field-0 in
+  let token = known.split_at-token.result.0.now in
+  let token_is : take size known.borrow-sign_ed25519.new ≡ token = sym known.split_at-token.ensures.front in
+  let right = subst (λ k. AcceptedEd25519 k policy now token eddsa_header (payload_of claims) (saying claims))
+    (sym known.public_key-key.ensures.value)
+    (subst (λ t. AcceptedEd25519 (public_key known.args.seed.now) policy now t eddsa_header (payload_of claims) (saying claims))
+      token_is (signed.ensures.accepted size known.in_ok-size.is policy now suits)) in
+  let fits = (signed.ensures.made size known.in_ok-size.is).1 in
+  let enough : input_size (length token) 0 0 ≤ length known.borrow-sign_ed25519-2.new =
+    subst (λ n. input_size (length token) 0 0 ≤ n) (sym known.borrow-sign_ed25519-2.length)
+      (enough-room (length token) (length known.args.out.old) (length known.args.work.old)
+        (subst (λ t. length t ≤ length known.args.out.old) token_is
+          (short-take size known.args.out.old known.borrow-sign_ed25519.new fits known.borrow-sign_ed25519.length)) room) in
+  let (found, is, _, _, same) = known.verify_ed25519.ensures.complete eddsa_header (payload_of claims) (saying claims) right enough in
+  elim known.match-verify_ed25519.branch
+    [ inl way ↦
+        let it : way.in-Ok.field-0 ≡ found = cc only (way.in-Ok.is, is) in
+        inr (found, way.value-is ∙ ap (λ c. Ok (Some c)) it, same)
+    | inr way ↦ absurd (cc only (way.in-Err.is, is)) ]
+
+pub there_and_back_es256-returns-clause-back {𝓁} : there_and_back_es256-returns-clause-back-goal {𝓁}
+there_and_back_es256-returns-clause-back known suits room =
+  let claims = known.args.claims.now in
+  let policy = known.args.policy.now in
+  let now = known.args.now in
+  let signed = known.sign_es256-size in
+  let size = known.in_ok-size.field-0 in
+  let token = known.split_at-token.result.0.now in
+  let token_is : take size known.borrow-sign_es256.new ≡ token = sym known.split_at-token.ensures.front in
+  let (key, key_is, accepted) = signed.ensures.accepted size known.in_ok-size.is in
+  let key_same : key ≡ known.in-Some.field-0 = cc only (key_is, known.public_key-key.ensures.value, known.in-Some.is) in
+  let right = subst (λ k. AcceptedEs256 k policy now token es256_header (payload_of claims) (saying claims)) key_same
+    (subst (λ t. AcceptedEs256 key policy now t es256_header (payload_of claims) (saying claims)) token_is (accepted policy now suits)) in
+  let fits = (signed.ensures.made size known.in_ok-size.is).1 in
+  let enough : input_size (length token) 0 0 ≤ length known.borrow-sign_es256-2.new =
+    subst (λ n. input_size (length token) 0 0 ≤ n) (sym known.borrow-sign_es256-2.length)
+      (enough-room (length token) (length known.args.out.old) (length known.args.work.old)
+        (subst (λ t. length t ≤ length known.args.out.old) token_is
+          (short-take size known.args.out.old known.borrow-sign_es256.new fits known.borrow-sign_es256.length)) room) in
+  let (found, is, _, _, same) = known.verify_es256.ensures.complete es256_header (payload_of claims) (saying claims) right enough in
+  elim known.match-verify_es256.branch
+    [ inl way ↦
+        let it : way.in-Ok.field-0 ≡ found = cc only (way.in-Ok.is, is) in
+        inr (found, way.value-is ∙ ap (λ c. Ok (Some c)) it, same)
+    | inr way ↦ absurd (cc only (way.in-Err.is, is)) ]

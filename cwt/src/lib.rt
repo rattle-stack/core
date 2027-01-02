@@ -1,15 +1,17 @@
-//! Checks CBOR Web Tokens (RFC 8392) that are signed with Ed25519 or ES256: the signature, the header, and the registered
-//! claims. The definitions are in `specs/Defs.antt`.
+//! Checks and makes CBOR Web Tokens (RFC 8392) that are signed with Ed25519 or ES256: the signature, the header, and the
+//! registered claims. The definitions are in `specs/Defs.antt`.
 //!
 //! The function that the caller picks decides the algorithm, and the header has to name it. The signed message comes from
-//! `stack_cose`, and CBOR from `stack_cbor`. The signature is checked before anything reads the claims.
+//! `stack_cose`, and CBOR from `stack_cbor`. A check looks at the signature before anything reads the claims.
 
-use stack_cbor::{Elements, Value, parse};
-use stack_cose::{Context, Form, Verified};
+use stack_cbor::{Elements, Value, parse, write_bytes, write_map, write_text, write_unsigned};
+use stack_cose::{Context, Form, Place, Verified};
 
 ghost { from native.List use drop, take };
-ghost { from Rattle.stack_cbor.specs.Defs use Each, ElementsLeft, IsBytes, IsMap, IsText, IsUnsigned };
-ghost { from Rattle.stack_cose.specs.Defs use WellFormed, input_size, shown };
+ghost { from Rattle.stack_cbor.specs.Defs use Each, ElementsLeft, IsBytes, IsMap, IsText, IsUnsigned, head };
+ghost { from Rattle.stack_cose.specs.Defs use Put, WellFormed, bstr_size, head_size, input_size, over, shown };
+ghost { from Rattle.stack_ed25519.specs.Defs use public_key as ed25519_public };
+ghost { from Rattle.stack_p256sign.specs.Defs use public_key as p256_public };
 
 /// What the caller expects of a token.
 #[derive(Clone, Copy)]
@@ -82,6 +84,50 @@ pub enum Refusal {
     /// `aud` is missing or does not name the audience of the policy. Or there is an `aud`, and the policy has no
     /// audience.
     Audience,
+}
+
+/// What a new token is to say. Each claim can be left out, but you have to write `None` for it, or start from `until`.
+#[derive(Clone, Copy)]
+pub struct NewClaims<'a> {
+    /// `iss`.
+    pub issuer: Option<&'a str>,
+    /// `sub`.
+    pub subject: Option<&'a str>,
+    /// `aud`, one audience as a text. This library writes no list of audiences.
+    pub audience: Option<&'a str>,
+    /// `exp`, in seconds since 1970. A token without it is right for ever, and the usual policy refuses it.
+    pub expires: Option<u64>,
+    /// `nbf`.
+    pub not_before: Option<u64>,
+    /// `iat`.
+    pub issued_at: Option<u64>,
+    /// `cti`. Two tokens of an issuer must not have the same.
+    pub id: Option<&'a [u8]>,
+}
+
+impl<'a> NewClaims<'a> {
+    /// Only `exp`. Then set the other fields that you want.
+    #[total]
+    pub fn until(expires: u64) -> NewClaims<'a>
+        ensures expires { result.expires ≡ Some expires }
+        ensures names { (result.issuer ≡ None) × (result.subject ≡ None) × (result.audience ≡ None) × (result.id ≡ None) }
+        ensures dates { (result.not_before ≡ None) × (result.issued_at ≡ None) }
+    {
+        NewClaims {
+            issuer: None, subject: None, audience: None, expires: Some(expires), not_before: None, issued_at: None, id: None,
+        }
+    }
+}
+
+/// Why no token is made. `specs.BecauseSignEd25519` and `specs.BecauseSignEs256` say what each of them means.
+#[derive(Clone, Copy, PartialEq)]
+pub enum SignRefusal {
+    /// A buffer is too short.
+    Room,
+    /// From `sign_es256`: the secret is 0 or not below n. From `sign_ed25519`: the public key of the seed has small order.
+    Key,
+    /// Only from `sign_ed25519`: the new signature does not pass its check, which would mean that the computer made a mistake.
+    Signature,
 }
 
 // ---- The tags
@@ -491,5 +537,327 @@ pub fn verify_es256<'a>(
     match stack_cose::verify_es256(public_key, message, None, context, work) {
         Ok(it) => check(message, form, it, policy, now),
         Err(why) => Err(Refusal::Cose(why)),
+    }
+}
+
+// ---- Making a token
+
+/// How many bytes the head of an item with this argument has.
+#[total]
+fn head_len(n: u64) -> usize
+    ensures value { result ≡ head_size n }
+    ensures small { result ≤ 9 }
+{
+    if n < 24 { 1 } else if n < 256 { 2 } else if n < 65536 { 3 } else if n < 4294967296 { 5 } else { 9 }
+}
+
+/// How many bytes a key and a string with a content of this length have. None if that does not fit a `usize`.
+#[total]
+fn string_len(size: usize) -> Option<usize>
+    ensures value { (sum : ℕ) → result ≡ Some sum → sum ≡ 1 + bstr_size size }
+    ensures overflow { result ≡ None → 2 ^ usize_bits ≤ 1 + bstr_size size }
+{
+    size.checked_add(1 + head_len(size as u64))
+}
+
+/// How many bytes a claim with a text has. None if that does not fit a `usize`.
+#[total]
+fn text_len(claim: Option<&str>) -> Option<usize>
+    ensures value { (sum : ℕ) → result ≡ Some sum → sum ≡ specs.string_size (shown claim) }
+    ensures overflow { result ≡ None → 2 ^ usize_bits ≤ specs.string_size (shown claim) }
+{
+    match claim {
+        Some(text) => string_len(text.as_bytes().len()),
+        None => Some(0),
+    }
+}
+
+/// The same for a claim with a byte string.
+#[total]
+fn id_len(claim: Option<&[u8]>) -> Option<usize>
+    ensures value { (sum : ℕ) → result ≡ Some sum → sum ≡ specs.string_size (shown claim) }
+    ensures overflow { result ≡ None → 2 ^ usize_bits ≤ specs.string_size (shown claim) }
+{
+    match claim {
+        Some(bytes) => string_len(bytes.len()),
+        None => Some(0),
+    }
+}
+
+/// How many bytes a claim with a date has.
+#[total]
+fn date_len(claim: Option<u64>) -> usize
+    ensures value { result ≡ specs.date_size claim }
+    ensures small { result ≤ 10 }
+{
+    match claim {
+        Some(date) => 1 + head_len(date),
+        None => 0,
+    }
+}
+
+/// The length of the payload. None if it does not fit a `usize`.
+#[total]
+fn claims_len(claims: &NewClaims<'_>) -> Option<usize>
+    ensures value { (size : ℕ) → result ≡ Some size → size ≡ specs.claims_size claims.now }
+    ensures overflow { result ≡ None → 2 ^ usize_bits ≤ specs.claims_size claims.now }
+{
+    let issuer = text_len(claims.issuer)?;
+    let subject = text_len(claims.subject)?;
+    let audience = text_len(claims.audience)?;
+    let id = id_len(claims.id)?;
+    let dates = 1 + date_len(claims.expires) + date_len(claims.not_before) + date_len(claims.issued_at);
+    issuer.checked_add(subject)?.checked_add(audience)?.checked_add(id)?.checked_add(dates)
+}
+
+/// The length of the token that `sign_ed25519` and `sign_es256` make of these claims. None if it does not fit a `usize`.
+#[total]
+pub fn token_len(claims: &NewClaims<'_>) -> Option<usize>
+    ensures value { (size : ℕ) → result ≡ Some size → size ≡ specs.token_size claims.now }
+    ensures overflow { result ≡ None → 2 ^ usize_bits ≤ specs.token_size claims.now }
+{
+    let size = claims_len(claims)?;
+    stack_cose::message_len(Form::Tagged, 3, None, Some(size))
+}
+
+/// The length of `work` that `sign_ed25519` and `sign_es256` need for these claims. None if it does not fit a `usize`.
+#[total]
+pub fn sign_work_len(claims: &NewClaims<'_>) -> Option<usize>
+    ensures value { (size : ℕ) → result ≡ Some size → size ≡ specs.sign_work_size claims.now }
+    ensures overflow { result ≡ None → 2 ^ usize_bits ≤ specs.sign_work_size claims.now }
+{
+    let size = claims_len(claims)?;
+    size.checked_add(stack_cose::work_len(3, 0, size)?)
+}
+
+/// Write the key of a claim from place `at` on. This gives the place after it.
+#[total]
+fn put_key(out: &mut [u8], at: usize, key: u8) -> usize
+    requires { (key < 24) × (at + 1 ≤ length out.old) }
+    ensures end { result ≡ at + 1 }
+    ensures text { Put [ key ] at out.old out.new }
+{
+    match write_unsigned(out, at, key as u64) {
+        Some(end) => end,
+        None => at,
+    }
+}
+
+/// Write a claim with a text from place `at` on, if it is given. This gives the place after it.
+#[total]
+fn put_text(out: &mut [u8], at: usize, key: u8, claim: Option<&str>) -> usize
+    requires { (key < 24) × (at + specs.string_size (shown claim) ≤ length out.old) }
+    ensures end { result ≡ at + specs.string_size (shown claim) }
+    ensures text { Put (specs.claim_text [ key ] (specs.text_value claim)) at out.old out.new }
+    ensures right { specs.TextFits (shown claim) }
+{
+    match claim {
+        Some(text) => {
+            // For the proof: this is where it learns that a `&str` is UTF-8.
+            let _bytes = text.as_bytes();
+            let middle = put_key(out, at, key);
+            match write_text(out, middle, text) {
+                Some(end) => end,
+                None => middle,
+            }
+        }
+        None => at,
+    }
+}
+
+/// Write a claim with a byte string from place `at` on, if it is given. This gives the place after it.
+#[total]
+fn put_id(out: &mut [u8], at: usize, key: u8, claim: Option<&[u8]>) -> usize
+    requires { (key < 24) × (at + specs.string_size (shown claim) ≤ length out.old) }
+    ensures end { result ≡ at + specs.string_size (shown claim) }
+    ensures text { Put (specs.claim_text [ key ] (specs.bytes_value claim)) at out.old out.new }
+    ensures right { specs.BytesFit (shown claim) }
+{
+    match claim {
+        Some(bytes) => {
+            let middle = put_key(out, at, key);
+            match write_bytes(out, middle, bytes) {
+                Some(end) => end,
+                None => middle,
+            }
+        }
+        None => at,
+    }
+}
+
+/// Write a claim with a date from place `at` on, if it is given. This gives the place after it.
+#[total]
+fn put_date(out: &mut [u8], at: usize, key: u8, claim: Option<u64>) -> usize
+    requires { (key < 24) × (at + specs.date_size claim ≤ length out.old) }
+    ensures end { result ≡ at + specs.date_size claim }
+    ensures text { Put (specs.claim_text [ key ] (specs.date_value claim)) at out.old out.new }
+    ensures right { specs.DateFits claim }
+{
+    match claim {
+        Some(date) => {
+            let middle = put_key(out, at, key);
+            match write_unsigned(out, middle, date) {
+                Some(end) => end,
+                None => middle,
+            }
+        }
+        None => at,
+    }
+}
+
+/// One for a claim that is given, and zero for one that is not.
+#[total]
+fn one(given: bool) -> u64
+    ensures value { result ≡ cond given 1 0 }
+{
+    if given { 1 } else { 0 }
+}
+
+/// How many claims are given.
+#[total]
+fn count(claims: &NewClaims<'_>) -> u64
+    ensures value { result ≡ length (specs.claims_map claims.now) }
+    ensures small { result < 24 }
+{
+    one(claims.issuer.is_some()) + one(claims.subject.is_some()) + one(claims.audience.is_some())
+        + one(claims.expires.is_some()) + one(claims.not_before.is_some()) + one(claims.issued_at.is_some())
+        + one(claims.id.is_some())
+}
+
+/// Write the head of the map. This gives the place after it.
+#[total]
+fn put_head(out: &mut [u8], count: u64) -> usize
+    requires { (count < 24) × (1 ≤ length out.old) }
+    ensures end { result ≡ 1 }
+    ensures text { Put (head 5 count) 0 out.old out.new }
+{
+    match write_map(out, 0, count) {
+        Some(end) => end,
+        None => 0,
+    }
+}
+
+/// Write the payload at the start of `out`. This gives its length.
+#[total]
+fn write_claims(claims: &NewClaims<'_>, out: &mut [u8]) -> usize
+    requires { specs.claims_size claims.now ≤ length out.old }
+    ensures end { (result ≡ length (specs.payload_of claims.now)) × (result ≡ specs.claims_size claims.now) }
+    ensures text { out.new ≡ over (specs.payload_of claims.now) out.old }
+    ensures right { specs.ClaimsFit claims.now }
+{
+    let a = put_head(out, count(claims));
+    let b = put_text(out, a, 1, claims.issuer);
+    let c = put_text(out, b, 2, claims.subject);
+    let d = put_text(out, c, 3, claims.audience);
+    let e = put_date(out, d, 4, claims.expires);
+    let f = put_date(out, e, 5, claims.not_before);
+    let g = put_date(out, f, 6, claims.issued_at);
+    put_id(out, g, 7, claims.id)
+}
+
+/// Whether both buffers are long enough.
+#[total]
+fn roomy(claims: &NewClaims<'_>, work: usize, out: usize) -> bool
+    requires { (work < 2 ^ usize_bits) × (out < 2 ^ usize_bits) }
+    ensures yes { result ≡ true → (specs.sign_work_size claims.now ≤ work) × (specs.token_size claims.now ≤ out) }
+    ensures no { result ≡ false → (work < specs.sign_work_size claims.now) ⊎ (out < specs.token_size claims.now) }
+{
+    let Some(one) = sign_work_len(claims) else { return false; };
+    let Some(two) = token_len(claims) else { return false; };
+    one <= work && two <= out
+}
+
+/// Make a token of these claims, sign it with EdDSA and Ed25519, write it at the start of `out`, and return its length. `seed` is the
+/// secret key. `token_len` gives the length that `out` needs, and `sign_work_len` that of `work`. Both are exact.
+///
+/// The token stands in the tag 18. Its protected header is {1: -8}, which names EdDSA, and it has no key id. Its payload is the map of
+/// the claims that are given. `verify_ed25519` accepts it with the public key of the seed, from `nbf` until `exp`, for a policy with
+/// this issuer and this audience, and gives these claims back.
+///
+/// With `Err`, `out` is unchanged. `work` holds the claims and what was signed afterwards, and nothing of the seed. With `Room` it is
+/// unchanged too.
+#[total]
+pub fn sign_ed25519(
+    seed: &[u8; 32], claims: &NewClaims<'_>, work: &mut [u8], out: &mut [u8],
+) -> Result<usize, SignRefusal>
+    ensures size { (length work.new ≡ length work.old) × (length out.new ≡ length out.old) }
+    ensures made {
+        (size : ℕ) → result ≡ Ok size
+            → (size ≡ specs.token_size claims.now) × (size ≤ length out.old)
+                × (take size out.new ≡ specs.token_ed25519 seed.now claims.now)
+                × (drop size out.new ≡ drop size out.old)
+    }
+    ensures accepted {
+        (size : ℕ) → result ≡ Ok size → (policy : types.Policy) (now : ℕ) → specs.Suits policy now claims.now
+            → specs.AcceptedEd25519 (ed25519_public seed.now) policy now (take size out.new) specs.eddsa_header
+                (specs.payload_of claims.now) (specs.saying claims.now)
+    }
+    ensures refused {
+        (why : types.SignRefusal) → result ≡ Err why
+            → specs.BecauseSignEd25519 why seed.now claims.now (length work.old) (length out.old) × (out.new ≡ out.old)
+    }
+    ensures left {
+        specs.LeftBySigner specs.eddsa_header claims.now work.old work.new
+            × (result ≡ Err types.Room → work.new ≡ work.old)
+    }
+{
+    if !roomy(claims, work.len(), out.len()) {
+        return Err(SignRefusal::Room);
+    }
+    let end = write_claims(claims, work);
+    let (payload, rest) = work.split_at_mut(end);
+    let context = Context { form: Form::Tagged, external: &[], understood: &[] };
+    match stack_cose::sign_ed25519(seed, &stack_cose::EDDSA, None, payload, Place::Inside, context, rest, out) {
+        Ok(size) => Ok(size),
+        Err(stack_cose::Refusal::Signature) => Err(SignRefusal::Signature),
+        Err(_) => Err(SignRefusal::Key),
+    }
+}
+
+/// Make a token of these claims, sign it with ES256, which is ECDSA on P-256 with SHA-256, write it at the start of `out`, and return
+/// its length. `secret` is a number from 1 to n - 1 in 32 bytes, the highest first. The nonce is that of RFC 6979, so the same
+/// arguments always give the same token. The protected header is {1: -7}, which names ES256. All else is as for `sign_ed25519`.
+///
+/// `Key` says that the secret is 0 or not below n. It would also come back if 8 candidates for the nonce in a row were refused, which
+/// nobody has seen.
+///
+/// Before a token goes out, check it with `verify_es256` and the public key that you stored when you made the secret. If the computer
+/// makes a mistake while it signs, a wrong signature can give the secret away.
+#[total]
+pub fn sign_es256(
+    secret: &[u8; 32], claims: &NewClaims<'_>, work: &mut [u8], out: &mut [u8],
+) -> Result<usize, SignRefusal>
+    ensures size { (length work.new ≡ length work.old) × (length out.new ≡ length out.old) }
+    ensures made {
+        (size : ℕ) → result ≡ Ok size
+            → (size ≡ specs.token_size claims.now) × (size ≤ length out.old)
+                × (specs.token_es256 secret.now claims.now ≡ Some (take size out.new))
+                × (drop size out.new ≡ drop size out.old)
+    }
+    ensures accepted {
+        (size : ℕ) → result ≡ Ok size
+            → (key : List ℕ) × (p256_public secret.now ≡ Some key)
+                × ((policy : types.Policy) (now : ℕ) → specs.Suits policy now claims.now
+                    → specs.AcceptedEs256 key policy now (take size out.new) specs.es256_header
+                        (specs.payload_of claims.now) (specs.saying claims.now))
+    }
+    ensures refused {
+        (why : types.SignRefusal) → result ≡ Err why
+            → specs.BecauseSignEs256 why secret.now claims.now (length work.old) (length out.old) × (out.new ≡ out.old)
+    }
+    ensures left {
+        specs.LeftBySigner specs.es256_header claims.now work.old work.new
+            × (result ≡ Err types.Room → work.new ≡ work.old)
+    }
+{
+    if !roomy(claims, work.len(), out.len()) {
+        return Err(SignRefusal::Room);
+    }
+    let end = write_claims(claims, work);
+    let (payload, rest) = work.split_at_mut(end);
+    let context = Context { form: Form::Tagged, external: &[], understood: &[] };
+    match stack_cose::sign_es256(secret, &stack_cose::ES256, None, payload, Place::Inside, context, rest, out) {
+        Ok(size) => Ok(size),
+        Err(_) => Err(SignRefusal::Key),
     }
 }

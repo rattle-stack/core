@@ -5,18 +5,26 @@
 -- of RFC 8949, section 4.2.1, with at most 128 levels. RFC 8392 does not ask for that form.
 
 from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
-from Rattle.stack_cbor.specs.Defs use Each, Has, IsArray, IsBytes, IsKind, IsMap, IsTag, IsText, IsUnsigned
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from Rattle.stack_cbor.specs.Defs use
+    Each, Has, IsArray, IsBytes, IsKind, IsMap, IsTag, IsText, IsUnsigned, Word, head, paired, text_item
 from Rattle.stack_cbor.types use Tag as TagKind
-from Rattle.stack_cose.specs.Defs use Ed25519Fits, Ed25519Right, Es256Fits, Signed, ed25519_numbers, es256_numbers, shown
+from Rattle.stack_cose.specs.Defs use
+    Ed25519Fits, Ed25519Right, Es256Fits, Signed, bstr, bstr_size, ed25519_numbers, es256_numbers, head_size, input_size,
+    message_size, over, shown, signed_message, signed_message_es256, to_be_signed
 from Rattle.stack_cose.specs.Defs use Because as CoseBecause
 from Rattle.stack_cose.specs.Defs use Left as CoseLeft
-from Rattle.stack_cose.types use Form, Tagged, Untagged
+from Rattle.stack_cose.types use Form, Inside, Tagged, Untagged
 from Rattle.stack_cwt.types use
-    Audience, Claim, Claims, Cose, Expired, HeaderClaims, Issuer, NoExpiry, Payload, Policy, Refusal, TooEarly
-from Rattle.stack_ed25519.specs.Defs use has_small_order
+    Audience, Claim, Claims, Cose, Expired, HeaderClaims, Issuer, Key, NewClaims, NoExpiry, Payload, Policy, Refusal, Room,
+    SignRefusal, Signature, TooEarly
+from Rattle.stack_ed25519.specs.Defs use has_small_order, public_key, sign
+from Rattle.stack_ed25519.specs.Defs use verify as ed25519_verify
+from Rattle.stack_p256sign.specs.Defs use sign as p256_sign
 from RattleOwnership.References use RefValue
+from native.List use length
 from std.Bool use Bool, false, true
-from std.List use List, [], ◌∷◌
+from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use ◌≡◌
@@ -275,3 +283,159 @@ said claims = record {
 abbrev pub Tells : Bool → (It : Type 0) → Type 0
 Tells true It = It
 Tells false It = It → ⊥
+
+-- ---- Making a token
+
+-- The item for the value of a claim, if the caller gives one. Each is in the one form of stack_cbor.
+abbrev pub text_value : Option (RefValue (List ℕ)) → Option (List ℕ)
+text_value none = none
+text_value (some text) = some (text_item text.now)
+
+abbrev pub bytes_value : Option (RefValue (List ℕ)) → Option (List ℕ)
+bytes_value none = none
+bytes_value (some content) = some (bstr content.now)
+
+abbrev pub date_value : Option ℕ → Option (List ℕ)
+date_value none = none
+date_value (some date) = some (head 0 date)
+
+-- The seven claims by their keys, which rise.
+abbrev pub given : NewClaims → List (List ℕ × Option (List ℕ))
+given claims =
+  (iss, text_value claims.issuer) ∷ ((sub, text_value claims.subject) ∷ ((aud, text_value claims.audience)
+    ∷ ((exp, date_value claims.expires) ∷ ((nbf, date_value claims.not_before) ∷ ((iat, date_value claims.issued_at)
+    ∷ ((cti, bytes_value claims.id) ∷ []))))))
+
+abbrev pub with_claim : (key : List ℕ) → Option (List ℕ) → List (List ℕ × List ℕ) → List (List ℕ × List ℕ)
+with_claim key none pairs = pairs
+with_claim key (some value) pairs = (key, value) ∷ pairs
+
+-- Only the claims that are given.
+abbrev pub present : List (List ℕ × Option (List ℕ)) → List (List ℕ × List ℕ)
+present [] = []
+present (one ∷ more) = with_claim one.0 one.1 (present more)
+
+abbrev pub claims_map : NewClaims → List (List ℕ × List ℕ)
+claims_map claims = present (given claims)
+
+-- Section 7.1, step 1: "Create a CWT Claims Set containing the desired claims." This is the map with these pairs, and there is
+-- no other text for it in deterministic CBOR.
+abbrev pub payload_of : NewClaims → List ℕ
+payload_of claims = head 5 (length (claims_map claims)) ++ paired (claims_map claims)
+
+-- What `verify_ed25519` and `verify_es256` give back for these claims. The audience is in the payload.
+abbrev pub saying : NewClaims → Said
+saying claims = record {
+  issuer = shown claims.issuer;
+  subject = shown claims.subject;
+  expires = claims.expires;
+  not_before = claims.not_before;
+  issued_at = claims.issued_at;
+  id = shown claims.id;
+}
+
+-- {1: -8} and {1: -7}, the protected headers.
+abbrev pub eddsa_header : List ℕ
+eddsa_header = 161 ∷ (1 ∷ (39 ∷ []))
+
+abbrev pub es256_header : List ℕ
+es256_header = 161 ∷ (1 ∷ (38 ∷ []))
+
+-- Steps 2 to 4 of section 7.1: the message of stack_cose in the tag 18, with this header, no key id, and the payload inside.
+abbrev pub token_ed25519 : (seed : List ℕ) → NewClaims → List ℕ
+token_ed25519 seed claims = signed_message seed Tagged eddsa_header none Inside [] (payload_of claims)
+
+-- With ES256 there is none if there is no signature: see `BecauseSignEs256`.
+abbrev pub token_es256 : (secret : List ℕ) → NewClaims → Option (List ℕ)
+token_es256 secret claims = signed_message_es256 secret Tagged es256_header none Inside [] (payload_of claims)
+
+-- ---- For which policies a new token is right
+
+abbrev pub IssuerSuits : (wanted given : Option (RefValue (List ℕ))) → Type 0
+IssuerSuits none given = Unit {0}
+IssuerSuits (some wanted) given = shown given ≡ some wanted.now
+
+-- The rules of `ClaimsRight`, said of the claims that go in: the time is before `exp` and not before `nbf`, both with the leeway,
+-- `exp` is there if the policy asks for it, the issuer is the one in the policy, if it has one, and the audience is the one in
+-- the policy, and there is none if it has none.
+pub record Suits (policy : Policy) (now : ℕ) (claims : NewClaims) : Type 0 where
+  pub has_expiry : HasExpiry policy claims.expires
+  pub unexpired : Unexpired policy now claims.expires
+  pub begun : Begun policy now claims.not_before
+  pub issuer : IssuerSuits policy.issuer claims.issuer
+  pub audience : shown claims.audience ≡ shown policy.audience
+
+-- ---- Sizes
+
+-- How many bytes a claim has: one for the key, and the item.
+abbrev pub string_size : Option (List ℕ) → ℕ
+string_size none = 0
+string_size (some content) = 1 + bstr_size (length content)
+
+abbrev pub date_size : Option ℕ → ℕ
+date_size none = 0
+date_size (some date) = 1 + head_size date
+
+abbrev pub claims_size : NewClaims → ℕ
+claims_size claims =
+  1 + (string_size (shown claims.issuer) + (string_size (shown claims.subject) + (string_size (shown claims.audience)
+    + (date_size claims.expires + (date_size claims.not_before + (date_size claims.issued_at + string_size (shown claims.id)))))))
+
+abbrev pub token_size : NewClaims → ℕ
+token_size claims = message_size Tagged 3 none (some (claims_size claims))
+
+-- The payload, and the text that is signed.
+abbrev pub sign_work_size : NewClaims → ℕ
+sign_work_size claims = claims_size claims + input_size 3 0 (claims_size claims)
+
+-- ---- Why no token is made
+
+abbrev pub TooShort : NewClaims → (work out : ℕ) → Type 0
+TooShort claims work out = (work < sign_work_size claims) ⊎ (out < token_size claims)
+
+abbrev pub BecauseSignEd25519 : SignRefusal → (seed : List ℕ) (claims : NewClaims) (work out : ℕ) → Type 0
+BecauseSignEd25519 Room seed claims work out = TooShort claims work out
+BecauseSignEd25519 Key seed claims work out = has_small_order (public_key seed) ≡ true
+BecauseSignEd25519 Signature seed claims work out =
+  ed25519_verify (public_key seed) (to_be_signed eddsa_header [] (payload_of claims))
+    (sign seed (to_be_signed eddsa_header [] (payload_of claims))) ≡ false
+
+abbrev pub BecauseSignEs256 : SignRefusal → (secret : List ℕ) (claims : NewClaims) (work out : ℕ) → Type 0
+BecauseSignEs256 Room secret claims work out = TooShort claims work out
+BecauseSignEs256 Key secret claims work out = p256_sign secret (to_be_signed es256_header [] (payload_of claims)) ≡ none
+BecauseSignEs256 Signature secret claims work out = ⊥
+
+-- What a signer leaves in `work`: what was there, or the payload in front of it, or the payload and then the text that is signed.
+abbrev pub LeftBySigner : (protected : List ℕ) (claims : NewClaims) (old new : List ℕ) → Type 0
+LeftBySigner protected claims old new =
+  (new ≡ old) ⊎ ((new ≡ over (payload_of claims) old)
+    ⊎ (new ≡ over (payload_of claims ++ to_be_signed protected [] (payload_of claims)) old))
+
+-- ---- For the code that writes claims
+
+-- A claim as it stands in the map, or nothing.
+abbrev pub claim_text : (key : List ℕ) → Option (List ℕ) → List ℕ
+claim_text key none = []
+claim_text key (some value) = key ++ value
+
+-- Every `&str` is UTF-8, every length fits 64 bits, and so does every `u64`.
+abbrev pub TextFits : Option (List ℕ) → Type 0
+TextFits none = Unit {0}
+TextFits (some text) = Word (length text) × IsUtf8 text
+
+abbrev pub BytesFit : Option (List ℕ) → Type 0
+BytesFit none = Unit {0}
+BytesFit (some content) = Word (length content)
+
+abbrev pub DateFits : Option ℕ → Type 0
+DateFits none = Unit {0}
+DateFits (some date) = Word date
+
+pub record ClaimsFit (claims : NewClaims) : Type 0 where
+  pub issuer : TextFits (shown claims.issuer)
+  pub subject : TextFits (shown claims.subject)
+  pub audience : TextFits (shown claims.audience)
+  pub expires : DateFits claims.expires
+  pub not_before : DateFits claims.not_before
+  pub issued_at : DateFits claims.issued_at
+  pub id : BytesFit (shown claims.id)
