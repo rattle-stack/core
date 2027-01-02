@@ -1,0 +1,220 @@
+-- What an accepted URL is. A byte is a natural number below 256, and a text is the list of its bytes.
+--
+-- The form is that of RFC 3986 (STD 66), and it is narrowed until the URL Standard of the WHATWG reads the same parts and changes
+-- none of them, but for three things that the README names: an empty path becomes "/", a port that is the default is left out, and
+-- an IPv6 address gets another spelling.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_hex.specs.Defs use all_hex, is_hex
+from Rattle.stack_ipaddr.specs.Defs use IsIpv6, dotted
+from Rattle.stack_ipaddr.types use V4, V6
+from Rattle.stack_weburl.types use Address, Host, Http, Https, Name, Scheme, WebUrl
+from RattleOwnership.References use RefValue
+from native.Bool use eqb, leb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- ---- Texts
+
+abbrev pub every : (ℕ → Bool) → List ℕ → Bool
+every test [] = true
+every test (c ∷ rest) = test c && every test rest
+
+abbrev pub all : (List ℕ → Bool) → List (List ℕ) → Bool
+all test [] = true
+all test (piece ∷ rest) = test piece && all test rest
+
+abbrev pub ahead : ℕ → List (List ℕ) → List (List ℕ)
+ahead c [] = [ [ c ] ]
+ahead c (piece ∷ rest) = (c ∷ piece) ∷ rest
+
+-- The pieces between the marks. There is one more of them than marks, and a piece can be empty.
+abbrev pub split : (mark : ℕ) → List ℕ → List (List ℕ)
+split mark [] = [ [] ]
+split mark (c ∷ rest) = cond (eqb c mark) ([] ∷ split mark rest) (ahead c (split mark rest))
+
+abbrev pub final : List (List ℕ) → List ℕ
+final [] = []
+final (piece ∷ []) = piece
+final (piece ∷ next ∷ rest) = final (next ∷ rest)
+
+-- The last byte, or c if there is none.
+abbrev pub last : (c : ℕ) → List ℕ → ℕ
+last c [] = c
+last c (d ∷ rest) = last d rest
+
+-- ---- Names
+
+abbrev pub digit : ℕ → Bool
+digit c = leb 48 c && leb c 57
+
+abbrev pub small : ℕ → Bool
+small c = leb 97 c && leb c 122
+
+abbrev pub in_name : ℕ → Bool
+in_name c = small c || digit c || eqb c 45
+
+-- RFC 1034, section 3.5: "They must start with a letter, end with a letter or digit, and have as interior characters only letters,
+-- digits, and hyphen. [...] Labels must be 63 characters or less." RFC 1123, section 2.1: "the restriction on the first character
+-- is relaxed to allow either a letter or a digit." The hyphen is 45. Capital letters are refused.
+abbrev pub is_label : List ℕ → Bool
+is_label [] = false
+is_label (c ∷ rest) =
+  not (eqb c 45) && not (eqb (last c rest) 45) && every in_name (c ∷ rest)
+  && leb (length (c ∷ rest)) 63
+
+-- The URL Standard, "ends in a number checker": "If last is not the empty string and contains only ASCII digits, then
+-- return true. [...] If parsing last as an IPv4 number does not return failure, then return true. This is equivalent to checking that
+-- last is "0X" or "0x", followed by zero or more ASCII hex digits."
+abbrev pub hexadecimal : List ℕ → Bool
+hexadecimal [] = false
+hexadecimal (c ∷ []) = false
+hexadecimal (c ∷ d ∷ rest) = eqb c 48 && eqb d 120 && all_hex rest
+
+abbrev pub is_number : List ℕ → Bool
+is_number text = every digit text || hexadecimal text
+
+-- Pieces that are labels, and the last is no number.
+abbrev pub labels : List ℕ → Bool
+labels text = all is_label (split 46 text) && not (is_number (final (split 46 text)))
+
+-- Labels with dots, 46, between them. RFC 1123, section 2.1: "Host software [...] SHOULD handle host names of up to 255
+-- characters." That is the form in a DNS message, and it leaves 253 for the text. A name whose last label is a number is none,
+-- because the URL Standard reads it as an IPv4 address or refuses it.
+abbrev pub is_name : List ℕ → Bool
+is_name text = leb (length text) 253 && labels text
+
+-- RFC 3986, section 3.2.2: host = IP-literal / IPv4address / reg-name, and IP-literal = "[" ( IPv6address / IPvFuture ) "]".
+-- The brackets are 91 and 93. `dotted` and `IsIpv6` are those of stack_ipaddr.
+abbrev pub IsHost : Host → List ℕ → Type 0
+IsHost (Name name) text = (name.now ≡ text) × (is_name text ≡ true)
+IsHost (Address (V4 a)) text = (a < 2 ^ 32) × (text ≡ dotted a)
+IsHost (Address (V6 a)) text = (inside : List ℕ) × (a < 2 ^ 128) × (text ≡ 91 ∷ (inside ++ [ 93 ])) × IsIpv6 a inside
+
+-- A host without brackets.
+abbrev pub IsPlain : Host → Type 0
+IsPlain (Name _) = Unit {0}
+IsPlain (Address (V4 _)) = Unit {0}
+IsPlain (Address (V6 _)) = ⊥
+
+-- ---- Ports
+
+abbrev pub decimal : (so_far : ℕ) → List ℕ → ℕ
+decimal so_far [] = so_far
+decimal so_far (c ∷ rest) = decimal (so_far * 10 + (c - 48)) rest
+
+abbrev pub starts_with : ℕ → List ℕ → Bool
+starts_with mark [] = false
+starts_with mark (c ∷ rest) = eqb c mark
+
+-- RFC 3986, section 3.2.3: port = *DIGIT. Here there is at least one, and the first is not 0. So the port is not 0 either.
+abbrev pub IsPort : ℕ → List ℕ → Type 0
+IsPort n text = (1 ≤ length text) × (every digit text ≡ true) × (starts_with 48 text ≡ false) × (decimal 0 text ≡ n) × (n < 2 ^ 16)
+
+-- RFC 9110, sections 4.2.1 and 4.2.2: "If the port subcomponent is empty or not given, TCP port 80 [...] is the default", and 443
+-- for https.
+abbrev pub default_port : Scheme → ℕ
+default_port Http = 80
+default_port Https = 443
+
+-- The port and what is written of it, with the colon, 58, in front.
+abbrev pub IsPortText : Scheme → (port : ℕ) → (written : Bool) → List ℕ → Type 0
+IsPortText scheme port false text = (port ≡ default_port scheme) × (text ≡ [])
+IsPortText scheme port true text = (digits : List ℕ) × (text ≡ 58 ∷ digits) × IsPort port digits
+
+-- RFC 3986, section 3.2: authority = [ userinfo "@" ] host [ ":" port ]. There is no userinfo here.
+abbrev pub Authority : Scheme → Host → (port : ℕ) → (written : Bool) → List ℕ → Type 0
+Authority scheme host port written text =
+  (front behind : List ℕ) × (text ≡ front ++ behind) × IsHost host front × IsPortText scheme port written behind
+
+-- ---- Path, query and fragment
+
+-- RFC 3986, section 3.3: path-abempty = *( "/" segment ), segment = *pchar,
+-- pchar = unreserved / pct-encoded / sub-delims / ":" / "@", and from section 2:
+--   unreserved = ALPHA / DIGIT / "-" / "." / "_" / "~"
+--   sub-delims = "!" / "$" / "&" / "'" / "(" / ")" / "*" / "+" / "," / ";" / "="
+-- This is pchar without pct-encoded, "@" and "'", and with the slash.
+abbrev pub plain : ℕ → Bool
+plain c =
+  small c || (leb 65 c && leb c 90) || digit c || eqb c 45 || eqb c 46 || eqb c 95 || eqb c 126
+  || eqb c 33 || eqb c 36 || eqb c 38 || (leb 40 c && leb c 44) || eqb c 59 || eqb c 61 || eqb c 58 || eqb c 47
+
+-- And "'", 39, and the question mark, 63, in the parts that may have them.
+abbrev pub allowed : (apostrophe question : Bool) → ℕ → Bool
+allowed apostrophe question c = plain c || (apostrophe && eqb c 39) || (question && eqb c 63)
+
+abbrev pub in_path : ℕ → Bool
+in_path = allowed true false
+
+-- Section 3.4: query = *( pchar / "/" / "?" ). There is no "'": the URL Standard writes %27 for it in the query of an http URL, and
+-- leaves it in the path and the fragment.
+abbrev pub in_query : ℕ → Bool
+in_query = allowed false true
+
+-- Section 3.5: fragment = *( pchar / "/" / "?" )
+abbrev pub in_fragment : ℕ → Bool
+in_fragment = allowed true true
+
+-- Section 2.1: pct-encoded = "%" HEXDIG HEXDIG. All other bytes have to pass the test.
+abbrev pub chars : (ℕ → Bool) → List ℕ → Bool
+chars test [] = true
+chars test (c ∷ []) = test c
+chars test (c ∷ d ∷ []) = test c && test d
+chars test (c ∷ d ∷ e ∷ rest) = cond (eqb c 37) (is_hex d && is_hex e && chars test rest) (test c && chars test (d ∷ e ∷ rest))
+
+-- The text without a dot, or without %2e or %2E, at the front. If there is none, the text as it is.
+abbrev pub undot : List ℕ → List ℕ
+undot [] = []
+undot (c ∷ []) = cond (eqb c 46) [] [ c ]
+undot (c ∷ d ∷ []) = cond (eqb c 46) [ d ] [ c, d ]
+undot (c ∷ d ∷ e ∷ rest) =
+  cond (eqb c 46) (d ∷ e ∷ rest)
+    (cond (eqb c 37 && eqb d 50 && (eqb e 69 || eqb e 101)) rest (c ∷ d ∷ e ∷ rest))
+
+abbrev pub empty : List ℕ → Bool
+empty [] = true
+empty (_ ∷ _) = false
+
+-- The URL Standard: "A single-dot URL path segment is a URL path segment that is "." or an ASCII case-insensitive match for "%2e".
+-- A double-dot URL path segment is a URL path segment that is ".." or an ASCII case-insensitive match for ".%2e", "%2e.", or
+-- "%2e%2e"." So it is one dot or two and nothing else, and each is written in one of the two ways.
+abbrev pub is_dots : List ℕ → Bool
+is_dots text = not (empty text) && empty (undot (undot text))
+
+abbrev pub no_dots : List ℕ → Bool
+no_dots text = all (λ segment. not (is_dots segment)) (split 47 text)
+
+-- The path is empty or starts with a slash, 47. None of its segments is a dot segment.
+abbrev pub is_path : List ℕ → Bool
+is_path text = (empty text || starts_with 47 text) && chars in_path text && no_dots text
+
+-- ---- The whole
+
+-- RFC 3986, section 3.1, and RFC 9110, section 4.2: "http" or "https".
+abbrev pub scheme_text : Scheme → List ℕ
+scheme_text Http = [ 104, 116, 116, 112 ]
+scheme_text Https = [ 104, 116, 116, 112, 115 ]
+
+-- A part that may be missing, with its mark in front.
+abbrev pub marked : (mark : ℕ) → Option (RefValue (List ℕ)) → List ℕ
+marked mark none = []
+marked mark (some part) = mark ∷ part.now
+
+abbrev pub Optional : (List ℕ → Bool) → Option (RefValue (List ℕ)) → Type 0
+Optional test none = Unit {0}
+Optional test (some part) = test part.now ≡ true
+
+-- RFC 3986, section 3: URI = scheme ":" hier-part [ "?" query ] [ "#" fragment ], and hier-part = "//" authority path-abempty.
+abbrev pub together : WebUrl → List ℕ
+together url =
+  scheme_text url.scheme
+  ++ (58 ∷ 47 ∷ 47 ∷ (url.authority.now ++ (url.path.now ++ (marked 63 url.query ++ marked 35 url.fragment))))
+
+-- The text is this URL.
+abbrev pub IsUrl : WebUrl → List ℕ → Type 0
+IsUrl url text =
+  (text ≡ together url) × Authority url.scheme url.host url.port url.port_written url.authority.now × (is_path url.path.now ≡ true) × Optional (chars in_query) url.query
+  × Optional (chars in_fragment) url.fragment

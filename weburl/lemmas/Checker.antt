@@ -1,0 +1,196 @@
+-- A test on texts that the checker of proofs can run. What it refuses is no URL by the definition.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_ipaddr.specs.Defs use IsIpv6, groups, number
+from Rattle.stack_ipaddr.specs.Lemmas.Ipv4 use ipv4-complete
+from Rattle.stack_ipaddr.specs.Lemmas.Ipv6 use ipv6-complete
+from Rattle.stack_ipaddr.specs.Scan use ipv4, ipv6
+from Rattle.stack_ipaddr.types use V4, V6
+from Rattle.stack_weburl.specs.Defs use
+    Authority, IsHost, IsPlain, IsPort, IsPortText, IsUrl, Optional, chars, decimal, digit, every, in_fragment, in_query, is_name, is_path,
+    marked, scheme_text, starts_with
+from Rattle.stack_weburl.specs.Lemmas.Cutting use Free, Stopped, is_mark
+from Rattle.stack_weburl.specs.Lemmas.Hosts use bracket-parts, join-both, plain-parts
+from Rattle.stack_weburl.specs.Lemmas.Whole use back-cut, front-cut
+from Rattle.stack_weburl.types use Address, Host, Http, Https, Name, Scheme, WebUrl
+from RattleOwnership.References use RefValue
+from native.Bool use eqb, leb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Cutting
+
+abbrev pub upto : (a b c : ℕ) → List ℕ → List ℕ
+upto a b c [] = []
+upto a b c (x ∷ text) = cond (is_mark a b c x) [] (x ∷ upto a b c text)
+
+abbrev pub onward : (a b c : ℕ) → List ℕ → List ℕ
+onward a b c [] = []
+onward a b c (x ∷ text) = cond (is_mark a b c x) (x ∷ text) (onward a b c text)
+
+cut-is :
+  (a b c : ℕ) (text : List ℕ)
+  → (text ≡ upto a b c text ++ onward a b c text) × Free a b c (upto a b c text) × Stopped a b c (onward a b c text)
+cut-is a b c [] = (refl, tt, tt)
+cut-is a b c (x ∷ text) = go (cut-is a b c text) (is_mark a b c x) refl
+  where
+    go : (text ≡ upto a b c text ++ onward a b c text) × Free a b c (upto a b c text) × Stopped a b c (onward a b c text)
+      → (t : Bool) → is_mark a b c x ≡ t
+      → (x ∷ text ≡ cond t [] (x ∷ upto a b c text) ++ cond t (x ∷ text) (onward a b c text))
+        × Free a b c (cond t [] (x ∷ upto a b c text)) × Stopped a b c (cond t (x ∷ text) (onward a b c text))
+    go _ true here = (refl, tt, here)
+    go (whole, free, stop) false here = (ap (λ l. x ∷ l) whole, (here, free), stop)
+
+-- What stands behind the first mark, if there is one.
+abbrev pub beyond : List ℕ → Option (RefValue (List ℕ))
+beyond [] = none
+beyond (_ ∷ rest) = some (record { now = rest })
+
+beyond-is : (mark : ℕ) (text : List ℕ) → Stopped mark mark mark text → text ≡ marked mark (beyond text)
+beyond-is mark [] _ = refl
+beyond-is mark (c ∷ rest) stop = let here : c ≡ mark = grind only stop in λ i. here i ∷ rest
+
+-- ---- The port and the host
+
+abbrev pub present : {A : Type 0} → Option A → Bool
+present none = false
+present (some _) = true
+
+abbrev pub port_ok : List ℕ → Bool
+port_ok text = (leb 1 (length text) && every digit text) && (not (starts_with 48 text) && leb (decimal 0 text) 65535)
+
+abbrev pub behind_ok : List ℕ → Bool
+behind_ok [] = true
+behind_ok (c ∷ digits) = eqb c 58 && port_ok digits
+
+abbrev pub after_ok : List ℕ → Bool
+after_ok [] = false
+after_ok (_ ∷ rest) = behind_ok rest
+
+abbrev pub inner_ok : List ℕ → Bool
+inner_ok [] = false
+inner_ok (_ ∷ rest) = present (ipv6 (upto 93 93 93 rest)) && after_ok (onward 93 93 93 rest)
+
+abbrev pub host_ok : List ℕ → Bool
+host_ok text = is_name text || present (ipv4 text)
+
+abbrev pub authority_ok : List ℕ → Bool
+authority_ok text =
+  cond (starts_with 91 text) (inner_ok text) (host_ok (upto 58 58 58 text) && behind_ok (onward 58 58 58 text))
+
+port-good : (n : ℕ) (text : List ℕ) → IsPort n text → port_ok text ≡ true
+port-good n text (long, digits, zero', is, small) =
+  let one : leb 1 (length text) ≡ true = grind only long in
+  let two : not (starts_with 48 text) ≡ true = ap not zero' in
+  let three : leb (decimal 0 text) 65535 ≡ true = grind only (is, small) in
+  join-both _ _ (join-both _ _ one digits) (join-both _ _ two three)
+
+behind-good : (scheme : Scheme) (n : ℕ) (written : Bool) (text : List ℕ) → IsPortText scheme n written text → behind_ok text ≡ true
+behind-good scheme n false text (_, is) = ap behind_ok is
+behind-good scheme n true text (digits, is, port) = ap behind_ok is ∙ port-good n digits port
+
+host-good : (host : Host) (text : List ℕ) → IsPlain host → IsHost host text → host_ok text ≡ true
+host-good (Name name) text _ (_, is) = ap (λ b. b || present (ipv4 text)) is
+host-good (Address (V4 a)) text _ (fits, is) =
+  let right : present (ipv4 text) ≡ true = ap (λ l. present (ipv4 l)) is ∙ ap present (ipv4-complete a fits) in
+  grind only right
+host-good (Address (V6 a)) text bad _ = absurd bad
+
+authority-good :
+  (scheme : Scheme) (host : Host) (n : ℕ) (written : Bool) (text : List ℕ) → Authority scheme host n written text
+  → authority_ok text ≡ true
+authority-good scheme host n written text is = go (starts_with 91 text) refl
+  where
+    inside : (l : List ℕ) → text ≡ l → starts_with 91 l ≡ true → inner_ok l ≡ true
+    inside [] _ bad = absurd (cc only bad)
+    inside (c ∷ rest) start here =
+      let first : c ≡ 91 = grind only here in
+      let (whole, free, stop) = cut-is 93 93 93 rest in
+      let (a, x, _, _, right, cut, port) =
+        bracket-parts scheme host n written text rest _ _ is (start ∙ (λ i. first i ∷ rest)) whole free stop in
+      join-both _ _ (ap present (ipv6-complete (upto 93 93 93 rest) (groups a) right))
+        (ap after_ok cut ∙ behind-good scheme n written x port)
+    go : (b : Bool) → starts_with 91 text ≡ b → cond b (inner_ok text) (host_ok (upto 58 58 58 text) && behind_ok (onward 58 58 58 text)) ≡ true
+    go true here = inside text refl here
+    go false here =
+      let (whole, free, stop) = cut-is 58 58 58 text in
+      let (plain, right, port) =
+        plain-parts scheme host n written text _ _ is (λ known. absurd (cc only (known, here))) whole free stop in
+      join-both _ _ (host-good host _ plain right) (behind-good scheme n written _ port)
+
+-- ---- The whole
+
+abbrev pub optional_ok : (List ℕ → Bool) → Option (RefValue (List ℕ)) → Bool
+optional_ok test none = true
+optional_ok test (some part) = test part.now
+
+abbrev pub front_ok : List ℕ → Bool
+front_ok text = is_path (upto 63 63 63 text) && optional_ok (chars in_query) (beyond (onward 63 63 63 text))
+
+abbrev pub tail_ok : List ℕ → Bool
+tail_ok text = front_ok (upto 35 35 35 text) && optional_ok (chars in_fragment) (beyond (onward 35 35 35 text))
+
+abbrev pub rest_ok : List ℕ → Bool
+rest_ok text = authority_ok (upto 47 63 35 text) && tail_ok (onward 47 63 35 text)
+
+abbrev pub drop_same : (start text : List ℕ) → Option (List ℕ)
+drop_same [] text = some text
+drop_same (_ ∷ _) [] = none
+drop_same (a ∷ start) (b ∷ text) = cond (eqb a b) (drop_same start text) none
+
+abbrev pub try_rest : Option (List ℕ) → Bool
+try_rest none = false
+try_rest (some text) = rest_ok text
+
+abbrev pub start_of : Scheme → List ℕ
+start_of scheme = scheme_text scheme ++ [ 58, 47, 47 ]
+
+abbrev pub url_ok : List ℕ → Bool
+url_ok text = try_rest (drop_same (start_of Http) text) || try_rest (drop_same (start_of Https) text)
+
+optional-good : (test : List ℕ → Bool) (part : Option (RefValue (List ℕ))) → Optional test part → optional_ok test part ≡ true
+optional-good test none _ = refl
+optional-good test (some part) is = is
+
+rest-good :
+  (url : WebUrl) (text rest : List ℕ) → IsUrl url text → text ≡ scheme_text url.scheme ++ (58 ∷ 47 ∷ 47 ∷ rest) → rest_ok rest ≡ true
+rest-good url text rest is start =
+  let (whole, free, stop) = cut-is 47 63 35 rest in
+  let (_, authority, tail) = front-cut url text url.scheme rest _ _ is start whole free stop in
+  let behind = onward 47 63 35 rest in
+  let (cut, no-hash, hash) = cut-is 35 35 35 behind in
+  let front = upto 35 35 35 behind in
+  let (cut', no-question, question) = cut-is 63 63 63 front in
+  let (path, query, fragment) =
+    back-cut url.path.now url.query url.fragment behind front (upto 63 63 63 front) (beyond (onward 63 63 63 front))
+      (beyond (onward 35 35 35 behind)) is.2 is.3 tail (cut ∙ ap (λ l. front ++ l) (beyond-is 35 _ hash)) no-hash
+      (cut' ∙ ap (λ l. upto 63 63 63 front ++ l) (beyond-is 63 _ question)) no-question in
+  join-both _ _
+    (ap authority_ok (sym authority) ∙ authority-good url.scheme url.host url.port url.port_written url.authority.now is.1)
+    (join-both _ _
+      (join-both _ _ (ap is_path (sym path) ∙ is.2)
+        (ap (optional_ok (chars in_query)) (sym query) ∙ optional-good (chars in_query) url.query is.3))
+      (ap (optional_ok (chars in_fragment)) (sym fragment) ∙ optional-good (chars in_fragment) url.fragment is.4))
+
+pub url-good : (url : WebUrl) (text : List ℕ) → IsUrl url text → url_ok text ≡ true
+url-good url text is = go url.scheme refl
+  where
+    rest : List ℕ
+    rest = url.authority.now ++ (url.path.now ++ (marked 63 url.query ++ marked 35 url.fragment))
+    right : rest_ok rest ≡ true
+    right = rest-good url text rest is is.0
+    go : (scheme : Scheme) → url.scheme ≡ scheme → url_ok text ≡ true
+    go Http name =
+      ap url_ok (is.0 ∙ ap (λ s. scheme_text s ++ (58 ∷ 47 ∷ 47 ∷ rest)) name) ∙ ap (λ b. b || false) right
+    go Https name =
+      ap url_ok (is.0 ∙ ap (λ s. scheme_text s ++ (58 ∷ 47 ∷ 47 ∷ rest)) name) ∙ right
+
+-- No URL has this text.
+abbrev pub Refused : List ℕ → Type 0
+Refused text = (url : WebUrl) → IsUrl url text → ⊥
+
+pub refuse : (text : List ℕ) → url_ok text ≡ false → Refused text
+refuse text bad url is = absurd (cc only (bad, url-good url text is))

@@ -93,6 +93,7 @@ TESTS = [
     ("cwt/tests", "cwt_vectors", "cwt"),
     ("attest/tests", "attest_vectors", "attest"),
     ("ipaddr/tests", "ipaddr_vectors", "ipaddr"),
+    ("weburl/tests", "weburl_vectors", "weburl"),
 ]
 FOLDERS = ("src", "specs", "lemmas", "proofs")
 MODULE = """bazel_dep(name = "rattle")

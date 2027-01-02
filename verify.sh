@@ -76,6 +76,7 @@ targets=(
     //cwt:stack_cwt
     //attest:stack_attest
     //ipaddr:stack_ipaddr
+    //weburl:stack_weburl
     //examples/roundtrip:roundtrip //examples/frame:frame //examples/cursor:cursor
     //examples/stream:stream //examples/compressed_receiver:compressed_receiver
     //examples/sealed:sealed //examples/minisign:minisign_verify //examples/age:age_decrypt
@@ -157,6 +158,7 @@ executables=(
     //cwt/tests:cwt_vectors
     //attest/tests:attest_vectors
     //ipaddr/tests:ipaddr_vectors
+    //weburl/tests:weburl_vectors
 )
 
 case "${1:-full}" in

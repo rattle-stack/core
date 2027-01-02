@@ -88,6 +88,7 @@ TARGETS = {
     "varint": [],
     "webhook": ["ascii", "base64", "hex", "hmac", "sha256", "tagcmp"],
     "webpush": ["aesgcm", "hkdf", "hmac", "json", "jws", "jwt", "p256", "p256ct", "p256dh", "p256sign", "sha256", "shamir"],
+    "weburl": ["hex", "ipaddr"],
     "x25519": [],
     "xwing": ["mlkem", "sha3", "x25519"],
 }

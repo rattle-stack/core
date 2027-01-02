@@ -1,0 +1,88 @@
+//! Use stack_weburl from another crate, and run the generated cases. It returns zero, or the number of the first group of cases
+//! with one that fails.
+#![total]
+
+mod cases;
+
+use stack_ipaddr::{Address, is_global, unmapped};
+use stack_weburl::{Host, Scheme, WebUrl, read};
+
+ghost { use Rattle.stack_ipaddr.specs.Networks as networks };
+ghost { use Rattle.stack_weburl.specs as weburl };
+ghost { use Rattle.stack_weburl.types as types_of };
+
+/// The first example of the README: a URL that a user gave, if a server may try to fetch it. If the host is a name, look it up
+/// once, give each address to `may_connect`, and connect to one of those. Proved from the contracts.
+fn to_fetch(text: &[u8]) -> Option<WebUrl<'_>>
+    ensures form { (url : _) → result ≡ Some url → weburl.IsUrl url text.now }
+    ensures reachable {
+        (url : _) (address : _) → result ≡ Some url → url.host ≡ types_of.Address address
+            → networks.global (networks.unmapped address) ≡ true
+    }
+{
+    let url = read(text)?;
+    match url.host {
+        Host::Address(address) => if may_connect(address) { Some(url) } else { None },
+        Host::Name(_) => Some(url),
+    }
+}
+
+fn may_connect(address: Address) -> bool
+    ensures value { result ≡ networks.global (networks.unmapped address) }
+{
+    is_global(unmapped(address))
+}
+
+fn same_part(found: Option<&[u8]>, expected: Option<&[u8]>) -> bool {
+    match (found, expected) {
+        (Some(a), Some(b)) => a == b,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn same_host(found: Host<'_>, expected: Host<'_>) -> bool {
+    match (found, expected) {
+        (Host::Name(a), Host::Name(b)) => a == b,
+        (Host::Address(a), Host::Address(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// The text is a URL with these parts.
+fn url(text: &[u8], expected: WebUrl<'_>) -> bool {
+    let Some(found) = read(text) else { return false; };
+    found.scheme == expected.scheme
+        && found.authority == expected.authority
+        && same_host(found.host, expected.host)
+        && found.port == expected.port
+        && found.port_written == expected.port_written
+        && found.path == expected.path
+        && same_part(found.query, expected.query)
+        && same_part(found.fragment, expected.fragment)
+}
+
+/// The text is none.
+fn none(text: &[u8]) -> bool {
+    read(text).is_none()
+}
+
+fn main() -> u8 {
+    // The addresses of a cloud's metadata service and of this computer.
+    if to_fetch(b"http://169.254.169.254/latest/meta-data/").is_some()
+        || to_fetch(b"http://[::ffff:169.254.169.254]/").is_some()
+        || to_fetch(b"http://127.0.0.1:8080/").is_some()
+        || to_fetch(b"http://[::1]/").is_some()
+        || to_fetch(b"http://2130706433/").is_some()
+        || to_fetch(b"http://good.example\\@127.0.0.1/").is_some()
+    {
+        return 1;
+    }
+    if to_fetch(b"https://good.example/hook?id=7").is_none()
+        || to_fetch(b"http://8.8.8.8/").is_none()
+        || to_fetch(b"https://[2606:4700:4700::1111]:8443/").is_none()
+    {
+        return 2;
+    }
+    cases::all()
+}

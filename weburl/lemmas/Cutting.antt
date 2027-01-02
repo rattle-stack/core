@@ -1,0 +1,81 @@
+-- Where a text is cut: at the first of some marks. There is only one such place.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.stack_weburl.specs.Defs use ahead, all, every, final, marked, split
+from RattleOwnership.References use RefValue
+from native.Bool use eqb
+from native.List use drop, length, take
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub is_mark : (a b c : ℕ) → ℕ → Bool
+is_mark a b c x = eqb x a || eqb x b || eqb x c
+
+-- None of the three marks is in the text.
+abbrev pub Free : (a b c : ℕ) → List ℕ → Type 0
+Free a b c [] = Unit {0}
+Free a b c (x ∷ rest) = (is_mark a b c x ≡ false) × Free a b c rest
+
+-- The text is empty or starts with one of them.
+abbrev pub Stopped : (a b c : ℕ) → List ℕ → Type 0
+Stopped a b c [] = Unit {0}
+Stopped a b c (x ∷ rest) = is_mark a b c x ≡ true
+
+pub free-next :
+  (a b c : ℕ) (text : List ℕ) (at x : ℕ) (rest : List ℕ) → Free a b c (take at text) → drop at text ≡ x ∷ rest
+  → is_mark a b c x ≡ false → Free a b c (take (suc at) text)
+free-next a b c [] zero x rest free is not = absurd (cc only is)
+free-next a b c [] (suc at) x rest free is not = absurd (cc only is)
+free-next a b c (y ∷ text) zero x rest free is not =
+  let same : x ≡ y = cc only is in (subst (λ z. is_mark a b c z ≡ false) same not, tt)
+free-next a b c (y ∷ text) (suc at) x rest (one, free) is not = (one, free-next a b c text at x rest free is not)
+
+pub cut-once :
+  (a b c : ℕ) (front rest front' rest' : List ℕ) → front ++ rest ≡ front' ++ rest' → Free a b c front → Free a b c front'
+  → Stopped a b c rest → Stopped a b c rest' → (front ≡ front') × (rest ≡ rest')
+cut-once a b c [] rest [] rest' is _ _ _ _ = (refl, is)
+cut-once a b c [] [] (y ∷ front') rest' is _ _ _ _ = absurd (cc only is)
+cut-once a b c [] (x ∷ rest) (y ∷ front') rest' is _ (not, _) stop _ =
+  let same : x ≡ y = cc only is in
+  absurd (cc only (sym stop ∙ ap (is_mark a b c) same ∙ not))
+cut-once a b c (x ∷ front) rest [] [] is _ _ _ _ = absurd (cc only is)
+cut-once a b c (x ∷ front) rest [] (y ∷ rest') is (not, _) _ _ stop =
+  let same : x ≡ y = cc only is in
+  absurd (cc only (sym not ∙ ap (is_mark a b c) same ∙ stop))
+cut-once a b c (x ∷ front) rest (y ∷ front') rest' is (_, free) (_, free') stop stop' =
+  let first : x ≡ y = cc only is in
+  let (one, two) = cut-once a b c front rest front' rest' (cc only is) free free' stop stop' in
+  ((λ i. first i ∷ one i), two)
+
+-- ---- Pieces
+
+pub split-some : (mark : ℕ) (text : List ℕ) → (piece : List ℕ) × (rest : List (List ℕ)) × (split mark text ≡ piece ∷ rest)
+split-some mark [] = ([], [], refl)
+split-some mark (c ∷ text) = go (eqb c mark) (split-some mark text)
+  where
+    go : (b : Bool) → (piece : List ℕ) × (rest : List (List ℕ)) × (split mark text ≡ piece ∷ rest)
+      → (piece : List ℕ) × (rest : List (List ℕ)) × (cond b ([] ∷ split mark text) (ahead c (split mark text)) ≡ piece ∷ rest)
+    go true _ = ([], split mark text, refl)
+    go false (piece, rest, is) = (c ∷ piece, rest, ap (ahead c) is)
+
+not-mark : (mark c : ℕ) → is_mark mark mark mark c ≡ false → eqb c mark ≡ false
+not-mark mark c not = grind only not
+
+pub split-last : (mark : ℕ) (piece : List ℕ) → Free mark mark mark piece → split mark piece ≡ [ piece ]
+split-last mark [] _ = refl
+split-last mark (c ∷ piece) (not, free) =
+  ap (λ b. cond b ([] ∷ split mark piece) (ahead c (split mark piece))) (not-mark mark c not)
+    ∙ ap (ahead c) (split-last mark piece free)
+
+pub split-next :
+  (mark : ℕ) (piece : List ℕ) (c : ℕ) (rest : List ℕ) → Free mark mark mark piece → is_mark mark mark mark c ≡ true
+  → split mark (piece ++ (c ∷ rest)) ≡ piece ∷ split mark rest
+split-next mark [] c rest _ is =
+  let here : eqb c mark ≡ true = grind only is in
+  ap (λ b. cond b ([] ∷ split mark rest) (ahead c (split mark rest))) here
+split-next mark (d ∷ piece) c rest (not, free) is =
+  ap (λ b. cond b ([] ∷ split mark (piece ++ (c ∷ rest))) (ahead d (split mark (piece ++ (c ∷ rest))))) (not-mark mark d not)
+    ∙ ap (ahead d) (split-next mark piece c rest free is)

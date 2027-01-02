@@ -1,0 +1,403 @@
+//! Reads absolute http and https URLs, and only those that the two standards for URLs read in the same way. The definitions are in
+//! `specs/Defs.antt`.
+
+use stack_hex::decode_nibble;
+use stack_ipaddr::{Address, read_ipv4, read_ipv6};
+
+ghost { from Rattle.stack_hex.specs.Defs use all_hex };
+
+// ---- Cutting
+
+/// Whether a byte is one of three.
+#[total]
+fn is_mark(a: u8, b: u8, c: u8, byte: u8) -> bool
+    ensures value { result ≡ specs.cutting.is_mark a b c byte }
+{
+    byte == a || byte == b || byte == c
+}
+
+/// The text before the first of three bytes, and the rest from there. If there is none of them, the rest is empty.
+#[total]
+fn until(text: &[u8], a: u8, b: u8, c: u8) -> (&[u8], &[u8])
+    ensures whole { text.now ≡ result.0.now ++ result.1.now }
+    ensures front { specs.cutting.Free a b c result.0.now }
+    ensures rest { specs.cutting.Stopped a b c result.1.now }
+{
+    let mut at = 0;
+    while at < text.len() {
+        if is_mark(a, b, c, text[at]) {
+            return text.split_at(at);
+        }
+        at += 1;
+    }
+    text.split_at(at)
+}
+
+/// The text before the first mark, and the one behind it if there is a mark.
+#[total]
+fn part(text: &[u8], mark: u8) -> (&[u8], Option<&[u8]>)
+    ensures whole { text.now ≡ result.0.now ++ specs.marked mark result.1 }
+    ensures front { specs.cutting.Free mark mark mark result.0.now }
+{
+    let (front, rest) = until(text, mark, mark, mark);
+    match rest {
+        [_, behind @ ..] => (front, Some(behind)),
+        _ => (front, None),
+    }
+}
+
+// ---- Names
+
+/// A small letter, a digit or a hyphen.
+#[total]
+fn name_byte(c: u8) -> bool
+    ensures value { result ≡ specs.in_name c }
+{
+    b'a' <= c && c <= b'z' || b'0' <= c && c <= b'9' || c == b'-'
+}
+
+#[total]
+fn is_label(text: &[u8]) -> bool
+    ensures value { result ≡ specs.is_label text.now }
+{
+    let [first, ..] = text else { return false; };
+    let mut good = true;
+    let mut before = *first;
+    for &c in text {
+        good = good && name_byte(c);
+        before = c;
+    }
+    *first != b'-' && before != b'-' && good && text.len() <= 63
+}
+
+#[total]
+fn all_digits(text: &[u8]) -> bool
+    ensures value { result ≡ specs.every specs.digit text.now }
+{
+    let mut good = true;
+    for &c in text {
+        good = good && b'0' <= c && c <= b'9';
+    }
+    good
+}
+
+#[total]
+fn all_hex(text: &[u8]) -> bool
+    ensures value { result ≡ all_hex text.now }
+{
+    let mut good = true;
+    for &c in text {
+        good = good && decode_nibble(c).1;
+    }
+    good
+}
+
+/// Whether the URL Standard takes the label for a number, as the last one of an IPv4 address.
+#[total]
+fn is_number(text: &[u8]) -> bool
+    ensures value { result ≡ specs.is_number text.now }
+{
+    if all_digits(text) {
+        return true;
+    }
+    let [zero, x, digits @ ..] = text else { return false; };
+    *zero == b'0' && *x == b'x' && all_hex(digits)
+}
+
+/// Labels with dots between them, and the last is no number.
+#[total]
+fn labels(text: &[u8]) -> bool
+    ensures value { result ≡ specs.labels text.now }
+{
+    let mut rest = text;
+    loop {
+        let (label, after) = until(rest, b'.', b'.', b'.');
+        if !is_label(label) {
+            return false;
+        }
+        let [_, more @ ..] = after else { return !is_number(label); };
+        rest = more;
+    }
+}
+
+#[total]
+fn is_name(text: &[u8]) -> bool
+    ensures value { result ≡ specs.is_name text.now }
+{
+    text.len() <= 253 && labels(text)
+}
+
+// ---- The host and the port
+
+/// `http` or `https`.
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub enum Scheme {
+    Http,
+    Https,
+}
+
+/// The host of a URL.
+#[derive(Clone, Copy)]
+pub enum Host<'a> {
+    /// A name: labels of small letters, digits and hyphens with dots between them. It is not an IP address in any spelling.
+    Name(&'a [u8]),
+    /// An IPv4 address, or an IPv6 address that was in brackets.
+    Address(Address),
+}
+
+/// A host without brackets.
+#[total]
+fn plain_host(text: &[u8]) -> Option<Host<'_>>
+    ensures found { (it : _) → result ≡ Some it → specs.IsHost it text.now }
+    ensures complete { (it : _) → specs.IsPlain it → specs.IsHost it text.now → result ≡ Some it }
+{
+    if let Some(a) = read_ipv4(text) {
+        return Some(Host::Address(Address::V4(a)));
+    }
+    if is_name(text) { Some(Host::Name(text)) } else { None }
+}
+
+/// A port from 1 to 65535, without a zero in front.
+#[total]
+fn port(text: &[u8]) -> Option<u16>
+    ensures found { (n : ℕ) → result ≡ Some n → specs.IsPort n text.now }
+    ensures complete { (n : ℕ) → specs.IsPort n text.now → result ≡ Some n }
+{
+    let [first, ..] = text else { return None; };
+    if *first == b'0' {
+        return None;
+    }
+    let mut value: u32 = 0;
+    for &c in text {
+        if c < b'0' || b'9' < c {
+            return None;
+        }
+        value = value * 10 + (c - b'0') as u32;
+        if value > 65535 {
+            return None;
+        }
+    }
+    Some(value as u16)
+}
+
+/// What is behind the host: nothing, or a colon and a port. The bool tells whether the port was written.
+#[total]
+fn port_part(scheme: Scheme, text: &[u8]) -> Option<(u16, bool)>
+    ensures found { (it : _) → result ≡ Some it → specs.IsPortText scheme it.0 it.1 text.now }
+    ensures complete { (n : ℕ) (written : Bool) → specs.IsPortText scheme n written text.now → result ≡ Some (n, written) }
+{
+    let [colon, digits @ ..] = text else {
+        let usual = match scheme {
+            Scheme::Http => 80,
+            Scheme::Https => 443,
+        };
+        return Some((usual, false));
+    };
+    if *colon != b':' {
+        return None;
+    }
+    let Some(n) = port(digits) else { return None; };
+    Some((n, true))
+}
+
+/// An IPv6 address, a bracket, and what is behind the host.
+#[total]
+fn bracketed(scheme: Scheme, text: &[u8]) -> Option<(Host<'_>, u16, bool)>
+    ensures found { (it : _) → result ≡ Some it → specs.Authority scheme it.0 it.1 it.2 (91 ∷ text.now) }
+    ensures complete {
+        (host : _) (n : ℕ) (written : Bool) → specs.Authority scheme host n written (91 ∷ text.now)
+            → result ≡ Some (host, n, written)
+    }
+{
+    let (inside, after) = until(text, b']', b']', b']');
+    let [_, behind @ ..] = after else { return None; };
+    match (read_ipv6(inside), port_part(scheme, behind)) {
+        (Some(a), Some((n, written))) => Some((Host::Address(Address::V6(a)), n, written)),
+        _ => None,
+    }
+}
+
+/// A host that does not start with a bracket, and what is behind it.
+#[total]
+fn unbracketed(scheme: Scheme, text: &[u8]) -> Option<(Host<'_>, u16, bool)>
+    requires { specs.starts_with 91 text.now ≡ false }
+    ensures found { (it : _) → result ≡ Some it → specs.Authority scheme it.0 it.1 it.2 text.now }
+    ensures complete {
+        (host : _) (n : ℕ) (written : Bool) → specs.Authority scheme host n written text.now → result ≡ Some (host, n, written)
+    }
+{
+    let (front, behind) = until(text, b':', b':', b':');
+    match (plain_host(front), port_part(scheme, behind)) {
+        (Some(host), Some((n, written))) => Some((host, n, written)),
+        _ => None,
+    }
+}
+
+/// The host and the port of an authority.
+#[total]
+fn authority(scheme: Scheme, text: &[u8]) -> Option<(Host<'_>, u16, bool)>
+    ensures found { (it : _) → result ≡ Some it → specs.Authority scheme it.0 it.1 it.2 text.now }
+    ensures complete {
+        (host : _) (n : ℕ) (written : Bool) → specs.Authority scheme host n written text.now → result ≡ Some (host, n, written)
+    }
+{
+    if let [first, rest @ ..] = text {
+        if *first == b'[' {
+            return bracketed(scheme, rest);
+        }
+    }
+    unbracketed(scheme, text)
+}
+
+// ---- Path, query and fragment
+
+/// A byte that may stand in the path, the query and the fragment.
+#[total]
+fn plain(c: u8) -> bool
+    ensures value { result ≡ specs.plain c }
+{
+    b'a' <= c && c <= b'z' || b'A' <= c && c <= b'Z' || b'0' <= c && c <= b'9' || c == b'-' || c == b'.' || c == b'_' || c == b'~'
+        || c == b'!' || c == b'$' || c == b'&' || b'(' <= c && c <= b',' || c == b';' || c == b'=' || c == b':' || c == b'/'
+}
+
+/// Whether each byte is plain, or an apostrophe or question mark where these are allowed, or in a percent sign with two digits.
+#[total]
+fn chars(text: &[u8], apostrophe: bool, question: bool) -> bool
+    ensures value { result ≡ specs.chars (specs.allowed apostrophe question) text.now }
+{
+    let mut rest = text;
+    while let [c, more @ ..] = rest {
+        if *c == b'%' {
+            let [high, low, behind @ ..] = more else { return false; };
+            if !decode_nibble(*high).1 || !decode_nibble(*low).1 {
+                return false;
+            }
+            rest = behind;
+        } else {
+            if !(plain(*c) || apostrophe && *c == b'\'' || question && *c == b'?') {
+                return false;
+            }
+            rest = more;
+        }
+    }
+    true
+}
+
+/// The text without a dot at the front, which can be written as %2e.
+#[total]
+fn undot(text: &[u8]) -> &[u8]
+    ensures value { result.now ≡ specs.undot text.now }
+{
+    if let [c, rest @ ..] = text {
+        if *c == b'.' {
+            return rest;
+        }
+    }
+    if let [c, d, e, rest @ ..] = text {
+        if *c == b'%' && *d == b'2' && (*e == b'E' || *e == b'e') {
+            return rest;
+        }
+    }
+    text
+}
+
+#[total]
+fn is_dots(text: &[u8]) -> bool
+    ensures value { result ≡ specs.is_dots text.now }
+{
+    text.len() != 0 && undot(undot(text)).len() == 0
+}
+
+/// Whether no segment is a dot segment.
+#[total]
+fn no_dots(text: &[u8]) -> bool
+    ensures value { result ≡ specs.no_dots text.now }
+{
+    let mut rest = text;
+    loop {
+        let (segment, after) = until(rest, b'/', b'/', b'/');
+        if is_dots(segment) {
+            return false;
+        }
+        let [_, more @ ..] = after else { return true; };
+        rest = more;
+    }
+}
+
+#[total]
+fn is_path(text: &[u8]) -> bool
+    ensures value { result ≡ specs.is_path text.now }
+{
+    let rooted = match text {
+        [first, ..] => *first == b'/',
+        _ => true,
+    };
+    rooted && chars(text, true, false) && no_dots(text)
+}
+
+/// Whether the query or the fragment is right, if there is one.
+#[total]
+fn may_be(part: Option<&[u8]>, apostrophe: bool) -> bool
+    ensures yes { result ≡ true → specs.Optional (specs.chars (specs.allowed apostrophe true)) part }
+    ensures no { result ≡ false → specs.Optional (specs.chars (specs.allowed apostrophe true)) part → ⊥ }
+{
+    match part {
+        Some(it) => chars(it, apostrophe, true),
+        None => true,
+    }
+}
+
+// ---- The whole
+
+/// A URL, in its parts. Each part is a piece of the text that was read, and nothing is decoded.
+#[derive(Clone, Copy)]
+pub struct WebUrl<'a> {
+    pub scheme: Scheme,
+    /// The host with its port, as it was written. This is what belongs in the `Host` header.
+    pub authority: &'a [u8],
+    pub host: Host<'a>,
+    /// The port to connect to, from 1 to 65535. If none was written, it is 80 for http and 443 for https.
+    pub port: u16,
+    pub port_written: bool,
+    /// The path, which is empty or starts with a slash. For an empty one, ask the server for `/`.
+    pub path: &'a [u8],
+    /// The text behind the question mark. `Some` of an empty text is not the same as `None`.
+    pub query: Option<&'a [u8]>,
+    /// The text behind the `#`. Never send it to the server.
+    pub fragment: Option<&'a [u8]>,
+}
+
+/// `http://` or `https://`, and the text behind it.
+#[total]
+fn scheme(text: &[u8]) -> Option<(Scheme, &[u8])>
+    ensures found { (it : _) → result ≡ Some it → text.now ≡ specs.scheme_text it.0 ++ (58 ∷ 47 ∷ 47 ∷ it.1.now) }
+    ensures complete {
+        (name : _) (rest : List ℕ) → text.now ≡ specs.scheme_text name ++ (58 ∷ 47 ∷ 47 ∷ rest)
+            → (it : _) × (result ≡ Some it) × (it.0 ≡ name) × (it.1.now ≡ rest)
+    }
+{
+    match text {
+        [b'h', b't', b't', b'p', b':', b'/', b'/', rest @ ..] => Some((Scheme::Http, rest)),
+        [b'h', b't', b't', b'p', b's', b':', b'/', b'/', rest @ ..] => Some((Scheme::Https, rest)),
+        _ => None,
+    }
+}
+
+/// Read an absolute http or https URL. None if the text is none, or if the two standards for URLs, or well-known programs, could
+/// read it in two ways. `specs.IsUrl` says exactly which texts are accepted, and what their parts are.
+#[total]
+pub fn read(text: &[u8]) -> Option<WebUrl<'_>>
+    ensures found { (url : _) → result ≡ Some url → specs.IsUrl url text.now }
+    ensures complete { (url : _) → specs.IsUrl url text.now → result ≡ Some url }
+{
+    let Some((scheme, rest)) = scheme(text) else { return None; };
+    let (whole, tail) = until(rest, b'/', b'?', b'#');
+    let Some((host, port, port_written)) = authority(scheme, whole) else { return None; };
+    let (front, fragment) = part(tail, b'#');
+    let (path, query) = part(front, b'?');
+    if !is_path(path) || !may_be(query, false) || !may_be(fragment, true) {
+        return None;
+    }
+    Some(WebUrl { scheme, authority: whole, host, port, port_written, path, query, fragment })
+}

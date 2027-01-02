@@ -1,0 +1,132 @@
+-- A text is cut into its parts in one way only.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.stack_hex.specs.Defs use is_hex
+from Rattle.stack_weburl.specs.Defs use
+    Authority, IsUrl, Optional, allowed, chars, empty, every, in_fragment, in_path, in_query, is_path, marked, no_dots, scheme_text,
+    starts_with, together
+from Rattle.stack_weburl.specs.Lemmas.Cutting use Free, Stopped, cut-once, is_mark
+from Rattle.stack_weburl.specs.Lemmas.Hosts use authority-bytes, both, every-free, in_authority, join-both
+from Rattle.stack_weburl.types use Http, Https, Scheme, WebUrl
+from RattleOwnership.References use RefValue
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Bytes of the path, the query and the fragment
+
+abbrev pub or_escape : (ℕ → Bool) → ℕ → Bool
+or_escape test c = test c || eqb c 37 || is_hex c
+
+pub chars-bytes : (test : ℕ → Bool) (text : List ℕ) → chars test text ≡ true → every (or_escape test) text ≡ true
+chars-bytes test [] _ = refl
+chars-bytes test (c ∷ []) is = grind only is
+chars-bytes test (c ∷ d ∷ []) is = grind only is
+chars-bytes test (c ∷ d ∷ e ∷ text) is =
+  go (chars-bytes test text) (chars-bytes test (d ∷ e ∷ text)) (eqb c 37) refl
+  where
+    go : (chars test text ≡ true → every (or_escape test) text ≡ true)
+      → (chars test (d ∷ e ∷ text) ≡ true → every (or_escape test) (d ∷ e ∷ text) ≡ true)
+      → (b : Bool) → eqb c 37 ≡ b → every (or_escape test) (c ∷ d ∷ e ∷ text) ≡ true
+    go far next true percent =
+      let here : (is_hex d && is_hex e && chars test text) ≡ true =
+        sym (ap (λ b. cond b (is_hex d && is_hex e && chars test text) (test c && chars test (d ∷ e ∷ text))) percent) ∙ is in
+      let (hexes, rest) = both (is_hex d && is_hex e) (chars test text) here in
+      let (one, two) = both (is_hex d) (is_hex e) hexes in
+      let first : or_escape test c ≡ true = grind only percent in
+      let second : or_escape test d ≡ true = grind only one in
+      let third : or_escape test e ≡ true = grind only two in
+      join-both _ _ first (join-both _ _ second (join-both _ _ third (far rest)))
+    go far next false percent =
+      let here : (test c && chars test (d ∷ e ∷ text)) ≡ true =
+        sym (ap (λ b. cond b (is_hex d && is_hex e && chars test text) (test c && chars test (d ∷ e ∷ text))) percent) ∙ is in
+      let (one, rest) = both (test c) (chars test (d ∷ e ∷ text)) here in
+      let first : or_escape test c ≡ true = grind only one in
+      join-both _ _ first (next rest)
+
+pub path-parts : (text : List ℕ) → is_path text ≡ true → ((empty text || starts_with 47 text) ≡ true) × (chars in_path text ≡ true) × (no_dots text ≡ true)
+path-parts text is =
+  let rooted : Bool = empty text || starts_with 47 text in
+  let (front, three) = both (rooted && chars in_path text) (no_dots text) is in
+  let (one, two) = both rooted (chars in_path text) front in
+  (one, two, three)
+
+-- ---- Cuts
+
+pub free-append : (a b c : ℕ) (x y : List ℕ) → Free a b c x → Free a b c y → Free a b c (x ++ y)
+free-append a b c [] y _ two = two
+free-append a b c (d ∷ x) y (not, one) two = (not, free-append a b c x y one two)
+
+marked-stops : (a b c mark : ℕ) (part : Option (RefValue (List ℕ))) → is_mark a b c mark ≡ true → Stopped a b c (marked mark part)
+marked-stops a b c mark none _ = tt
+marked-stops a b c mark (some part) is = is
+
+marked-one : (mark : ℕ) (one other : Option (RefValue (List ℕ))) → marked mark one ≡ marked mark other → one ≡ other
+marked-one mark none none _ = refl
+marked-one mark none (some part) is = absurd (cc only is)
+marked-one mark (some part) none is = absurd (cc only is)
+marked-one mark (some part) (some other) is =
+  let same : part.now ≡ other.now = cc only is in (λ i. some (record { now = same i }))
+
+pub query-free : (query : Option (RefValue (List ℕ))) → Optional (chars in_query) query → Free 35 35 35 (marked 63 query)
+query-free none _ = tt
+query-free (some part) is =
+  (refl, every-free (or_escape in_query) 35 35 35 (λ c known. grind only known) part.now (chars-bytes in_query part.now is))
+
+pub path-free : (path : List ℕ) → is_path path ≡ true → Free 35 35 35 path × Free 63 63 63 path
+path-free path is =
+  let bytes = chars-bytes in_path path (path-parts path is).1 in
+  (every-free (or_escape in_path) 35 35 35 (λ c known. grind only known) path bytes,
+    every-free (or_escape in_path) 63 63 63 (λ c known. grind only known) path bytes)
+
+pub tail-stops :
+  (path : List ℕ) (query fragment : Option (RefValue (List ℕ))) → is_path path ≡ true
+  → Stopped 47 63 35 (path ++ (marked 63 query ++ marked 35 fragment))
+tail-stops [] none fragment _ = marked-stops 47 63 35 35 fragment refl
+tail-stops [] (some query) fragment _ = refl
+tail-stops (c ∷ path) query fragment is =
+  let rooted : eqb c 47 ≡ true = (path-parts (c ∷ path) is).0 in grind only rooted
+
+scheme-one :
+  (one other : Scheme) (x y : List ℕ) → scheme_text one ++ (58 ∷ 47 ∷ 47 ∷ x) ≡ scheme_text other ++ (58 ∷ 47 ∷ 47 ∷ y)
+  → (one ≡ other) × (x ≡ y)
+scheme-one Http Http x y is = (refl, cc only is)
+scheme-one Https Https x y is = (refl, cc only is)
+scheme-one Http Https x y is = absurd (let bad : ◌≡◌ {A = ℕ} 58 115 = cc only is in omega only bad)
+scheme-one Https Http x y is = absurd (let bad : ◌≡◌ {A = ℕ} 115 58 = cc only is in omega only bad)
+
+-- What stands before the path.
+pub front-cut :
+  (url : WebUrl) (text : List ℕ) (scheme : Scheme) (rest whole tail : List ℕ) → IsUrl url text
+  → text ≡ scheme_text scheme ++ (58 ∷ 47 ∷ 47 ∷ rest) → rest ≡ whole ++ tail → Free 47 63 35 whole → Stopped 47 63 35 tail
+  → (url.scheme ≡ scheme) × (url.authority.now ≡ whole) × (url.path.now ++ (marked 63 url.query ++ marked 35 url.fragment) ≡ tail)
+front-cut url text scheme rest whole tail (is, authority, path, _, _) start cut free stop =
+  let (name, behind) = scheme-one url.scheme scheme _ rest (sym is ∙ start) in
+  let bytes = authority-bytes url.scheme url.host url.port url.port_written url.authority.now authority in
+  let free' = every-free in_authority 47 63 35 (λ c known. grind only known) url.authority.now bytes in
+  let (one, two) =
+    cut-once 47 63 35 url.authority.now (url.path.now ++ (marked 63 url.query ++ marked 35 url.fragment)) whole tail (behind ∙ cut) free' free
+      (tail-stops url.path.now url.query url.fragment path) stop in
+  (name, one, two)
+
+-- And the path with what stands behind it.
+pub back-cut :
+  (path : List ℕ) (query fragment : Option (RefValue (List ℕ))) (tail front path' : List ℕ)
+  (query' fragment' : Option (RefValue (List ℕ)))
+  → is_path path ≡ true → Optional (chars in_query) query → path ++ (marked 63 query ++ marked 35 fragment) ≡ tail
+  → tail ≡ front ++ marked 35 fragment' → Free 35 35 35 front → front ≡ path' ++ marked 63 query' → Free 63 63 63 path'
+  → (path ≡ path') × (query ≡ query') × (fragment ≡ fragment')
+back-cut path query fragment tail front path' query' fragment' good good-query is one free two free' =
+  let (no-hash, no-question) = path-free path good in
+  let (fronts, last) =
+    cut-once 35 35 35 (path ++ marked 63 query) (marked 35 fragment) front (marked 35 fragment')
+      (append_assoc path (marked 63 query) (marked 35 fragment) ∙ is ∙ one)
+      (free-append 35 35 35 path (marked 63 query) no-hash (query-free query good-query)) free
+      (marked-stops 35 35 35 35 fragment refl) (marked-stops 35 35 35 35 fragment' refl) in
+  let (paths, middle) =
+    cut-once 63 63 63 path (marked 63 query) path' (marked 63 query') (fronts ∙ two) no-question free'
+      (marked-stops 63 63 63 63 query refl) (marked-stops 63 63 63 63 query' refl) in
+  (paths, marked-one 63 query query' middle, marked-one 35 fragment fragment' last)

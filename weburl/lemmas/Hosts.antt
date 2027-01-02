@@ -1,0 +1,275 @@
+-- Which bytes the text of a host and of a port can have, and that the two are cut apart in one way only.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌%◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_hex.specs.Defs use all_hex, is_hex
+use Rattle.stack_ipaddr.specs.Defs as ip
+from Rattle.stack_ipaddr.specs.Lemmas.Closing use Plain, decimal-plain, dotted-four
+from Rattle.stack_ipaddr.specs.Lemmas.Ipv6 use starts-dotted
+from Rattle.stack_ipaddr.types use V4, V6
+from Rattle.stack_weburl.specs.Defs use
+    Authority, IsHost, IsPlain, IsPort, IsPortText, ahead, all, digit, every, hexadecimal, in_name, is_label, is_name, labels, last, split, starts_with
+from Rattle.stack_weburl.specs.Lemmas.Cutting use Free, Stopped, cut-once, is_mark, split-some
+from Rattle.stack_weburl.specs.Lemmas.Steps use labels-last, labels-next
+from Rattle.stack_weburl.types use Address, Host, Name, Scheme
+from RattleOwnership.References use RefValue
+from native.Bool use eqb, leb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub both : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+both true b is = (refl, is)
+both false b is = absurd (cc only is)
+
+pub join-both : (a b : Bool) → a ≡ true → b ≡ true → (a && b) ≡ true
+join-both a b one two = ap (λ x. x && b) one ∙ two
+
+pub every-append : (test : ℕ → Bool) (a b : List ℕ) → every test a ≡ true → every test b ≡ true → every test (a ++ b) ≡ true
+every-append test [] b _ two = two
+every-append test (c ∷ a) b one two =
+  let (here, more) = both (test c) (every test a) one in join-both _ _ here (every-append test a b more two)
+
+pub every-more :
+  (test other : ℕ → Bool) → ((c : ℕ) → test c ≡ true → other c ≡ true) → (text : List ℕ) → every test text ≡ true
+  → every other text ≡ true
+every-more test other more [] _ = refl
+every-more test other more (c ∷ text) is =
+  let (here, rest) = both (test c) (every test text) is in
+  join-both _ _ (more c here) (every-more test other more text rest)
+
+pub every-free :
+  (test : ℕ → Bool) (a b d : ℕ) → ((c : ℕ) → test c ≡ true → is_mark a b d c ≡ false) → (text : List ℕ)
+  → every test text ≡ true → Free a b d text
+every-free test a b d none [] _ = tt
+every-free test a b d none (c ∷ text) is =
+  let (here, rest) = both (test c) (every test text) is in (none c here, every-free test a b d none text rest)
+
+-- ---- Names and IPv4 addresses
+
+abbrev pub in_plain_host : ℕ → Bool
+in_plain_host c = in_name c || eqb c 46
+
+pub label-bytes : (label : List ℕ) → is_label label ≡ true → every in_name label ≡ true
+label-bytes [] is = absurd (cc only is)
+label-bytes (c ∷ label) is =
+  let bytes : Bool = every in_name (c ∷ label) in
+  let short : Bool = leb (length (c ∷ label)) 63 in
+  let ends : Bool = not (eqb c 45) && not (eqb (last c label) 45) in
+  (both ends bytes (both (ends && bytes) short is).0).1
+
+labels-bytes : (pieces : List (List ℕ)) → all is_label pieces ≡ true → all (every in_name) pieces ≡ true
+labels-bytes [] _ = refl
+labels-bytes (piece ∷ pieces) is =
+  let (here, rest) = both (is_label piece) (all is_label pieces) is in
+  join-both _ _ (label-bytes piece here) (labels-bytes pieces rest)
+
+ahead-bytes :
+  (c : ℕ) (pieces : List (List ℕ)) → all (every in_name) (ahead c pieces) ≡ true
+  → (in_name c ≡ true) × (all (every in_name) pieces ≡ true)
+ahead-bytes c [] is = ((both (in_name c) true (both (in_name c && true) true is).0).0, refl)
+ahead-bytes c (piece ∷ pieces) is =
+  let (front, rest) = both (in_name c && every in_name piece) (all (every in_name) pieces) is in
+  let (here, more) = both (in_name c) (every in_name piece) front in
+  (here, join-both _ _ more rest)
+
+pieces-bytes : (text : List ℕ) → all (every in_name) (split 46 text) ≡ true → every in_plain_host text ≡ true
+pieces-bytes [] _ = refl
+pieces-bytes (c ∷ text) is = go (pieces-bytes text) (eqb c 46) refl
+  where
+    go : (all (every in_name) (split 46 text) ≡ true → every in_plain_host text ≡ true) → (b : Bool) → eqb c 46 ≡ b → every in_plain_host (c ∷ text) ≡ true
+    go next true dot =
+      let rest : all (every in_name) (split 46 text) ≡ true =
+        sym (ap (λ b. all (every in_name) (cond b ([] ∷ split 46 text) (ahead c (split 46 text)))) dot) ∙ is in
+      let here : in_plain_host c ≡ true = grind only dot in
+      join-both _ _ here (next rest)
+    go next false dot =
+      let front = sym (ap (λ b. all (every in_name) (cond b ([] ∷ split 46 text) (ahead c (split 46 text)))) dot) ∙ is in
+      let (one, rest) = ahead-bytes c (split 46 text) front in
+      let here : in_plain_host c ≡ true = grind only one in
+      join-both _ _ here (next rest)
+
+pub name-bytes : (text : List ℕ) → is_name text ≡ true → every in_plain_host text ≡ true
+name-bytes text is =
+  let (_, good) = both (leb (length text) 253) (labels text) is in
+  let (pieces, _) = both (all is_label (split 46 text)) _ good in
+  pieces-bytes text (labels-bytes (split 46 text) pieces)
+
+abbrev pub in_dotted : ℕ → Bool
+in_dotted c = digit c || eqb c 46
+
+plain-bytes : (n : ℕ) (text : List ℕ) → Plain n text → every in_dotted text ≡ true
+plain-bytes n [] bad = absurd bad
+plain-bytes n (a ∷ []) (low, high, _) = grind only (low, high)
+plain-bytes n (a ∷ b ∷ []) (low, high, low-b, high-b, _) = grind only (low, high, low-b, high-b)
+plain-bytes n (a ∷ b ∷ c ∷ []) (low, high, low-b, high-b, low-c, high-c, _) = grind only (low, high, low-b, high-b, low-c, high-c)
+plain-bytes n (a ∷ b ∷ c ∷ d ∷ text) bad = absurd bad
+
+decimal-bytes : (n : ℕ) → n < 256 → every in_dotted (ip.decimal n) ≡ true
+decimal-bytes n fits = plain-bytes n (ip.decimal n) (decimal-plain n (omega only fits))
+
+pub dotted-bytes : (a : ℕ) → a < 2 ^ 32 → every in_dotted (ip.dotted a) ≡ true
+dotted-bytes a fits =
+  every-append in_dotted (ip.decimal (a / 2 ^ 24)) _ (decimal-bytes (a / 2 ^ 24) (omega only fits))
+    (every-append in_dotted (ip.decimal (a / 2 ^ 16 % 256)) _ (decimal-bytes (a / 2 ^ 16 % 256) omega)
+      (every-append in_dotted (ip.decimal (a / 2 ^ 8 % 256)) _ (decimal-bytes (a / 2 ^ 8 % 256) omega) (decimal-bytes (a % 256) omega)))
+
+pub plain-host-bytes : (host : Host) (text : List ℕ) → IsPlain host → IsHost host text → every in_plain_host text ≡ true
+plain-host-bytes (Name name) text _ (_, is) = name-bytes text is
+plain-host-bytes (Address (V4 a)) text _ (fits, is) =
+  subst (λ l. every in_plain_host l ≡ true) (sym is)
+    (every-more in_dotted in_plain_host (λ c known. grind only known) (ip.dotted a) (dotted-bytes a fits))
+plain-host-bytes (Address (V6 a)) text bad _ = absurd bad
+
+-- No IPv4 address is a name, because its last label is a number.
+plain-digits : (n : ℕ) (text : List ℕ) → Plain n text → every digit text ≡ true
+plain-digits n [] bad = absurd bad
+plain-digits n (a ∷ []) (low, high, _) = grind only (low, high)
+plain-digits n (a ∷ b ∷ []) (low, high, low-b, high-b, _) = grind only (low, high, low-b, high-b)
+plain-digits n (a ∷ b ∷ c ∷ []) (low, high, low-b, high-b, low-c, high-c, _) = grind only (low, high, low-b, high-b, low-c, high-c)
+plain-digits n (a ∷ b ∷ c ∷ d ∷ text) bad = absurd bad
+
+decimal-digits : (n : ℕ) → n < 256 → every digit (ip.decimal n) ≡ true
+decimal-digits n fits = plain-digits n (ip.decimal n) (decimal-plain n (omega only fits))
+
+false-right : (a : Bool) → (a && false) ≡ false
+false-right true = refl
+false-right false = refl
+
+pub number-last :
+  (front text : List ℕ) → every digit front ≡ true → labels text ≡ false → labels (front ++ (46 ∷ text)) ≡ false
+number-last front text digits is =
+  labels-next (front ++ (46 ∷ text)) front 46 text refl (every-free digit 46 46 46 (λ c known. grind only known) front digits) refl
+    ∙ ap (λ b. is_label front && b) is ∙ false-right (is_label front)
+
+pub digits-no-label : (text : List ℕ) → every digit text ≡ true → labels text ≡ false
+digits-no-label text digits =
+  labels-last text text (sym (append-nil text)) (every-free digit 46 46 46 (λ c known. grind only known) text digits)
+    ∙ ap (λ b. is_label text && not (b || hexadecimal text)) digits ∙ false-right (is_label text)
+
+pub dotted-no-name : (a : ℕ) → a < 2 ^ 32 → is_name (ip.dotted a) ≡ false
+dotted-no-name a fits =
+  ap (λ b. leb (length (ip.dotted a)) 253 && b)
+    (number-last (ip.decimal (a / 2 ^ 24)) _ (decimal-digits (a / 2 ^ 24) (omega only fits))
+      (number-last (ip.decimal (a / 2 ^ 16 % 256)) _ (decimal-digits (a / 2 ^ 16 % 256) omega)
+        (number-last (ip.decimal (a / 2 ^ 8 % 256)) _ (decimal-digits (a / 2 ^ 8 % 256) omega)
+          (digits-no-label (ip.decimal (a % 256)) (decimal-digits (a % 256) omega)))))
+    ∙ false-right _
+
+-- ---- IPv6 addresses
+
+abbrev pub in_ipv6 : ℕ → Bool
+in_ipv6 c = is_hex c || eqb c 58 || eqb c 46
+
+hex-bytes : (text : List ℕ) → all_hex text ≡ true → every in_ipv6 text ≡ true
+hex-bytes [] _ = refl
+hex-bytes (c ∷ text) is =
+  let (here, rest) = both (is_hex c) (all_hex text) is in
+  join-both _ _ (ap (λ b. b || eqb c 58 || eqb c 46) here) (hex-bytes text rest)
+
+groups-bytes : (gs text : List ℕ) → ip.Groups gs text → every in_ipv6 text ≡ true
+groups-bytes [] text is = ap (every in_ipv6) is
+groups-bytes (g ∷ []) text (_, _, is, _) = hex-bytes text is
+groups-bytes (g ∷ h ∷ gs) text (first, rest, cut, (_, _, is, _), more) =
+  ap (every in_ipv6) cut ∙ every-append in_ipv6 first (58 ∷ rest) (hex-bytes first is) (groups-bytes (h ∷ gs) rest more)
+
+pieces6-bytes : (gs text : List ℕ) → ip.Pieces gs text → every in_ipv6 text ≡ true
+pieces6-bytes [] text is = ap (every in_ipv6) is
+pieces6-bytes (g ∷ []) text (_, _, is, _) = hex-bytes text is
+pieces6-bytes (g ∷ h ∷ gs) text (inl (_, a, b, is)) =
+  ap (every in_ipv6) is
+    ∙ every-more in_dotted in_ipv6 (λ c known. grind only known) (ip.dotted (g * 2 ^ 16 + h)) (dotted-bytes (g * 2 ^ 16 + h) (omega only (a, b)))
+pieces6-bytes (g ∷ h ∷ gs) text (inr (first, rest, cut, (_, _, is, _), more)) =
+  ap (every in_ipv6) cut ∙ every-append in_ipv6 first (58 ∷ rest) (hex-bytes first is) (pieces6-bytes (h ∷ gs) rest more)
+
+pub ipv6-bytes : (a : ℕ) (text : List ℕ) → ip.IsIpv6 a text → every in_ipv6 text ≡ true
+ipv6-bytes a text (_, inl is) = pieces6-bytes (ip.groups a) text is
+ipv6-bytes a text (_, inr (before, after, left, right, many, _, _, cut, one, two)) =
+  ap (every in_ipv6) cut
+    ∙ every-append in_ipv6 left (58 ∷ 58 ∷ right) (groups-bytes before left one) (pieces6-bytes after right two)
+
+-- ---- The host and the port
+
+abbrev pub in_authority : ℕ → Bool
+in_authority c = in_name c || is_hex c || eqb c 46 || eqb c 58 || eqb c 91 || eqb c 93
+
+pub host-bytes : (host : Host) (text : List ℕ) → IsHost host text → every in_authority text ≡ true
+host-bytes (Name name) text (_, is) =
+  every-more in_plain_host in_authority (λ c known. grind only known) text (name-bytes text is)
+host-bytes (Address (V4 a)) text is =
+  every-more in_plain_host in_authority (λ c known. grind only known) text (plain-host-bytes (Address (V4 a)) text tt is)
+host-bytes (Address (V6 a)) text (inside, _, cut, is) =
+  ap (every in_authority) cut
+    ∙ every-append in_authority inside [ 93 ]
+      (every-more in_ipv6 in_authority (λ c known. grind only known) inside (ipv6-bytes a inside is)) refl
+
+pub port-bytes :
+  (scheme : Scheme) (n : ℕ) (written : Bool) (text : List ℕ) → IsPortText scheme n written text → every in_authority text ≡ true
+port-bytes scheme n false text (_, is) = ap (every in_authority) is
+port-bytes scheme n true text (digits, cut, (_, is, _, _, _)) =
+  ap (every in_authority) cut ∙ every-more digit in_authority (λ c known. grind only known) digits is
+
+pub authority-bytes :
+  (scheme : Scheme) (host : Host) (n : ℕ) (written : Bool) (text : List ℕ) → Authority scheme host n written text
+  → every in_authority text ≡ true
+authority-bytes scheme host n written text (front, behind, cut, is-host, is-port) =
+  ap (every in_authority) cut
+    ∙ every-append in_authority front behind (host-bytes host front is-host) (port-bytes scheme n written behind is-port)
+
+port-stops : (scheme : Scheme) (n : ℕ) (written : Bool) (text : List ℕ) → IsPortText scheme n written text → Stopped 58 58 58 text
+port-stops scheme n false text (_, is) = subst (Stopped 58 58 58) (sym is) tt
+port-stops scheme n true text (digits, is, _) = subst (Stopped 58 58 58) (sym is) refl
+
+no-bracket : (text rest behind : List ℕ) → every in_plain_host text ≡ true → 91 ∷ rest ≡ text ++ behind → text ≡ [] ⊎ ⊥
+no-bracket [] rest behind _ _ = inl refl
+no-bracket (c ∷ text) rest behind is same =
+  let here : 91 ≡ c = cc only same in
+  let (good, _) = both (in_plain_host c) (every in_plain_host text) is in
+  inr (absurd (cc only (ap in_plain_host here ∙ good)))
+
+no-empty-plain : (host : Host) → IsPlain host → IsHost host [] → ⊥
+no-empty-plain (Name name) _ (_, is) = absurd (cc only is)
+no-empty-plain (Address (V4 a)) _ (fits, is) =
+  let (c, rest, same, _) = starts-dotted a fits in absurd (cc only (is, same))
+no-empty-plain (Address (V6 a)) bad _ = bad
+
+-- A text in front of which no bracket stands has a host without brackets.
+pub plain-parts :
+  (scheme : Scheme) (host : Host) (n : ℕ) (written : Bool) (text front behind : List ℕ)
+  → Authority scheme host n written text → (starts_with 91 text ≡ true → ⊥) → text ≡ front ++ behind → Free 58 58 58 front
+  → Stopped 58 58 58 behind → IsPlain host × IsHost host front × IsPortText scheme n written behind
+plain-parts scheme (Address (V6 a)) n written text front behind (front', behind', cut, (inside, _, is, _), _) not _ _ _ =
+  absurd (not (ap (starts_with 91) cut ∙ ap (λ l. starts_with 91 (l ++ behind')) is))
+plain-parts scheme (Name name) n written text front behind (front', behind', cut, is-host, is-port) _ cut' free stop =
+  let free' = every-free in_plain_host 58 58 58 (λ c known. grind only known) front' (plain-host-bytes (Name name) front' tt is-host) in
+  let (one, two) = cut-once 58 58 58 front' behind' front behind (sym cut ∙ cut') free' free (port-stops scheme n written behind' is-port) stop in
+  (tt, subst (IsHost (Name name)) one is-host, subst (IsPortText scheme n written) two is-port)
+plain-parts scheme (Address (V4 a)) n written text front behind (front', behind', cut, is-host, is-port) _ cut' free stop =
+  let free' =
+    every-free in_plain_host 58 58 58 (λ c known. grind only known) front' (plain-host-bytes (Address (V4 a)) front' tt is-host) in
+  let (one, two) = cut-once 58 58 58 front' behind' front behind (sym cut ∙ cut') free' free (port-stops scheme n written behind' is-port) stop in
+  (tt, subst (IsHost (Address (V4 a))) one is-host, subst (IsPortText scheme n written) two is-port)
+
+-- And one in front of which a bracket stands has an IPv6 address.
+pub bracket-parts :
+  (scheme : Scheme) (host : Host) (n : ℕ) (written : Bool) (text rest inside after : List ℕ)
+  → Authority scheme host n written text → text ≡ 91 ∷ rest → rest ≡ inside ++ after → Free 93 93 93 inside
+  → Stopped 93 93 93 after
+  → (a : ℕ) × (behind : List ℕ) × (host ≡ Address (V6 a)) × (a < 2 ^ 128) × ip.IsIpv6 a inside × (after ≡ 93 ∷ behind)
+    × IsPortText scheme n written behind
+bracket-parts scheme (Address (V6 a)) n written text rest inside after (front, behind, cut, (inside', fits, is, right), is-port) start cut' free stop =
+  let whole : inside' ++ (93 ∷ behind) ≡ inside ++ after =
+    sym (append_assoc inside' [ 93 ] behind) ∙ tail-same _ _ (sym (cut ∙ ap (λ l. l ++ behind) is) ∙ start) ∙ cut' in
+  let free' = every-free in_ipv6 93 93 93 (λ c known. grind only known) inside' (ipv6-bytes a inside' right) in
+  let (one, two) = cut-once 93 93 93 inside' (93 ∷ behind) inside after whole free' free refl stop in
+  (a, behind, refl, fits, subst (ip.IsIpv6 a) one right, sym two, is-port)
+  where
+    tail-same : (x y : List ℕ) → 91 ∷ x ≡ 91 ∷ y → x ≡ y
+    tail-same x y same = cc only same
+bracket-parts scheme (Name name) n written text rest inside after (front, behind, cut, is-host, _) start _ _ _ =
+  elim (no-bracket front rest behind (plain-host-bytes (Name name) front tt is-host) (sym start ∙ cut))
+    [ inl is ↦ absurd (no-empty-plain (Name name) tt (subst (IsHost (Name name)) is is-host)) | inr bad ↦ absurd bad ]
+bracket-parts scheme (Address (V4 a)) n written text rest inside after (front, behind, cut, is-host, _) start _ _ _ =
+  elim (no-bracket front rest behind (plain-host-bytes (Address (V4 a)) front tt is-host) (sym start ∙ cut))
+    [ inl is ↦ absurd (no-empty-plain (Address (V4 a)) tt (subst (IsHost (Address (V4 a))) is is-host)) | inr bad ↦ absurd bad ]

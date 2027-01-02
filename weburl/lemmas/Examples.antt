@@ -1,0 +1,339 @@
+-- Texts that are URLs, with their parts, and texts that are none. The checker of proofs computes each of them.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.stack_ipaddr.specs.Lemmas.Ipv6 use ipv6-sound
+from Rattle.stack_ipaddr.specs.Registry use ip
+from Rattle.stack_ipaddr.types use V4, V6
+from Rattle.stack_weburl.specs.Defs use IsUrl, is_label, is_name
+from Rattle.stack_weburl.specs.Lemmas.Checker use Refused, refuse
+from Rattle.stack_weburl.types use Address, Http, Https, Name, WebUrl
+from RattleOwnership.References use RefValue
+from std.Bool use false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use none, some
+from std.Path use refl, ◌≡◌
+from text.TextBytes use bytes
+
+abbrev pub part : List ℕ → RefValue (List ℕ)
+part text = record { now = text }
+
+-- ---- Right
+
+abbrev pub short : WebUrl
+short = record {
+  scheme = Http;
+  authority = part (bytes "good.example");
+  host = Name (part (bytes "good.example"));
+  port = 80;
+  port_written = false;
+  path = part [];
+  query = none;
+  fragment = none;
+}
+
+pub short-is : IsUrl short (bytes "http://good.example")
+short-is = (refl, (bytes "good.example", [], refl, (refl, refl), (refl, refl)), refl, tt, tt)
+
+abbrev pub long : WebUrl
+long = record {
+  scheme = Https;
+  authority = part (bytes "xn--bcher-kva.example:8443");
+  host = Name (part (bytes "xn--bcher-kva.example"));
+  port = 8443;
+  port_written = true;
+  path = part (bytes "/a//b%2F/...;v=1");
+  query = some (part (bytes "q=/../?&x=%00"));
+  fragment = some (part (bytes "it's?"));
+}
+
+pub long-is : IsUrl long (bytes "https://xn--bcher-kva.example:8443/a//b%2F/...;v=1?q=/../?&x=%00#it's?")
+long-is =
+  (refl,
+    (bytes "xn--bcher-kva.example", bytes ":8443", refl, (refl, refl), (bytes "8443", refl, (omega, refl, refl, refl, omega))),
+    refl, refl, refl)
+
+abbrev pub secure : WebUrl
+secure = record short { scheme = Https; port = 443; path = part (bytes "/") }
+
+pub secure-is : IsUrl secure (bytes "https://good.example/")
+secure-is = (refl, (bytes "good.example", [], refl, (refl, refl), (refl, refl)), refl, tt, tt)
+
+-- In AnTT's texts too, two backslashes stand for one.
+pub one-backslash : bytes "\\" ≡ [ 92 ]
+one-backslash = refl
+
+-- Without a path the host ends at the question mark, and an empty query is a query.
+abbrev pub empty-query : WebUrl
+empty-query = record short { query = some (part []) }
+
+pub empty-query-is : IsUrl empty-query (bytes "http://good.example?")
+empty-query-is = (refl, (bytes "good.example", [], refl, (refl, refl), (refl, refl)), refl, refl, tt)
+
+abbrev pub loopback : WebUrl
+loopback = record short { authority = part (bytes "127.0.0.1"); host = Address (V4 (ip 127 0 0 1)) }
+
+pub loopback-is : IsUrl loopback (bytes "http://127.0.0.1")
+loopback-is = (refl, (bytes "127.0.0.1", [], refl, (omega, refl), (refl, refl)), refl, tt, tt)
+
+abbrev pub loopback6 : WebUrl
+loopback6 = record short { authority = part (bytes "[::1]:80"); host = Address (V6 1); port_written = true }
+
+pub loopback6-is : IsUrl loopback6 (bytes "http://[::1]:80")
+loopback6-is =
+  (refl,
+    (bytes "[::1]", bytes ":80", refl, (bytes "::1", omega, refl, ipv6-sound _ _ refl),
+      (bytes "80", refl, (omega, refl, refl, refl, omega))),
+    refl, tt, tt)
+
+-- ---- Borders
+
+abbrev pub many : (count c : ℕ) → List ℕ
+many zero c = []
+many (suc count) c = c ∷ many count c
+
+pub label-63 : is_label (many 63 97) ≡ true
+label-63 = refl
+
+pub label-64 : is_label (many 64 97) ≡ false
+label-64 = refl
+
+abbrev pub long_name : (last : ℕ) → List ℕ
+long_name last = many 63 97 ++ (46 ∷ many 63 97 ++ (46 ∷ many 63 97 ++ (46 ∷ many last 97)))
+
+pub name-253 : is_name (long_name 61) ≡ true
+name-253 = refl
+
+pub name-254 : is_name (long_name 62) ≡ false
+name-254 = refl
+
+-- The last label is a number only if all of it is.
+pub not-a-number : is_name (bytes "a.1b") ≡ true
+not-a-number = refl
+
+pub not-hexadecimal : is_name (bytes "a.0xg") ≡ true
+not-hexadecimal = refl
+
+pub number-first : is_name (bytes "1.2.3.4.example") ≡ true
+number-first = refl
+
+-- ---- Wrong
+
+-- A user name in front of the host.
+pub bad-user-info : Refused (bytes "http://good.example@evil.example/")
+bad-user-info = refuse _ refl
+
+pub bad-password : Refused (bytes "http://good.example:80@evil.example/")
+bad-password = refuse _ refl
+
+-- The URL Standard reads the backslash as a slash and sees good.example. RFC 3986 has no such text, and some programs see
+-- evil.example.
+pub bad-backslash-at : Refused (bytes "http://good.example\\@evil.example/")
+bad-backslash-at = refuse _ refl
+
+pub bad-backslash : Refused (bytes "http://good.example\\.evil.example/")
+bad-backslash = refuse _ refl
+
+pub bad-hash-at : Refused (bytes "http://good.example#@evil.example/")
+bad-hash-at = refuse _ refl
+
+pub bad-question-at : Refused (bytes "http://good.example?@evil.example/")
+bad-question-at = refuse _ refl
+
+-- Here both standards see good.example. It is refused all the same: no accepted text has an at sign.
+pub bad-slash-at : Refused (bytes "http://good.example/@evil.example/")
+bad-slash-at = refuse _ refl
+
+-- The URL Standard forgives these three.
+pub bad-one-slash : Refused (bytes "http:/good.example/")
+bad-one-slash = refuse _ refl
+
+pub bad-no-slash : Refused (bytes "http:good.example/")
+bad-no-slash = refuse _ refl
+
+pub bad-three-slashes : Refused (bytes "http:///good.example/")
+bad-three-slashes = refuse _ refl
+
+pub bad-no-scheme : Refused (bytes "//good.example/")
+bad-no-scheme = refuse _ refl
+
+pub bad-other-scheme : Refused (bytes "ftp://good.example/")
+bad-other-scheme = refuse _ refl
+
+pub bad-capital-scheme : Refused (bytes "HTTP://good.example/")
+bad-capital-scheme = refuse _ refl
+
+pub bad-capital-host : Refused (bytes "http://Good.example/")
+bad-capital-host = refuse _ refl
+
+pub bad-no-host : Refused (bytes "http://")
+bad-no-host = refuse _ refl
+
+pub bad-only-port : Refused (bytes "http://:80/")
+bad-only-port = refuse _ refl
+
+-- Some programs decode the host, and others do not.
+pub bad-escaped-host : Refused (bytes "http://%65vil.example/")
+bad-escaped-host = refuse _ refl
+
+pub bad-escaped-zero : Refused (bytes "http://good.example%00.evil.example/")
+bad-escaped-zero = refuse _ refl
+
+pub bad-escaped-slash : Refused (bytes "http://good.example%2f.evil.example/")
+bad-escaped-slash = refuse _ refl
+
+-- The URL Standard reads these seven as 127.0.0.1.
+pub bad-hex-address : Refused (bytes "http://0x7f.1/")
+bad-hex-address = refuse _ refl
+
+pub bad-one-number : Refused (bytes "http://2130706433/")
+bad-one-number = refuse _ refl
+
+pub bad-octal : Refused (bytes "http://0177.0.0.1/")
+bad-octal = refuse _ refl
+
+pub bad-short-address : Refused (bytes "http://127.1/")
+bad-short-address = refuse _ refl
+
+pub bad-hex-all : Refused (bytes "http://0x7f000001/")
+bad-hex-all = refuse _ refl
+
+pub bad-address-dot : Refused (bytes "http://127.0.0.1./")
+bad-address-dot = refuse _ refl
+
+pub bad-zero-address : Refused (bytes "http://127.0.0.01/")
+bad-zero-address = refuse _ refl
+
+-- The URL Standard refuses these two, because the last label is a number.
+pub bad-five-numbers : Refused (bytes "http://1.2.3.4.5/")
+bad-five-numbers = refuse _ refl
+
+pub bad-number-end : Refused (bytes "http://good.example.0x/")
+bad-number-end = refuse _ refl
+
+pub bad-trailing-dot : Refused (bytes "http://good.example./")
+bad-trailing-dot = refuse _ refl
+
+pub bad-two-dots : Refused (bytes "http://good..example/")
+bad-two-dots = refuse _ refl
+
+pub bad-underscore : Refused (bytes "http://good_host.example/")
+bad-underscore = refuse _ refl
+
+pub bad-hyphen-front : Refused (bytes "http://-good.example/")
+bad-hyphen-front = refuse _ refl
+
+pub bad-hyphen-end : Refused (bytes "http://good-.example/")
+bad-hyphen-end = refuse _ refl
+
+pub bad-empty-port : Refused (bytes "http://good.example:/")
+bad-empty-port = refuse _ refl
+
+pub bad-port-zero : Refused (bytes "http://good.example:0/")
+bad-port-zero = refuse _ refl
+
+pub bad-port-zeros : Refused (bytes "http://good.example:0080/")
+bad-port-zeros = refuse _ refl
+
+pub bad-port-large : Refused (bytes "http://good.example:65536/")
+bad-port-large = refuse _ refl
+
+-- 65536 + 80.
+pub bad-port-wraps : Refused (bytes "http://good.example:65616/")
+bad-port-wraps = refuse _ refl
+
+-- 2^64 + 80.
+pub bad-port-wraps-far : Refused (bytes "http://good.example:18446744073709551696/")
+bad-port-wraps-far = refuse _ refl
+
+pub bad-port-sign : Refused (bytes "http://good.example:+80/")
+bad-port-sign = refuse _ refl
+
+pub bad-two-ports : Refused (bytes "http://good.example:80:81/")
+bad-two-ports = refuse _ refl
+
+-- RFC 6874 has zone ids, and the URL Standard has none.
+pub bad-zone : Refused (bytes "http://[fe80::1%25eth0]/")
+bad-zone = refuse _ refl
+
+pub bad-zone-plain : Refused (bytes "http://[fe80::1%eth0]/")
+bad-zone-plain = refuse _ refl
+
+pub bad-no-bracket : Refused (bytes "http://::1/")
+bad-no-bracket = refuse _ refl
+
+pub bad-bracket-open : Refused (bytes "http://[::1/")
+bad-bracket-open = refuse _ refl
+
+pub bad-bracket-behind : Refused (bytes "http://[::1]good.example/")
+bad-bracket-behind = refuse _ refl
+
+pub bad-bracket-four : Refused (bytes "http://[127.0.0.1]/")
+bad-bracket-four = refuse _ refl
+
+-- IPvFuture of RFC 3986.
+pub bad-future : Refused (bytes "http://[v1.a]/")
+bad-future = refuse _ refl
+
+-- The URL Standard takes these away, and a program that follows RFC 3986 may send them.
+pub bad-dots : Refused (bytes "http://good.example/a/../b")
+bad-dots = refuse _ refl
+
+pub bad-one-dot : Refused (bytes "http://good.example/./b")
+bad-one-dot = refuse _ refl
+
+pub bad-dots-end : Refused (bytes "http://good.example/a/..")
+bad-dots-end = refuse _ refl
+
+pub bad-escaped-dots : Refused (bytes "http://good.example/%2e%2E/b")
+bad-escaped-dots = refuse _ refl
+
+pub bad-half-dots : Refused (bytes "http://good.example/.%2e/b")
+bad-half-dots = refuse _ refl
+
+pub bad-bad-escape : Refused (bytes "http://good.example/%zz")
+bad-bad-escape = refuse _ refl
+
+pub bad-short-escape : Refused (bytes "http://good.example/%4")
+bad-short-escape = refuse _ refl
+
+-- The URL Standard writes %27 for it.
+pub bad-quote-in-query : Refused (bytes "http://good.example/?'")
+bad-quote-in-query = refuse _ refl
+
+pub bad-blank : Refused (bytes "http://good.example/a b")
+bad-blank = refuse _ refl
+
+pub bad-blank-front : Refused (bytes " http://good.example/")
+bad-blank-front = refuse _ refl
+
+pub bad-caret : Refused (bytes "http://good.example/^")
+bad-caret = refuse _ refl
+
+pub bad-bar : Refused (bytes "http://good.example/|")
+bad-bar = refuse _ refl
+
+pub bad-brackets-in-path : Refused (bytes "http://good.example/[1]")
+bad-brackets-in-path = refuse _ refl
+
+pub bad-two-hashes : Refused (bytes "http://good.example/#a#b")
+bad-two-hashes = refuse _ refl
+
+-- The URL Standard takes tabs and line ends out of the text, and control bytes from its ends.
+pub bad-tab : Refused (bytes "http://good.exa" ++ (9 ∷ bytes "mple/"))
+bad-tab = refuse _ refl
+
+pub bad-line-end : Refused (bytes "http://good.example/" ++ [ 10 ])
+bad-line-end = refuse _ refl
+
+pub bad-return : Refused (bytes "ht" ++ (13 ∷ bytes "tp://good.example/"))
+bad-return = refuse _ refl
+
+pub bad-zero : Refused (bytes "http://good.example" ++ (0 ∷ bytes ".evil.example/"))
+bad-zero = refuse _ refl
+
+-- Full-width digits and the full stop of Chinese, in UTF-8, which the URL Standard maps to digits and dots.
+pub bad-wide-digit : Refused (bytes "http://" ++ (0xef ∷ 0xbc ∷ 0x91 ∷ bytes "27.0.0.1/"))
+bad-wide-digit = refuse _ refl
+
+pub bad-wide-dot : Refused (bytes "http://127" ++ (0xe3 ∷ 0x80 ∷ 0x82 ∷ bytes "0.0.1/"))
+bad-wide-dot = refuse _ refl

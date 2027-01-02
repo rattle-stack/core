@@ -112,6 +112,7 @@ ABOUT = {
     "varint": "LEB128 variable-length integers for 32 and 64 bits, with the write-then-read round trip proved",
     "webhook": "Check the signature of a webhook from GitHub, from Stripe, or by the Standard Webhooks specification",
     "webpush": "Encrypted notifications to browsers (Web Push) and the VAPID token that names the sender",
+    "weburl": "Reads absolute http and https URLs strictly, so that other programs see the same host",
     "x25519": "X25519 key exchange, proved equal to the procedure of RFC 7748",
     "xwing": "Agree on a shared key with X-Wing, X25519 and ML-KEM-768 together, by version 11 of its Internet-Draft",
 }

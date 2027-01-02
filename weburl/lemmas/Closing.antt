@@ -1,0 +1,611 @@
+-- The definitions once more in other words. Each lemma holds for every text.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_hex.specs.Defs use all_hex, is_hex
+from Rattle.stack_ipaddr.specs.Defs use IsIpv6, dotted
+from Rattle.stack_ipaddr.specs.Lemmas.Closing use address-one
+from Rattle.stack_ipaddr.types use V4, V6
+from Rattle.stack_weburl.specs.Defs use
+    Authority, IsHost, IsPlain, IsPort, IsPortText, IsUrl, Optional, ahead, all, allowed, chars, decimal, default_port, digit, every,
+    hexadecimal, in_fragment, in_name, in_path, in_query, is_dots, is_label, is_name, is_number, is_path, last, marked, no_dots, plain,
+    scheme_text, split, starts_with, together, undot, empty
+from Rattle.stack_weburl.specs.Lemmas.Cutting use Free, Stopped, cut-once, is_mark, split-last, split-next, split-some
+from Rattle.stack_weburl.specs.Lemmas.Hosts use
+    authority-bytes, both, bracket-parts, dotted-no-name, every-append, every-more, in_authority, join-both, plain-parts
+from Rattle.stack_weburl.specs.Lemmas.Whole use back-cut, chars-bytes, front-cut, or_escape, path-free, path-parts
+from Rattle.stack_weburl.types use Address, Host, Http, Https, Name, Scheme, WebUrl
+from RattleOwnership.References use RefValue
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- No byte that parsers disagree about
+
+-- A visible ASCII character other than " < > @ \ ^ ` { | }. So there is no control byte, no blank, no byte of 128 or above, no at
+-- sign, 64, and no backslash, 92.
+abbrev pub Ordinary : ℕ → Type 0
+Ordinary c =
+  (33 ≤ c) × (c ≤ 126) × (c ≢ 64) × (c ≢ 92) × (c ≢ 34) × (c ≢ 60) × (c ≢ 62) × (c ≢ 94) × (c ≢ 96) × (c ≢ 123) × (c ≢ 124) × (c ≢ 125)
+
+abbrev pub Each : (ℕ → Type 0) → List ℕ → Type 0
+Each Right [] = Unit {0}
+Each Right (c ∷ rest) = Right c × Each Right rest
+
+abbrev pub ordinary : ℕ → Bool
+ordinary c =
+  leb 33 c && leb c 126
+  && not (eqb c 64 || eqb c 92 || eqb c 34 || eqb c 60 || eqb c 62 || eqb c 94 || eqb c 96 || eqb c 123 || eqb c 124 || eqb c 125)
+
+ordinary-is : (c : ℕ) → ordinary c ≡ true → Ordinary c
+ordinary-is c is =
+  (grind only is, grind only is, grind only is, grind only is, grind only is, grind only is, grind only is, grind only is, grind only is,
+    grind only is, grind only is, grind only is)
+
+each-ordinary : (text : List ℕ) → every ordinary text ≡ true → Each Ordinary text
+each-ordinary [] _ = tt
+each-ordinary (c ∷ text) is =
+  let (here, rest) = both (ordinary c) (every ordinary text) is in (ordinary-is c here, each-ordinary text rest)
+
+plain-ordinary : (c : ℕ) → plain c ≡ true → ordinary c ≡ true
+plain-ordinary c is = grind only is
+
+escape-ordinary : (a q : Bool) (c : ℕ) → or_escape (allowed a q) c ≡ true → ordinary c ≡ true
+escape-ordinary a q c is = grind only is
+
+part-ordinary : (a q : Bool) (text : List ℕ) → chars (allowed a q) text ≡ true → every ordinary text ≡ true
+part-ordinary a q text is =
+  every-more (or_escape (allowed a q)) ordinary (escape-ordinary a q) text (chars-bytes (allowed a q) text is)
+
+marked-ordinary :
+  (a q : Bool) (mark : ℕ) (part : Option (RefValue (List ℕ))) → ordinary mark ≡ true → Optional (chars (allowed a q)) part
+  → every ordinary (marked mark part) ≡ true
+marked-ordinary a q mark none _ _ = refl
+marked-ordinary a q mark (some part) here is = join-both _ _ here (part-ordinary a q part.now is)
+
+scheme-ordinary : (scheme : Scheme) → every ordinary (scheme_text scheme) ≡ true
+scheme-ordinary Http = refl
+scheme-ordinary Https = refl
+
+pub url-ordinary : (url : WebUrl) (text : List ℕ) → IsUrl url text → every ordinary text ≡ true
+url-ordinary url text (is, authority, path, query, fragment) =
+  let one = every-more in_authority ordinary (λ c known. grind only known) url.authority.now
+    (authority-bytes url.scheme url.host url.port url.port_written url.authority.now authority) in
+  let two = part-ordinary true false url.path.now (path-parts url.path.now path).1 in
+  let three = marked-ordinary false true 63 url.query refl query in
+  let four = marked-ordinary true true 35 url.fragment refl fragment in
+  ap (every ordinary) is
+    ∙ every-append ordinary (scheme_text url.scheme) _ (scheme-ordinary url.scheme)
+      (every-append ordinary (58 ∷ 47 ∷ 47 ∷ url.authority.now) _ one
+        (every-append ordinary url.path.now _ two (every-append ordinary (marked 63 url.query) _ three four)))
+
+pub url-bytes : (url : WebUrl) (text : List ℕ) → IsUrl url text → Each Ordinary text
+url-bytes url text is = each-ordinary text (url-ordinary url text is)
+
+-- ---- Which bytes a part can have: all of them, in order
+
+abbrev pub picked : (test : ℕ → Bool) (from many : ℕ) → List ℕ
+picked test from zero = []
+picked test from (suc many) = cond (test from) (from ∷ picked test (suc from) many) (picked test (suc from) many)
+
+pub name-table : picked in_name 0 256 ≡ bytes "-0123456789abcdefghijklmnopqrstuvwxyz"
+name-table = refl
+
+-- A percent sign can stand there too, with two hexadecimal digits behind it: see `escape-whole`.
+pub path-table :
+  picked in_path 0 256 ≡ bytes "!$&'()*+,-./0123456789:;=ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz~"
+path-table = refl
+
+pub query-table :
+  picked in_query 0 256 ≡ bytes "!$&()*+,-./0123456789:;=?ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz~"
+query-table = refl
+
+pub fragment-table :
+  picked in_fragment 0 256 ≡ bytes "!$&'()*+,-./0123456789:;=?ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz~"
+fragment-table = refl
+
+-- Behind every percent sign stand two hexadecimal digits.
+pub escape-whole :
+  (test : ℕ → Bool) → test 37 ≡ false → ((c : ℕ) → is_hex c ≡ true → c ≢ 37) → (text before after : List ℕ)
+  → chars test text ≡ true → text ≡ before ++ (37 ∷ after)
+  → (d e : ℕ) × (rest : List ℕ) × (after ≡ d ∷ e ∷ rest) × (is_hex d ≡ true) × (is_hex e ≡ true)
+escape-whole test no-percent hex [] before after is cut = absurd (go before cut)
+  where
+    go : (before : List ℕ) → [] ≡ before ++ (37 ∷ after) → ⊥
+    go [] bad = cc only bad
+    go (x ∷ before) bad = cc only bad
+escape-whole test no-percent hex (c ∷ []) [] after is cut =
+  let here : c ≡ 37 = cc only cut in absurd (cc only (sym is ∙ ap test here ∙ no-percent))
+escape-whole test no-percent hex (c ∷ []) (x ∷ before) after is cut = absurd (go before (cc only cut))
+  where
+    go : (before : List ℕ) → [] ≡ before ++ (37 ∷ after) → ⊥
+    go [] bad = cc only bad
+    go (y ∷ before) bad = cc only bad
+escape-whole test no-percent hex (c ∷ d ∷ []) [] after is cut =
+  let here : c ≡ 37 = cc only cut in
+  absurd (cc only (sym (both (test c) (test d) is).0 ∙ ap test here ∙ no-percent))
+escape-whole test no-percent hex (c ∷ d ∷ []) (x ∷ before) after is cut =
+  escape-whole test no-percent hex (d ∷ []) before after (both (test c) (test d) is).1 (cc only cut)
+escape-whole test no-percent hex (c ∷ d ∷ e ∷ text) before after is cut =
+  go (escape-whole test no-percent hex text) (escape-whole test no-percent hex (d ∷ e ∷ text)) (eqb c 37) refl before cut
+  where
+    Found : List ℕ → Type 0
+    Found after = (d e : ℕ) × (rest : List ℕ) × (after ≡ d ∷ e ∷ rest) × (is_hex d ≡ true) × (is_hex e ≡ true)
+    go : ((before after : List ℕ) → chars test text ≡ true → text ≡ before ++ (37 ∷ after) → Found after)
+      → ((before after : List ℕ) → chars test (d ∷ e ∷ text) ≡ true → d ∷ e ∷ text ≡ before ++ (37 ∷ after) → Found after)
+      → (b : Bool) → eqb c 37 ≡ b → (before : List ℕ) → c ∷ d ∷ e ∷ text ≡ before ++ (37 ∷ after) → Found after
+    go far next true percent before cut =
+      let here : (is_hex d && is_hex e && chars test text) ≡ true =
+        sym (ap (λ b. cond b (is_hex d && is_hex e && chars test text) (test c && chars test (d ∷ e ∷ text))) percent) ∙ is in
+      let (hexes, rest) = both (is_hex d && is_hex e) (chars test text) here in
+      let (one, two) = both (is_hex d) (is_hex e) hexes in
+      where-is before cut one two rest far
+      where
+        where-is : (before : List ℕ) → c ∷ d ∷ e ∷ text ≡ before ++ (37 ∷ after) → is_hex d ≡ true → is_hex e ≡ true
+          → chars test text ≡ true
+          → ((before after : List ℕ) → chars test text ≡ true → text ≡ before ++ (37 ∷ after) → Found after) → Found after
+        where-is [] cut one two rest far = (d, e, text, cc only cut, one, two)
+        where-is (x ∷ []) cut one two rest far = absurd (hex d one (cc only cut))
+        where-is (x ∷ y ∷ []) cut one two rest far = absurd (hex e two (cc only cut))
+        where-is (x ∷ y ∷ z ∷ before) cut one two rest far = far before after rest (cc only cut)
+    go far next false percent [] cut =
+      let here : c ≡ 37 = cc only cut in absurd (let bad : eqb c 37 ≡ true = grind only here in cc only (bad, percent))
+    go far next false percent (x ∷ before) cut =
+      let here : (test c && chars test (d ∷ e ∷ text)) ≡ true =
+        sym (ap (λ b. cond b (is_hex d && is_hex e && chars test text) (test c && chars test (d ∷ e ∷ text))) percent) ∙ is in
+      next before after (both (test c) (chars test (d ∷ e ∷ text)) here).1 (cc only cut)
+
+-- So it is in the path, the query and the fragment.
+pub part-escapes :
+  (apostrophe question : Bool) (text before after : List ℕ) → chars (allowed apostrophe question) text ≡ true
+  → text ≡ before ++ (37 ∷ after)
+  → (d e : ℕ) × (rest : List ℕ) × (after ≡ d ∷ e ∷ rest) × (is_hex d ≡ true) × (is_hex e ≡ true)
+part-escapes apostrophe question text before after =
+  escape-whole (allowed apostrophe question) (no-percent apostrophe question) (λ c hex is. absurd (cc only (sym hex ∙ ap is_hex is))) text
+    before after
+  where
+    no-percent : (a q : Bool) → allowed a q 37 ≡ false
+    no-percent true true = refl
+    no-percent true false = refl
+    no-percent false true = refl
+    no-percent false false = refl
+
+-- ---- Pieces
+
+abbrev pub join : (mark : ℕ) → List (List ℕ) → List ℕ
+join mark [] = []
+join mark (piece ∷ []) = piece
+join mark (piece ∷ next ∷ rest) = piece ++ (mark ∷ join mark (next ∷ rest))
+
+join-ahead : (mark c : ℕ) (pieces : List (List ℕ)) → join mark (ahead c pieces) ≡ c ∷ join mark pieces
+join-ahead mark c [] = refl
+join-ahead mark c (piece ∷ []) = refl
+join-ahead mark c (piece ∷ next ∷ rest) = refl
+
+join-start : (mark : ℕ) (text : List ℕ) → join mark ([] ∷ split mark text) ≡ mark ∷ join mark (split mark text)
+join-start mark text =
+  let (piece, rest, is) = split-some mark text in
+  ap (λ l. join mark ([] ∷ l)) is ∙ ap (λ l. mark ∷ join mark l) (sym is)
+
+-- The pieces with the marks between them are the text.
+pub split-join : (mark : ℕ) (text : List ℕ) → join mark (split mark text) ≡ text
+split-join mark [] = refl
+split-join mark (c ∷ text) = go (split-join mark text) (eqb c mark) refl
+  where
+    go : join mark (split mark text) ≡ text → (b : Bool) → eqb c mark ≡ b → join mark (split mark (c ∷ text)) ≡ c ∷ text
+    go same true here =
+      let is : mark ≡ c = grind only here in
+      ap (λ b. join mark (cond b ([] ∷ split mark text) (ahead c (split mark text)))) here ∙ join-start mark text
+        ∙ (λ i. is i ∷ same i)
+    go same false here =
+      ap (λ b. join mark (cond b ([] ∷ split mark text) (ahead c (split mark text)))) here ∙ join-ahead mark c (split mark text)
+        ∙ ap (λ l. c ∷ l) same
+
+-- The first piece passes a test that all pieces pass. It ends at a mark or with the text.
+pub first-passes :
+  (test : List ℕ → Bool) (mark : ℕ) (piece after : List ℕ) → all test (split mark (piece ++ after)) ≡ true
+  → Free mark mark mark piece → Stopped mark mark mark after → test piece ≡ true
+first-passes test mark piece [] is free _ =
+  (both (test piece) true
+    (sym (ap (λ l. all test (split mark l)) (append-nil piece) ∙ ap (all test) (split-last mark piece free)) ∙ is)).0
+first-passes test mark piece (c ∷ after) is free stop =
+  (both (test piece) (all test (split mark after)) (sym (ap (all test) (split-next mark piece c after free stop)) ∙ is)).0
+
+abbrev pub later : List (List ℕ) → List (List ℕ)
+later [] = []
+later (piece ∷ rest) = rest
+
+later-all : (test : List ℕ → Bool) (pieces : List (List ℕ)) → all test pieces ≡ true → all test (later pieces) ≡ true
+later-all test [] _ = refl
+later-all test (piece ∷ rest) is = (both (test piece) (all test rest) is).1
+
+later-ahead : (c : ℕ) (pieces : List (List ℕ)) → later (ahead c pieces) ≡ later pieces
+later-ahead c [] = refl
+later-ahead c (piece ∷ rest) = refl
+
+later-passes :
+  (test : List ℕ → Bool) (mark : ℕ) (before piece after : List ℕ)
+  → all test (later (split mark (before ++ (mark ∷ (piece ++ after))))) ≡ true
+  → Free mark mark mark piece → Stopped mark mark mark after → test piece ≡ true
+later-passes test mark [] piece after is free stop =
+  let here : eqb mark mark ≡ true = grind in
+  first-passes test mark piece after
+    (ap (λ b. all test (later (cond b ([] ∷ split mark (piece ++ after)) (ahead mark (split mark (piece ++ after)))))) (sym here) ∙ is)
+    free stop
+later-passes test mark (c ∷ before) piece after is free stop =
+  go (λ known. later-passes test mark before piece after known free stop) (eqb c mark) refl
+  where
+    more : List ℕ
+    more = before ++ (mark ∷ (piece ++ after))
+    go : (all test (later (split mark more)) ≡ true → test piece ≡ true) → (b : Bool) → eqb c mark ≡ b → test piece ≡ true
+    go next true here =
+      next (later-all test (split mark more)
+        (ap (λ b. all test (later (cond b ([] ∷ split mark more) (ahead c (split mark more))))) (sym here) ∙ is))
+    go next false here =
+      next (ap (all test) (sym (later-ahead c (split mark more)))
+        ∙ ap (λ b. all test (later (cond b ([] ∷ split mark more) (ahead c (split mark more))))) (sym here) ∙ is)
+
+-- And so does each piece behind a mark.
+pub piece-passes :
+  (test : List ℕ → Bool) (mark : ℕ) (before piece after : List ℕ) → all test (split mark (before ++ (mark ∷ (piece ++ after)))) ≡ true
+  → Free mark mark mark piece → Stopped mark mark mark after → test piece ≡ true
+piece-passes test mark before piece after is = later-passes test mark before piece after (later-all test _ is)
+
+-- ---- Dot segments
+
+abbrev pub Among : List ℕ → List (List ℕ) → Type 0
+Among text [] = ⊥
+Among text (one ∷ rest) = (text ≡ one) ⊎ Among text rest
+
+-- All the spellings of "." and "..".
+abbrev pub dot_segments : List (List ℕ)
+dot_segments =
+  [ bytes ".", bytes "%2e", bytes "%2E", bytes "..", bytes ".%2e", bytes ".%2E", bytes "%2e.", bytes "%2E.", bytes "%2e%2e",
+    bytes "%2e%2E", bytes "%2E%2e", bytes "%2E%2E" ]
+
+pub dots-known : all is_dots dot_segments ≡ true
+dots-known = refl
+
+-- What undot takes away: nothing, or one dot.
+undot-is :
+  (text : List ℕ)
+  → (text ≡ undot text) ⊎ (text ≡ 46 ∷ undot text) ⊎ (text ≡ 37 ∷ 50 ∷ 69 ∷ undot text) ⊎ (text ≡ 37 ∷ 50 ∷ 101 ∷ undot text)
+undot-is [] = inl refl
+undot-is (c ∷ []) = go (eqb c 46) refl
+  where
+    go : (b : Bool) → eqb c 46 ≡ b
+      → ([ c ] ≡ cond b [] [ c ]) ⊎ ([ c ] ≡ 46 ∷ cond b [] [ c ]) ⊎ ([ c ] ≡ 37 ∷ 50 ∷ 69 ∷ cond b [] [ c ])
+        ⊎ ([ c ] ≡ 37 ∷ 50 ∷ 101 ∷ cond b [] [ c ])
+    go true here = let is : c ≡ 46 = grind only here in inr (inl (λ i. [ is i ]))
+    go false here = inl refl
+undot-is (c ∷ d ∷ []) = go (eqb c 46) refl
+  where
+    go : (b : Bool) → eqb c 46 ≡ b
+      → ([ c, d ] ≡ cond b [ d ] [ c, d ]) ⊎ ([ c, d ] ≡ 46 ∷ cond b [ d ] [ c, d ]) ⊎ ([ c, d ] ≡ 37 ∷ 50 ∷ 69 ∷ cond b [ d ] [ c, d ])
+        ⊎ ([ c, d ] ≡ 37 ∷ 50 ∷ 101 ∷ cond b [ d ] [ c, d ])
+    go true here = let is : c ≡ 46 = grind only here in inr (inl (λ i. [ is i, d ]))
+    go false here = inl refl
+undot-is (c ∷ d ∷ e ∷ rest) = go (eqb c 46) refl (eqb c 37 && eqb d 50 && (eqb e 69 || eqb e 101)) refl
+  where
+    whole : List ℕ
+    whole = c ∷ d ∷ e ∷ rest
+    go : (b : Bool) → eqb c 46 ≡ b → (q : Bool) → (eqb c 37 && eqb d 50 && (eqb e 69 || eqb e 101)) ≡ q
+      → (whole ≡ cond b (d ∷ e ∷ rest) (cond q rest whole)) ⊎ (whole ≡ 46 ∷ cond b (d ∷ e ∷ rest) (cond q rest whole))
+        ⊎ (whole ≡ 37 ∷ 50 ∷ 69 ∷ cond b (d ∷ e ∷ rest) (cond q rest whole))
+        ⊎ (whole ≡ 37 ∷ 50 ∷ 101 ∷ cond b (d ∷ e ∷ rest) (cond q rest whole))
+    go true here q _ = let is : c ≡ 46 = grind only here in inr (inl (λ i. is i ∷ d ∷ e ∷ rest))
+    go false here false _ = inl refl
+    go false here true there =
+      let one : c ≡ 37 = grind only there in
+      let two : d ≡ 50 = grind only there in
+      let three : (e ≡ 69) ⊎ (e ≡ 101) = grind only there in
+      elim three
+        [ inl big ↦ inr (inr (inl (λ i. one i ∷ two i ∷ big i ∷ rest))) | inr small-e ↦ inr (inr (inr (λ i. one i ∷ two i ∷ small-e i ∷ rest))) ]
+
+abbrev pub full : List ℕ → Bool
+full text = not (empty text)
+
+dots-pick :
+  (text rest : List ℕ) → full text ≡ true
+  → (text ≡ rest) ⊎ (text ≡ 46 ∷ rest) ⊎ (text ≡ 37 ∷ 50 ∷ 69 ∷ rest) ⊎ (text ≡ 37 ∷ 50 ∷ 101 ∷ rest)
+  → (rest ≡ []) ⊎ (rest ≡ [ 46 ]) ⊎ (rest ≡ [ 37, 50, 69 ]) ⊎ (rest ≡ [ 37, 50, 101 ]) → Among text dot_segments
+dots-pick text rest some-text (inl a) (inl b) = absurd (cc only (sym some-text, ap full (a ∙ b)))
+dots-pick text rest some-text (inl a) (inr (inl b)) = inl (a ∙ (λ i. b i))
+dots-pick text rest some-text (inl a) (inr (inr (inl b))) = inr (inr (inl (a ∙ (λ i. b i))))
+dots-pick text rest some-text (inl a) (inr (inr (inr b))) = inr (inl (a ∙ (λ i. b i)))
+dots-pick text rest some-text (inr (inl a)) (inl b) = inl (a ∙ (λ i. 46 ∷ b i))
+dots-pick text rest some-text (inr (inl a)) (inr (inl b)) = inr (inr (inr (inl (a ∙ (λ i. 46 ∷ b i)))))
+dots-pick text rest some-text (inr (inl a)) (inr (inr (inl b))) = inr (inr (inr (inr (inr (inl (a ∙ (λ i. 46 ∷ b i)))))))
+dots-pick text rest some-text (inr (inl a)) (inr (inr (inr b))) = inr (inr (inr (inr (inl (a ∙ (λ i. 46 ∷ b i))))))
+dots-pick text rest some-text (inr (inr (inl a))) (inl b) = inr (inr (inl (a ∙ (λ i. 37 ∷ 50 ∷ 69 ∷ b i))))
+dots-pick text rest some-text (inr (inr (inl a))) (inr (inl b)) = inr (inr (inr (inr (inr (inr (inr (inl (a ∙ (λ i. 37 ∷ 50 ∷ 69 ∷ b i)))))))))
+dots-pick text rest some-text (inr (inr (inl a))) (inr (inr (inl b))) = inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl (a ∙ (λ i. 37 ∷ 50 ∷ 69 ∷ b i)))))))))))))
+dots-pick text rest some-text (inr (inr (inl a))) (inr (inr (inr b))) = inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl (a ∙ (λ i. 37 ∷ 50 ∷ 69 ∷ b i))))))))))))
+dots-pick text rest some-text (inr (inr (inr a))) (inl b) = inr (inl (a ∙ (λ i. 37 ∷ 50 ∷ 101 ∷ b i)))
+dots-pick text rest some-text (inr (inr (inr a))) (inr (inl b)) = inr (inr (inr (inr (inr (inr (inl (a ∙ (λ i. 37 ∷ 50 ∷ 101 ∷ b i))))))))
+dots-pick text rest some-text (inr (inr (inr a))) (inr (inr (inl b))) = inr (inr (inr (inr (inr (inr (inr (inr (inr (inl (a ∙ (λ i. 37 ∷ 50 ∷ 101 ∷ b i)))))))))))
+dots-pick text rest some-text (inr (inr (inr a))) (inr (inr (inr b))) = inr (inr (inr (inr (inr (inr (inr (inr (inl (a ∙ (λ i. 37 ∷ 50 ∷ 101 ∷ b i))))))))))
+
+-- There are no others.
+pub dots-all : (text : List ℕ) → is_dots text ≡ true → Among text dot_segments
+dots-all text is =
+  let (some-text, none-left) = both (full text) (empty (undot (undot text))) is in
+  let nothing : undot (undot text) ≡ [] = empty-is (undot (undot text)) none-left in
+  let second : (undot text ≡ []) ⊎ (undot text ≡ [ 46 ]) ⊎ (undot text ≡ [ 37, 50, 69 ]) ⊎ (undot text ≡ [ 37, 50, 101 ]) =
+    subst
+      (λ l. (undot text ≡ l) ⊎ (undot text ≡ 46 ∷ l) ⊎ (undot text ≡ 37 ∷ 50 ∷ 69 ∷ l) ⊎ (undot text ≡ 37 ∷ 50 ∷ 101 ∷ l))
+      nothing (undot-is (undot text)) in
+  dots-pick text (undot text) some-text (undot-is text) second
+  where
+    empty-is : (l : List ℕ) → empty l ≡ true → l ≡ []
+    empty-is [] _ = refl
+    empty-is (c ∷ l) bad = absurd (cc only bad)
+
+-- No segment of the path is one of them.
+pub path-no-dots :
+  (url : WebUrl) (text before segment after : List ℕ) → IsUrl url text → url.path.now ≡ before ++ (47 ∷ (segment ++ after))
+  → Free 47 47 47 segment → Stopped 47 47 47 after → is_dots segment ≡ false
+path-no-dots url text before segment after is cut free stop =
+  let pieces : all (λ s. not (is_dots s)) (split 47 (before ++ (47 ∷ (segment ++ after)))) ≡ true =
+    ap no_dots (sym cut) ∙ (path-parts url.path.now is.2).2 in
+  let passes : not (is_dots segment) ≡ true = piece-passes (λ s. not (is_dots s)) 47 before segment after pieces free stop in
+  grind only passes
+
+-- The path is empty or starts with a slash.
+pub path-rooted :
+  (url : WebUrl) (text : List ℕ) → IsUrl url text → (url.path.now ≡ []) ⊎ ((rest : List ℕ) × (url.path.now ≡ 47 ∷ rest))
+path-rooted url text is = go url.path.now (path-parts url.path.now is.2).0
+  where
+    go : (path : List ℕ) → (empty path || starts_with 47 path) ≡ true → (path ≡ []) ⊎ ((rest : List ℕ) × (path ≡ 47 ∷ rest))
+    go [] _ = inl refl
+    go (c ∷ rest) known = let here : c ≡ 47 = grind only known in inr (rest, λ i. here i ∷ rest)
+
+-- ---- Names
+
+-- The first byte and the last one are letters or digits, all are letters, digits or hyphens, and there are 1 to 63.
+abbrev pub Label : List ℕ → Type 0
+Label text =
+  (1 ≤ length text) × (length text ≤ 63) × (every in_name text ≡ true) × (starts_with 45 text ≡ false) × (last 45 text ≢ 45)
+
+pub label-is : (text : List ℕ) → is_label text ≡ true → Label text
+label-is [] is = absurd (cc only is)
+label-is (c ∷ text) is =
+  let bytes-right : Bool = every in_name (c ∷ text) in
+  let ends : Bool = not (eqb c 45) && not (eqb (last c text) 45) in
+  let (front, short) = both (ends && bytes-right) (leb (length (c ∷ text)) 63) is in
+  let (edges, all-right) = both ends bytes-right front in
+  let (one, two) = both (not (eqb c 45)) (not (eqb (last c text) 45)) edges in
+  (omega, grind only short, all-right, grind only one, grind only two)
+
+pub is-label : (text : List ℕ) → Label text → is_label text ≡ true
+is-label [] (long, _, _, _, _) = absurd (omega only long)
+is-label (c ∷ text) (_, short, all-right, one, two) =
+  let first : not (eqb c 45) ≡ true = grind only one in
+  let second : not (eqb (last c text) 45) ≡ true = grind only two in
+  let third : leb (length (c ∷ text)) 63 ≡ true = grind only short in
+  join-both _ _ (join-both _ _ (join-both _ _ first second) all-right) third
+
+-- A name: labels with dots between them, 253 bytes at most, and the last label is not what the URL Standard takes for a number.
+abbrev pub Labels : List (List ℕ) → Type 0
+Labels [] = Unit {0}
+Labels (label ∷ rest) = Label label × Labels rest
+
+abbrev pub Number : List ℕ → Type 0
+Number text = (every digit text ≡ true) ⊎ ((rest : List ℕ) × (text ≡ 48 ∷ 120 ∷ rest) × (all_hex rest ≡ true))
+
+labels-is : (pieces : List (List ℕ)) → all is_label pieces ≡ true → Labels pieces
+labels-is [] _ = tt
+labels-is (label ∷ rest) is =
+  let (here, more) = both (is_label label) (all is_label rest) is in (label-is label here, labels-is rest more)
+
+is-labels : (pieces : List (List ℕ)) → Labels pieces → all is_label pieces ≡ true
+is-labels [] _ = refl
+is-labels (label ∷ rest) (here, more) = join-both _ _ (is-label label here) (is-labels rest more)
+
+pub number-known : (text : List ℕ) → Number text → is_number text ≡ true
+number-known text (inl digits) = ap (λ b. b || hexadecimal text) digits
+number-known text (inr (rest, is, hex)) =
+  let right : hexadecimal text ≡ true = ap hexadecimal is ∙ hex in
+  grind only right
+
+pub number-is : (text : List ℕ) → is_number text ≡ true → Number text
+number-is text is = go (every digit text) refl text refl
+  where
+    go : (b : Bool) → every digit text ≡ b → (l : List ℕ) → text ≡ l → Number text
+    go true digits l _ = inl digits
+    go false digits [] same = inl (ap (every digit) same)
+    go false digits (c ∷ []) same =
+      absurd (cc only (sym is ∙ ap (λ b. b || hexadecimal text) digits ∙ ap hexadecimal same))
+    go false digits (c ∷ d ∷ rest) same =
+      let right : (eqb c 48 && eqb d 120 && all_hex rest) ≡ true =
+        sym (ap hexadecimal same) ∙ sym (ap (λ b. b || hexadecimal text) digits) ∙ is in
+      let one : c ≡ 48 = grind only right in
+      let two : d ≡ 120 = grind only right in
+      let three : all_hex rest ≡ true = grind only right in
+      inr (rest, same ∙ (λ i. one i ∷ two i ∷ rest), three)
+
+abbrev pub NameOf : List ℕ → List (List ℕ) → Type 0
+NameOf text labels =
+  (text ≡ join 46 labels) × (length text ≤ 253) × Labels labels × (Number (Rattle.stack_weburl.specs.Defs.final labels) → ⊥)
+
+pub name-is : (text : List ℕ) → is_name text ≡ true → NameOf text (split 46 text)
+name-is text is =
+  let pieces = split 46 text in
+  let (short, good) = both (leb (length text) 253) (Rattle.stack_weburl.specs.Defs.labels text) is in
+  let (one, two) = both (all is_label pieces) (not (is_number (Rattle.stack_weburl.specs.Defs.final pieces))) good in
+  (sym (split-join 46 text), grind only short, labels-is pieces one,
+    λ number. absurd (let yes-number = number-known _ number in grind only (two, yes-number)))
+
+pub is-name : (text : List ℕ) → NameOf text (split 46 text) → is_name text ≡ true
+is-name text (_, short, labels, no-number) =
+  let pieces = split 46 text in
+  let one : leb (length text) 253 ≡ true = grind only short in
+  let two : not (is_number (Rattle.stack_weburl.specs.Defs.final pieces)) ≡ true =
+    go (is_number (Rattle.stack_weburl.specs.Defs.final pieces)) refl in
+  join-both _ _ one (join-both _ _ (is-labels pieces labels) two)
+  where
+    go : (b : Bool) → is_number (Rattle.stack_weburl.specs.Defs.final (split 46 text)) ≡ b → not b ≡ true
+    go true is = absurd (no-number (number-is _ is))
+    go false _ = refl
+
+-- ---- The port
+
+pub port-range : (url : WebUrl) (text : List ℕ) → IsUrl url text → (1 ≤ url.port) × (url.port ≤ 65535)
+port-range url text (_, (_, behind, _, _, port), _, _, _) = go url.scheme url.port url.port_written behind port
+  where
+    first : (digits : List ℕ) (n : ℕ) → IsPort n digits → (1 ≤ n) × (n ≤ 65535)
+    first [] n (long, _, _, _, _) = absurd (omega only long)
+    first (c ∷ digits) n (_, right, no-zero, is, small-n) =
+      let (here, _) = both (digit c) (every digit digits) right in
+      let low : 48 < c = grind only (here, no-zero) in
+      let more = Rattle.stack_weburl.specs.Lemmas.Steps.grows (0 * 10 + (c - 48)) digits in
+      (omega only (low, more, is), omega only small-n)
+    go : (scheme : Scheme) (n : ℕ) (written : Bool) (behind : List ℕ) → IsPortText scheme n written behind → (1 ≤ n) × (n ≤ 65535)
+    go Http n false behind (is, _) = (omega only is, omega only is)
+    go Https n false behind (is, _) = (omega only is, omega only is)
+    go scheme n true behind (digits, _, port) = first digits n port
+
+-- ---- One text, one reading
+
+port-one :
+  (scheme : Scheme) (n m : ℕ) (v w : Bool) (text : List ℕ) → IsPortText scheme n v text → IsPortText scheme m w text
+  → (n ≡ m) × (v ≡ w)
+port-one scheme n m false false text (one, _) (two, _) = (one ∙ sym two, refl)
+port-one scheme n m false true text (_, one) (digits, two, _) = absurd (cc only (sym one ∙ two))
+port-one scheme n m true false text (digits, one, _) (_, two) = absurd (cc only (sym one ∙ two))
+port-one scheme n m true true text (x, one, (_, _, _, is, _)) (y, two, (_, _, _, is', _)) =
+  let same : x ≡ y = cc only (sym one ∙ two) in (sym is ∙ ap (decimal 0) same ∙ is', refl)
+
+plain-one : (one other : Host) (text : List ℕ) → IsPlain one → IsPlain other → IsHost one text → IsHost other text → one ≡ other
+plain-one (Name x) (Name y) text _ _ (one, _) (two, _) = λ i. Name (record { now = (one ∙ sym two) i })
+plain-one (Name x) (Address (V4 b)) text _ _ (_, is) (fits, four) =
+  absurd (cc only (sym is ∙ ap is_name four ∙ dotted-no-name b fits))
+plain-one (Address (V4 a)) (Name y) text _ _ (fits, four) (_, is) =
+  absurd (cc only (sym is ∙ ap is_name four ∙ dotted-no-name a fits))
+plain-one (Address (V4 a)) (Address (V4 b)) text _ _ (small-a, one) (small-b, two) =
+  ap Address (address-one (V4 a) (V4 b) text small-a small-b one two)
+plain-one (Address (V6 a)) other text bad _ _ _ = absurd bad
+plain-one (Name x) (Address (V6 b)) text _ bad _ _ = absurd bad
+plain-one (Address (V4 a)) (Address (V6 b)) text _ bad _ _ = absurd bad
+
+abbrev pub before : ℕ → List ℕ → List ℕ
+before mark [] = []
+before mark (c ∷ text) = cond (eqb c mark) [] (c ∷ before mark text)
+
+abbrev pub behind : ℕ → List ℕ → List ℕ
+behind mark [] = []
+behind mark (c ∷ text) = cond (eqb c mark) (c ∷ text) (behind mark text)
+
+-- Every text can be cut at a mark.
+pub cut-is :
+  (mark : ℕ) (text : List ℕ)
+  → (text ≡ before mark text ++ behind mark text) × Free mark mark mark (before mark text) × Stopped mark mark mark (behind mark text)
+cut-is mark [] = (refl, tt, tt)
+cut-is mark (c ∷ text) = go (cut-is mark text) (eqb c mark) refl
+  where
+    go : (text ≡ before mark text ++ behind mark text) × Free mark mark mark (before mark text) × Stopped mark mark mark (behind mark text)
+      → (b : Bool) → eqb c mark ≡ b
+      → (c ∷ text ≡ cond b [] (c ∷ before mark text) ++ cond b (c ∷ text) (behind mark text))
+        × Free mark mark mark (cond b [] (c ∷ before mark text)) × Stopped mark mark mark (cond b (c ∷ text) (behind mark text))
+    go _ true here = (refl, tt, grind only here)
+    go (whole, free, stop) false here = (ap (λ l. c ∷ l) whole, (grind only here, free), stop)
+
+pub authority-one :
+  (scheme : Scheme) (one other : Host) (n m : ℕ) (v w : Bool) (text : List ℕ) → Authority scheme one n v text
+  → Authority scheme other m w text → (one ≡ other) × (n ≡ m) × (v ≡ w)
+authority-one scheme one other n m v w text is is' = go (starts_with 91 text) refl
+  where
+    Same : Type 0
+    Same = (one ≡ other) × (n ≡ m) × (v ≡ w)
+    bracket : (l : List ℕ) → text ≡ l → starts_with 91 l ≡ true → Same
+    bracket [] _ bad = absurd (cc only bad)
+    bracket (c ∷ rest) start here =
+      let first : c ≡ 91 = grind only here in
+      let start' : text ≡ 91 ∷ rest = start ∙ (λ i. first i ∷ rest) in
+      let (whole, free, stop) = cut-is 93 rest in
+      let (a, x, one-is, fits, right, cut, port) = bracket-parts scheme one n v text rest _ _ is start' whole free stop in
+      let (b, y, other-is, fits', right', cut', port') = bracket-parts scheme other m w text rest _ _ is' start' whole free stop in
+      let tails : x ≡ y = cc only (sym cut ∙ cut') in
+      let (ports, writtens) = port-one scheme n m v w x port (subst (IsPortText scheme m w) (sym tails) port') in
+      (one-is ∙ ap Address (address-one (V6 a) (V6 b) _ fits fits' right right') ∙ sym other-is, ports, writtens)
+    go : (b : Bool) → starts_with 91 text ≡ b → Same
+    go true here = bracket text refl here
+    go false here =
+      let (whole, free, stop) = cut-is 58 text in
+      let not : starts_with 91 text ≡ true → ⊥ = λ known. absurd (cc only (known, here)) in
+      let (plain-a, host, port) = plain-parts scheme one n v text _ _ is not whole free stop in
+      let (plain-b, host', port') = plain-parts scheme other m w text _ _ is' not whole free stop in
+      let (ports, writtens) = port-one scheme n m v w _ port port' in
+      (plain-one one other _ plain-a plain-b host host', ports, writtens)
+
+-- A text is at most one URL.
+pub url-one : (one other : WebUrl) (text : List ℕ) → IsUrl one text → IsUrl other text → one ≡ other
+url-one one other text is is' =
+  let (start, authority', path', query', _) = is' in
+  let bytes' = authority-bytes other.scheme other.host other.port other.port_written other.authority.now authority' in
+  let free = Rattle.stack_weburl.specs.Lemmas.Hosts.every-free in_authority 47 63 35 (λ c known. grind only known) other.authority.now bytes' in
+  let (scheme, authority, tail) =
+    front-cut one text other.scheme _ other.authority.now (other.path.now ++ (marked 63 other.query ++ marked 35 other.fragment)) is start
+      refl free (Rattle.stack_weburl.specs.Lemmas.Whole.tail-stops other.path.now other.query other.fragment path') in
+  let (no-hash, no-question) = path-free other.path.now path' in
+  let (path, query, fragment) =
+    back-cut one.path.now one.query one.fragment _ (other.path.now ++ marked 63 other.query) other.path.now other.query other.fragment
+      is.2 is.3 tail (sym (append_assoc other.path.now (marked 63 other.query) (marked 35 other.fragment)))
+      (Rattle.stack_weburl.specs.Lemmas.Whole.free-append 35 35 35 other.path.now (marked 63 other.query) no-hash
+        (Rattle.stack_weburl.specs.Lemmas.Whole.query-free other.query query')) refl no-question in
+  let right : Authority other.scheme one.host one.port one.port_written other.authority.now =
+    subst (λ s. Authority s one.host one.port one.port_written other.authority.now) scheme
+      (subst (Authority one.scheme one.host one.port one.port_written) authority is.1) in
+  let (host, port, written) =
+    authority-one other.scheme one.host other.host one.port other.port one.port_written other.port_written other.authority.now right
+      authority' in
+  λ i. record {
+    scheme = scheme i;
+    authority = record { now = authority i };
+    host = host i;
+    port = port i;
+    port_written = written i;
+    path = record { now = path i };
+    query = query i;
+    fragment = fragment i;
+  }
+
+-- ---- Where the host ends
+
+-- The authority is what stands between "//" and the first "/", "?" or "#", or the end of the text.
+pub authority-ends :
+  (url : WebUrl) (text : List ℕ) (scheme : Scheme) (front behind : List ℕ) → IsUrl url text
+  → text ≡ scheme_text scheme ++ (58 ∷ 47 ∷ 47 ∷ (front ++ behind)) → Free 47 63 35 front → Stopped 47 63 35 behind
+  → (url.scheme ≡ scheme) × (url.authority.now ≡ front)
+authority-ends url text scheme front behind is start free stop =
+  let (one, two, _) = front-cut url text scheme (front ++ behind) front behind is start refl free stop in (one, two)
+
+-- If no bracket stands in front of it, the host is what stands before the first colon, or all of it.
+pub host-ends :
+  (url : WebUrl) (text front behind : List ℕ) → IsUrl url text → starts_with 91 url.authority.now ≡ false
+  → url.authority.now ≡ front ++ behind → Free 58 58 58 front → Stopped 58 58 58 behind
+  → IsHost url.host front × IsPortText url.scheme url.port url.port_written behind
+host-ends url text front behind (_, authority, _, _, _) no-bracket cut free stop =
+  let (_, host, port) =
+    plain-parts url.scheme url.host url.port url.port_written url.authority.now front behind authority
+      (λ known. absurd (cc only (known, no-bracket))) cut free stop in
+  (host, port)
+
+-- If one does, the host is the IPv6 address before the first closing bracket.
+pub bracket-ends :
+  (url : WebUrl) (text inside behind : List ℕ) → IsUrl url text → url.authority.now ≡ 91 ∷ (inside ++ (93 ∷ behind))
+  → Free 93 93 93 inside
+  → (a : ℕ) × (url.host ≡ Address (V6 a)) × IsIpv6 a inside × IsPortText url.scheme url.port url.port_written behind
+bracket-ends url text inside behind (_, authority, _, _, _) cut free =
+  let (a, rest, host, _, right, same, port) =
+    bracket-parts url.scheme url.host url.port url.port_written url.authority.now _ inside (93 ∷ behind) authority cut refl free refl in
+  let tail : rest ≡ behind = cc only same in
+  (a, host, right, subst (IsPortText url.scheme url.port url.port_written) tail port)
+
+-- And no IPv4 address is a name, in any accepted URL.
+pub name-no-address : (name : RefValue (List ℕ)) (text : List ℕ) (a : ℕ) → IsHost (Name name) text → a < 2 ^ 32 → text ≡ dotted a → ⊥
+name-no-address name text a (_, is) fits four = absurd (cc only (sym is ∙ ap is_name four ∙ dotted-no-name a fits))
