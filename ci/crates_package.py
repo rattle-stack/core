@@ -74,6 +74,7 @@ ABOUT = {
     "hpkep256": "Hybrid public key encryption in base and PSK mode, proved equal to RFC 9180, for P-256 with AES-128-GCM or ChaCha20-Poly1305",
     "httpsig": "HTTP Message Signatures of RFC 9421 with Ed25519, for requests from bots and agents",
     "inverse": "Modular inverses for 32- and 64-bit numbers, proved correct, complete and unique",
+    "ipaddr": "Reads and writes IPv4 and IPv6 addresses and networks, and tells which are globally reachable by the IANA registries",
     "json": "A strict JSON reader that copies nothing: it accepts exactly the texts of RFC 8259, up to 128 levels",
     "jwk": "Find the Ed25519 or P-256 public key for a token in the key set that a login server publishes",
     "jws": "Signed tokens in the compact form of RFC 7515, the outer layer of JSON Web Tokens, with HS256, Ed25519 and ES256",

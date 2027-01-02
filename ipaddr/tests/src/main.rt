@@ -1,0 +1,102 @@
+//! Use stack_ipaddr from another crate, and run the generated cases. It returns zero, or the number of the first group of cases
+//! with one that fails.
+#![total]
+
+mod cases;
+
+use stack_ipaddr::{Address, is_global, read_address, read_ipv4, read_ipv6, read_network, unmapped, write_address};
+
+ghost { use Rattle.stack_ipaddr.specs.Networks as networks };
+
+/// The example of the README: an address that a user gave, if a server may connect to it. Connect to what comes back, and not to
+/// a name. Proved from the contracts.
+fn target(text: &[u8]) -> Option<Address>
+    ensures reachable { (it : _) → result ≡ Some it → networks.global it ≡ true }
+{
+    let address = unmapped(read_address(text)?);
+    if is_global(address) { Some(address) } else { None }
+}
+
+/// Write an address and read it again. Proved from the contracts: the same address comes back.
+fn there_and_back(address: Address) -> Option<Address>
+    ensures back { result ≡ Some address }
+{
+    let mut out = [0u8; 39];
+    let size = write_address(address, &mut out);
+    let (text, _) = out.split_at(size);
+    read_address(text)
+}
+
+fn same_address(found: Option<Address>, expected: Option<Address>) -> bool {
+    match (found, expected) {
+        (Some(a), Some(b)) => a == b,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// Read a text with each of the three readers.
+fn reads(text: &[u8], expected: Option<Address>) -> bool {
+    let four = match read_ipv4(text) {
+        Some(a) => Some(Address::V4(a)),
+        None => None,
+    };
+    let six = match read_ipv6(text) {
+        Some(a) => Some(Address::V6(a)),
+        None => None,
+    };
+    let (want_four, want_six) = match expected {
+        Some(Address::V4(_)) => (expected, None),
+        _ => (None, expected),
+    };
+    same_address(read_address(text), expected) && same_address(four, want_four) && same_address(six, want_six)
+}
+
+/// Write an address to a buffer with other bytes in it. The text has to be there and nothing else changed, and it is read again.
+fn writes(address: Address, text: &[u8]) -> bool {
+    let mut out = [165u8; 39];
+    let size = write_address(address, &mut out);
+    let Some((front, rest)) = out.split_at_checked(size) else { return false; };
+    let mut kept = true;
+    for &byte in rest {
+        kept = kept & (byte == 165);
+    }
+    kept && front == text && reads(text, Some(address)) && same_address(there_and_back(address), Some(address))
+}
+
+fn network(text: &[u8], start: Option<Address>, length: u8) -> bool {
+    match read_network(text) {
+        Some(net) => same_address(Some(net.start()), start) && net.length() == length && net.contains(net.start()),
+        None => start.is_none(),
+    }
+}
+
+fn inside(block: &[u8], text: &[u8], expected: bool) -> bool {
+    let Some(net) = read_network(block) else { return false; };
+    let Some(address) = read_address(text) else { return false; };
+    net.contains(address) == expected
+}
+
+fn reaches(address: Address, expected: bool) -> bool {
+    is_global(address) == expected
+}
+
+fn main() -> u8 {
+    // The addresses of a cloud's metadata service and of this computer, as they are and inside of IPv6 addresses.
+    if target(b"169.254.169.254").is_some()
+        || target(b"::ffff:169.254.169.254").is_some()
+        || target(b"64:ff9b::a9fe:a9fe").is_some()
+        || target(b"127.0.0.1").is_some()
+        || target(b"::1").is_some()
+        || target(b"0177.0.0.1").is_some()
+    {
+        return 1;
+    }
+    if !same_address(target(b"8.8.8.8"), Some(Address::V4(0x08080808)))
+        || !same_address(target(b"::ffff:8.8.8.8"), Some(Address::V4(0x08080808)))
+        || target(b"2606:4700:4700::1111").is_none()
+    {
+        return 2;
+    }
+    cases::all()
+}

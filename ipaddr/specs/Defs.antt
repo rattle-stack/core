@@ -1,0 +1,96 @@
+-- What the text of an IP address is. A byte is a natural number below 256, and a text is the list of its bytes.
+-- An IPv4 address is a number below 2^32 and an IPv6 address a number below 2^128. The first bit of the address is
+-- the highest one of the number.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_hex.specs.Defs use all_hex, value
+from native.Bool use leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- ---- IPv4
+
+-- RFC 3986, section 3.2.2:
+--   IPv4address = dec-octet "." dec-octet "." dec-octet "." dec-octet
+--   dec-octet   = DIGIT                 ; 0-9
+--               / %x31-39 DIGIT         ; 10-99
+--               / "1" 2DIGIT            ; 100-199
+--               / "2" %x30-34 DIGIT     ; 200-249
+--               / "25" %x30-35          ; 250-255
+-- So each number below 256 has one text, and that has no zero in front.
+abbrev pub decimal : ℕ → List ℕ
+decimal n =
+  cond (ltb n 10) [ 48 + n ]
+    (cond (ltb n 100) [ 48 + n / 10, 48 + n % 10 ]
+      [ 48 + n / 100, 48 + n / 10 % 10, 48 + n % 10 ])
+
+-- The written form of an IPv4 address. 46 is the dot.
+abbrev pub dotted : ℕ → List ℕ
+dotted a =
+  decimal (a / 2 ^ 24)
+  ++ (46 ∷ (decimal (a / 2 ^ 16 % 256)
+  ++ (46 ∷ (decimal (a / 2 ^ 8 % 256)
+  ++ (46 ∷ decimal (a % 256))))))
+
+-- ---- IPv6
+
+-- RFC 4291, section 2.2: "the 'x's are one to four hexadecimal digits of the eight 16-bit pieces of the address." And:
+-- "it is not necessary to write the leading zeros in an individual field, but there must be at least one numeral in
+-- every field". all_hex and value are those of stack_hex, and take both cases of letters.
+abbrev pub hex_number : (so_far : ℕ) → List ℕ → ℕ
+hex_number so_far [] = so_far
+hex_number so_far (c ∷ rest) = hex_number (so_far * 16 + value c) rest
+
+abbrev pub IsGroup : ℕ → List ℕ → Type 0
+IsGroup g text = (1 ≤ length text) × (length text ≤ 4) × (all_hex text ≡ true) × (hex_number 0 text ≡ g)
+
+-- "1. The preferred form is x:x:x:x:x:x:x:x". These are any number of pieces, with a colon, 58, between each two.
+abbrev pub Groups : List ℕ → List ℕ → Type 0
+Groups [] text = text ≡ []
+Groups (g ∷ []) text = IsGroup g text
+Groups (g ∷ h ∷ more) text =
+  (first rest : List ℕ) × (text ≡ first ++ (58 ∷ rest)) × IsGroup g first × Groups (h ∷ more) rest
+
+-- "3. An alternative form [...] is x:x:x:x:x:x:d.d.d.d, where the 'x's are the hexadecimal values of the six high-order
+-- 16-bit pieces of the address, and the 'd's are the decimal values of the four low-order 8-bit pieces of the address
+-- (standard IPv4 representation)." So the last two pieces may be written as an IPv4 address.
+abbrev pub Pieces : List ℕ → List ℕ → Type 0
+Pieces [] text = text ≡ []
+Pieces (g ∷ []) text = IsGroup g text
+Pieces (g ∷ h ∷ more) text =
+  ((more ≡ []) × (g < 2 ^ 16) × (h < 2 ^ 16) × (text ≡ dotted (g * 2 ^ 16 + h)))
+  ⊎ ((first rest : List ℕ) × (text ≡ first ++ (58 ∷ rest)) × IsGroup g first × Pieces (h ∷ more) rest)
+
+abbrev pub zeros : ℕ → List ℕ
+zeros zero = []
+zeros (suc n) = 0 ∷ zeros n
+
+-- "2. [...] The use of "::" indicates one or more groups of 16 bits of zeros. The "::" can only appear once in an
+-- address. The "::" can also be used to compress leading or trailing zeros in an address."
+-- So "::" for one group is right, and "::" beside eight groups is not.
+abbrev pub Shortened : List ℕ → List ℕ → Type 0
+Shortened pieces text =
+  (before after left right : List ℕ) × (many : ℕ)
+  × (1 ≤ many) × (pieces ≡ before ++ (zeros many ++ after)) × (text ≡ left ++ (58 ∷ 58 ∷ right))
+  × Groups before left × Pieces after right
+
+-- The text is one of these eight pieces, in any of the three forms.
+abbrev pub Reads : (pieces text : List ℕ) → Type 0
+Reads pieces text = (length pieces ≡ 8) × (Pieces pieces text ⊎ Shortened pieces text)
+
+-- The eight pieces of an address, the highest first.
+abbrev pub groups : ℕ → List ℕ
+groups a =
+  [ a / 2 ^ 112 % 2 ^ 16, a / 2 ^ 96 % 2 ^ 16, a / 2 ^ 80 % 2 ^ 16, a / 2 ^ 64 % 2 ^ 16,
+    a / 2 ^ 48 % 2 ^ 16, a / 2 ^ 32 % 2 ^ 16, a / 2 ^ 16 % 2 ^ 16, a % 2 ^ 16 ]
+
+-- The number that pieces stand for.
+abbrev pub number : List ℕ → ℕ
+number [] = 0
+number (g ∷ rest) = g * 2 ^ (16 * length rest) + number rest
+
+abbrev pub IsIpv6 : ℕ → List ℕ → Type 0
+IsIpv6 a text = Reads (groups a) text

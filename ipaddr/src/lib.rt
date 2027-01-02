@@ -1,0 +1,658 @@
+//! Reads, writes and checks IP addresses and networks. The definitions are in `specs/Defs.antt`.
+
+use stack_hex::{decode_nibble, encode_nibble};
+
+ghost { from Rattle.stack_ipaddr.specs.Defs use number };
+ghost { from native.Bool use eqb };
+ghost { from native.List use drop, get_or, take };
+
+// ---- IPv4
+
+#[total]
+fn is_digit(byte: u8) -> bool
+    ensures value { result ≡ specs.scan.is_digit byte }
+{
+    b'0' <= byte && byte <= b'9'
+}
+
+/// A number from 0 to 255 at the front of the text, and what is behind it. After a zero in front the number ends.
+#[total]
+fn octet(text: &[u8]) -> Option<(u32, &[u8])>
+    ensures value { specs.scan.plain result ≡ specs.scan.octet text.now }
+    ensures small { (it : _) → result ≡ Some it → it.0 < 256 }
+{
+    let [a, after_a @ ..] = text else { return None; };
+    if !is_digit(*a) {
+        return None;
+    }
+    if *a == b'0' {
+        return Some((0, after_a));
+    }
+    let one = (*a - b'0') as u32;
+    let [b, after_b @ ..] = after_a else { return Some((one, after_a)); };
+    if !is_digit(*b) {
+        return Some((one, after_a));
+    }
+    let two = one * 10 + (*b - b'0') as u32;
+    let [c, after_c @ ..] = after_b else { return Some((two, after_b)); };
+    if !is_digit(*c) {
+        return Some((two, after_b));
+    }
+    let three = two * 10 + (*c - b'0') as u32;
+    if three < 256 { Some((three, after_c)) } else { None }
+}
+
+/// A dot and a number from 0 to 255, which goes behind the numbers so far.
+#[total]
+fn field(so_far: u32, text: &[u8]) -> Option<(u32, &[u8])>
+    requires { so_far < 2 ^ 24 }
+    ensures value { specs.scan.plain result ≡ specs.scan.field so_far text.now }
+    ensures small { (it : _) → result ≡ Some it → it.0 < so_far * 256 + 256 }
+{
+    let [dot, rest @ ..] = text else { return None; };
+    if *dot != b'.' {
+        return None;
+    }
+    let Some((number, more)) = octet(rest) else { return None; };
+    Some((so_far * 256 + number, more))
+}
+
+#[total]
+fn ipv4(text: &[u8]) -> Option<u32>
+    ensures value { result ≡ specs.scan.ipv4 text.now }
+{
+    let Some((a, after_a)) = octet(text) else { return None; };
+    let Some((b, after_b)) = field(a, after_a) else { return None; };
+    let Some((c, after_c)) = field(b, after_b) else { return None; };
+    let Some((d, after_d)) = field(c, after_c) else { return None; };
+    if after_d.len() == 0 { Some(d) } else { None }
+}
+
+// ---- IPv6
+
+/// One to four hexadecimal digits at the front of the text, and what is behind them.
+#[total]
+fn group(text: &[u8]) -> Option<(u128, &[u8])>
+    ensures value { specs.scan.plain result ≡ specs.scan.group text.now }
+    ensures small { (it : _) → result ≡ Some it → it.0 < 2 ^ 16 }
+{
+    let [first, more @ ..] = text else { return None; };
+    let (digit, ok) = decode_nibble(*first);
+    if !ok {
+        return None;
+    }
+    let mut value = digit as u128;
+    let mut rest = more;
+    let mut left: u32 = 3;
+    while left > 0 {
+        let [byte, more @ ..] = rest else { return Some((value, rest)); };
+        let (digit, ok) = decode_nibble(*byte);
+        if !ok {
+            return Some((value, rest));
+        }
+        value = value * 16 + digit as u128;
+        rest = more;
+        left -= 1;
+    }
+    Some((value, rest))
+}
+
+/// Pieces of 16 bits at the front of the text, at most `left` of them: how many there are, their number, and the text behind a
+/// "::" if they end with one. Without a "::" the pieces are the whole text, and the last two may be an IPv4 address.
+#[total]
+fn pieces(left: usize, text: &[u8]) -> Option<(usize, u128, Option<&[u8]>)>
+    requires { left ≤ 8 }
+    ensures value { specs.scan.SameRun result (specs.scan.pieces left text.now) }
+    ensures small { (it : _) → result ≡ Some it → it.0 ≤ left × it.1 < 2 ^ (16 * it.0) }
+{
+    if left == 0 {
+        return None;
+    }
+    let Some((first, after)) = group(text) else { return None; };
+    let [sign, rest @ ..] = after else { return Some((1, first, None)); };
+    if *sign == b'.' {
+        if left == 1 {
+            return None;
+        }
+        let Some(address) = ipv4(text) else { return None; };
+        return Some((2, address as u128, None));
+    }
+    if *sign != b':' {
+        return None;
+    }
+    let [next, behind @ ..] = rest else { return None; };
+    if *next == b':' {
+        return Some((1, first, Some(behind)));
+    }
+    let Some((count, value, gap)) = pieces(left - 1, rest) else { return None; };
+    Some((count + 1, (first << (16 * count as u32)) + value, gap))
+}
+
+/// The address whose first `count` pieces have the number `value`, and whose last ones stand in the text. In between are zeros.
+#[total]
+fn behind(count: usize, value: u128, text: &[u8]) -> Option<u128>
+    requires { count ≤ 7 × value < 2 ^ (16 * count) }
+    ensures value {
+        (before : List ℕ) → length before ≡ count → number before ≡ value
+            → specs.scan.Same result (specs.scan.behind before text.now)
+    }
+{
+    let high = if count == 0 { 0 } else { value << (16 * (8 - count) as u32) };
+    if text.len() == 0 {
+        return Some(high);
+    }
+    match pieces(7 - count, text) {
+        Some((_, low, None)) => Some(high + low),
+        _ => None,
+    }
+}
+
+#[total]
+fn ipv6(text: &[u8]) -> Option<u128>
+    ensures value { specs.scan.Same result (specs.scan.ipv6 text.now) }
+{
+    if let [a, b, rest @ ..] = text {
+        if *a == b':' && *b == b':' {
+            return behind(0, 0, rest);
+        }
+    }
+    let Some((count, value, gap)) = pieces(8, text) else { return None; };
+    match gap {
+        None => if count == 8 { Some(value) } else { None },
+        Some(rest) => if count < 8 { behind(count, value, rest) } else { None },
+    }
+}
+
+/// Read an IPv4 address: four decimal numbers from 0 to 255 with dots between them, and nothing else. A zero in front of
+/// another digit is refused, because some programs read such a number as octal.
+#[total]
+pub fn read_ipv4(text: &[u8]) -> Option<u32>
+    ensures found { (a : ℕ) → result ≡ Some a → text.now ≡ specs.dotted a }
+    ensures complete { (a : ℕ) → a < 2 ^ 32 → text.now ≡ specs.dotted a → result ≡ Some a }
+{
+    ipv4(text)
+}
+
+/// Read an IPv6 address in any of the forms of RFC 4291, section 2.2. There may be no zone id, no brackets and no prefix
+/// length.
+#[total]
+pub fn read_ipv6(text: &[u8]) -> Option<u128>
+    ensures found { (a : ℕ) → result ≡ Some a → specs.IsIpv6 a text.now }
+    ensures complete { (a : ℕ) → a < 2 ^ 128 → specs.IsIpv6 a text.now → result ≡ Some a }
+{
+    ipv6(text)
+}
+
+// ---- Both kinds
+
+/// An address. The first bit of the address is the highest one of the number, so `a.to_be_bytes()` gives its bytes in the order
+/// of the network.
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub enum Address {
+    /// An IPv4 address: 127.0.0.1 is 0x7f00_0001.
+    V4(u32),
+    /// An IPv6 address: ::1 is 1.
+    V6(u128),
+}
+
+/// Read an address of either kind, as `read_ipv4` and `read_ipv6` do.
+#[total]
+pub fn read_address(text: &[u8]) -> Option<Address>
+    ensures found { (it : _) → result ≡ Some it → specs.IsAddress it text.now }
+    ensures complete { (it : _) → specs.Fits it → specs.IsAddress it text.now → result ≡ Some it }
+{
+    if let Some(a) = read_ipv4(text) {
+        return Some(Address::V4(a));
+    }
+    match read_ipv6(text) {
+        Some(a) => Some(Address::V6(a)),
+        None => None,
+    }
+}
+
+/// The IPv4 address in an IPv4-mapped IPv6 address, ::ffff:a.b.c.d. Every other address comes back as it is.
+#[total]
+pub fn unmapped(address: Address) -> Address
+    ensures value { result ≡ specs.unmapped address }
+{
+    match address {
+        Address::V4(a) => Address::V4(a),
+        Address::V6(a) => if a >> 32 == 0xffff { Address::V4((a % 0x1_0000_0000) as u32) } else { Address::V6(a) },
+    }
+}
+
+// ---- Writing. Each function writes at `at`, and returns where it ends. What is before and behind stays.
+
+#[total]
+fn put(out: &mut [u8; 39], at: usize, byte: u8) -> usize
+    requires { at < 39 }
+    ensures end { result ≡ at + 1 }
+    ensures text { take result out.new ≡ take at out.old ++ [ byte ] }
+    ensures rest { (k : ℕ) → result ≤ k → drop k out.new ≡ drop k out.old }
+{
+    out[at] = byte;
+    at + 1
+}
+
+/// A number below 256, in decimal.
+#[total]
+fn put_decimal(out: &mut [u8; 39], at: usize, n: u32) -> usize
+    requires { at + 3 ≤ 39 × n < 256 }
+    ensures end { at ≤ result × result ≤ at + 3 }
+    ensures text { take result out.new ≡ take at out.old ++ specs.decimal n }
+    ensures rest { (k : ℕ) → result ≤ k → drop k out.new ≡ drop k out.old }
+{
+    if n < 10 {
+        return put(out, at, b'0' + n as u8);
+    }
+    if n < 100 {
+        let next = put(out, at, b'0' + (n / 10) as u8);
+        return put(out, next, b'0' + (n % 10) as u8);
+    }
+    let next = put(out, at, b'0' + (n / 100) as u8);
+    let next = put(out, next, b'0' + (n / 10 % 10) as u8);
+    put(out, next, b'0' + (n % 10) as u8)
+}
+
+/// A dot and a number below 256.
+#[total]
+fn put_field(out: &mut [u8; 39], at: usize, n: u32) -> usize
+    requires { at + 4 ≤ 39 × n < 256 }
+    ensures end { at ≤ result × result ≤ at + 4 }
+    ensures text { take result out.new ≡ take at out.old ++ (46 ∷ specs.decimal n) }
+    ensures rest { (k : ℕ) → result ≤ k → drop k out.new ≡ drop k out.old }
+{
+    let next = put(out, at, b'.');
+    put_decimal(out, next, n)
+}
+
+#[total]
+fn put_ipv4(out: &mut [u8; 39], at: usize, a: u32) -> usize
+    requires { at + 15 ≤ 39 }
+    ensures end { at ≤ result × result ≤ at + 15 }
+    ensures text { take result out.new ≡ take at out.old ++ specs.dotted a }
+    ensures rest { (k : ℕ) → result ≤ k → drop k out.new ≡ drop k out.old }
+{
+    let first = put_decimal(out, at, a >> 24);
+    let second = put_field(out, first, (a >> 16) % 256);
+    let third = put_field(out, second, (a >> 8) % 256);
+    put_field(out, third, a % 256)
+}
+
+/// A piece of 16 bits, in hexadecimal without zeros in front.
+#[total]
+fn put_hex(out: &mut [u8; 39], at: usize, g: u32) -> usize
+    requires { at + 4 ≤ 39 × g < 2 ^ 16 }
+    ensures end { at ≤ result × result ≤ at + 4 }
+    ensures text { take result out.new ≡ take at out.old ++ specs.hex g }
+    ensures rest { (k : ℕ) → result ≤ k → drop k out.new ≡ drop k out.old }
+{
+    if g < 16 {
+        return put(out, at, encode_nibble(g as u8));
+    }
+    if g < 256 {
+        let next = put(out, at, encode_nibble((g / 16) as u8));
+        return put(out, next, encode_nibble((g % 16) as u8));
+    }
+    if g < 4096 {
+        let next = put(out, at, encode_nibble((g / 256) as u8));
+        let next = put(out, next, encode_nibble((g / 16 % 16) as u8));
+        return put(out, next, encode_nibble((g % 16) as u8));
+    }
+    let next = put(out, at, encode_nibble((g / 4096) as u8));
+    let next = put(out, next, encode_nibble((g / 256 % 16) as u8));
+    let next = put(out, next, encode_nibble((g / 16 % 16) as u8));
+    put(out, next, encode_nibble((g % 16) as u8))
+}
+
+/// The piece at a place from 0 to 7.
+#[total]
+fn piece(a: u128, i: usize) -> u32
+    requires { i < 8 }
+    ensures value { result ≡ get_or (specs.groups a) i 0 }
+    ensures small { result < 2 ^ 16 }
+{
+    ((a >> (16 * (7 - i)) as u32) % 0x1_0000) as u32
+}
+
+/// The pieces from one place to before another, with colons between them.
+#[total]
+fn put_pieces(out: &mut [u8; 39], at: usize, a: u128, from: usize, to: usize) -> usize
+    requires { from ≤ to × to ≤ 8 × at + 5 * (to - from) ≤ 40 × at ≤ 39 }
+    ensures end { at ≤ result × result ≤ at + 5 * (to - from) × result ≤ 39 }
+    ensures text { take result out.new ≡ take at out.old ++ specs.join (drop from (take to (specs.groups a))) }
+    ensures rest { (k : ℕ) → result ≤ k → drop k out.new ≡ drop k out.old }
+{
+    if from == to {
+        return at;
+    }
+    let next = put_hex(out, at, piece(a, from));
+    if from + 1 == to {
+        return next;
+    }
+    let next = put(out, next, b':');
+    put_pieces(out, next, a, from + 1, to)
+}
+
+/// How many zeros there are from a place on.
+#[total]
+fn zeros_from(a: u128, i: usize) -> usize
+    requires { i ≤ 8 }
+    ensures value { result ≡ specs.run (specs.groups a) i }
+    ensures bound { result + i ≤ 8 }
+{
+    if i == 8 || piece(a, i) != 0 {
+        return 0;
+    }
+    zeros_from(a, i + 1) + 1
+}
+
+/// The first place of the longest run of zeros, and its length. If no run is longer than one, the length is 1 and the place
+/// means nothing.
+#[total]
+fn longest(a: u128) -> (usize, usize)
+    ensures found { 2 ≤ result.1 → specs.Longest (specs.groups a) result.0 × result.1 ≡ specs.run (specs.groups a) result.0 }
+    ensures bound { 2 ≤ result.1 → result.0 + result.1 ≤ 8 }
+    ensures none { result.1 < 2 → (j : ℕ) → specs.run (specs.groups a) j ≤ 1 }
+{
+    let mut place: usize = 0;
+    let mut length: usize = 1;
+    let mut i: usize = 0;
+    while i < 8 {
+        let here = zeros_from(a, i);
+        if here > length {
+            place = i;
+            length = here;
+        }
+        i += 1;
+    }
+    (place, length)
+}
+
+/// "::ffff:"
+#[total]
+fn put_mapped(out: &mut [u8; 39]) -> usize
+    ensures end { result ≡ 7 }
+    ensures text { take result out.new ≡ 58 ∷ 58 ∷ 102 ∷ 102 ∷ 102 ∷ 102 ∷ 58 ∷ [] }
+    ensures rest { (k : ℕ) → result ≤ k → drop k out.new ≡ drop k out.old }
+{
+    let at = put(out, 0, b':');
+    let at = put(out, at, b':');
+    let at = put(out, at, b'f');
+    let at = put(out, at, b'f');
+    let at = put(out, at, b'f');
+    let at = put(out, at, b'f');
+    put(out, at, b':')
+}
+
+/// What `write_address` does.
+#[total]
+fn write_text(address: Address, out: &mut [u8; 39]) -> usize
+    ensures size { result ≤ 39 }
+    ensures text { specs.IsWritten address (take result out.new) }
+    ensures rest { drop result out.new ≡ drop result out.old }
+{
+    let a = match address {
+        Address::V4(a) => return put_ipv4(out, 0, a),
+        Address::V6(a) => a,
+    };
+    if a >> 32 == 0xffff {
+        let at = put_mapped(out);
+        return put_ipv4(out, at, (a % 0x1_0000_0000) as u32);
+    }
+    let (place, length) = longest(a);
+    if length < 2 {
+        return put_pieces(out, 0, a, 0, 8);
+    }
+    let at = put_pieces(out, 0, a, 0, place);
+    let at = put(out, at, b':');
+    let at = put(out, at, b':');
+    put_pieces(out, at, a, place + length, 8)
+}
+
+/// Write an address at the start of `out`, and return the length of the text. 39 bytes are enough for every address. An IPv6
+/// address gets the one text that RFC 5952 recommends, and an IPv4-mapped one is written as ::ffff:192.0.2.1.
+#[total]
+pub fn write_address(address: Address, out: &mut [u8; 39]) -> usize
+    ensures size { result ≤ 39 }
+    ensures text { specs.IsWritten address (take result out.new) }
+    ensures back { specs.IsAddress address (take result out.new) }
+    ensures rest { drop result out.new ≡ drop result out.old }
+{
+    write_text(address, out)
+}
+
+// ---- Networks
+
+/// Whether two numbers are the same without their last `skip` bits.
+#[total]
+fn same_start(a: u128, b: u128, skip: u32) -> bool
+    ensures value { result ≡ eqb (a / 2 ^ skip) (b / 2 ^ skip) }
+{
+    skip >= 128 || a >> skip == b >> skip
+}
+
+/// Whether the last `skip` bits of a number are 0.
+#[total]
+fn clear(a: u128, skip: u32) -> bool
+    ensures value { result ≡ eqb (a % 2 ^ skip) 0 }
+{
+    if skip >= 128 { a == 0 } else { a % (1 << skip) == 0 }
+}
+
+/// How many bits are behind a prefix.
+#[total]
+fn rest_of(width: u8, length: u8) -> u32
+    ensures value { result ≡ width - length }
+{
+    if length <= width { (width - length) as u32 } else { 0 }
+}
+
+/// A network: the addresses that start with the same `length` bits.
+#[derive(Clone, Copy)]
+pub struct Network {
+    start: Address,
+    length: u8,
+
+    ghost right: { specs.IsNetwork start length },
+}
+
+impl Network {
+    /// The network with this first address and prefix length. None if a bit behind the prefix is set, as in 10.0.0.1/8, or if the
+    /// length is above 32 or 128.
+    #[total]
+    pub fn new(start: Address, length: u8) -> Option<Network>
+        ensures made { (net : _) → result ≡ Some net → (net.start ≡ start) × (net.length ≡ length) × specs.IsNetwork start length }
+        ensures refused { result ≡ None → specs.IsNetwork start length → ⊥ }
+    {
+        let (width, value) = match start {
+            Address::V4(a) => (32, a as u128),
+            Address::V6(a) => (128, a),
+        };
+        if length > width {
+            return None;
+        }
+        if clear(value, rest_of(width, length)) { Some(Network { start, length }) } else { None }
+    }
+
+    /// The first address.
+    #[total]
+    pub fn start(self) -> Address
+        ensures value { result ≡ self.start }
+    {
+        self.start
+    }
+
+    /// The prefix length.
+    #[total]
+    pub fn length(self) -> u8
+        ensures value { result ≡ self.length }
+    {
+        self.length
+    }
+
+    /// Whether the network has this address in it. An IPv4 network has no IPv6 address in it, also no IPv4-mapped one such as
+    /// ::ffff:10.0.0.1, and the other way round. See `unmapped`.
+    #[total]
+    pub fn contains(self, address: Address) -> bool
+        ensures yes { result ≡ true → specs.Contains self.start self.length address }
+        ensures no { result ≡ false → specs.Contains self.start self.length address → ⊥ }
+    {
+        match (self.start, address) {
+            (Address::V4(net), Address::V4(a)) => same_start(a as u128, net as u128, rest_of(32, self.length)),
+            (Address::V6(net), Address::V6(a)) => same_start(a, net, rest_of(128, self.length)),
+            _ => false,
+        }
+    }
+}
+
+/// The text before the last slash and the text behind it.
+#[total]
+fn cut(text: &[u8]) -> Option<(&[u8], &[u8])>
+    ensures found {
+        (it : _) → result ≡ Some it → (text.now ≡ it.0.now ++ (47 ∷ it.1.now)) × specs.Lacks 47 it.1.now
+    }
+    ensures none { result ≡ None → specs.Lacks 47 text.now }
+{
+    let mut end = text.len();
+    while end > 0 {
+        end -= 1;
+        let (before, tail) = text.split_at(end);
+        if let [first, after @ ..] = tail {
+            if *first == b'/' {
+                return Some((before, after));
+            }
+        }
+    }
+    None
+}
+
+/// Read a network: an address, a slash and the prefix length, such as 10.0.0.0/8 or 2001:db8::/32. The bits behind the prefix
+/// have to be 0, so 10.0.0.1/8 is refused. The length has no zero in front.
+#[total]
+pub fn read_network(text: &[u8]) -> Option<Network>
+    ensures found { (net : _) → result ≡ Some net → specs.IsNetworkText net.start net.length text.now }
+    ensures complete {
+        (start : types.Address) (length : ℕ) → specs.Fits start → specs.IsNetworkText start length text.now
+            → (net : types.Network) × (result ≡ Some net) × (net.start ≡ start) × (net.length ≡ length)
+    }
+{
+    let Some((before, after)) = cut(text) else { return None; };
+    let Some((length, rest)) = octet(after) else { return None; };
+    if rest.len() != 0 {
+        return None;
+    }
+    let Some(start) = read_address(before) else { return None; };
+    Network::new(start, length as u8)
+}
+
+// ---- Globally reachable
+
+/// The rows of `specs.registry4`: where a block starts, its prefix length, and whether it is globally reachable.
+const REGISTRY4: [(u128, u8, bool); 26] = [
+    (0x00000000, 8, false), // 0.0.0.0/8
+    (0x00000000, 32, false), // 0.0.0.0/32
+    (0x0a000000, 8, false), // 10.0.0.0/8
+    (0x64400000, 10, false), // 100.64.0.0/10
+    (0x7f000000, 8, false), // 127.0.0.0/8
+    (0xa9fe0000, 16, false), // 169.254.0.0/16
+    (0xac100000, 12, false), // 172.16.0.0/12
+    (0xc0000000, 24, false), // 192.0.0.0/24
+    (0xc0000000, 29, false), // 192.0.0.0/29
+    (0xc0000008, 32, false), // 192.0.0.8/32
+    (0xc0000009, 32, true), // 192.0.0.9/32
+    (0xc000000a, 32, true), // 192.0.0.10/32
+    (0xc00000aa, 32, false), // 192.0.0.170/32
+    (0xc00000ab, 32, false), // 192.0.0.171/32
+    (0xc0000200, 24, false), // 192.0.2.0/24
+    (0xc01fc400, 24, true), // 192.31.196.0/24
+    (0xc034c100, 24, true), // 192.52.193.0/24
+    (0xc0586300, 24, false), // 192.88.99.0/24
+    (0xc0586302, 32, false), // 192.88.99.2/32
+    (0xc0a80000, 16, false), // 192.168.0.0/16
+    (0xc0af3000, 24, true), // 192.175.48.0/24
+    (0xc6120000, 15, false), // 198.18.0.0/15
+    (0xc6336400, 24, false), // 198.51.100.0/24
+    (0xcb007100, 24, false), // 203.0.113.0/24
+    (0xf0000000, 4, false), // 240.0.0.0/4
+    (0xffffffff, 32, false), // 255.255.255.255/32
+];
+
+/// The rows of `specs.registry6`: where a block starts, its prefix length, and whether it is globally reachable.
+const REGISTRY6: [(u128, u8, bool); 25] = [
+    (0x0000_0000_0000_0000_0000_0000_0000_0001, 128, false), // ::1/128
+    (0x0000_0000_0000_0000_0000_0000_0000_0000, 128, false), // ::/128
+    (0x0000_0000_0000_0000_0000_ffff_0000_0000, 96, false), // ::ffff:0:0/96
+    (0x0064_ff9b_0000_0000_0000_0000_0000_0000, 96, true), // 64:ff9b::/96
+    (0x0064_ff9b_0001_0000_0000_0000_0000_0000, 48, false), // 64:ff9b:1::/48
+    (0x0100_0000_0000_0000_0000_0000_0000_0000, 64, false), // 100::/64
+    (0x0100_0000_0000_0001_0000_0000_0000_0000, 64, false), // 100:0:0:1::/64
+    (0x2001_0000_0000_0000_0000_0000_0000_0000, 23, false), // 2001::/23
+    (0x2001_0000_0000_0000_0000_0000_0000_0000, 32, false), // 2001::/32
+    (0x2001_0001_0000_0000_0000_0000_0000_0001, 128, true), // 2001:1::1/128
+    (0x2001_0001_0000_0000_0000_0000_0000_0002, 128, true), // 2001:1::2/128
+    (0x2001_0001_0000_0000_0000_0000_0000_0003, 128, true), // 2001:1::3/128
+    (0x2001_0002_0000_0000_0000_0000_0000_0000, 48, false), // 2001:2::/48
+    (0x2001_0003_0000_0000_0000_0000_0000_0000, 32, true), // 2001:3::/32
+    (0x2001_0004_0112_0000_0000_0000_0000_0000, 48, true), // 2001:4:112::/48
+    (0x2001_0010_0000_0000_0000_0000_0000_0000, 28, false), // 2001:10::/28
+    (0x2001_0020_0000_0000_0000_0000_0000_0000, 28, true), // 2001:20::/28
+    (0x2001_0030_0000_0000_0000_0000_0000_0000, 28, true), // 2001:30::/28
+    (0x2001_0db8_0000_0000_0000_0000_0000_0000, 32, false), // 2001:db8::/32
+    (0x2002_0000_0000_0000_0000_0000_0000_0000, 16, false), // 2002::/16
+    (0x2620_004f_8000_0000_0000_0000_0000_0000, 48, true), // 2620:4f:8000::/48
+    (0x3fff_0000_0000_0000_0000_0000_0000_0000, 20, false), // 3fff::/20
+    (0x5f00_0000_0000_0000_0000_0000_0000_0000, 16, false), // 5f00::/16
+    (0xfc00_0000_0000_0000_0000_0000_0000_0000, 7, false), // fc00::/7
+    (0xfe80_0000_0000_0000_0000_0000_0000_0000, 10, false), // fe80::/10
+];
+
+/// What the longest block says that has the address in it, or `otherwise`.
+#[total]
+fn decide(width: u8, rows: &[(u128, u8, bool)], otherwise: bool, address: u128) -> bool
+    ensures value { result ≡ specs.decide width rows.now 0 otherwise address }
+{
+    let mut longest = 0;
+    let mut answer = otherwise;
+    for &(start, length, reachable) in rows {
+        if same_start(address, start, rest_of(width, length)) && longest <= length {
+            longest = length;
+            answer = reachable;
+        }
+    }
+    answer
+}
+
+#[total]
+fn is_global4(address: u32) -> bool
+    ensures value { result ≡ specs.global4 address }
+{
+    // 224.0.0.0/4 is for multicast.
+    !same_start(address as u128, 0xe000_0000, 28) && decide(32, &REGISTRY4, true, address as u128)
+}
+
+#[total]
+fn is_global6(address: u128) -> bool
+    ensures value { result ≡ specs.global6 address }
+{
+    // 64:ff9b::/96 has an IPv4 address in it.
+    if same_start(address, 0x0064_ff9b_0000_0000_0000_0000_0000_0000, 32) {
+        return is_global4((address % 0x1_0000_0000) as u32);
+    }
+    // 2000::/3 is all that has been given out.
+    let delegated = same_start(address, 0x2000_0000_0000_0000_0000_0000_0000_0000, 125);
+    decide(128, &REGISTRY6, delegated, address)
+}
+
+/// Whether the address is globally reachable by the registries of IANA. Multicast addresses are not. See the README for what this
+/// means for IPv6 addresses that have an IPv4 address in them.
+#[total]
+pub fn is_global(address: Address) -> bool
+    ensures value { result ≡ specs.global address }
+{
+    match address {
+        Address::V4(a) => is_global4(a),
+        Address::V6(a) => is_global6(a),
+    }
+}

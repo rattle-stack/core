@@ -1,0 +1,157 @@
+-- What is written is read as the same address, and there is one canonical text for each address.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_hex.specs.Defs use all_hex, digit, value
+from Rattle.stack_hex.specs.Lemmas.RoundTrip use is_hex-digit, value-digit
+from Rattle.stack_ipaddr.specs.Canonical use Canonical, IsWritten, Longest, hex, join, leading, run
+from Rattle.stack_ipaddr.specs.Defs use Groups, IsGroup, Pieces, Reads, dotted, groups, hex_number, zeros
+from Rattle.stack_ipaddr.specs.Lemmas.Numbers use Small
+from Rattle.stack_ipaddr.specs.Networks use Fits, IsAddress
+from Rattle.stack_ipaddr.types use Address, V4, V6
+from native.Bool use eqb
+from native.List use drop, drop-drop, get_or, length, length-append, take, take-append-drop
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- One piece
+
+pub hex-group : (g : ℕ) → g < 2 ^ 16 → IsGroup g (hex g)
+hex-group g small =
+  let cases : (g < 16) ⊎ ((16 ≤ g) × (g < 256)) ⊎ ((256 ≤ g) × (g < 4096)) ⊎ (4096 ≤ g) = grind in
+  let a : g / 4096 < 16 = omega only small in
+  let b : g / 256 % 16 < 16 = omega in
+  let c : g / 16 % 16 < 16 = omega in
+  let d : g % 16 < 16 = omega in
+  elim cases
+    [ inl one ↦ grind (is_hex-digit g one, value-digit g one)
+    | inr (inl two) ↦
+        let high : g / 16 < 16 = omega only two in
+        grind (is_hex-digit (g / 16) high, value-digit (g / 16) high, is_hex-digit (g % 16) d, value-digit (g % 16) d)
+    | inr (inr (inl three)) ↦
+        let high : g / 256 < 16 = omega only three in
+        grind (is_hex-digit (g / 256) high, value-digit (g / 256) high, is_hex-digit (g / 16 % 16) c, value-digit (g / 16 % 16) c,
+          is_hex-digit (g % 16) d, value-digit (g % 16) d)
+    | inr (inr (inr four)) ↦
+        grind (is_hex-digit (g / 4096) a, value-digit (g / 4096) a, is_hex-digit (g / 256 % 16) b, value-digit (g / 256 % 16) b,
+          is_hex-digit (g / 16 % 16) c, value-digit (g / 16 % 16) c, is_hex-digit (g % 16) d, value-digit (g % 16) d) ]
+
+-- ---- Joined pieces
+
+pub join-pieces : (gs : List ℕ) → Small gs → Pieces gs (join gs)
+join-pieces [] _ = refl
+join-pieces (g ∷ []) (one, _) = hex-group g one
+join-pieces (g ∷ h ∷ gs) (one, more) = inr (hex g, join (h ∷ gs), refl, hex-group g one, join-pieces (h ∷ gs) more)
+
+pub join-groups : (gs : List ℕ) → Small gs → Groups gs (join gs)
+join-groups [] _ = refl
+join-groups (g ∷ []) (one, _) = hex-group g one
+join-groups (g ∷ h ∷ gs) (one, more) = (hex g, join (h ∷ gs), refl, hex-group g one, join-groups (h ∷ gs) more)
+
+small-take : (n : ℕ) (gs : List ℕ) → Small gs → Small (take n gs)
+small-take zero gs _ = tt
+small-take (suc n) [] _ = tt
+small-take (suc n) (g ∷ gs) (one, more) = (one, small-take n gs more)
+
+small-drop : (n : ℕ) (gs : List ℕ) → Small gs → Small (drop n gs)
+small-drop zero gs all = all
+small-drop (suc n) [] _ = tt
+small-drop (suc n) (g ∷ gs) (one, more) = small-drop n gs more
+
+-- ---- Some of the pieces, from one place to before another
+
+nothing-between : (gs : List ℕ) (from : ℕ) → drop from (take from gs) ≡ []
+nothing-between gs zero = refl
+nothing-between [] (suc from) = refl
+nothing-between (g ∷ gs) (suc from) = nothing-between gs from
+
+pub join-none : (gs : List ℕ) (from to : ℕ) → from ≡ to → join (drop from (take to gs)) ≡ []
+join-none gs from to same = ap (λ n. join (drop from (take n gs))) (sym same) ∙ ap join (nothing-between gs from)
+
+front-between :
+  (gs : List ℕ) (from to : ℕ) → from < to → to ≤ length gs
+  → drop from (take to gs) ≡ get_or gs from 0 ∷ drop (suc from) (take to gs)
+front-between gs from zero less _ = absurd (omega only less)
+front-between [] from (suc to) _ long = absurd (omega only long)
+front-between (g ∷ gs) zero (suc to) _ _ = refl
+front-between (g ∷ gs) (suc from) (suc to) less long = front-between gs from to (omega only less) (omega only long)
+
+pub join-more :
+  (gs : List ℕ) (from to : ℕ) → from + 1 < to → to ≤ length gs
+  → join (drop from (take to gs)) ≡ hex (get_or gs from 0) ++ (58 ∷ join (drop (from + 1) (take to gs)))
+join-more gs from to less long =
+  let next : from + 1 ≡ suc from = omega in
+  let second : drop (suc from) (take to gs) ≡ get_or gs (suc from) 0 ∷ drop (suc (suc from)) (take to gs) =
+    front-between gs (suc from) to (omega only less) long in
+  ap join (front-between gs from to (omega only less) long ∙ ap (λ l. get_or gs from 0 ∷ l) second)
+    ∙ ap (λ l. hex (get_or gs from 0) ++ (58 ∷ join l)) (sym second ∙ ap (λ n. drop n (take to gs)) (sym next))
+
+-- ---- Runs of zeros
+
+leading-zeros : (gs : List ℕ) → gs ≡ zeros (leading gs) ++ drop (leading gs) gs
+leading-zeros [] = refl
+leading-zeros (g ∷ gs) = go (eqb g 0) refl (leading-zeros gs)
+  where
+    go : (b : Bool) → eqb g 0 ≡ b → gs ≡ zeros (leading gs) ++ drop (leading gs) gs
+      → g ∷ gs ≡ zeros (leading (g ∷ gs)) ++ drop (leading (g ∷ gs)) (g ∷ gs)
+    go true b more =
+      let nothing : g ≡ 0 = grind only b in
+      (λ i. nothing i ∷ more i) ∙ sym (ap (λ t. zeros (cond t (suc (leading gs)) 0) ++ drop (cond t (suc (leading gs)) 0) (g ∷ gs)) b)
+    go false b _ = sym (ap (λ t. zeros (cond t (suc (leading gs)) 0) ++ drop (cond t (suc (leading gs)) 0) (g ∷ gs)) b)
+
+pub run-splits : (gs : List ℕ) (i : ℕ) → gs ≡ take i gs ++ (zeros (run gs i) ++ drop (i + run gs i) gs)
+run-splits gs i =
+  sym (take-append-drop i gs)
+    ∙ ap (λ l. take i gs ++ l) (leading-zeros (drop i gs) ∙ ap (λ l. zeros (run gs i) ++ l) (drop-drop (run gs i) i gs))
+
+-- ---- The round trip
+
+pub groups-size : (a : ℕ) → Small (groups a)
+groups-size a = (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, tt))))))))
+
+pub canonical-reads : (gs text : List ℕ) → length gs ≡ 8 → Small gs → Canonical gs text → Reads gs text
+canonical-reads gs text long all (inl (_, is)) = (long, inl (subst (Pieces gs) (sym is) (join-pieces gs all)))
+canonical-reads gs text long all (inr (i, (two, _, _), is)) =
+  (long, inr (take i gs, drop (i + run gs i) gs, join (take i gs), join (drop (i + run gs i) gs), run gs i,
+    omega only two, run-splits gs i, is, join-groups _ (small-take i gs all), join-pieces _ (small-drop (i + run gs i) gs all)))
+
+-- ::ffff:a.b.c.d
+mapped-reads :
+  (a : ℕ) → a < 2 ^ 128 → a / 2 ^ 32 ≡ 0xffff
+  → Reads (groups a) (58 ∷ 58 ∷ 102 ∷ 102 ∷ 102 ∷ 102 ∷ 58 ∷ dotted (a % 2 ^ 32))
+mapped-reads a small mapped =
+  let g = a / 2 ^ 16 % 2 ^ 16 in
+  let h = a % 2 ^ 16 in
+  let p0 : a / 2 ^ 112 % 2 ^ 16 ≡ 0 = omega only mapped in
+  let p1 : a / 2 ^ 96 % 2 ^ 16 ≡ 0 = omega only mapped in
+  let p2 : a / 2 ^ 80 % 2 ^ 16 ≡ 0 = omega only mapped in
+  let p3 : a / 2 ^ 64 % 2 ^ 16 ≡ 0 = omega only mapped in
+  let p4 : a / 2 ^ 48 % 2 ^ 16 ≡ 0 = omega only mapped in
+  let p5 : a / 2 ^ 32 % 2 ^ 16 ≡ 0xffff = omega only mapped in
+  let low : a % 2 ^ 32 ≡ g * 2 ^ 16 + h = omega in
+  (refl, inr ([], 0xffff ∷ g ∷ h ∷ [], [], 102 ∷ 102 ∷ 102 ∷ 102 ∷ 58 ∷ dotted (a % 2 ^ 32), 5, omega,
+    (λ i. [ p0 i, p1 i, p2 i, p3 i, p4 i, p5 i, g, h ]), refl, refl,
+    inr ([ 102, 102, 102, 102 ], dotted (a % 2 ^ 32), refl, (omega, omega, refl, refl), inl (refl, omega, omega, ap dotted low))))
+
+-- What is written is a text of that address. Every reader that is complete for RFC 4291 takes it, and read_address gives
+-- the address back.
+pub written-reads : (address : Address) (text : List ℕ) → Fits address → IsWritten address text → IsAddress address text
+written-reads (V4 a) text _ is = is
+written-reads (V6 a) text small (inl (mapped, is)) = subst (Reads (groups a)) (sym is) (mapped-reads a small mapped)
+written-reads (V6 a) text _ (inr (_, is)) = canonical-reads (groups a) text refl (groups-size a) is
+
+-- ---- One text for each address
+
+order : (i j : ℕ) → (i < j) ⊎ (i ≡ j) ⊎ (j < i)
+order i j = omega
+
+pub canonical-one : (gs s t : List ℕ) → Canonical gs s → Canonical gs t → s ≡ t
+canonical-one gs s t (inl (_, a)) (inl (_, b)) = a ∙ sym b
+canonical-one gs s t (inl (none, _)) (inr (i, (two, _, _), _)) = absurd (omega only (none i, two))
+canonical-one gs s t (inr (i, (two, _, _), _)) (inl (none, _)) = absurd (omega only (none i, two))
+canonical-one gs s t (inr (i, (_, most-i, first-i), a)) (inr (j, (_, most-j, first-j), b)) =
+  elim (order i j)
+    [ inl before ↦ absurd (omega only (first-j i before, most-i j))
+    | inr (inl same) ↦ a ∙ ap (λ n. join (take n gs) ++ (58 ∷ 58 ∷ join (drop (n + run gs n) gs))) same ∙ sym b
+    | inr (inr behind) ↦ absurd (omega only (first-i j behind, most-j i)) ]

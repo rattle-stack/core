@@ -75,6 +75,7 @@ targets=(
     //hpkep256:stack_hpkep256
     //cwt:stack_cwt
     //attest:stack_attest
+    //ipaddr:stack_ipaddr
     //examples/roundtrip:roundtrip //examples/frame:frame //examples/cursor:cursor
     //examples/stream:stream //examples/compressed_receiver:compressed_receiver
     //examples/sealed:sealed //examples/minisign:minisign_verify //examples/age:age_decrypt
@@ -155,6 +156,7 @@ executables=(
     //hpkep256/tests:hpkep256_vectors
     //cwt/tests:cwt_vectors
     //attest/tests:attest_vectors
+    //ipaddr/tests:ipaddr_vectors
 )
 
 case "${1:-full}" in

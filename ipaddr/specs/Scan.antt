@@ -1,0 +1,146 @@
+-- The reader that the code follows, as functions on lists. Nobody has to trust this file: Lemmas.Ipv4 and Lemmas.Ipv6
+-- prove that it agrees with Defs.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from RattleOwnership.References use RefValue
+from Rattle.stack_hex.specs.Defs use is_hex, value
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Path use ◌≡◌
+from Rattle.stack_ipaddr.specs.Defs use number, zeros
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- A number and the text behind it.
+abbrev pub Read : Type 0
+Read = Option (ℕ × List ℕ)
+
+-- What a result of the code stands for.
+abbrev pub plain : Option (ℕ × RefValue (List ℕ)) → Read
+plain none = none
+plain (some it) = some (it.0, it.1.now)
+
+abbrev pub next : {A : Type 0} → Read → (ℕ → List ℕ → Option A) → Option A
+next none go = none
+next (some it) go = go it.0 it.1
+
+-- ---- IPv4
+
+abbrev pub is_digit : ℕ → Bool
+is_digit byte = leb 48 byte && leb byte 57
+
+abbrev pub third : ℕ → List ℕ → Read
+third v [] = some (v, [])
+third v (c ∷ rest) =
+  cond (is_digit c) (cond (ltb (v * 10 + (c - 48)) 256) (some (v * 10 + (c - 48), rest)) none) (some (v, c ∷ rest))
+
+abbrev pub second : ℕ → List ℕ → Read
+second v [] = some (v, [])
+second v (c ∷ rest) = cond (is_digit c) (third (v * 10 + (c - 48)) rest) (some (v, c ∷ rest))
+
+-- A number from 0 to 255 at the front. After a zero in front the number ends.
+abbrev pub octet : List ℕ → Read
+octet [] = none
+octet (c ∷ rest) = cond (is_digit c) (cond (eqb c 48) (some (0, rest)) (second (c - 48) rest)) none
+
+abbrev pub joined : ℕ → Read → Read
+joined v none = none
+joined v (some it) = some (v * 256 + it.0, it.1)
+
+-- A dot and a number, which goes behind the numbers so far.
+abbrev pub field : ℕ → List ℕ → Read
+field v [] = none
+field v (c ∷ rest) = cond (eqb c 46) (joined v (octet rest)) none
+
+abbrev pub whole : ℕ → List ℕ → Option ℕ
+whole v [] = some v
+whole v (_ ∷ _) = none
+
+abbrev pub ipv4 : List ℕ → Option ℕ
+ipv4 text = next (next (next (next (octet text) field) field) field) whole
+
+-- ---- IPv6
+
+-- At most this many more digits.
+abbrev pub digits : (left : ℕ) → ℕ → List ℕ → ℕ × List ℕ
+digits zero v text = (v, text)
+digits (suc left) v [] = (v, [])
+digits (suc left) v (c ∷ rest) = cond (is_hex c) (digits left (v * 16 + value c) rest) (v, c ∷ rest)
+
+-- One to four hexadecimal digits.
+abbrev pub group : List ℕ → Read
+group [] = none
+group (c ∷ rest) = cond (is_hex c) (some (digits 3 (value c) rest)) none
+
+-- Pieces at the front, and the text behind a "::" if they end with one.
+abbrev pub Run : Type 0
+Run = Option (List ℕ × Option (List ℕ))
+
+-- An IPv4 address at the end, which counts as two pieces.
+abbrev pub tail : (left : ℕ) → Option ℕ → Run
+tail zero _ = none
+tail (suc left) none = none
+tail (suc left) (some a) = some ([ a / 2 ^ 16, a % 2 ^ 16 ], none)
+
+abbrev pub put : ℕ → Run → Run
+put g none = none
+put g (some it) = some (g ∷ it.0, it.1)
+
+abbrev pub colon : (go : List ℕ → Run) → ℕ → List ℕ → Run
+colon go g [] = none
+colon go g (d ∷ rest) = cond (eqb d 58) (some ([ g ], some rest)) (put g (go (d ∷ rest)))
+
+abbrev pub after : (left : ℕ) (go : List ℕ → Run) (text : List ℕ) → ℕ → List ℕ → Run
+after left go text g [] = some ([ g ], none)
+after left go text g (c ∷ rest) =
+  cond (eqb c 46) (tail left (ipv4 text)) (cond (eqb c 58) (colon go g rest) none)
+
+-- At most this many pieces.
+abbrev pub pieces : (left : ℕ) → List ℕ → Run
+pieces zero text = none
+pieces (suc left) text = next (group text) (after left (pieces left) text)
+
+-- Zeros between the two lists, up to eight pieces.
+abbrev pub fill : List ℕ → List ℕ → List ℕ
+fill before later = before ++ (zeros (8 - length before - length later) ++ later)
+
+-- No second "::".
+abbrev pub filled : List ℕ → Run → Option (List ℕ)
+filled before none = none
+filled before (some (later, none)) = some (fill before later)
+filled before (some (later, some _)) = none
+
+abbrev pub behind : List ℕ → List ℕ → Option (List ℕ)
+behind before [] = some (fill before [])
+behind before (c ∷ rest) = filled before (pieces (7 - length before) (c ∷ rest))
+
+abbrev pub full : Run → Option (List ℕ)
+full none = none
+full (some (before, none)) = cond (eqb (length before) 8) (some before) none
+full (some (before, some rest)) = cond (ltb (length before) 8) (behind before rest) none
+
+-- The eight pieces of an IPv6 address.
+abbrev pub ipv6 : List ℕ → Option (List ℕ)
+ipv6 [] = none
+ipv6 (a ∷ []) = full (pieces 8 [ a ])
+ipv6 (a ∷ b ∷ rest) = cond (eqb a 58 && eqb b 58) (behind [] rest) (full (pieces 8 (a ∷ b ∷ rest)))
+
+-- ---- What the results of the code stand for
+
+abbrev pub sight : Option (RefValue (List ℕ)) → Option (List ℕ)
+sight none = none
+sight (some rest) = some rest.now
+
+-- The code keeps how many pieces there are and their number, in place of the pieces.
+abbrev pub SameRun : Option (ℕ × ℕ × Option (RefValue (List ℕ))) → Run → Type 0
+SameRun none none = Unit {0}
+SameRun none (some _) = ⊥
+SameRun (some _) none = ⊥
+SameRun (some it) (some that) = (it.0 ≡ length that.0) × (it.1 ≡ number that.0) × (sight it.2 ≡ that.1)
+
+abbrev pub Same : Option ℕ → Option (List ℕ) → Type 0
+Same none none = Unit {0}
+Same none (some _) = ⊥
+Same (some _) none = ⊥
+Same (some a) (some that) = a ≡ number that

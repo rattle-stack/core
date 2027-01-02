@@ -1,0 +1,219 @@
+-- Eight pieces and the number of an address say the same.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_hex.specs.Defs use value
+from Rattle.stack_hex.specs.Lemmas.RoundTrip use value-le
+from Rattle.stack_ipaddr.specs.Defs use Groups, IsGroup, IsIpv6, Pieces, Reads, groups, hex_number, number, zeros
+from Rattle.stack_ipaddr.specs.Lemmas.Ipv6 use length-zeros, ipv6-complete, ipv6-sound, pieces-sound
+from Rattle.stack_ipaddr.specs.Scan use
+    Run, Same, SameRun, after, behind, colon, fill, filled, group, ipv6, next, pieces, put, sight
+from RattleOwnership.References use RefValue
+from native.Bool use eqb
+from std.Bool use cond, false
+from native.Nat use mod-eq_of_lt, pow-add as pow_add, pow-le-pow_right
+from native.List use length, length-append
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Every piece has 16 bits.
+abbrev pub Small : List ℕ → Type 0
+Small [] = Unit {0}
+Small (g ∷ gs) = (g < 2 ^ 16) × Small gs
+
+small-append : (a b : List ℕ) → Small a → Small b → Small (a ++ b)
+small-append [] b _ right = right
+small-append (g ∷ a) b (one, more) right = (one, small-append a b more right)
+
+small-zeros : (n : ℕ) → Small (zeros n)
+small-zeros zero = tt
+small-zeros (suc n) = (omega, small-zeros n)
+
+group-small : (g : ℕ) (text : List ℕ) → IsGroup g text → g < 2 ^ 16
+group-small g [] (long, _, _, _) = absurd (omega only long)
+group-small g (a ∷ []) (_, _, _, is) = omega only (is, value-le a)
+group-small g (a ∷ b ∷ []) (_, _, _, is) = omega only (is, value-le a, value-le b)
+group-small g (a ∷ b ∷ c ∷ []) (_, _, _, is) = omega only (is, value-le a, value-le b, value-le c)
+group-small g (a ∷ b ∷ c ∷ d ∷ []) (_, _, _, is) = omega only (is, value-le a, value-le b, value-le c, value-le d)
+group-small g (a ∷ b ∷ c ∷ d ∷ e ∷ more) (_, short, _, _) = absurd (omega only short)
+
+pub groups-small : (gs text : List ℕ) → Groups gs text → Small gs
+groups-small [] text _ = tt
+groups-small (g ∷ []) text is = (group-small g text is, tt)
+groups-small (g ∷ h ∷ gs) text (first, rest, _, is, more) = (group-small g first is, groups-small (h ∷ gs) rest more)
+
+pub pieces-small : (gs text : List ℕ) → Pieces gs text → Small gs
+pieces-small [] text _ = tt
+pieces-small (g ∷ []) text is = (group-small g text is, tt)
+pieces-small (g ∷ h ∷ gs) text (inl (end, a, b, _)) = (a, (b, subst Small (sym end) tt))
+pieces-small (g ∷ h ∷ gs) text (inr (first, rest, _, is, more)) = (group-small g first is, pieces-small (h ∷ gs) rest more)
+
+pub reads-small : (gs text : List ℕ) → Reads gs text → Small gs
+reads-small gs text (_, inl is) = pieces-small gs text is
+reads-small gs text (_, inr (before, later, left, right, many, _, same, _, first, more)) =
+  subst Small (sym same)
+    (small-append before _ (groups-small before left first)
+      (small-append (zeros many) later (small-zeros many) (pieces-small later right more)))
+
+-- What the code needs to know of a run.
+pub run-small : (left : ℕ) (text gs : List ℕ) (e : Option (List ℕ)) → pieces left text ≡ some (gs, e) → Small gs × (length gs ≤ left)
+run-small left text gs none is = let (_, short, all) = pieces-sound left text (gs, none) is in (pieces-small gs text all, short)
+run-small left text gs (some rest) is =
+  let (_, short, (front, _, all)) = pieces-sound left text (gs, some rest) is in (groups-small gs front all, short)
+
+-- ---- Numbers
+
+pub pow-step : (n : ℕ) → 2 ^ (16 * suc n) ≡ 2 ^ 16 * 2 ^ (16 * n)
+pow-step n = ap (λ k. 2 ^ k) (let same : 16 * suc n ≡ 16 + 16 * n = omega in same) ∙ pow_add 2 16 (16 * n)
+
+pub pow-add : (m n : ℕ) → 2 ^ (16 * (m + n)) ≡ 2 ^ (16 * m) * 2 ^ (16 * n)
+pow-add m n = ap (λ k. 2 ^ k) (let same : 16 * (m + n) ≡ 16 * m + 16 * n = omega in same) ∙ pow_add 2 (16 * m) (16 * n)
+
+pub number-small : (gs : List ℕ) → Small gs → number gs < 2 ^ (16 * length gs)
+number-small [] _ = omega
+number-small (g ∷ gs) (one, more) = grind (number-small gs more, pow-step (length gs))
+
+-- A piece goes in front of `c` others.
+pub step-fits :
+  (g v c : ℕ) → g < 2 ^ 16 → v < 2 ^ (16 * c) → c ≤ 7
+  → ((g * 2 ^ (16 * c)) % 2 ^ 128 ≡ g * 2 ^ (16 * c)) × (g * 2 ^ (16 * c) + v < 2 ^ (16 * (c + 1)))
+    × (g * 2 ^ (16 * c) + v < 2 ^ 128)
+step-fits g v c one more few =
+  let next : 2 ^ (16 * (c + 1)) ≡ 2 ^ 16 * 2 ^ (16 * c) =
+    ap (λ k. 2 ^ k) (let same : 16 * (c + 1) ≡ 16 + 16 * c = omega in same) ∙ pow_add 2 16 (16 * c) in
+  let sum : g * 2 ^ (16 * c) + v < 2 ^ (16 * (c + 1)) = grind only (next, one, more) in
+  let top : 2 ^ (16 * (c + 1)) ≤ 2 ^ 128 = pow-le-pow_right {n = 2} omega {i = 16 * (c + 1)} {j = 128} (omega only few) in
+  (mod-eq_of_lt (omega only (sum, top)), sum, omega only (sum, top))
+
+-- The `c` first pieces go in front of 8 - c others.
+pub high-fits :
+  (v c low k : ℕ) → v < 2 ^ (16 * c) → c ≤ 7 → low < 2 ^ (16 * k) → k ≤ 7 - c
+  → ((v * 2 ^ (16 * (8 - c))) % 2 ^ 128 ≡ v * 2 ^ (16 * (8 - c))) × (v * 2 ^ (16 * (8 - c)) + low < 2 ^ 128)
+high-fits v c low k one few two more =
+  let all : 2 ^ 128 ≡ 2 ^ (16 * c) * 2 ^ (16 * (8 - c)) =
+    ap (λ k. 2 ^ k) (let same : 128 ≡ 16 * c + 16 * (8 - c) = omega only few in same) ∙ pow_add 2 (16 * c) (16 * (8 - c)) in
+  let room : 2 ^ (16 * k) ≤ 2 ^ (16 * (8 - c)) = pow-le-pow_right {n = 2} omega {i = 16 * k} {j = 16 * (8 - c)} (omega only (few, more)) in
+  let sum : v * 2 ^ (16 * (8 - c)) + low < 2 ^ 128 = grind only (all, one, two, room) in
+  (mod-eq_of_lt (omega only sum), sum)
+
+pub number-append : (a b : List ℕ) → number (a ++ b) ≡ number a * 2 ^ (16 * length b) + number b
+number-append [] b = omega
+number-append (g ∷ a) b = grind (number-append a b, length-append a b, pow-add (length a) (length b))
+
+pub number-zeros : (n : ℕ) (b : List ℕ) → number (zeros n ++ b) ≡ number b
+number-zeros zero b = refl
+number-zeros (suc n) b = omega (number-zeros n b)
+
+pub number-fill :
+  (before later : List ℕ) → length before + length later ≤ 7
+  → number (fill before later) ≡ number before * 2 ^ (16 * (8 - length before)) + number later
+number-fill before later short =
+  let n = 8 - length before - length later in
+  let size : length (zeros n ++ later) ≡ 8 - length before =
+    omega only (short, length-append (zeros n) later, length-zeros n) in
+  number-append before (zeros n ++ later)
+    ∙ ap (λ m. number before * 2 ^ (16 * m) + number (zeros n ++ later)) size
+    ∙ ap (λ m. number before * 2 ^ (16 * (8 - length before)) + m) (number-zeros n later)
+
+pub number-groups : (a : ℕ) → a < 2 ^ 128 → number (groups a) ≡ a
+number-groups a small = omega
+
+pub groups-number : (gs : List ℕ) → length gs ≡ 8 → Small gs → groups (number gs) ≡ gs
+groups-number (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ h ∷ []) _ (ha, (hb, (hc, (hd, (he, (hf, (hg, (hh, _)))))))) =
+  let n = number (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ h ∷ []) in
+  let pa : n / 2 ^ 112 % 2 ^ 16 ≡ a = omega in
+  let pb : n / 2 ^ 96 % 2 ^ 16 ≡ b = omega in
+  let pc : n / 2 ^ 80 % 2 ^ 16 ≡ c = omega in
+  let pd : n / 2 ^ 64 % 2 ^ 16 ≡ d = omega in
+  let pe : n / 2 ^ 48 % 2 ^ 16 ≡ e = omega in
+  let pf : n / 2 ^ 32 % 2 ^ 16 ≡ f = omega in
+  let pg : n / 2 ^ 16 % 2 ^ 16 ≡ g = omega in
+  let ph : n % 2 ^ 16 ≡ h = omega in
+  λ i. [ pa i, pb i, pc i, pd i, pe i, pf i, pg i, ph i ]
+groups-number [] long _ = absurd (omega only long)
+groups-number (a ∷ []) long _ = absurd (omega only long)
+groups-number (a ∷ b ∷ []) long _ = absurd (omega only long)
+groups-number (a ∷ b ∷ c ∷ []) long _ = absurd (omega only long)
+groups-number (a ∷ b ∷ c ∷ d ∷ []) long _ = absurd (omega only long)
+groups-number (a ∷ b ∷ c ∷ d ∷ e ∷ []) long _ = absurd (omega only long)
+groups-number (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ []) long _ = absurd (omega only long)
+groups-number (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ []) long _ = absurd (omega only long)
+groups-number (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ h ∷ i ∷ more) long _ = absurd (omega only long)
+
+-- ---- The steps of the code
+
+abbrev pub Result : Type 0
+Result = ℕ × ℕ × Option (RefValue (List ℕ))
+
+-- One piece, a colon, and then others that do not begin with a colon.
+pub same-put :
+  (left g v : ℕ) (text rest : List ℕ) (d : ℕ) (more : List ℕ) (it : Result)
+  → group text ≡ some (g, 58 ∷ rest) → rest ≡ d ∷ more → (d ≡ 58 → ⊥) → SameRun (some it) (pieces left rest)
+  → v ≡ g * 2 ^ (16 * it.0) + it.1 → SameRun (some (it.0 + 1, v, it.2)) (pieces (suc left) text)
+same-put left g v text rest d more it first starts other same is =
+  let differs : eqb d 58 ≡ false = grind only other in
+  let step : pieces (suc left) text ≡ put g (pieces left rest) =
+    ap (λ r. next r (after left (pieces left) text)) first ∙ ap (colon (pieces left) g) starts
+      ∙ ap (λ b. cond b (some ([ g ], some more)) (put g (pieces left (d ∷ more)))) differs
+      ∙ ap (λ l. put g (pieces left l)) (sym starts) in
+  subst (SameRun (some (it.0 + 1, v, it.2))) (sym step) (go (pieces left rest) same)
+  where
+    go : (r : Run) → SameRun (some it) r → SameRun (some (it.0 + 1, v, it.2)) (put g r)
+    go none bad = absurd bad
+    go (some that) (count, value, gap) =
+      (omega only count, is ∙ (λ i. g * 2 ^ (16 * count i) + value i), gap)
+
+same-behind : (before text : List ℕ) → (length text ≡ 0 → ⊥) → behind before text ≡ filled before (pieces (7 - length before) text)
+same-behind before [] some-text = absurd (some-text refl)
+same-behind before (c ∷ text) _ = refl
+
+pub behind-some :
+  (before text : List ℕ) (it : Result) (v : ℕ) → (length text ≡ 0 → ⊥) → length before ≤ 7
+  → SameRun (some it) (pieces (7 - length before) text) → it.2 ≡ none
+  → v ≡ number before * 2 ^ (16 * (8 - length before)) + it.1 → Same (some v) (behind before text)
+behind-some before text it v some-text few same ends is =
+  subst (Same (some v)) (sym (same-behind before text some-text)) (go (pieces (7 - length before) text) refl same)
+  where
+    go : (r : Run) → pieces (7 - length before) text ≡ r → SameRun (some it) r → Same (some v) (filled before r)
+    go none _ bad = absurd bad
+    go (some (later, some rest)) _ (_, _, gap) = absurd (cc only (sym (ap sight ends) ∙ gap))
+    go (some (later, none)) found (_, value, _) =
+      let (_, short) = run-small (7 - length before) text later none found in
+      is ∙ ap (λ n. number before * 2 ^ (16 * (8 - length before)) + n) value
+        ∙ sym (number-fill before later (omega only (few, short)))
+
+pub behind-none :
+  (before text : List ℕ) (r : Option Result) → (length text ≡ 0 → ⊥) → SameRun r (pieces (7 - length before) text)
+  → ((it : Result) → r ≡ some it → (rest : RefValue (List ℕ)) × (it.2 ≡ some rest)) → Same none (behind before text)
+behind-none before text r some-text same gap =
+  subst (Same none) (sym (same-behind before text some-text)) (go r (pieces (7 - length before) text) same gap)
+  where
+    go : (r : Option Result) (s : Run) → SameRun r s → ((it : Result) → r ≡ some it → (rest : RefValue (List ℕ)) × (it.2 ≡ some rest))
+      → Same none (filled before s)
+    go none none _ _ = tt
+    go none (some _) bad _ = absurd bad
+    go (some it) none _ _ = tt
+    go (some it) (some (later, some rest)) _ _ = tt
+    go (some it) (some (later, none)) (_, _, sights) gap =
+      let (rest, is) = gap it refl in absurd (cc only (sym (ap sight is) ∙ sights))
+
+-- ---- The number that the code computes is the address
+
+pub read-sound : (text : List ℕ) (r : Option ℕ) (a : ℕ) → Same r (ipv6 text) → r ≡ some a → IsIpv6 a text
+read-sound text none a _ is = absurd (cc only is)
+read-sound text (some n) a same is = go (ipv6 text) refl same
+  where
+    go : (s : Option (List ℕ)) → ipv6 text ≡ s → Same (some n) s → IsIpv6 a text
+    go none _ bad = absurd bad
+    go (some gs) found here =
+      let reads = ipv6-sound text gs found in
+      let back : groups a ≡ gs = ap groups (cc only (is, here)) ∙ groups-number gs reads.0 (reads-small gs text reads) in
+      subst (λ l. Reads l text) (sym back) reads
+
+pub read-complete : (text : List ℕ) (r : Option ℕ) (a : ℕ) → Same r (ipv6 text) → a < 2 ^ 128 → IsIpv6 a text → r ≡ some a
+read-complete text r a same small is = go r (subst (Same r) (ipv6-complete text (groups a) is) same)
+  where
+    go : (r : Option ℕ) → Same r (some (groups a)) → r ≡ some a
+    go none bad = absurd bad
+    go (some n) here = ap some (here ∙ number-groups a small)

@@ -50,6 +50,7 @@ TARGETS = {
     "hpkep256": ["aead", "aesgcm", "chacha20", "hkdf", "hmac", "hpke", "p256", "p256ct", "p256dh", "p256sign", "poly1305", "sha256", "shamir"],
     "httpsig": ["base64", "ed25519"],
     "inverse": ["numbers"],
+    "ipaddr": ["hex"],
     "json": [],
     "jwk": ["json", "jws", "jwt", "p256", "sha256"],
     "jws": ["ed25519", "hmac", "p256", "p256ct", "p256sign", "sha256"],

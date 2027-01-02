@@ -1,0 +1,384 @@
+-- The reader of IPv6 addresses takes the three forms of RFC 4291, section 2.2, and nothing else.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_hex.specs.Defs use all_hex, is_hex, value
+from Rattle.stack_hex.specs.Lemmas.RoundTrip use value-le
+from Rattle.stack_ipaddr.specs.Defs use Groups, IsGroup, Pieces, Reads, Shortened, decimal, dotted, hex_number, number, zeros
+from Rattle.stack_ipaddr.specs.Lemmas.Ipv4 use NoDigit, ipv4-complete, ipv4-sound, next_some
+from Rattle.stack_ipaddr.specs.Scan use
+    Read, Run, after, behind, colon, digits, fill, filled, full, group, ipv4, ipv6, is_digit, next, pieces, put, tail
+from native.Bool use eqb, leb, ltb
+from native.Nat use zero-add
+from native.List use length, length-append
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- One piece
+
+-- The text is empty, or its first byte is no hexadecimal digit.
+abbrev pub NoHex : List ℕ → Type 0
+NoHex [] = Unit {0}
+NoHex (c ∷ rest) = is_hex c ≡ false
+
+pub digits-sound :
+  (left v : ℕ) (text : List ℕ)
+  → (a : List ℕ) × (text ≡ a ++ (digits left v text).1) × (all_hex a ≡ true) × (length a ≤ left)
+    × (hex_number v a ≡ (digits left v text).0)
+digits-sound zero v text = ([], refl, refl, omega, refl)
+digits-sound (suc left) v [] = ([], refl, refl, omega, refl)
+digits-sound (suc left) v (c ∷ rest) = go (is_hex c) refl (digits-sound left (v * 16 + value c) rest)
+  where
+    go : (b : Bool) → is_hex c ≡ b
+      → ((a : List ℕ) × (rest ≡ a ++ (digits left (v * 16 + value c) rest).1) × (all_hex a ≡ true) × (length a ≤ left)
+          × (hex_number (v * 16 + value c) a ≡ (digits left (v * 16 + value c) rest).0))
+      → (a : List ℕ) × (c ∷ rest ≡ a ++ (digits (suc left) v (c ∷ rest)).1) × (all_hex a ≡ true) × (length a ≤ suc left)
+          × (hex_number v a ≡ (digits (suc left) v (c ∷ rest)).0)
+    go true is (a, text, all, short, same) =
+      let step : digits (suc left) v (c ∷ rest) ≡ digits left (v * 16 + value c) rest =
+        ap (λ b. cond b (digits left (v * 16 + value c) rest) (v, c ∷ rest)) is in
+      (c ∷ a, ap (λ l. c ∷ l) text ∙ ap (λ r. c ∷ (a ++ r.1)) (sym step), ap (λ b. b && all_hex a) is ∙ all,
+        omega only short, same ∙ ap (λ r. r.0) (sym step))
+    go false is _ =
+      let step : digits (suc left) v (c ∷ rest) ≡ (v, c ∷ rest) =
+        ap (λ b. cond b (digits left (v * 16 + value c) rest) (v, c ∷ rest)) is in
+      ([], ap (λ r. r.1) (sym step), refl, omega, ap (λ r. r.0) (sym step))
+
+and-both : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+and-both true b is = (refl, is)
+and-both false b is = absurd (cc only is)
+
+pub digits-complete :
+  (left v : ℕ) (a rest : List ℕ) → all_hex a ≡ true → length a ≤ left → NoHex rest
+  → digits left v (a ++ rest) ≡ (hex_number v a, rest)
+digits-complete zero v [] rest _ _ _ = refl
+digits-complete zero v (c ∷ a) rest _ short _ = absurd (omega only short)
+digits-complete (suc left) v [] [] _ _ _ = refl
+digits-complete (suc left) v [] (c ∷ rest) _ _ ends =
+  ap (λ b. cond b (digits left (v * 16 + value c) rest) (v, c ∷ rest)) ends
+digits-complete (suc left) v (c ∷ a) rest all short ends =
+  let (one, others) = and-both (is_hex c) (all_hex a) all in
+  ap (λ b. cond b (digits left (v * 16 + value c) (a ++ rest)) (v, c ∷ (a ++ rest))) one
+    ∙ digits-complete left (v * 16 + value c) a rest others (omega only short) ends
+
+pub group-sound :
+  (text : List ℕ) (g : ℕ) (rest : List ℕ) → group text ≡ some (g, rest) → (a : List ℕ) × (text ≡ a ++ rest) × IsGroup g a
+group-sound [] g rest is = absurd (cc only is)
+group-sound (c ∷ text) g rest is = go (is_hex c) refl (digits-sound 3 (value c) text)
+  where
+    go : (b : Bool) → is_hex c ≡ b
+      → ((a : List ℕ) × (text ≡ a ++ (digits 3 (value c) text).1) × (all_hex a ≡ true) × (length a ≤ 3)
+          × (hex_number (value c) a ≡ (digits 3 (value c) text).0))
+      → (a : List ℕ) × (c ∷ text ≡ a ++ rest) × IsGroup g a
+    go false b _ = absurd (cc only (is, ap (λ b. cond b (some (digits 3 (value c) text)) none) b))
+    go true b (a, cut, all, short, same) =
+      let found : some (digits 3 (value c) text) ≡ some (g, rest) =
+        sym (ap (λ b. cond b (some (digits 3 (value c) text)) none) b) ∙ is in
+      let pair : digits 3 (value c) text ≡ (g, rest) = cc only found in
+      (c ∷ a, ap (λ l. c ∷ l) cut ∙ ap (λ r. c ∷ (a ++ r.1)) pair,
+        (omega, omega only short, ap (λ b. b && all_hex a) b ∙ all,
+          ap (λ n. hex_number n a) (zero-add (value c)) ∙ same ∙ ap (λ r. r.0) pair))
+
+pub group-complete :
+  (g : ℕ) (a rest : List ℕ) → IsGroup g a → NoHex rest → group (a ++ rest) ≡ some (g, rest)
+group-complete g [] rest (long, _, _, _) _ = absurd (omega only long)
+group-complete g (c ∷ a) rest (_, short, all, same) ends =
+  let (one, others) = and-both (is_hex c) (all_hex a) all in
+  ap (λ b. cond b (some (digits 3 (value c) (a ++ rest))) none) one
+    ∙ ap some (digits-complete 3 (value c) a rest others (omega only short) ends ∙ ap (λ n. (n, rest)) (sym (ap (λ n. hex_number n a) (zero-add (value c))) ∙ same))
+
+-- ---- Pieces
+
+cond-yes : {A : Type 0} (t : Bool) (x y : A) → t ≡ true → cond t x y ≡ x
+cond-yes t x y is = ap (λ b. cond b x y) is
+
+cond-no : {A : Type 0} (t : Bool) (x y : A) → t ≡ false → cond t x y ≡ y
+cond-no t x y is = ap (λ b. cond b x y) is
+
+-- What a run at the front says of the text. With `some rest`, a "::" and that rest stand behind the pieces.
+abbrev pub Split : List ℕ → Option (List ℕ) → List ℕ → Type 0
+Split gs none text = Pieces gs text
+Split gs (some rest) text = (left : List ℕ) × (text ≡ left ++ (58 ∷ 58 ∷ rest)) × Groups gs left
+
+abbrev pub Holds : (left : ℕ) → List ℕ → List ℕ × Option (List ℕ) → Type 0
+Holds left text it = (1 ≤ length it.0) × (length it.0 ≤ left) × Split it.0 it.1 text
+
+some-same : {A : Type 0} (x y : A) → some x ≡ some y → x ≡ y
+some-same x y is = cc only is
+
+tail-sound :
+  (left : ℕ) (text : List ℕ) (r : Option ℕ) (it : List ℕ × Option (List ℕ)) → ipv4 text ≡ r → tail left r ≡ some it
+  → Holds (suc left) text it
+tail-sound zero text r it _ is = absurd (cc only is)
+tail-sound (suc left) text none it _ is = absurd (cc only is)
+tail-sound (suc left) text (some a) it found is =
+  let (small, same) = ipv4-sound text a found in
+  let back : a / 2 ^ 16 * 2 ^ 16 + a % 2 ^ 16 ≡ a = omega in
+  subst (Holds (suc (suc left)) text) (some-same ([ a / 2 ^ 16, a % 2 ^ 16 ], none) it is)
+    (omega, omega, inl (refl, omega only small, omega, same ∙ ap dotted (sym back)))
+
+longer :
+  (g : ℕ) (a text rest : List ℕ) (hs : List ℕ) (e : Option (List ℕ)) → IsGroup g a → text ≡ a ++ (58 ∷ rest) → 1 ≤ length hs
+  → Split hs e rest → Split (g ∷ hs) e text
+longer g a text rest [] e _ _ long _ = absurd (omega only long)
+longer g a text rest (h ∷ hs) none one cut _ more = inr (a, rest, cut, one, more)
+longer g a text rest (h ∷ hs) (some behind) one cut _ (left, here, more) =
+  (a ++ (58 ∷ left), cut ∙ ap (λ l. a ++ (58 ∷ l)) here ∙ sym (append_assoc a (58 ∷ left) (58 ∷ 58 ∷ behind)),
+    (a, left, refl, one, more))
+
+put-sound :
+  (left g : ℕ) (a text rest : List ℕ) (r : Run) (it : List ℕ × Option (List ℕ)) → IsGroup g a → text ≡ a ++ (58 ∷ rest)
+  → ((that : List ℕ × Option (List ℕ)) → r ≡ some that → Holds left rest that) → put g r ≡ some it
+  → Holds (suc left) text it
+put-sound left g a text rest none it _ _ _ is = absurd (cc only is)
+put-sound left g a text rest (some that) it one cut below is =
+  let (long, short, split) = below that refl in
+  subst (Holds (suc left) text) (some-same (g ∷ that.0, that.1) it is)
+    (omega, omega only short, longer g a text rest that.0 that.1 one cut long split)
+
+colon-sound :
+  (left : ℕ) (go : List ℕ → Run) (g : ℕ) (a text rest : List ℕ) (it : List ℕ × Option (List ℕ))
+  → IsGroup g a → text ≡ a ++ (58 ∷ rest)
+  → ((l : List ℕ) (that : List ℕ × Option (List ℕ)) → go l ≡ some that → Holds left l that) → colon go g rest ≡ some it
+  → Holds (suc left) text it
+colon-sound left go g a text [] it _ _ _ is = absurd (cc only is)
+colon-sound left go g a text (d ∷ rest) it one cut below is = pick (eqb d 58) refl
+  where
+    pick : (b : Bool) → eqb d 58 ≡ b → Holds (suc left) text it
+    pick true b =
+      let same : d ≡ 58 = grind only b in
+      subst (Holds (suc left) text) (some-same ([ g ], some rest) it (sym (cond-yes (eqb d 58) _ _ b) ∙ is))
+        (omega, omega, (a, cut ∙ ap (λ n. a ++ (58 ∷ n ∷ rest)) same, one))
+    pick false b =
+      put-sound left g a text (d ∷ rest) (go (d ∷ rest)) it one cut (below (d ∷ rest)) (sym (cond-no (eqb d 58) _ _ b) ∙ is)
+
+after-sound :
+  (left : ℕ) (go : List ℕ → Run) (g : ℕ) (a text rest : List ℕ) (it : List ℕ × Option (List ℕ))
+  → IsGroup g a → text ≡ a ++ rest
+  → ((l : List ℕ) (that : List ℕ × Option (List ℕ)) → go l ≡ some that → Holds left l that) → after left go text g rest ≡ some it
+  → Holds (suc left) text it
+after-sound left go g a text [] it one cut below is =
+  subst (Holds (suc left) text) (some-same ([ g ], none) it is)
+    (omega, omega, subst (IsGroup g) (sym (cut ∙ append-nil a)) one)
+after-sound left go g a text (c ∷ rest) it one cut below is = pick (eqb c 46) refl (eqb c 58) refl
+  where
+    pick : (b : Bool) → eqb c 46 ≡ b → (d : Bool) → eqb c 58 ≡ d → Holds (suc left) text it
+    pick true b _ _ = tail-sound left text (ipv4 text) it refl (sym (cond-yes (eqb c 46) _ _ b) ∙ is)
+    pick false b true d =
+      let same : c ≡ 58 = grind only d in
+      colon-sound left go g a text rest it one (cut ∙ ap (λ n. a ++ (n ∷ rest)) same) below
+        (sym (cond-yes (eqb c 58) _ _ d) ∙ sym (cond-no (eqb c 46) _ _ b) ∙ is)
+    pick false b false d = absurd (cc only (sym (cond-no (eqb c 58) (colon go g rest) none d) ∙ sym (cond-no (eqb c 46) _ _ b) ∙ is))
+
+pub pieces-sound :
+  (left : ℕ) (text : List ℕ) (it : List ℕ × Option (List ℕ)) → pieces left text ≡ some it → Holds left text it
+pieces-sound zero text it is = absurd (cc only is)
+pieces-sound (suc left) text it is =
+  let (g, rest, first, then) = next_some (group text) (after left (pieces left) text) it is in
+  let (a, cut, one) = group-sound text g rest first in
+  after-sound left (pieces left) g a text rest it one cut (pieces-sound left) then
+
+-- ---- What a text of pieces begins with
+
+abbrev pub Starts : List ℕ → Type 0
+Starts text = (c : ℕ) × (rest : List ℕ) × (text ≡ c ∷ rest) × (is_hex c ≡ true)
+
+starts-more : (a rest : List ℕ) → Starts a → Starts (a ++ rest)
+starts-more a rest (c, more, is, hex) = (c, more ++ rest, ap (λ l. l ++ rest) is, hex)
+
+starts-group : (g : ℕ) (a : List ℕ) → IsGroup g a → Starts a
+starts-group g [] (long, _, _, _) = absurd (omega only long)
+starts-group g (c ∷ a) (_, _, all, _) = (c, a, refl, (and-both (is_hex c) (all_hex a) all).0)
+
+-- Each number of an IPv4 address looks like a piece.
+decimal-group : (n : ℕ) → n < 256 → (v : ℕ) × IsGroup v (decimal n)
+decimal-group n small =
+  let cases : (n < 10) ⊎ ((10 ≤ n) × (n < 100)) ⊎ (100 ≤ n) = grind in
+  let it : (1 ≤ length (decimal n)) × (length (decimal n) ≤ 4) × (all_hex (decimal n) ≡ true) =
+    elim cases [ inl one ↦ grind | inr (inl two) ↦ grind | inr (inr three) ↦ grind ] in
+  (hex_number 0 (decimal n), (it.0, it.1, it.2, refl))
+
+pub starts-dotted : (n : ℕ) → n < 2 ^ 32 → Starts (dotted n)
+starts-dotted n small =
+  let (v, is) = decimal-group (n / 2 ^ 24) (omega only small) in
+  starts-more (decimal (n / 2 ^ 24)) _ (starts-group v (decimal (n / 2 ^ 24)) is)
+
+pub starts-groups : (g : ℕ) (gs text : List ℕ) → Groups (g ∷ gs) text → Starts text
+starts-groups g [] text is = starts-group g text is
+starts-groups g (h ∷ gs) text (first, rest, cut, is, _) =
+  subst Starts (sym cut) (starts-more first (58 ∷ rest) (starts-group g first is))
+
+pub starts-pieces : (g : ℕ) (gs text : List ℕ) → Pieces (g ∷ gs) text → Starts text
+starts-pieces g [] text is = starts-group g text is
+starts-pieces g (h ∷ gs) text (inl (_, a, b, is)) = subst Starts (sym is) (starts-dotted (g * 2 ^ 16 + h) (omega only (a, b)))
+starts-pieces g (h ∷ gs) text (inr (first, rest, cut, is, _)) =
+  subst Starts (sym cut) (starts-more first (58 ∷ rest) (starts-group g first is))
+
+-- ---- Every text of pieces is read
+
+-- A text that starts with a hexadecimal digit does not start with a colon.
+colon-step :
+  (go : List ℕ → Run) (g : ℕ) (text : List ℕ) → Starts text → colon go g text ≡ put g (go text)
+colon-step go g text (c, rest, is, hex) =
+  let other : eqb c 58 ≡ false = grind only hex in
+  ap (colon go g) is ∙ cond-no (eqb c 58) _ _ other ∙ ap (λ l. put g (go l)) (sym is)
+
+after-group :
+  (left g : ℕ) (a rest : List ℕ) → IsGroup g a → NoHex rest
+  → pieces (suc left) (a ++ rest) ≡ after left (pieces left) (a ++ rest) g rest
+after-group left g a rest is ends = ap (λ r. next r (after left (pieces left) (a ++ rest))) (group-complete g a rest is ends)
+
+pub pieces-complete :
+  (left : ℕ) (gs text : List ℕ) → 1 ≤ length gs → length gs ≤ left → Pieces gs text → pieces left text ≡ some (gs, none)
+pieces-complete left [] text long _ _ = absurd (omega only long)
+pieces-complete zero (g ∷ gs) text _ short _ = absurd (omega only short)
+pieces-complete (suc left) (g ∷ []) text _ _ is =
+  ap (pieces (suc left)) (sym (append-nil text)) ∙ after-group left g text [] is tt
+pieces-complete (suc zero) (g ∷ h ∷ gs) text _ short _ = absurd (omega only short)
+pieces-complete (suc (suc left)) (g ∷ h ∷ gs) text _ _ (inl (none-more, a, b, is)) =
+  let n = g * 2 ^ 16 + h in
+  let small : n < 2 ^ 32 = omega only (a, b) in
+  let (v, one) = decimal-group (n / 2 ^ 24) (omega only small) in
+  let high : n / 2 ^ 16 ≡ g = omega only (a, b) in
+  let low : n % 2 ^ 16 ≡ h = omega only (a, b) in
+  ap (pieces (suc (suc left))) is
+    ∙ after-group (suc left) v (decimal (n / 2 ^ 24)) _ one refl
+    ∙ ap (tail (suc left)) (ipv4-complete n small)
+    ∙ (λ i. some (high i ∷ low i ∷ sym none-more i, none))
+pieces-complete (suc (suc left)) (g ∷ h ∷ gs) text _ short (inr (first, rest, cut, is, more)) =
+  ap (pieces (suc (suc left))) cut
+    ∙ after-group (suc left) g first (58 ∷ rest) is refl
+    ∙ colon-step (pieces (suc left)) g rest (starts-pieces h gs rest more)
+    ∙ ap (put g) (pieces-complete (suc left) (h ∷ gs) rest omega (omega only short) more)
+
+pub groups-complete :
+  (left : ℕ) (gs text rest : List ℕ) → 1 ≤ length gs → length gs ≤ left → Groups gs text
+  → pieces left (text ++ (58 ∷ 58 ∷ rest)) ≡ some (gs, some rest)
+groups-complete left [] text rest long _ _ = absurd (omega only long)
+groups-complete zero (g ∷ gs) text rest _ short _ = absurd (omega only short)
+groups-complete (suc left) (g ∷ []) text rest _ _ is = after-group left g text (58 ∷ 58 ∷ rest) is refl
+groups-complete (suc left) (g ∷ h ∷ gs) text rest _ short (first, later, cut, is, more) =
+  ap (λ l. pieces (suc left) (l ++ (58 ∷ 58 ∷ rest))) cut
+    ∙ ap (pieces (suc left)) (append_assoc first (58 ∷ later) (58 ∷ 58 ∷ rest))
+    ∙ after-group left g first (58 ∷ (later ++ (58 ∷ 58 ∷ rest))) is refl
+    ∙ colon-step (pieces left) g (later ++ (58 ∷ 58 ∷ rest)) (starts-more later _ (starts-groups h gs later more))
+    ∙ ap (put g) (groups-complete left (h ∷ gs) later rest omega (omega only short) more)
+
+-- ---- Eight pieces
+
+pub length-zeros : (n : ℕ) → length (zeros n) ≡ n
+length-zeros zero = refl
+length-zeros (suc n) = omega only (length-zeros n)
+
+length-fill : (before later : List ℕ) → length before + length later ≤ 7 → length (fill before later) ≡ 8
+length-fill before later short =
+  let n = 8 - length before - length later in
+  omega only (short, length-append before (zeros n ++ later), length-append (zeros n) later, length-zeros n)
+
+-- There is only one number of zeros that makes eight.
+fill-many :
+  (before later : List ℕ) (many : ℕ) → length (before ++ (zeros many ++ later)) ≡ 8
+  → before ++ (zeros many ++ later) ≡ fill before later
+fill-many before later many long =
+  let same : many ≡ 8 - length before - length later =
+    omega only (long, length-append before (zeros many ++ later), length-append (zeros many) later, length-zeros many) in
+  ap (λ n. before ++ (zeros n ++ later)) same
+
+behind-sound :
+  (before rest gs left text : List ℕ) → length before ≤ 7 → Groups before left → text ≡ left ++ (58 ∷ 58 ∷ rest)
+  → behind before rest ≡ some gs → Reads gs text
+behind-sound before [] gs left text short one cut is =
+  subst (λ l. Reads l text) (some-same (fill before []) gs is)
+    (length-fill before [] (omega only short),
+      inr (before, [], left, [], 8 - length before - 0, omega only short, refl, cut, one, refl))
+behind-sound before (c ∷ rest) gs left text short one cut is = go (pieces (7 - length before) (c ∷ rest)) refl
+  where
+    go : (r : Run) → pieces (7 - length before) (c ∷ rest) ≡ r → Reads gs text
+    go none r = absurd (cc only (ap (filled before) (sym r) ∙ is))
+    go (some (later, some _)) r = absurd (cc only (ap (filled before) (sym r) ∙ is))
+    go (some (later, none)) r =
+      let (_, few, more) = pieces-sound (7 - length before) (c ∷ rest) (later, none) r in
+      subst (λ l. Reads l text) (some-same (fill before later) gs (ap (filled before) (sym r) ∙ is))
+        (length-fill before later (omega only (short, few)),
+          inr (before, later, left, c ∷ rest, 8 - length before - length later, omega only (short, few), refl, cut, one, more))
+
+full-sound : (text gs : List ℕ) → full (pieces 8 text) ≡ some gs → Reads gs text
+full-sound text gs is = go (pieces 8 text) refl
+  where
+    go : (r : Run) → pieces 8 text ≡ r → Reads gs text
+    go none r = absurd (cc only (ap full (sym r) ∙ is))
+    go (some (before, none)) r = pick (eqb (length before) 8) refl
+      where
+        pick : (b : Bool) → eqb (length before) 8 ≡ b → Reads gs text
+        pick true b =
+          let (_, _, all) = pieces-sound 8 text (before, none) r in
+          let long : length before ≡ 8 = grind only b in
+          subst (λ l. Reads l text) (some-same before gs (sym (cond-yes (eqb (length before) 8) _ _ b) ∙ ap full (sym r) ∙ is))
+            (long, inl all)
+        pick false b = absurd (cc only (sym (cond-no (eqb (length before) 8) (some before) none b) ∙ ap full (sym r) ∙ is))
+    go (some (before, some rest)) r = pick (ltb (length before) 8) refl
+      where
+        pick : (b : Bool) → ltb (length before) 8 ≡ b → Reads gs text
+        pick true b =
+          let (_, _, (left, cut, one)) = pieces-sound 8 text (before, some rest) r in
+          let short : length before ≤ 7 = grind only b in
+          behind-sound before rest gs left text short one cut (sym (cond-yes (ltb (length before) 8) _ _ b) ∙ ap full (sym r) ∙ is)
+        pick false b = absurd (cc only (sym (cond-no (ltb (length before) 8) (behind before rest) none b) ∙ ap full (sym r) ∙ is))
+
+pub ipv6-sound : (text gs : List ℕ) → ipv6 text ≡ some gs → Reads gs text
+ipv6-sound [] gs is = absurd (cc only is)
+ipv6-sound (a ∷ []) gs is = full-sound [ a ] gs is
+ipv6-sound (a ∷ b ∷ rest) gs is = pick (eqb a 58 && eqb b 58) refl
+  where
+    pick : (t : Bool) → (eqb a 58 && eqb b 58) ≡ t → Reads gs (a ∷ b ∷ rest)
+    pick true t =
+      let (x, y) = and-both (eqb a 58) (eqb b 58) t in
+      let a-is : a ≡ 58 = grind only x in
+      let b-is : b ≡ 58 = grind only y in
+      behind-sound [] rest gs [] (a ∷ b ∷ rest) omega refl (λ i. a-is i ∷ b-is i ∷ rest)
+        (sym (cond-yes (eqb a 58 && eqb b 58) _ _ t) ∙ is)
+    pick false t = full-sound (a ∷ b ∷ rest) gs (sym (cond-no (eqb a 58 && eqb b 58) _ _ t) ∙ is)
+
+behind-complete :
+  (before later right : List ℕ) → length before + length later ≤ 7 → Pieces later right
+  → behind before right ≡ some (fill before later)
+behind-complete before [] right short is = ap (behind before) is
+behind-complete before (g ∷ later) right short is =
+  let (c, rest, cut, _) = starts-pieces g later right is in
+  ap (behind before) cut ∙ ap (λ l. filled before (pieces (7 - length before) l)) (sym cut)
+    ∙ ap (filled before) (pieces-complete (7 - length before) (g ∷ later) right omega (omega only short) is)
+
+-- A text that starts with a hexadecimal digit is no "::".
+pub no-colon : (text : List ℕ) → Starts text → ipv6 text ≡ full (pieces 8 text)
+no-colon text (c, [], is, hex) = ap ipv6 is ∙ ap (λ l. full (pieces 8 l)) (sym is)
+no-colon text (c, d ∷ rest, is, hex) =
+  let other : (eqb c 58 && eqb d 58) ≡ false = grind only hex in
+  ap ipv6 is ∙ cond-no (eqb c 58 && eqb d 58) _ _ other ∙ ap (λ l. full (pieces 8 l)) (sym is)
+
+pub ipv6-complete : (text gs : List ℕ) → Reads gs text → ipv6 text ≡ some gs
+ipv6-complete text [] (long, _) = absurd (omega only long)
+ipv6-complete text (g ∷ gs) (long, inl is) =
+  let count : eqb (length (g ∷ gs)) 8 ≡ true = grind only long in
+  no-colon text (starts-pieces g gs text is)
+    ∙ ap full (pieces-complete 8 (g ∷ gs) text omega (omega only long) is)
+    ∙ cond-yes (eqb (length (g ∷ gs)) 8) _ _ count
+ipv6-complete text (g ∷ gs) (long, inr ([], later, left, right, many, one, same, cut, first, more)) =
+  let size : length (zeros many ++ later) ≡ 8 = ap length (sym same) ∙ long in
+  let few : length later ≤ 7 = omega only (one, size, length-append (zeros many) later, length-zeros many) in
+  ap ipv6 (cut ∙ ap (λ l. l ++ (58 ∷ 58 ∷ right)) first)
+    ∙ behind-complete [] later right (omega only few) more
+    ∙ ap some (sym (same ∙ fill-many [] later many size))
+ipv6-complete text (g ∷ gs) (long, inr (b ∷ before, later, left, right, many, one, same, cut, first, more)) =
+  let size : length ((b ∷ before) ++ (zeros many ++ later)) ≡ 8 = ap length (sym same) ∙ long in
+  let few : length (b ∷ before) + length later ≤ 7 =
+    omega only (one, size, length-append (b ∷ before) (zeros many ++ later), length-append (zeros many) later, length-zeros many) in
+  let count : ltb (length (b ∷ before)) 8 ≡ true = grind only few in
+  let begins = starts-more left (58 ∷ 58 ∷ right) (starts-groups b before left first) in
+  no-colon text (subst Starts (sym cut) begins)
+    ∙ ap (λ l. full (pieces 8 l)) cut
+    ∙ ap full (groups-complete 8 (b ∷ before) left right omega (omega only few) first)
+    ∙ cond-yes (ltb (length (b ∷ before)) 8) _ _ count
+    ∙ behind-complete (b ∷ before) later right few more
+    ∙ ap some (sym (same ∙ fill-many (b ∷ before) later many size))

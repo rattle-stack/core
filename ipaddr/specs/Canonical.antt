@@ -1,0 +1,62 @@
+-- The text that is written for an address. RFC 5952 recommends one text for each IPv6 address.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_hex.specs.Defs use digit
+from Rattle.stack_ipaddr.specs.Defs use dotted, groups
+from Rattle.stack_ipaddr.types use Address, V4, V6
+from native.Bool use eqb, ltb
+from native.List use drop, take
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌, ◌≢◌
+from std.Path use ◌≡◌
+
+-- Section 4.1: "Leading zeros MUST be suppressed. [...] A single 16-bit 0000 field MUST be represented as 0." And section 4.3:
+-- "The characters "a", "b", "c", "d", "e", and "f" in an IPv6 address MUST be represented in lowercase." `digit` of stack_hex
+-- is the lowercase digit.
+abbrev pub hex : ℕ → List ℕ
+hex g =
+  cond (ltb g 16) [ digit g ]
+    (cond (ltb g 256) [ digit (g / 16), digit (g % 16) ]
+      (cond (ltb g 4096) [ digit (g / 256), digit (g / 16 % 16), digit (g % 16) ]
+        [ digit (g / 4096), digit (g / 256 % 16), digit (g / 16 % 16), digit (g % 16) ]))
+
+-- Pieces with a colon, 58, between each two.
+abbrev pub join : List ℕ → List ℕ
+join [] = []
+join (g ∷ []) = hex g
+join (g ∷ h ∷ more) = hex g ++ (58 ∷ join (h ∷ more))
+
+-- How many zeros stand at the front, and how many from the place i on.
+abbrev pub leading : List ℕ → ℕ
+leading [] = 0
+leading (g ∷ rest) = cond (eqb g 0) (suc (leading rest)) 0
+
+abbrev pub run : List ℕ → ℕ → ℕ
+run pieces i = leading (drop i pieces)
+
+-- Section 4.2.3: "the longest run of consecutive 16-bit 0 fields MUST be shortened [...]. When the length of the consecutive
+-- 16-bit 0 fields are equal [...], the first sequence of zero bits MUST be shortened." Section 4.2.2: "The symbol "::" MUST NOT
+-- be used to shorten just one 16-bit 0 field."
+abbrev pub Longest : List ℕ → ℕ → Type 0
+Longest pieces i =
+  (2 ≤ run pieces i)
+  × ((j : ℕ) → run pieces j ≤ run pieces i)
+  × ((j : ℕ) → j < i → run pieces j < run pieces i)
+
+-- Section 4.2.1: "The use of the symbol "::" MUST be used to its maximum capability."
+abbrev pub Canonical : List ℕ → List ℕ → Type 0
+Canonical pieces text =
+  (((j : ℕ) → run pieces j ≤ 1) × (text ≡ join pieces))
+  ⊎ ((i : ℕ) × Longest pieces i
+      × (text ≡ join (take i pieces) ++ (58 ∷ 58 ∷ join (drop (i + run pieces i) pieces))))
+
+-- Section 5: for addresses with an IPv4 address in the last 32 bits, "mixed notation is RECOMMENDED if [...] the address can be
+-- distinguished as having IPv4 addresses embedded in the lower 32 bits solely from the address field through the use of a
+-- well-known prefix", and it gives "::ffff:192.0.2.1". Here this is done for ::ffff:0:0/96 and no other prefix.
+-- The seven numbers are "::ffff:".
+abbrev pub IsWritten : Address → List ℕ → Type 0
+IsWritten (V4 a) text = text ≡ dotted a
+IsWritten (V6 a) text =
+  ((a / 2 ^ 32 ≡ 0xffff) × (text ≡ 58 ∷ 58 ∷ 102 ∷ 102 ∷ 102 ∷ 102 ∷ 58 ∷ dotted (a % 2 ^ 32)))
+  ⊎ ((a / 2 ^ 32 ≢ 0xffff) × Canonical (groups a) text)

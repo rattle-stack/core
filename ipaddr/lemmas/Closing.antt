@@ -1,0 +1,236 @@
+-- What the definitions say, once more in other words and in both directions, so that a definition that is too wide or too
+-- narrow does not pass.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_ipaddr.specs.Defs use IsIpv6, decimal, dotted, groups, number
+from Rattle.stack_ipaddr.specs.Lemmas.Ipv4 use ipv4-complete, parts-quad, quad, quad-parts
+from Rattle.stack_ipaddr.specs.Lemmas.Ipv6 use ipv6-complete
+from Rattle.stack_ipaddr.specs.Lemmas.Networks use never-both
+from Rattle.stack_ipaddr.specs.Lemmas.Numbers use number-groups
+from Rattle.stack_ipaddr.specs.Networks use Contains, Fits, IsAddress, IsNetwork, SameKind, unmapped, value, width
+from Rattle.stack_ipaddr.specs.Registry use Row, decide, within
+from Rattle.stack_ipaddr.types use Address, V4, V6
+from Rattle.stack_ipaddr.specs.Scan use ipv4
+from native.Bits use eq_of_test_bit-eq_of_lt, test_bit, test_bit-div-two-pow, two-pow-pos
+from native.Bool use eqb, leb
+from native.Nat use div-lt_iff_lt-mul, pow-add as pow_add
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Decimal numbers
+
+-- One to three digits, without a zero in front of another digit, that make this number.
+abbrev pub Plain : ℕ → List ℕ → Type 0
+Plain n [] = ⊥
+Plain n (a ∷ []) = (48 ≤ a) × (a ≤ 57) × (n ≡ a - 48)
+Plain n (a ∷ b ∷ []) = (49 ≤ a) × (a ≤ 57) × (48 ≤ b) × (b ≤ 57) × (n ≡ (a - 48) * 10 + (b - 48))
+Plain n (a ∷ b ∷ c ∷ []) =
+  (49 ≤ a) × (a ≤ 57) × (48 ≤ b) × (b ≤ 57) × (48 ≤ c) × (c ≤ 57) × (n ≡ (a - 48) * 100 + (b - 48) * 10 + (c - 48))
+Plain n (_ ∷ _ ∷ _ ∷ _ ∷ _) = ⊥
+
+pub decimal-plain : (n : ℕ) → n < 1000 → Plain n (decimal n)
+decimal-plain n small =
+  let cases : (n < 10) ⊎ ((10 ≤ n) × (n < 100)) ⊎ (100 ≤ n) = grind in
+  elim cases
+    [ inl one ↦ subst (Plain n) (sym (short n one)) (omega, omega only one, omega)
+    | inr (inl two) ↦ subst (Plain n) (sym (middle n two.0 two.1)) (omega only two, omega only two, omega, omega, omega)
+    | inr (inr three) ↦
+        subst (Plain n) (sym (long n three)) (omega only three, omega only small, omega, omega, omega, omega, omega) ]
+  where
+    short : (n : ℕ) → n < 10 → decimal n ≡ [ 48 + n ]
+    short n h = grind
+    middle : (n : ℕ) → 10 ≤ n → n < 100 → decimal n ≡ [ 48 + n / 10, 48 + n % 10 ]
+    middle n h k = grind
+    long : (n : ℕ) → 100 ≤ n → decimal n ≡ [ 48 + n / 100, 48 + n / 10 % 10, 48 + n % 10 ]
+    long n h = grind
+
+pub plain-decimal : (n : ℕ) (text : List ℕ) → Plain n text → text ≡ decimal n
+plain-decimal n [] bad = absurd bad
+plain-decimal n (a ∷ []) (low, high, is) = grind
+plain-decimal n (a ∷ b ∷ []) (low, high, low-b, high-b, is) = grind
+plain-decimal n (a ∷ b ∷ c ∷ []) (low, high, low-b, high-b, low-c, high-c, is) = grind
+plain-decimal n (_ ∷ _ ∷ _ ∷ _ ∷ _) bad = absurd bad
+
+-- ---- IPv4 addresses
+
+-- The text is that of an address exactly if it is four such numbers below 256 with dots between them.
+abbrev pub FourNumbers : ℕ → List ℕ → Type 0
+FourNumbers n text =
+  (a b c d : ℕ) × (a < 256) × (b < 256) × (c < 256) × (d < 256) × (n ≡ ((a * 256 + b) * 256 + c) * 256 + d)
+  × (text ≡ decimal a ++ (46 ∷ (decimal b ++ (46 ∷ (decimal c ++ (46 ∷ decimal d))))))
+
+pub dotted-four : (n : ℕ) (text : List ℕ) → n < 2 ^ 32 → text ≡ dotted n → FourNumbers n text
+dotted-four n text small is =
+  let (high, same) = parts-quad n small in
+  (n / 2 ^ 24, n / 2 ^ 16 % 256, n / 2 ^ 8 % 256, n % 256, high, omega, omega, omega, sym same, is)
+
+pub four-dotted : (n : ℕ) (text : List ℕ) → FourNumbers n text → (n < 2 ^ 32) × (text ≡ dotted n)
+four-dotted n text (a, b, c, d, ha, hb, hc, hd, same, is) =
+  let (pa, pb, pc, pd, small) = quad-parts a b c d ha hb hc hd in
+  (subst (λ m. m < 2 ^ 32) (sym same) small,
+    is ∙ sym (λ i. decimal (pa i) ++ (46 ∷ (decimal (pb i) ++ (46 ∷ (decimal (pc i) ++ (46 ∷ decimal (pd i))))))) ∙ ap dotted (sym same))
+
+-- ---- A text stands for one address
+
+pub address-one :
+  (one other : Address) (text : List ℕ) → Fits one → Fits other → IsAddress one text → IsAddress other text → one ≡ other
+address-one (V4 a) (V4 b) text small-a small-b is-a is-b =
+  ap V4 (cc only (sym (ipv4-complete a small-a) ∙ ap ipv4 (sym is-a ∙ is-b) ∙ ipv4-complete b small-b))
+address-one (V4 a) (V6 b) text small _ is-a is-b = absurd (never-both a b text small is-a is-b)
+address-one (V6 a) (V4 b) text _ small is-a is-b = absurd (never-both b a text small is-b is-a)
+address-one (V6 a) (V6 b) text small-a small-b is-a is-b =
+  let same : groups a ≡ groups b = cc only (sym (ipv6-complete text (groups a) is-a) ∙ ipv6-complete text (groups b) is-b) in
+  ap V6 (sym (number-groups a small-a) ∙ ap number same ∙ number-groups b small-b)
+
+-- ---- Networks, bit by bit
+
+-- The bit i of an address, where the bit 0 is the first one that is sent.
+abbrev pub bit : Address → ℕ → Bool
+bit address i = test_bit (value address) (width address - 1 - i)
+
+pub contains-bits :
+  (start : Address) (length : ℕ) (address : Address) → IsNetwork start length → Contains start length address
+  → (i : ℕ) → i < length → bit address i ≡ bit start i
+contains-bits (V4 a) n (V4 b) (short, _) (_, same) i less =
+  let place : 32 - 1 - i ≡ (32 - n) + (n - 1 - i) = omega only (short, less) in
+  ap (test_bit b) place ∙ sym (test_bit-div-two-pow (32 - n) b (n - 1 - i)) ∙ ap (λ m. test_bit m (n - 1 - i)) same
+    ∙ test_bit-div-two-pow (32 - n) a (n - 1 - i) ∙ ap (test_bit a) (sym place)
+contains-bits (V6 a) n (V6 b) (short, _) (_, same) i less =
+  let place : 128 - 1 - i ≡ (128 - n) + (n - 1 - i) = omega only (short, less) in
+  ap (test_bit b) place ∙ sym (test_bit-div-two-pow (128 - n) b (n - 1 - i)) ∙ ap (λ m. test_bit m (n - 1 - i)) same
+    ∙ test_bit-div-two-pow (128 - n) a (n - 1 - i) ∙ ap (test_bit a) (sym place)
+contains-bits (V4 _) n (V6 _) _ (never, _) _ _ = absurd never
+contains-bits (V6 _) n (V4 _) _ (never, _) _ _ = absurd never
+
+prefix-small : (w n a : ℕ) → n ≤ w → a < 2 ^ w → a / 2 ^ (w - n) < 2 ^ n
+prefix-small w n a short small =
+  let all : 2 ^ w ≡ 2 ^ n * 2 ^ (w - n) =
+    ap (λ k. 2 ^ k) (let same : w ≡ n + (w - n) = omega only short in same) ∙ pow_add 2 n (w - n) in
+  let some-bit : 0 < 2 ^ (w - n) = two-pow-pos (w - n) in
+  (div-lt_iff_lt-mul some-bit).1 (subst (λ m. a < m) all small)
+
+bits-same :
+  (w n a b : ℕ) → n ≤ w → a < 2 ^ w → b < 2 ^ w
+  → ((i : ℕ) → i < n → test_bit b (w - 1 - i) ≡ test_bit a (w - 1 - i)) → b / 2 ^ (w - n) ≡ a / 2 ^ (w - n)
+bits-same w n a b short small-a small-b same =
+  eq_of_test_bit-eq_of_lt n (b / 2 ^ (w - n)) (a / 2 ^ (w - n)) (prefix-small w n b short small-b) (prefix-small w n a short small-a)
+    (λ j less.
+      let place : w - n + j ≡ w - 1 - (n - 1 - j) = omega only (short, less) in
+      test_bit-div-two-pow (w - n) b j ∙ ap (test_bit b) place ∙ same (n - 1 - j) (omega only less)
+        ∙ ap (test_bit a) (sym place) ∙ sym (test_bit-div-two-pow (w - n) a j))
+
+pub bits-contains :
+  (start : Address) (length : ℕ) (address : Address) → IsNetwork start length → Fits start → Fits address → SameKind start address
+  → ((i : ℕ) → i < length → bit address i ≡ bit start i) → Contains start length address
+bits-contains (V4 a) n (V4 b) (short, _) small-a small-b _ same = (tt, bits-same 32 n a b short small-a small-b same)
+bits-contains (V6 a) n (V6 b) (short, _) small-a small-b _ same = (tt, bits-same 128 n a b short small-a small-b same)
+bits-contains (V4 _) n (V6 _) _ _ _ never _ = absurd never
+bits-contains (V6 _) n (V4 _) _ _ _ never _ = absurd never
+
+-- ---- IPv4-mapped addresses
+
+pub unmapped-is : (a b : ℕ) → a < 2 ^ 128 → unmapped (V6 a) ≡ V4 b → (b < 2 ^ 32) × (a ≡ 0xffff * 2 ^ 32 + b)
+unmapped-is a b small is = go (eqb (a / 2 ^ 32) 0xffff) refl
+  where
+    go : (t : Bool) → eqb (a / 2 ^ 32) 0xffff ≡ t → (b < 2 ^ 32) × (a ≡ 0xffff * 2 ^ 32 + b)
+    go true t =
+      let high : a / 2 ^ 32 ≡ 0xffff = grind only t in
+      let low : a % 2 ^ 32 ≡ b = cc only (sym (ap (λ b. cond b (V4 (a % 2 ^ 32)) (V6 a)) t) ∙ is) in
+      (omega only low, omega only (high, low))
+    go false t = absurd (cc only (sym (ap (λ b. cond b (V4 (a % 2 ^ 32)) (V6 a)) t) ∙ is))
+
+pub mapped-is : (b : ℕ) → b < 2 ^ 32 → unmapped (V6 (0xffff * 2 ^ 32 + b)) ≡ V4 b
+mapped-is b small =
+  let high : (0xffff * 2 ^ 32 + b) / 2 ^ 32 ≡ 0xffff = omega only small in
+  let low : (0xffff * 2 ^ 32 + b) % 2 ^ 32 ≡ b = omega only small in
+  ap (λ n. cond (eqb n 0xffff) (V4 ((0xffff * 2 ^ 32 + b) % 2 ^ 32)) (V6 (0xffff * 2 ^ 32 + b))) high ∙ ap V4 low
+
+-- ---- The longest block decides
+
+abbrev pub Among : Row → List Row → Type 0
+Among row [] = ⊥
+Among row (one ∷ rows) = (row ≡ one) ⊎ Among row rows
+
+-- No block with the address in it, or the answer of one of them that is as long as each of them.
+abbrev pub Decided : (width : ℕ) (rows : List Row) (otherwise : Bool) (address : ℕ) → Bool → Type 0
+Decided width rows otherwise address answer =
+  (((row : Row) → Among row rows → within width row.0 row.1 address ≡ false) × (answer ≡ otherwise))
+  ⊎ ((row : Row) × Among row rows × (within width row.0 row.1 address ≡ true) × (answer ≡ row.2)
+      × ((other : Row) → Among other rows → within width other.0 other.1 address ≡ true → other.1 ≤ row.1))
+
+-- The same from any point of the table on, when a block of the length `longest` has decided so far.
+abbrev pub From : (width : ℕ) (rows : List Row) (longest : ℕ) (so_far : Bool) (address : ℕ) → Bool → Type 0
+From width rows longest so_far address answer =
+  (((row : Row) → Among row rows → within width row.0 row.1 address ≡ true → row.1 < longest) × (answer ≡ so_far))
+  ⊎ ((row : Row) × Among row rows × (within width row.0 row.1 address ≡ true) × (longest ≤ row.1) × (answer ≡ row.2)
+      × ((other : Row) → Among other rows → within width other.0 other.1 address ≡ true → other.1 ≤ row.1))
+
+not-among : {A : Type 0} (width address : ℕ) (one other : Row) → within width one.0 one.1 address ≡ false → other ≡ one
+  → within width other.0 other.1 address ≡ true → A
+not-among width address one other no-way same holds =
+  absurd (cc only (no-way, sym (ap (λ r. within width r.0 r.1 address) same) ∙ holds))
+
+decided-from :
+  (width : ℕ) (rows : List Row) (longest : ℕ) (so_far : Bool) (address : ℕ)
+  → From width rows longest so_far address (decide width rows longest so_far address)
+decided-from width [] longest so_far address = inl ((λ row none _. absurd none), refl)
+decided-from width (one ∷ rows) longest so_far address =
+  go (within width one.0 one.1 address) refl (leb longest one.1) refl (decided-from width rows one.1 one.2 address)
+    (decided-from width rows longest so_far address)
+  where
+    step : (w l : Bool) → within width one.0 one.1 address ≡ w → leb longest one.1 ≡ l
+      → cond (w && l) (decide width rows one.1 one.2 address) (decide width rows longest so_far address)
+        ≡ decide width (one ∷ rows) longest so_far address
+    step w l a b =
+      λ i. cond (sym a i && sym b i) (decide width rows one.1 one.2 address) (decide width rows longest so_far address)
+    go : (w : Bool) → within width one.0 one.1 address ≡ w → (l : Bool) → leb longest one.1 ≡ l
+      → From width rows one.1 one.2 address (decide width rows one.1 one.2 address)
+      → From width rows longest so_far address (decide width rows longest so_far address)
+      → From width (one ∷ rows) longest so_far address (decide width (one ∷ rows) longest so_far address)
+    go true w true l (inl (none, is)) _ =
+      let more : longest ≤ one.1 = grind only l in
+      inr (one, inl refl, w, more, sym (step true true w l) ∙ is,
+        λ other among holds. elim among
+          [ inl same ↦ let equal : other.1 ≡ one.1 = ap (λ r. r.1) same in omega only equal
+          | inr later ↦ let less = none other later holds in omega only less ])
+    go true w true l (inr (row, among, holds, above, is, most)) _ =
+      let more : longest ≤ one.1 = grind only l in
+      inr (row, inr among, holds, omega only (more, above), sym (step true true w l) ∙ is,
+        λ other here yes-way. elim here
+          [ inl same ↦ let equal : other.1 ≡ one.1 = ap (λ r. r.1) same in omega only (equal, above)
+          | inr later ↦ most other later yes-way ])
+    go true w false l _ (inl (none, is)) =
+      let less : one.1 < longest = grind only l in
+      inl ((λ other among holds. elim among
+          [ inl same ↦ let equal : other.1 ≡ one.1 = ap (λ r. r.1) same in omega only (equal, less)
+          | inr later ↦ none other later holds ]),
+        sym (step true false w l) ∙ is)
+    go true w false l _ (inr (row, among, holds, above, is, most)) =
+      let less : one.1 < longest = grind only l in
+      inr (row, inr among, holds, above, sym (step true false w l) ∙ is,
+        λ other here yes-way. elim here
+          [ inl same ↦ let equal : other.1 ≡ one.1 = ap (λ r. r.1) same in omega only (equal, above, less)
+          | inr later ↦ most other later yes-way ])
+    go false w l is-l _ (inl (none, is)) =
+      inl ((λ other among holds. elim among
+          [ inl same ↦ not-among width address one other w same holds | inr later ↦ none other later holds ]),
+        sym (step false l w is-l) ∙ is)
+    go false w l is-l _ (inr (row, among, holds, above, is, most)) =
+      inr (row, inr among, holds, above, sym (step false l w is-l) ∙ is,
+        λ other here yes-way. elim here
+          [ inl same ↦ not-among width address one other w same yes-way | inr later ↦ most other later yes-way ])
+
+pub decide-decided :
+  (width : ℕ) (rows : List Row) (otherwise : Bool) (address : ℕ)
+  → Decided width rows otherwise address (decide width rows 0 otherwise address)
+decide-decided width rows otherwise address =
+  elim (decided-from width rows 0 otherwise address)
+    [ inl (none, is) ↦ inl ((λ row among. not-true (within width row.0 row.1 address) (λ holds. omega only (none row among holds))), is)
+    | inr (row, among, holds, _, is, most) ↦ inr (row, among, holds, is, most) ]
+  where
+    not-true : (b : Bool) → (b ≡ true → ⊥) → b ≡ false
+    not-true false _ = refl
+    not-true true bad = absurd (bad refl)

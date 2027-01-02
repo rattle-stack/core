@@ -37,6 +37,7 @@ A proof is only as good as its contract, so we [attacked our own contracts](docs
 | [Varint](varint/) | Read and write LEB128 integers of 32 and 64 bits at a cursor. | None |
 | [SLIP](slip/) | Frame and unframe packets for a serial link (RFC 1055). | None |
 | [Bits](bits/) | Align to a power of two, and get, set, extract or insert bit fields in a 32-bit word. | None |
+| [IP addresses](ipaddr/) | Read and write IPv4 and IPv6 addresses strictly, tell whether an address is in a network such as 10.0.0.0/8, and whether it is globally reachable by the registries of IANA. For a server that must not be made to call its own network. | hex |
 | [Calendar](calendar/) | Leap years, month lengths, dates to day numbers and back, weekdays. | None |
 | [SHA-256](sha256/) | SHA-256 of a message, whole or in pieces, proved equal to FIPS 180-4. | None |
 | [SHA-512](sha512/) | SHA-512 and SHA-384 of a message, whole or in pieces, proved equal to FIPS 180-4. | None |

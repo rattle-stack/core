@@ -1,0 +1,129 @@
+-- The reader of IPv4 addresses takes the written form of an address and nothing else.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_ipaddr.specs.Defs use decimal, dotted
+from Rattle.stack_ipaddr.specs.Scan use Read, field, ipv4, is_digit, joined, next, octet, second, third, whole
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The text is empty, or its first byte is no digit.
+abbrev pub NoDigit : List ℕ → Type 0
+NoDigit [] = Unit {0}
+NoDigit (c ∷ rest) = is_digit c ≡ false
+
+third-stops : (v : ℕ) (rest : List ℕ) → NoDigit rest → third v rest ≡ some (v, rest)
+third-stops v [] _ = refl
+third-stops v (c ∷ rest) ends = grind_qf only (ends)
+
+second-stops : (v : ℕ) (rest : List ℕ) → NoDigit rest → second v rest ≡ some (v, rest)
+second-stops v [] _ = refl
+second-stops v (c ∷ rest) ends = grind_qf only (ends)
+
+pub octet-complete : (n : ℕ) (rest : List ℕ) → n < 256 → NoDigit rest → octet (decimal n ++ rest) ≡ some (n, rest)
+octet-complete n rest small ends =
+  let cases : (n < 10) ⊎ ((10 ≤ n) × (n < 100)) ⊎ (100 ≤ n) = grind in
+  elim cases
+    [ inl one ↦ grind (second-stops n rest ends)
+    | inr (inl two) ↦ grind (third-stops n rest ends)
+    | inr (inr three) ↦ grind ]
+
+pub octet-sound : (text : List ℕ) (n : ℕ) (rest : List ℕ) → octet text ≡ some (n, rest) → (n < 256) × (text ≡ decimal n ++ rest)
+octet-sound [] n rest is = absurd (cc only is)
+octet-sound (a ∷ []) n rest is = (grind, grind)
+octet-sound (a ∷ b ∷ []) n rest is = (grind, grind)
+octet-sound (a ∷ b ∷ c ∷ more) n rest is = (grind, grind)
+
+-- ---- Four numbers
+
+pub next_some :
+  {A : Type 0} (first : Read) (go : ℕ → List ℕ → Option A) (x : A) → next first go ≡ some x
+  → (v : ℕ) × (rest : List ℕ) × (first ≡ some (v, rest)) × (go v rest ≡ some x)
+next_some none go x is = absurd (cc only is)
+next_some (some it) go x is = (it.0, it.1, refl, is)
+
+pub field-sound :
+  (v : ℕ) (text : List ℕ) (w : ℕ) (rest : List ℕ) → field v text ≡ some (w, rest)
+  → (n : ℕ) × (n < 256) × (w ≡ v * 256 + n) × (text ≡ 46 ∷ (decimal n ++ rest))
+field-sound v [] w rest is = absurd (cc only is)
+field-sound v (c ∷ text) w rest is = go (eqb c 46) refl (octet text) refl
+  where
+    go : (b : Bool) → eqb c 46 ≡ b → (r : Read) → octet text ≡ r
+      → (n : ℕ) × (n < 256) × (w ≡ v * 256 + n) × (c ∷ text ≡ 46 ∷ (decimal n ++ rest))
+    go false b r _ = absurd (cc only (is, ap (λ t. cond t (joined v (octet text)) none) b))
+    go true b none r = absurd (cc only (is, ap (λ t. cond t (joined v (octet text)) none) b, ap (joined v) r))
+    go true b (some (n, more)) r =
+      let all : some (v * 256 + n, more) ≡ some (w, rest) =
+        sym (ap (joined v) r) ∙ sym (ap (λ t. cond t (joined v (octet text)) none) b) ∙ is in
+      let (small, same) = octet-sound text n more r in
+      let dot : c ≡ 46 = grind only b in
+      let behind : more ≡ rest = cc only all in
+      (n, small, cc only all, cc only (dot, same, behind))
+
+pub field-complete :
+  (v n : ℕ) (rest : List ℕ) → n < 256 → NoDigit rest → field v (46 ∷ (decimal n ++ rest)) ≡ some (v * 256 + n, rest)
+field-complete v n rest small ends = ap (joined v) (octet-complete n rest small ends)
+
+whole-sound : (v : ℕ) (text : List ℕ) (a : ℕ) → whole v text ≡ some a → (v ≡ a) × (text ≡ [])
+whole-sound v [] a is = (cc only is, refl)
+whole-sound v (c ∷ text) a is = absurd (cc only is)
+
+abbrev pub quad : (a b c d : ℕ) → ℕ
+quad a b c d = ((a * 256 + b) * 256 + c) * 256 + d
+
+-- The four numbers of an address.
+pub quad-parts :
+  (a b c d : ℕ) → a < 256 → b < 256 → c < 256 → d < 256
+  → (quad a b c d / 2 ^ 24 ≡ a) × (quad a b c d / 2 ^ 16 % 256 ≡ b) × (quad a b c d / 2 ^ 8 % 256 ≡ c)
+    × (quad a b c d % 256 ≡ d) × (quad a b c d < 2 ^ 32)
+quad-parts a b c d ha hb hc hd = (omega, omega, omega, omega, omega)
+
+pub parts-quad :
+  (n : ℕ) → n < 2 ^ 32
+  → (n / 2 ^ 24 < 256) × (quad (n / 2 ^ 24) (n / 2 ^ 16 % 256) (n / 2 ^ 8 % 256) (n % 256) ≡ n)
+parts-quad n small = (omega, omega)
+
+pub ipv4-sound : (text : List ℕ) (n : ℕ) → ipv4 text ≡ some n → (n < 2 ^ 32) × (text ≡ dotted n)
+ipv4-sound text n is =
+  let (d, after-d, fourth, end) = next_some (next (next (next (octet text) field) field) field) whole n is in
+  let (c, after-c, third, fourth) = next_some (next (next (octet text) field) field) field (d, after-d) fourth in
+  let (b, after-b, second, third) = next_some (next (octet text) field) field (c, after-c) third in
+  let (a, after-a, first, second) = next_some (octet text) field (b, after-b) second in
+  let (a-small, one) = octet-sound text a after-a first in
+  let (y, y-small, b-is, two) = field-sound a after-a b after-b second in
+  let (z, z-small, c-is, three) = field-sound b after-b c after-c third in
+  let (w, w-small, d-is, four) = field-sound c after-c d after-d fourth in
+  let (d-is-n, nothing) = whole-sound d after-d n end in
+  let same : n ≡ quad a y z w = omega only (b-is, c-is, d-is, d-is-n) in
+  let (pa, py, pz, pw, small) = quad-parts a y z w a-small y-small z-small w-small in
+  let text-is : text ≡ decimal a ++ (46 ∷ (decimal y ++ (46 ∷ (decimal z ++ (46 ∷ decimal w))))) =
+    one ∙ ap (λ l. decimal a ++ l) (two ∙ ap (λ l. 46 ∷ (decimal y ++ l)) (three ∙ ap (λ l. 46 ∷ (decimal z ++ l))
+      (four ∙ ap (λ l. 46 ∷ (decimal w ++ l)) nothing ∙ ap (λ l. 46 ∷ l) (append-nil (decimal w))))) in
+  let parts : dotted (quad a y z w) ≡ decimal a ++ (46 ∷ (decimal y ++ (46 ∷ (decimal z ++ (46 ∷ decimal w))))) =
+    λ i. decimal (pa i) ++ (46 ∷ (decimal (py i) ++ (46 ∷ (decimal (pz i) ++ (46 ∷ decimal (pw i)))))) in
+  (subst (λ m. m < 2 ^ 32) (sym same) small, text-is ∙ sym parts ∙ ap dotted (sym same))
+
+pub ipv4-complete : (n : ℕ) → n < 2 ^ 32 → ipv4 (dotted n) ≡ some n
+ipv4-complete n small =
+  let a = n / 2 ^ 24 in
+  let b = n / 2 ^ 16 % 256 in
+  let c = n / 2 ^ 8 % 256 in
+  let d = n % 256 in
+  let (a-small, same) = parts-quad n small in
+  let b-small : b < 256 = omega in
+  let c-small : c < 256 = omega in
+  let d-small : d < 256 = omega in
+  let first = octet-complete a (46 ∷ (decimal b ++ (46 ∷ (decimal c ++ (46 ∷ decimal d))))) a-small refl in
+  let second = field-complete a b (46 ∷ (decimal c ++ (46 ∷ decimal d))) b-small refl in
+  let third = field-complete (a * 256 + b) c (46 ∷ decimal d) c-small refl in
+  let fourth : field ((a * 256 + b) * 256 + c) (46 ∷ decimal d) ≡ some (quad a b c d, []) =
+    ap (λ l. field ((a * 256 + b) * 256 + c) (46 ∷ l)) (sym (append-nil (decimal d)))
+      ∙ field-complete ((a * 256 + b) * 256 + c) d [] d-small tt in
+  ap (λ r. next (next (next (next r field) field) field) whole) first
+    ∙ ap (λ r. next (next (next r field) field) whole) second
+    ∙ ap (λ r. next (next r field) whole) third
+    ∙ ap (λ r. next r whole) fourth
+    ∙ ap some same

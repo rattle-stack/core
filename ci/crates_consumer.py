@@ -92,6 +92,7 @@ TESTS = [
     ("hpkep256/tests", "hpkep256_vectors", "hpkep256"),
     ("cwt/tests", "cwt_vectors", "cwt"),
     ("attest/tests", "attest_vectors", "attest"),
+    ("ipaddr/tests", "ipaddr_vectors", "ipaddr"),
 ]
 FOLDERS = ("src", "specs", "lemmas", "proofs")
 MODULE = """bazel_dep(name = "rattle")

@@ -1,0 +1,108 @@
+-- Addresses of both kinds, and the bits of networks.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_ipaddr.specs.Defs use IsIpv6, decimal, dotted, groups
+from Rattle.stack_ipaddr.specs.Lemmas.Ipv4 use octet-complete
+from Rattle.stack_ipaddr.specs.Lemmas.Ipv6 use ipv6-complete, no-colon, pieces-complete, starts-dotted
+from Rattle.stack_ipaddr.specs.Networks use Contains, Fits, IsAddress, IsNetwork, IsNetworkText, Lacks, SameKind, value, width
+from Rattle.stack_ipaddr.specs.Scan use full, ipv6, octet, pieces
+from Rattle.stack_ipaddr.types use Address, V4, V6
+from native.Bits use eq_of_test_bit-eq_of_lt, test_bit, test_bit-div-two-pow
+from native.Bool use eqb, ltb
+from native.List use drop, drop-drop, length, take, take-append-drop
+from native.Nat use div-eq_of_lt, mod-eq_of_lt, pow-add as pow_add, pow-le-pow_right
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Numbers without their last bits
+
+pub power-more : (i j : ℕ) → i ≤ j → 2 ^ i ≤ 2 ^ j
+power-more i j more = pow-le-pow_right {n = 2} omega {i = i} {j = j} more
+
+pub nothing-left : (a skip : ℕ) → a < 2 ^ 128 → 128 ≤ skip → (a / 2 ^ skip ≡ 0) × (a % 2 ^ skip ≡ a)
+nothing-left a skip small more =
+  let below : a < 2 ^ skip = omega only (small, power-more 128 skip more) in (div-eq_of_lt below, mod-eq_of_lt below)
+
+pub one-bit : (skip : ℕ) → skip < 128 → (1 * 2 ^ skip) % 2 ^ 128 ≡ 2 ^ skip
+one-bit skip less =
+  let twice : 2 ^ (skip + 1) ≡ 2 ^ skip * 2 ^ 1 = pow_add 2 skip 1 in
+  let some-bit : 1 ≤ 2 ^ skip = power-more 0 skip omega in
+  let below : 1 * 2 ^ skip < 2 ^ 128 = omega only (power-more (skip + 1) 128 (omega only less), twice, some-bit) in
+  let once : 1 * 2 ^ skip ≡ 2 ^ skip = omega in
+  mod-eq_of_lt below ∙ once
+
+-- ---- No text is an IPv4 and an IPv6 address
+
+pub never-both : (a b : ℕ) (text : List ℕ) → a < 2 ^ 32 → text ≡ dotted a → IsIpv6 b text → ⊥
+never-both a b text small four six =
+  let back : a / 2 ^ 16 * 2 ^ 16 + a % 2 ^ 16 ≡ a = omega in
+  let two : pieces 8 (dotted a) ≡ some ([ a / 2 ^ 16, a % 2 ^ 16 ], none) =
+    pieces-complete 8 [ a / 2 ^ 16, a % 2 ^ 16 ] (dotted a) omega omega
+      (inl (refl, omega only small, omega, ap dotted (sym back))) in
+  let nothing : ipv6 text ≡ none = ap ipv6 four ∙ no-colon (dotted a) (starts-dotted a small) ∙ ap full two in
+  absurd (cc only (nothing, ipv6-complete text (groups b) six))
+
+-- ---- The last slash of a text
+
+lacks-not : (a l : List ℕ) → Lacks 47 (a ++ (47 ∷ l)) → ⊥
+lacks-not [] l (not, _) = not refl
+lacks-not (c ∷ a) l (_, more) = lacks-not a l more
+
+pub last-same :
+  (a b k l : List ℕ) → a ++ (47 ∷ k) ≡ b ++ (47 ∷ l) → Lacks 47 k → Lacks 47 l → (a ≡ b) × (k ≡ l)
+last-same [] [] k l is _ _ = (refl, cc only is)
+last-same [] (c ∷ b) k l is none-k _ =
+  let here : k ≡ b ++ (47 ∷ l) = cc only is in absurd (lacks-not b l (subst (Lacks 47) here none-k))
+last-same (c ∷ a) [] k l is _ none-l =
+  let here : l ≡ a ++ (47 ∷ k) = cc only is in absurd (lacks-not a k (subst (Lacks 47) here none-l))
+last-same (c ∷ a) (d ∷ b) k l is none-k none-l =
+  let first : c ≡ d = cc only is in
+  let (front, back) = last-same a b k l (cc only is) none-k none-l in
+  ((λ i. first i ∷ front i), back)
+
+pub lacks-decimal : (n : ℕ) → Lacks 47 (decimal n)
+lacks-decimal n = go (ltb n 10) (ltb n 100)
+  where
+    digit-is-none : (d : ℕ) → 48 + d ≡ 47 → ⊥
+    digit-is-none d is = absurd (omega only is)
+    go : (b c : Bool) → Lacks 47
+      (cond b [ 48 + n ] (cond c [ 48 + n / 10, 48 + n % 10 ] [ 48 + n / 100, 48 + n / 10 % 10, 48 + n % 10 ]))
+    go true c = (digit-is-none n, tt)
+    go false true = (digit-is-none (n / 10), (digit-is-none (n % 10), tt))
+    go false false = (digit-is-none (n / 100), (digit-is-none (n / 10 % 10), (digit-is-none (n % 10), tt)))
+
+pub length-small : (start : Address) (length : ℕ) → IsNetwork start length → length < 256
+length-small (V4 a) length (short, _) = omega only short
+length-small (V6 a) length (short, _) = omega only short
+
+-- What the reader finds before and behind the last slash of the text of a network.
+pub parts-of :
+  (start : Address) (length : ℕ) (text before after : List ℕ) → IsNetworkText start length text
+  → text ≡ before ++ (47 ∷ after) → Lacks 47 after
+  → (length < 256) × (after ≡ decimal length) × IsAddress start before × (octet after ≡ some (length, []))
+parts-of start length text before after (front, is, address, right) cut lacks =
+  let small = length-small start length right in
+  let (same, back) = last-same before front after (decimal length) (sym cut ∙ is) lacks (lacks-decimal length) in
+  (small, back, subst (IsAddress start) (sym same) address,
+    ap octet (back ∙ sym (append-nil (decimal length))) ∙ octet-complete length [] small tt)
+
+pub no-slash : (start : Address) (length : ℕ) (text : List ℕ) → IsNetworkText start length text → Lacks 47 text → ⊥
+no-slash start length text (front, is, _, _) lacks = lacks-not front (decimal length) (subst (Lacks 47) is lacks)
+
+-- ---- Steps of the code
+
+pub fits-of :
+  (address : Address) → ((n : ℕ) → address ≡ V4 n → n < 2 ^ 32) → ((n : ℕ) → address ≡ V6 n → n < 2 ^ 128) → Fits address
+fits-of (V4 a) four _ = four a refl
+fits-of (V6 a) _ six = six a refl
+
+-- The byte in front of what has been searched is the slash, or it is not.
+pub cut-here :
+  (text before tail after : List ℕ) (c end : ℕ) → before ≡ take end text → tail ≡ drop end text → tail ≡ c ∷ after
+  → (text ≡ before ++ (c ∷ after)) × (after ≡ drop (end + 1) text)
+cut-here text before tail after c end front back starts =
+  (sym (take-append-drop end text) ∙ (λ i. sym front i ++ (sym back ∙ starts) i),
+    ap (drop 1) (sym starts ∙ back) ∙ drop-drop 1 end text)

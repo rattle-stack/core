@@ -1,0 +1,65 @@
+-- Addresses of both kinds, and networks.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_ipaddr.specs.Defs use IsIpv6, decimal, dotted
+from Rattle.stack_ipaddr.specs.Registry use global4, global6
+from Rattle.stack_ipaddr.types use Address, V4, V6
+from native.Bool use eqb
+from std.Bool use Bool, cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Path use ◌≡◌
+
+-- The byte is not in the list.
+abbrev pub Lacks : ℕ → List ℕ → Type 0
+Lacks byte [] = Unit {0}
+Lacks byte (c ∷ rest) = (c ≢ byte) × Lacks byte rest
+
+-- The bits of an address, and the number that they make.
+abbrev pub width : Address → ℕ
+width (V4 _) = 32
+width (V6 _) = 128
+
+abbrev pub value : Address → ℕ
+value (V4 a) = a
+value (V6 a) = a
+
+abbrev pub Fits : Address → Type 0
+Fits address = value address < 2 ^ width address
+
+-- No text stands for addresses of both kinds: see `never-both` in Lemmas.Networks.
+abbrev pub IsAddress : Address → List ℕ → Type 0
+IsAddress (V4 a) text = text ≡ dotted a
+IsAddress (V6 a) text = IsIpv6 a text
+
+abbrev pub SameKind : Address → Address → Type 0
+SameKind (V4 _) (V4 _) = Unit {0}
+SameKind (V6 _) (V6 _) = Unit {0}
+SameKind (V4 _) (V6 _) = ⊥
+SameKind (V6 _) (V4 _) = ⊥
+
+-- The first address of a network and its prefix length. RFC 4291, section 2.3: "prefix-length is a decimal value specifying
+-- how many of the leftmost contiguous bits of the address comprise the prefix". The bits behind the prefix have to be 0.
+abbrev pub IsNetwork : Address → (length : ℕ) → Type 0
+IsNetwork start length = (length ≤ width start) × (value start % 2 ^ (width start - length) ≡ 0)
+
+-- "ipv6-address/prefix-length", and the same for IPv4 (RFC 4632, section 3.1). 47 is the slash. The length has no zero in front.
+abbrev pub IsNetworkText : Address → (length : ℕ) → List ℕ → Type 0
+IsNetworkText start length text =
+  (before : List ℕ) × (text ≡ before ++ (47 ∷ decimal length)) × IsAddress start before × IsNetwork start length
+
+-- The address is of the same kind, and its first `length` bits are those of the network.
+abbrev pub Contains : (start : Address) (length : ℕ) → Address → Type 0
+Contains start length address =
+  SameKind start address
+  × (value address / 2 ^ (width start - length) ≡ value start / 2 ^ (width start - length))
+
+-- An IPv4-mapped IPv6 address, ::ffff:a.b.c.d (RFC 4291, section 2.5.5.2), stands for the IPv4 address. Every other address
+-- stands for itself.
+abbrev pub unmapped : Address → Address
+unmapped (V4 a) = V4 a
+unmapped (V6 a) = cond (eqb (a / 2 ^ 32) 0xffff) (V4 (a % 2 ^ 32)) (V6 a)
+
+abbrev pub global : Address → Bool
+global (V4 a) = global4 a
+global (V6 a) = global6 a
