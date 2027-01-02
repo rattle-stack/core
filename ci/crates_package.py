@@ -59,6 +59,7 @@ ABOUT = {
     "checksum": "Adler-32, Fletcher-16 and the Internet checksum, each equal to its definition, in one piece or several",
     "cose": "Signed messages in the form COSE_Sign1 of RFC 9052, with Ed25519 and ECDSA on P-256",
     "crc": "CRC-32 (bitwise and nibble table) and CRC-16/CCITT-FALSE, each equal to its bit-by-bit definition",
+    "cwt": "Checks CBOR Web Tokens with Ed25519 or ES256: signature, dates, issuer and audience, proved equal to RFC 8392",
     "digest": "The HTTP headers Content-Digest and Repr-Digest of RFC 9530, with SHA-256 and SHA-512",
     "ed25519": "Ed25519 public keys, signatures and verification, proved equal to the procedure of RFC 8032",
     "enroll": "Check the registration of a passkey on a server, with the attestation format none, by the WebAuthn standard",

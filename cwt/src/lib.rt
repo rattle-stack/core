@@ -1,0 +1,495 @@
+//! Checks CBOR Web Tokens (RFC 8392) that are signed with Ed25519 or ES256: the signature, the header, and the registered
+//! claims. The definitions are in `specs/Defs.antt`.
+//!
+//! The function that the caller picks decides the algorithm, and the header has to name it. The signed message comes from
+//! `stack_cose`, and CBOR from `stack_cbor`. The signature is checked before anything reads the claims.
+
+use stack_cbor::{Elements, Value, parse};
+use stack_cose::{Context, Form, Verified};
+
+ghost { from native.List use drop, take };
+ghost { from Rattle.stack_cbor.specs.Defs use Each, ElementsLeft, IsBytes, IsMap, IsText, IsUnsigned };
+ghost { from Rattle.stack_cose.specs.Defs use WellFormed, input_size, shown };
+
+/// What the caller expects of a token.
+#[derive(Clone, Copy)]
+pub struct Policy<'a> {
+    /// The issuer that `iss` has to name, as UTF-8. None accepts every issuer, and tokens without one.
+    pub issuer: Option<&'a [u8]>,
+    /// The audience that `aud` has to name, alone or in a list. None refuses every token with an `aud`, as
+    /// RFC 7519 section 4.1.3 demands of a recipient that has no name.
+    pub audience: Option<&'a [u8]>,
+    /// Whether a token without `exp` is refused.
+    pub expiry_required: bool,
+    /// The seconds by which the clocks may differ. It is added at both `exp` and `nbf`.
+    pub leeway: u64,
+}
+
+impl<'a> Policy<'a> {
+    /// The usual policy: `exp` is required, and there is no leeway.
+    #[total]
+    pub fn new(issuer: Option<&'a [u8]>, audience: Option<&'a [u8]>) -> Policy<'a>
+        ensures issuer { result.issuer ≡ issuer }
+        ensures audience { result.audience ≡ audience }
+        ensures expiry { (result.expiry_required ≡ true) × (result.leeway ≡ 0) }
+    {
+        Policy { issuer, audience, expiry_required: true, leeway: 0 }
+    }
+}
+
+/// What a right token says.
+#[derive(Clone, Copy)]
+pub struct Claims<'a> {
+    /// The protected header, a map. Look here for parameters that matter to you, such as `typ`.
+    pub protected: Value<'a>,
+    /// All claims, a map. `get_int` and `get_text` find those that have no field here.
+    pub set: Value<'a>,
+    /// `iss`.
+    pub issuer: Option<&'a str>,
+    /// `sub`.
+    pub subject: Option<&'a str>,
+    /// `exp`, in seconds since 1970.
+    pub expires: Option<u64>,
+    /// `nbf`.
+    pub not_before: Option<u64>,
+    /// `iat`. Nothing compares it with the time.
+    pub issued_at: Option<u64>,
+    /// `cti`. Nothing remembers it.
+    pub id: Option<&'a [u8]>,
+}
+
+/// Why a token is refused. `specs.Because` says what each of them means.
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub enum Refusal {
+    /// `stack_cose` refuses the message in the token for this reason. Every other refusal means that the signature is
+    /// right.
+    Cose(stack_cose::Refusal),
+    /// A header has the parameter "CWT Claims" of RFC 9597, which this library does not process.
+    HeaderClaims,
+    /// The payload is not a map in deterministic CBOR.
+    Payload,
+    /// A registered claim has the wrong type.
+    Claim,
+    /// There is no `exp`, and the policy requires it.
+    NoExpiry,
+    /// The time is not before `exp` and the leeway.
+    Expired,
+    /// The time and the leeway are before `nbf`.
+    TooEarly,
+    /// `iss` is missing or names another issuer.
+    Issuer,
+    /// `aud` is missing or does not name the audience of the policy. Or there is an `aud`, and the policy has no
+    /// audience.
+    Audience,
+}
+
+// ---- The tags
+
+/// The message in a token, and whether it has to have the tag of COSE_Sign1.
+#[total]
+fn frame(token: &[u8]) -> (&[u8], Form)
+    ensures value { specs.Framed token.now result.0.now result.1 }
+{
+    let Some(item) = parse(token) else { return (token, Form::Untagged); };
+    match item.tag() {
+        Some((61, content)) => (content.encoded(), Form::Tagged),
+        Some(_) => (token, Form::Tagged),
+        None => (token, Form::Untagged),
+    }
+}
+
+// ---- The claims
+
+/// The text of a claim, which may be absent. The outer None stands for a claim that is no text.
+#[total]
+fn text_claim<'a>(set: Value<'a>, key: &[u8]) -> Option<Option<&'a str>>
+    ensures found {
+        (it : _) → result ≡ Some it → (pairs : List (List ℕ × List ℕ)) → IsMap pairs set.text.now
+            → specs.Held IsText key.now pairs (shown it)
+    }
+    ensures refused {
+        result ≡ None → (pairs : List (List ℕ × List ℕ)) → IsMap pairs set.text.now
+            → (it : Option (List ℕ)) → specs.Held IsText key.now pairs it → ⊥
+    }
+{
+    match set.get(key) {
+        Some(value) => {
+            let Some(text) = value.as_text() else { return None; };
+            Some(Some(text))
+        }
+        None => Some(None),
+    }
+}
+
+/// The bytes of a claim, which may be absent. The outer None stands for a claim that is no byte string.
+#[total]
+fn bytes_claim<'a>(set: Value<'a>, key: &[u8]) -> Option<Option<&'a [u8]>>
+    ensures found {
+        (it : _) → result ≡ Some it → (pairs : List (List ℕ × List ℕ)) → IsMap pairs set.text.now
+            → specs.Held IsBytes key.now pairs (shown it)
+    }
+    ensures refused {
+        result ≡ None → (pairs : List (List ℕ × List ℕ)) → IsMap pairs set.text.now
+            → (it : Option (List ℕ)) → specs.Held IsBytes key.now pairs it → ⊥
+    }
+{
+    match set.get(key) {
+        Some(value) => {
+            let Some(bytes) = value.as_bytes() else { return None; };
+            Some(Some(bytes))
+        }
+        None => Some(None),
+    }
+}
+
+/// The date of a claim, which may be absent. The outer None stands for a claim that is no unsigned integer.
+#[total]
+fn date(set: Value<'_>, key: &[u8]) -> Option<Option<u64>>
+    ensures found {
+        (it : Option ℕ) → result ≡ Some it → (pairs : List (List ℕ × List ℕ)) → IsMap pairs set.text.now
+            → specs.Held IsUnsigned key.now pairs it
+    }
+    ensures refused {
+        result ≡ None → (pairs : List (List ℕ × List ℕ)) → IsMap pairs set.text.now
+            → (it : Option ℕ) → specs.Held IsUnsigned key.now pairs it → ⊥
+    }
+{
+    match set.get(key) {
+        Some(value) => {
+            let Some(date) = value.as_u64() else { return None; };
+            Some(Some(date))
+        }
+        None => Some(None),
+    }
+}
+
+/// Whether all items to come are texts.
+#[total]
+fn all_texts(start: Elements<'_>) -> bool
+    ensures value {
+        (items : List (List ℕ)) → ElementsLeft items start.rest.now
+            → specs.Tells result (Each specs.TextItem items)
+    }
+{
+    let mut elements = start;
+    while let Some(element) = elements.next() {
+        if element.as_text().is_none() {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether an item is this text.
+#[total]
+fn says(item: Value<'_>, wanted: &[u8]) -> bool
+    ensures value { specs.Tells result (IsText wanted.now item.text.now) }
+{
+    match item.as_text() {
+        Some(text) => text.as_bytes() == wanted,
+        None => false,
+    }
+}
+
+/// Whether one of the items to come is this text.
+#[total]
+fn some_says(start: Elements<'_>, wanted: &[u8]) -> bool
+    ensures value {
+        (items : List (List ℕ)) → ElementsLeft items start.rest.now
+            → specs.Tells result (specs.Any (IsText wanted.now) items)
+    }
+{
+    let mut elements = start;
+    while let Some(element) = elements.next() {
+        if says(element, wanted) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether a value is a text or an array of texts.
+#[total]
+fn audiences(value: Value<'_>) -> bool
+    ensures value { specs.Tells result (specs.Audiences value.text.now) }
+{
+    if value.as_text().is_some() {
+        return true;
+    }
+    let Some(elements) = value.elements() else { return false; };
+    all_texts(elements)
+}
+
+/// Whether a value is this text, or an array with this text.
+#[total]
+fn is_for(value: Value<'_>, wanted: &[u8]) -> bool
+    ensures value { specs.Tells result (specs.IsFor wanted.now value.text.now) }
+{
+    if says(value, wanted) {
+        return true;
+    }
+    let Some(elements) = value.elements() else { return false; };
+    some_says(elements, wanted)
+}
+
+/// Whether there is no `aud`, or one that is a text or an array of texts.
+#[total]
+fn audience_typed(set: Value<'_>) -> bool
+    ensures value {
+        (pairs : List (List ℕ × List ℕ)) → IsMap pairs set.text.now
+            → specs.Tells result (specs.Absent specs.aud pairs ⊎ specs.Found specs.aud specs.Audiences pairs)
+    }
+{
+    match set.get(&[3]) {
+        Some(value) => audiences(value),
+        None => true,
+    }
+}
+
+/// Whether the issuer is the one in the policy.
+#[total]
+fn issuer_right(set: Value<'_>, wanted: Option<&[u8]>) -> bool
+    ensures value {
+        (pairs : List (List ℕ × List ℕ)) → IsMap pairs set.text.now
+            → specs.Tells result (specs.IssuerRight wanted pairs)
+    }
+{
+    let Some(issuer) = wanted else { return true; };
+    match set.get(&[1]) {
+        Some(value) => says(value, issuer),
+        None => false,
+    }
+}
+
+/// Whether the audience of the policy is one that the token is for.
+#[total]
+fn audience_right(set: Value<'_>, wanted: Option<&[u8]>) -> bool
+    ensures value {
+        (pairs : List (List ℕ × List ℕ)) → IsMap pairs set.text.now
+            → specs.Tells result (specs.AudienceRight wanted pairs)
+    }
+{
+    match (wanted, set.get(&[3])) {
+        (None, None) => true,
+        (Some(audience), Some(value)) => is_for(value, audience),
+        _ => false,
+    }
+}
+
+/// What the registered claims say, if all have the right types.
+#[total]
+fn typed<'a>(protected: Value<'a>, set: Value<'a>) -> Option<Claims<'a>>
+    ensures found {
+        (claims : types.Claims) → result ≡ Some claims
+            → (claims.protected.text.now ≡ protected.text.now) × (claims.set.text.now ≡ set.text.now)
+                × ((pairs : List (List ℕ × List ℕ)) → IsMap pairs set.text.now → specs.Typed pairs (specs.said claims))
+    }
+    ensures refused {
+        result ≡ None → (pairs : List (List ℕ × List ℕ)) → IsMap pairs set.text.now
+            → (said : specs.Said) → specs.Typed pairs said → ⊥
+    }
+{
+    let Some(issuer) = text_claim(set, &[1]) else { return None; };
+    let Some(subject) = text_claim(set, &[2]) else { return None; };
+    if !audience_typed(set) {
+        return None;
+    }
+    let Some(expires) = date(set, &[4]) else { return None; };
+    let Some(not_before) = date(set, &[5]) else { return None; };
+    let Some(issued_at) = date(set, &[6]) else { return None; };
+    let Some(id) = bytes_claim(set, &[7]) else { return None; };
+    Some(Claims { protected, set, issuer, subject, expires, not_before, issued_at, id })
+}
+
+/// Whether there is an expiry date, or none is required.
+#[total]
+fn has_expiry(policy: &Policy<'_>, expires: Option<u64>) -> bool
+    ensures value { specs.Tells result (specs.HasExpiry policy.now expires) }
+{
+    match expires {
+        Some(_) => true,
+        None => !policy.expiry_required,
+    }
+}
+
+/// Whether `now` is before the expiry date and the leeway. The sum may be 2^64 or more, so it is not computed.
+#[total]
+fn unexpired(policy: &Policy<'_>, now: u64, expires: Option<u64>) -> bool
+    ensures value { specs.Tells result (specs.Unexpired policy.now now expires) }
+{
+    match expires {
+        Some(date) => now < date || now - date < policy.leeway,
+        None => true,
+    }
+}
+
+/// Whether `now` and the leeway have reached the date from which the token counts.
+#[total]
+fn begun(policy: &Policy<'_>, now: u64, not_before: Option<u64>) -> bool
+    ensures value { specs.Tells result (specs.Begun policy.now now not_before) }
+{
+    match not_before {
+        Some(date) => date <= now || date - now <= policy.leeway,
+        None => true,
+    }
+}
+
+/// Read and check the claims in a payload.
+#[total]
+fn check_claims<'a>(
+    protected: Value<'a>, payload: &'a [u8], policy: &Policy<'_>, now: u64,
+) -> Result<Claims<'a>, Refusal>
+    ensures right {
+        (claims : types.Claims) → result ≡ Ok claims
+            → (claims.protected.text.now ≡ protected.text.now) × (claims.set.text.now ≡ payload.now)
+                × ((pairs : List (List ℕ × List ℕ)) × IsMap pairs payload.now
+                    × specs.ClaimsRight policy.now now pairs (specs.said claims))
+    }
+    ensures wrong {
+        (why : types.Refusal) → result ≡ Err why → (signed other : List (List ℕ × List ℕ))
+            → specs.Fault why policy.now now signed other payload.now
+    }
+{
+    let Some(set) = parse(payload) else { return Err(Refusal::Payload); };
+    if set.members().is_none() {
+        return Err(Refusal::Payload);
+    }
+    let Some(claims) = typed(protected, set) else { return Err(Refusal::Claim); };
+    if !has_expiry(policy, claims.expires) {
+        return Err(Refusal::NoExpiry);
+    }
+    if !unexpired(policy, now, claims.expires) {
+        return Err(Refusal::Expired);
+    }
+    if !begun(policy, now, claims.not_before) {
+        return Err(Refusal::TooEarly);
+    }
+    if !issuer_right(set, policy.issuer) {
+        return Err(Refusal::Issuer);
+    }
+    if !audience_right(set, policy.audience) {
+        return Err(Refusal::Audience);
+    }
+    Ok(claims)
+}
+
+// ---- Tokens
+
+/// Whether neither header of a message has the parameter of RFC 9597. This says something only of a well-formed message.
+#[total]
+fn plain(message: &[u8], form: Form) -> bool
+    ensures value {
+        (protected unprotected : List ℕ) (carried : Option (List ℕ)) (signature : List ℕ)
+            → (well : WellFormed form protected unprotected carried signature message.now)
+            → specs.Tells result (specs.NoHeaderClaims well.signed well.other)
+    }
+{
+    let Ok(it) = stack_cose::read(message, form) else { return false; };
+    it.protected.get(&[15]).is_none() && it.unprotected.get(&[15]).is_none()
+}
+
+/// Check all but the signature.
+#[total]
+fn check<'a>(
+    message: &[u8], form: Form, it: Verified<'a>, policy: &Policy<'_>, now: u64,
+) -> Result<Claims<'a>, Refusal>
+    ensures right {
+        (claims : types.Claims) → result ≡ Ok claims
+            → (claims.protected.text.now ≡ it.protected.text.now) × (claims.set.text.now ≡ it.payload.now)
+                × ((pairs : List (List ℕ × List ℕ)) × IsMap pairs it.payload.now
+                    × specs.ClaimsRight policy.now now pairs (specs.said claims))
+                × ((protected unprotected : List ℕ) (carried : Option (List ℕ)) (signature : List ℕ)
+                    → (well : WellFormed form protected unprotected carried signature message.now)
+                    → specs.NoHeaderClaims well.signed well.other)
+    }
+    ensures wrong {
+        (why : types.Refusal) → result ≡ Err why
+            → (protected unprotected : List ℕ) (carried : Option (List ℕ)) (signature : List ℕ)
+            → (well : WellFormed form protected unprotected carried signature message.now)
+            → specs.Fault why policy.now now well.signed well.other it.payload.now
+    }
+{
+    if !plain(message, form) {
+        return Err(Refusal::HeaderClaims);
+    }
+    check_claims(it.protected, it.payload, policy, now)
+}
+
+/// The length of `work` that is always enough for a token of this length. None if that does not fit a `usize`.
+#[total]
+pub fn work_len(token: usize) -> Option<usize>
+    ensures value { (size : ℕ) → result ≡ Some size → size ≡ input_size token 0 0 }
+    ensures overflow { result ≡ None → 2 ^ usize_bits ≤ input_size token 0 0 }
+{
+    stack_cose::work_len(token, 0, 0)
+}
+
+/// Check a token that has to be signed with EdDSA and Ed25519. `now` is the time in seconds since 1970. `work` is a buffer for
+/// the text that was signed, and `work_len` gives a length that is always enough.
+///
+/// The token may stand in the CWT tag 61 and the tag 18 of COSE_Sign1, in the tag 18 alone, or in none.
+#[total]
+pub fn verify_ed25519<'a>(
+    public_key: &[u8; 32], token: &'a [u8], policy: &Policy<'_>, now: u64, work: &mut [u8],
+) -> Result<Claims<'a>, Refusal>
+    ensures size { length work.new ≡ length work.old }
+    ensures accepted {
+        (claims : types.Claims) → result ≡ Ok claims
+            → specs.AcceptedEd25519 public_key.now policy.now now token.now claims.protected.text.now claims.set.text.now
+                (specs.said claims)
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → specs.BecauseEd25519 why public_key.now policy.now now token.now (length work.old)
+    }
+    ensures complete {
+        (protected payload : List ℕ) (said : specs.Said)
+            → specs.AcceptedEd25519 public_key.now policy.now now token.now protected payload said
+            → input_size (length token.now) 0 0 ≤ length work.old
+            → (claims : types.Claims) × (result ≡ Ok claims) × (claims.protected.text.now ≡ protected)
+                × (claims.set.text.now ≡ payload) × (specs.said claims ≡ said)
+    }
+    ensures left { specs.Left token.now work.old work.new }
+{
+    let (message, form) = frame(token);
+    let context = Context { form, external: &[], understood: &[] };
+    match stack_cose::verify_ed25519(public_key, message, None, context, work) {
+        Ok(it) => check(message, form, it, policy, now),
+        Err(why) => Err(Refusal::Cose(why)),
+    }
+}
+
+/// Check a token that has to be signed with ES256, which is ECDSA on P-256 with SHA-256. The public key is x and then y, each
+/// in 32 bytes, the highest first. With a key that is not a point on the curve, every signature is wrong. All else is as
+/// for `verify_ed25519`.
+#[total]
+pub fn verify_es256<'a>(
+    public_key: &[u8; 64], token: &'a [u8], policy: &Policy<'_>, now: u64, work: &mut [u8],
+) -> Result<Claims<'a>, Refusal>
+    ensures size { length work.new ≡ length work.old }
+    ensures accepted {
+        (claims : types.Claims) → result ≡ Ok claims
+            → specs.AcceptedEs256 public_key.now policy.now now token.now claims.protected.text.now claims.set.text.now
+                (specs.said claims)
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → specs.BecauseEs256 why public_key.now policy.now now token.now (length work.old)
+    }
+    ensures complete {
+        (protected payload : List ℕ) (said : specs.Said)
+            → specs.AcceptedEs256 public_key.now policy.now now token.now protected payload said
+            → input_size (length token.now) 0 0 ≤ length work.old
+            → (claims : types.Claims) × (result ≡ Ok claims) × (claims.protected.text.now ≡ protected)
+                × (claims.set.text.now ≡ payload) × (specs.said claims ≡ said)
+    }
+    ensures left { specs.Left token.now work.old work.new }
+{
+    let (message, form) = frame(token);
+    let context = Context { form, external: &[], understood: &[] };
+    match stack_cose::verify_es256(public_key, message, None, context, work) {
+        Ok(it) => check(message, form, it, policy, now),
+        Err(why) => Err(Refusal::Cose(why)),
+    }
+}

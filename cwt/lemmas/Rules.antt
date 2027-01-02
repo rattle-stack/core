@@ -1,0 +1,326 @@
+-- The rules for a whole token: a token can be right in one way only, and no reason for a refusal fits a token that is right.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.stack_cbor.specs.Defs use
+    ElementsLeft, Has, IsBytes, IsKind, IsMap, IsTag, IsText, IsUnsigned, head
+from Rattle.stack_cbor.specs.Lemmas.Encoding use bytes-same, map-same, tag-same, text-same, unsigned-same
+from Rattle.stack_cbor.types use Tag as TagKind
+from Rattle.stack_cose.specs.Defs use Headers, Signed, WellFormed, bstr_size, header_item, input_size
+from Rattle.stack_cose.specs.Defs use Because as CoseBecause
+from Rattle.stack_cose.specs.Lemmas.Maps use NextItem, one-value
+from Rattle.stack_cose.specs.Lemmas.Messages use maps-same, shape-same, signed-because, signed-same
+from Rattle.stack_cose.types use Form, Tagged, Untagged
+from Rattle.stack_cwt.specs.Defs use
+    Absent, Accepted, AudienceRight, Because, Begun, ClaimsRight, Fails, FailsSaid, Fault, Flawed, Found, Framed,
+    HasExpiry, Held, IssuerRight, NoHeaderClaims, Said, SignedToken, Tells, Typed, Unexpired, cti, exp, iat, iss, nbf,
+    said, sub
+from Rattle.stack_cwt.types use
+    Audience, Claim, Claims, Cose, Expired, HeaderClaims, Issuer, NoExpiry, Payload, Policy, Refusal, TooEarly
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.List use length, length-append
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The tags
+
+-- A token has one message in it.
+pub framed-same :
+  (token one other : List ℕ) (form form' : Form) → Framed token one form → Framed token other form'
+  → (one ≡ other) × (form ≡ form')
+framed-same token one other form form' (inl (tag, at)) (inl (tag', at')) =
+  ((tag-same 127 61 61 one other token tag tag').1, at ∙ sym at')
+framed-same token one other form form' (inl (tag, _)) (inr (inl (_, not, _, _))) = absurd (not one tag)
+framed-same token one other form form' (inl (tag, _)) (inr (inr (not, _, _))) = absurd (not (61, one, tag))
+framed-same token one other form form' (inr (inl (_, not, _, _))) (inl (tag, _)) = absurd (not other tag)
+framed-same token one other form form' (inr (inl (_, _, is, at))) (inr (inl (_, _, is', at'))) = (is ∙ sym is', at ∙ sym at')
+framed-same token one other form form' (inr (inl (tag, _, _, _))) (inr (inr (not, _, _))) = absurd (not tag)
+framed-same token one other form form' (inr (inr (not, _, _))) (inl (tag, _)) = absurd (not (61, other, tag))
+framed-same token one other form form' (inr (inr (not, _, _))) (inr (inl (tag, _, _, _))) = absurd (not tag)
+framed-same token one other form form' (inr (inr (_, is, at))) (inr (inr (_, is', at'))) = (is ∙ sym is', at ∙ sym at')
+
+-- The message is not longer than the token.
+pub framed-short : (token message : List ℕ) (form : Form) → Framed token message form → length message ≤ length token
+framed-short token message form (inl ((_, _, is), _)) =
+  omega only (ap length is, length-append (head 6 61) message)
+framed-short token message form (inr (inl (_, _, is, _))) = omega only (ap length is)
+framed-short token message form (inr (inr (_, is, _))) = omega only (ap length is)
+
+size-grows : (n m : ℕ) → n ≤ m → bstr_size n ≤ bstr_size m
+size-grows n m low = grind only low
+
+pub room-enough :
+  (token message : List ℕ) (form : Form) (room : ℕ) → Framed token message form → input_size (length token) 0 0 ≤ room
+  → input_size (length message) 0 0 ≤ room
+room-enough token message form room framed long =
+  omega only (size-grows (length message) (length token) (framed-short token message form framed), long)
+
+-- ---- One value for a claim
+
+pub held-same :
+  {A : Type 0} (Kind : A → List ℕ → Type 0) (key text : List ℕ) (pairs : List (List ℕ × List ℕ)) (one other : Option A)
+  → ((a b : A) (value : List ℕ) → Kind a value → Kind b value → a ≡ b) → IsMap pairs text
+  → Held Kind key pairs one → Held Kind key pairs other → one ≡ other
+held-same Kind key text pairs none none once map _ _ = refl
+held-same Kind key text pairs none (some b) once map not (value, has, _) = absurd (not value has)
+held-same Kind key text pairs (some a) none once map (value, has, _) not = absurd (not value has)
+held-same Kind key text pairs (some a) (some b) once map (value, has, is) (value', has', is') =
+  ap some (once a b value is (subst (Kind b) (one-value pairs text key value' value map has' has) is'))
+
+-- A map has one set of claims.
+pub typed-same :
+  (pairs : List (List ℕ × List ℕ)) (text : List ℕ) (one other : Said) → IsMap pairs text → Typed pairs one
+  → Typed pairs other → one ≡ other
+typed-same pairs text one other map is that =
+  let a = held-same IsText iss text pairs one.issuer other.issuer text-same map is.issuer that.issuer in
+  let b = held-same IsText sub text pairs one.subject other.subject text-same map is.subject that.subject in
+  let c = held-same IsUnsigned exp text pairs one.expires other.expires unsigned-same map is.expires that.expires in
+  let d = held-same IsUnsigned nbf text pairs one.not_before other.not_before unsigned-same map is.not_before that.not_before in
+  let e = held-same IsUnsigned iat text pairs one.issued_at other.issued_at unsigned-same map is.issued_at that.issued_at in
+  let f = held-same IsBytes cti text pairs one.id other.id bytes-same map is.id that.id in
+  λ i. record { issuer = a i; subject = b i; expires = c i; not_before = d i; issued_at = e i; id = f i }
+
+-- ---- One reading of the headers
+
+pub record SameHeaders (p p' : List ℕ) (signed signed' other other' : List (List ℕ × List ℕ)) : Type 0 where
+  pub protected : p ≡ p'
+  pub signed_same : signed ≡ signed'
+  pub other_same : other ≡ other'
+
+pub headers-same :
+  (form : Form) (p p' u u' : List ℕ) (c c' : Option (List ℕ)) (s s' message : List ℕ)
+  (signed signed' other other' : List (List ℕ × List ℕ)) → Headers form p u c s message signed other
+  → Headers form p' u' c' s' message signed' other' → SameHeaders p p' signed signed' other other'
+headers-same form p p' u u' c c' s s' message signed signed' other other' one two =
+  let same = shape-same form p p' u u' c c' s s' message one.shape two.shape in
+  record {
+    protected = same.protected;
+    signed_same = maps-same signed signed' (header_item p') (subst (λ p. IsMap signed (header_item p)) same.protected one.is_signed) two.is_signed;
+    other_same = maps-same other other' u' (subst (IsMap other) same.unprotected one.is_other) two.is_other;
+  }
+
+-- ---- Faults
+
+fails-not :
+  (payload : List ℕ) (Wanted : List (List ℕ × List ℕ) → Type 0) (pairs : List (List ℕ × List ℕ)) → IsMap pairs payload
+  → Wanted pairs → Fails payload Wanted → ⊥
+fails-not payload Wanted pairs map good (pairs', map', bad) = bad (subst Wanted (maps-same pairs pairs' payload map map') good)
+
+fails-said-not :
+  (payload : List ℕ) (Wanted : Said → Type 0) (pairs : List (List ℕ × List ℕ)) (one : Said) → IsMap pairs payload
+  → Typed pairs one → Wanted one → FailsSaid payload Wanted → ⊥
+fails-said-not payload Wanted pairs one map typed good (pairs', map', (other, typed', bad)) =
+  let same = maps-same pairs' pairs payload map' map in
+  bad (subst Wanted (typed-same pairs payload one other map typed (subst (λ p. Typed p other) same typed')) good)
+
+-- What is right has no fault.
+pub right-faultless :
+  (why : Refusal) (policy : Policy) (now : ℕ) (signed other : List (List ℕ × List ℕ)) (payload : List ℕ)
+  (pairs : List (List ℕ × List ℕ)) (one : Said) → NoHeaderClaims signed other → IsMap pairs payload
+  → ClaimsRight policy now pairs one → Fault why policy now signed other payload → ⊥
+right-faultless (Cose why) policy now signed other payload pairs one plain map is fault = fault
+right-faultless HeaderClaims policy now signed other payload pairs one plain map is fault = fault plain
+right-faultless Payload policy now signed other payload pairs one plain map is fault = fault pairs map
+right-faultless Claim policy now signed other payload pairs one plain map is fault =
+  fails-not payload (λ pairs. (said : Said) × Typed pairs said) pairs map (one, is.typed) fault
+right-faultless NoExpiry policy now signed other payload pairs one plain map is fault =
+  fails-said-not payload (λ said. HasExpiry policy said.expires) pairs one map is.typed is.has_expiry fault
+right-faultless Expired policy now signed other payload pairs one plain map is fault =
+  fails-said-not payload (λ said. Unexpired policy now said.expires) pairs one map is.typed is.unexpired fault
+right-faultless TooEarly policy now signed other payload pairs one plain map is fault =
+  fails-said-not payload (λ said. Begun policy now said.not_before) pairs one map is.typed is.begun fault
+right-faultless Issuer policy now signed other payload pairs one plain map is fault =
+  fails-not payload (IssuerRight policy.issuer) pairs map is.issuer fault
+right-faultless Audience policy now signed other payload pairs one plain map is fault =
+  fails-not payload (AudienceRight policy.audience) pairs map is.audience fault
+
+-- ---- Whole tokens
+
+-- A token that is right has one protected header, one payload and one set of claims, whatever the keys, the algorithms, the
+-- policies and the times are.
+pub accepted-same :
+  (Right Right' : (input signature : List ℕ) → Type 0) (numbers numbers' : List (List ℕ)) (policy policy' : Policy)
+  (now now' : ℕ) (token p p' b b' : List ℕ) (one other : Said) → Accepted Right numbers policy now token p b one
+  → Accepted Right' numbers' policy' now' token p' b' other → (p ≡ p') × (b ≡ b') × (one ≡ other)
+accepted-same Right Right' numbers numbers' policy policy' now now' token p p' b b' one other is that =
+  let (message, form) = framed-same token is.message that.message is.form that.form is.framed that.framed in
+  let moved : SignedToken Right numbers that.form that.message p b =
+    subst (λ f. SignedToken Right numbers f that.message p b) form
+      (subst (λ m. SignedToken Right numbers is.form m p b) message is.signed) in
+  let (same_p, same_b) = signed-same Right Right' numbers numbers' that.form none [] [] that.message p b p' b' moved that.signed in
+  let pairs = maps-same is.pairs that.pairs b' (subst (IsMap is.pairs) same_b is.map) that.map in
+  (same_p, same_b, typed-same that.pairs b' one other that.map (subst (λ l. Typed l one) pairs is.right.typed) that.right.typed)
+
+-- A fault is the reason for a refusal, if the signature is right.
+pub because-fault :
+  (why : Refusal) (Weak : Type 0) (Fits Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ))
+  (policy : Policy) (now : ℕ) (token : List ℕ) (room : ℕ) (message : List ℕ) (form : Form) (p b : List ℕ)
+  → Framed token message form → (signed : SignedToken Right numbers form message p b)
+  → Fault why policy now signed.well.signed signed.well.other b
+  → Because why Weak Fits Right numbers policy now token room
+because-fault why Weak Fits Right numbers policy now token room message form p b framed signed fault = go why fault
+  where
+    flawed : (why : Refusal) → Fault why policy now signed.well.signed signed.well.other b → Flawed why Right numbers policy now token
+    flawed why fault = record {
+      message = message; form = form; framed = framed; protected = p; payload = b; signed = signed; fault = fault
+    }
+    go : (why : Refusal) → Fault why policy now signed.well.signed signed.well.other b
+      → Because why Weak Fits Right numbers policy now token room
+    go (Cose why) fault = absurd fault
+    go HeaderClaims fault = flawed HeaderClaims fault
+    go Payload fault = flawed Payload fault
+    go Claim fault = flawed Claim fault
+    go NoExpiry fault = flawed NoExpiry fault
+    go Expired fault = flawed Expired fault
+    go TooEarly fault = flawed TooEarly fault
+    go Issuer fault = flawed Issuer fault
+    go Audience fault = flawed Audience fault
+
+-- No reason for a refusal fits a token that is right, if the buffer is long enough.
+pub accepted-because :
+  (why : Refusal) (Weak : Type 0) (Fits Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ))
+  (policy : Policy) (now : ℕ) (token : List ℕ) (room : ℕ) (p b : List ℕ) (one : Said)
+  → Accepted Right numbers policy now token p b one
+  → ((input signature : List ℕ) → Right input signature → (Weak → ⊥) × Fits input signature)
+  → input_size (length token) 0 0 ≤ room → Because why Weak Fits Right numbers policy now token room → ⊥
+accepted-because why Weak Fits Right numbers policy now token room p b one is right long = go why
+  where
+    flawed : (why : Refusal) → Flawed why Right numbers policy now token → ⊥
+    flawed why wrong =
+      let (message, form) = framed-same token is.message wrong.message is.form wrong.form is.framed wrong.framed in
+      let moved : Accepted-at wrong.form wrong.message =
+        subst (λ f. Accepted-at f wrong.message) form (subst (λ m. Accepted-at is.form m) message (is.signed, is.plain)) in
+      let (signed, plain) = moved in
+      let (_, same_b) = signed-same Right Right numbers numbers wrong.form none [] [] wrong.message p b wrong.protected
+        wrong.payload signed wrong.signed in
+      let same = headers-same wrong.form p wrong.protected signed.unprotected wrong.signed.unprotected signed.carried
+        wrong.signed.carried signed.signature wrong.signed.signature wrong.message signed.well.signed
+        wrong.signed.well.signed signed.well.other wrong.signed.well.other signed.well.headers wrong.signed.well.headers in
+      right-faultless why policy now wrong.signed.well.signed wrong.signed.well.other wrong.payload is.pairs one
+        (subst (λ o. NoHeaderClaims wrong.signed.well.signed o) same.other_same
+          (subst (λ s. NoHeaderClaims s signed.well.other) same.signed_same plain))
+        (subst (IsMap is.pairs) same_b is.map) is.right wrong.fault
+      where
+        Accepted-at : Form → List ℕ → Type 0
+        Accepted-at form message =
+          (signed : SignedToken Right numbers form message p b) × NoHeaderClaims signed.well.signed signed.well.other
+    go : (why : Refusal) → Because why Weak Fits Right numbers policy now token room → ⊥
+    go (Cose why) (message, form, framed, wrong) =
+      let (same, at) = framed-same token is.message message is.form form is.framed framed in
+      signed-because why Weak Fits Right numbers form none [] [] message room p b
+        (subst (λ f. SignedToken Right numbers f message p b) at
+          (subst (λ m. SignedToken Right numbers is.form m p b) same is.signed))
+        right (room-enough token message form room framed long) wrong
+    go HeaderClaims wrong = flawed HeaderClaims wrong
+    go Payload wrong = flawed Payload wrong
+    go Claim wrong = flawed Claim wrong
+    go NoExpiry wrong = flawed NoExpiry wrong
+    go Expired wrong = flawed Expired wrong
+    go TooEarly wrong = flawed TooEarly wrong
+    go Issuer wrong = flawed Issuer wrong
+    go Audience wrong = flawed Audience wrong
+
+-- ---- Steps of the code
+
+-- One loop through the items of an array: the rule holds for all of them if and only if it holds for those to come.
+abbrev pub SoFar : (Rule : List (List ℕ) → Type 0) (start rest : List ℕ) → Type 0
+SoFar Rule start rest =
+  (items : List (List ℕ)) → ElementsLeft items start
+  → (more : List (List ℕ)) × ElementsLeft more rest × (Rule more → Rule items) × (Rule items → Rule more)
+
+pub so-first : (Rule : List (List ℕ) → Type 0) (start : List ℕ) → SoFar Rule start start
+so-first Rule start items left = (items, left, (λ r. r), (λ r. r))
+
+pub so-next :
+  (Rule : List (List ℕ) → Type 0) (start rest rest' item : List ℕ) → SoFar Rule start rest
+  → ((more : List (List ℕ)) → (Rule more → Rule (item ∷ more)) × (Rule (item ∷ more) → Rule more)) → NextItem rest rest' item
+  → SoFar Rule start rest'
+so-next Rule start rest rest' item so_far step next items left =
+  let (here, left', to, back) = so_far items left in
+  let (more, is, left'') = next here left' in
+  (more, left'', (λ r. to (subst Rule (sym is) ((step more).0 r))), (λ r. (step more).1 (subst Rule is (back r))))
+
+-- The item in hand decides, whatever comes after it.
+pub so-decided :
+  (Rule : List (List ℕ) → Type 0) (answer : Bool) (start rest rest' item : List ℕ) → SoFar Rule start rest
+  → ((more : List (List ℕ)) → Tells answer (Rule (item ∷ more))) → NextItem rest rest' item
+  → (items : List (List ℕ)) → ElementsLeft items start → Tells answer (Rule items)
+so-decided Rule true start rest rest' item so_far here next items left =
+  let (some', left', to, _) = so_far items left in
+  let (more, is, _) = next some' left' in to (subst Rule (sym is) (here more))
+so-decided Rule false start rest rest' item so_far here next items left = λ all.
+  let (some', left', _, back) = so_far items left in
+  let (more, is, _) = next some' left' in here more (subst Rule is (back all))
+
+-- The answer for the value that the map has is the answer for the map.
+pub found-tells :
+  (Kind : List ℕ → Type 0) (answer : Bool) (key text value : List ℕ) (pairs : List (List ℕ × List ℕ)) → IsMap pairs text
+  → Has key value pairs → Tells answer (Kind value) → Tells answer (Found key Kind pairs)
+found-tells Kind true key text value pairs map has is = (value, has, is)
+found-tells Kind false key text value pairs map has wrong = λ (found : Found key Kind pairs).
+  wrong (subst Kind (one-value pairs text key found.0 value map found.1 has) found.2)
+
+pub typed-tells :
+  (Kind : List ℕ → Type 0) (answer : Bool) (key text value : List ℕ) (pairs : List (List ℕ × List ℕ)) → IsMap pairs text
+  → Has key value pairs → Tells answer (Kind value) → Tells answer (Absent key pairs ⊎ Found key Kind pairs)
+typed-tells Kind true key text value pairs map has is = inr (value, has, is)
+typed-tells Kind false key text value pairs map has wrong = λ either.
+  elim either
+    [ inl not ↦ not value has
+    | inr found ↦ found-tells Kind false key text value pairs map has wrong found ]
+
+pub held-not :
+  {A : Type 0} (Kind : A → List ℕ → Type 0) (key text value : List ℕ) (pairs : List (List ℕ × List ℕ)) (it : Option A)
+  → IsMap pairs text → Has key value pairs → ((a : A) → Kind a value → ⊥) → Held Kind key pairs it → ⊥
+held-not Kind key text value pairs none map has wrong not = not value has
+held-not Kind key text value pairs (some a) map has wrong found =
+  found-tells (Kind a) false key text value pairs map has (wrong a) found
+
+-- What `is_none` tells of an option.
+abbrev pub empty : {A : Type 0} → Option A → Bool
+empty (some _) = false
+empty none = true
+
+pub some-there : {A : Type 0} (found : Option A) → empty found ≡ false → (it : A) × (found ≡ some it)
+some-there (some it) _ = (it, refl)
+some-there none is = absurd (cc only is)
+
+pub none-there : {A : Type 0} (found : Option A) → empty found ≡ true → found ≡ none
+none-there (some it) is = absurd (cc only is)
+none-there none _ = refl
+
+pub accepted-is :
+  (Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (policy : Policy) (now : ℕ)
+  (token message : List ℕ) (form : Form) (p b p' b' : List ℕ) (one : Said) → Framed token message form
+  → SignedToken Right numbers form message p b → p' ≡ p → b' ≡ b
+  → ((pairs : List (List ℕ × List ℕ)) × IsMap pairs b × ClaimsRight policy now pairs one)
+  → ((p u : List ℕ) (c : Option (List ℕ)) (s : List ℕ) → (well : WellFormed form p u c s message)
+      → NoHeaderClaims well.signed well.other)
+  → Accepted Right numbers policy now token p' b' one
+accepted-is Right numbers policy now token message form p b p' b' one framed signed same_p same_b (pairs, map, right) plain =
+  let here : Accepted Right numbers policy now token p b one = record {
+    message = message; form = form; framed = framed; signed = signed;
+    plain = plain p signed.unprotected signed.carried signed.signature signed.well;
+    pairs = pairs; map = map; right = right
+  } in
+  subst (λ p. Accepted Right numbers policy now token p b' one) (sym same_p)
+    (subst (λ b. Accepted Right numbers policy now token p b one) (sym same_b) here)
+
+-- A check whose answers are true takes every token that is right.
+pub complete-is :
+  (Weak : Type 0) (Fits Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (policy : Policy) (now : ℕ)
+  (token : List ℕ) (room : ℕ) (result : Result Claims Refusal)
+  → ((input signature : List ℕ) → Right input signature → (Weak → ⊥) × Fits input signature)
+  → ((claims : Claims) → result ≡ Ok claims
+      → Accepted Right numbers policy now token claims.protected.text.now claims.set.text.now (said claims))
+  → ((why : Refusal) → result ≡ Err why → Because why Weak Fits Right numbers policy now token room)
+  → (p b : List ℕ) (one : Said) → Accepted Right numbers policy now token p b one → input_size (length token) 0 0 ≤ room
+  → (claims : Claims) × (result ≡ Ok claims) × (claims.protected.text.now ≡ p) × (claims.set.text.now ≡ b) × (said claims ≡ one)
+complete-is Weak Fits Right numbers policy now token room (Ok claims) right good bad p b one is long =
+  let (same_p, same_b, same) = accepted-same Right Right numbers numbers policy policy now now token
+    claims.protected.text.now p claims.set.text.now b (said claims) one (good claims refl) is in
+  (claims, refl, same_p, same_b, same)
+complete-is Weak Fits Right numbers policy now token room (Err why) right good bad p b one is long =
+  absurd (accepted-because why Weak Fits Right numbers policy now token room p b one is right long (bad why refl))

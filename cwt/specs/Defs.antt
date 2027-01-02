@@ -1,0 +1,277 @@
+-- What a right CBOR Web Token is: RFC 8392, for tokens that are signed as COSE_Sign1 with Ed25519 or ES256. The rules for the
+-- claims are those of RFC 7519, to which RFC 8392 refers, as stack_jwt has them. A byte is a natural number below 256.
+--
+-- The signed message is that of stack_cose, and CBOR is that of stack_cbor. So every item here is in the deterministic form
+-- of RFC 8949, section 4.2.1, with at most 128 levels. RFC 8392 does not ask for that form.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.stack_cbor.specs.Defs use Each, Has, IsArray, IsBytes, IsKind, IsMap, IsTag, IsText, IsUnsigned
+from Rattle.stack_cbor.types use Tag as TagKind
+from Rattle.stack_cose.specs.Defs use Ed25519Fits, Ed25519Right, Es256Fits, Signed, ed25519_numbers, es256_numbers, shown
+from Rattle.stack_cose.specs.Defs use Because as CoseBecause
+from Rattle.stack_cose.specs.Defs use Left as CoseLeft
+from Rattle.stack_cose.types use Form, Tagged, Untagged
+from Rattle.stack_cwt.types use
+    Audience, Claim, Claims, Cose, Expired, HeaderClaims, Issuer, NoExpiry, Payload, Policy, Refusal, TooEarly
+from Rattle.stack_ed25519.specs.Defs use has_small_order
+from RattleOwnership.References use RefValue
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- ---- The tags around a token
+
+-- Section 6: "If present, the CWT tag MUST prefix a tagged object using one of the COSE CBOR tags." The CWT tag is 61. Section
+-- 7.2: "If the object begins with the CWT CBOR tag, remove it and verify that one of the COSE CBOR tags follows it.", and "If
+-- the object does not have a COSE CBOR tag, the COSE message type is determined from the application context."
+--
+-- So each token has one message in it, and this says whether that has to have the tag 18 of COSE_Sign1:
+--   61(content)          the content, and it has to have the tag
+--   any other tag        the whole token, and it has to have the tag
+--   anything else        the whole token, without a tag
+abbrev pub Framed : (token message : List ℕ) → Form → Type 0
+Framed token message form =
+  (IsTag 61 message token × (form ≡ Tagged))
+  ⊎ ((IsKind TagKind token × ((content : List ℕ) → IsTag 61 content token → ⊥) × (message ≡ token) × (form ≡ Tagged))
+  ⊎ ((IsKind TagKind token → ⊥) × (message ≡ token) × (form ≡ Untagged)))
+
+-- ---- The pairs of a map
+
+-- The map does not have the key.
+abbrev pub Absent : (key : List ℕ) (pairs : List (List ℕ × List ℕ)) → Type 0
+Absent key pairs = (value : List ℕ) → Has key value pairs → ⊥
+
+-- The map has the key, and its value is of this kind. A map in deterministic CBOR has no key twice.
+abbrev pub Found : (key : List ℕ) (Kind : List ℕ → Type 0) (pairs : List (List ℕ × List ℕ)) → Type 0
+Found key Kind pairs = (value : List ℕ) × Has key value pairs × Kind value
+
+-- The value for the key stands for this. None says that the map does not have the key.
+abbrev pub Held : {A : Type 0} (Kind : A → List ℕ → Type 0) (key : List ℕ) (pairs : List (List ℕ × List ℕ)) → Option A → Type 0
+Held Kind key pairs none = Absent key pairs
+Held Kind key pairs (some it) = Found key (Kind it) pairs
+
+-- ---- The claims, sections 3.1 and 4
+
+-- "Summary of the Claim Names, Keys, and Value Types". A key is given as its encoded item. Below 24, that is the number.
+abbrev pub iss : List ℕ
+iss = 1 ∷ []
+
+abbrev pub sub : List ℕ
+sub = 2 ∷ []
+
+abbrev pub aud : List ℕ
+aud = 3 ∷ []
+
+abbrev pub exp : List ℕ
+exp = 4 ∷ []
+
+abbrev pub nbf : List ℕ
+nbf = 5 ∷ []
+
+abbrev pub iat : List ℕ
+iat = 6 ∷ []
+
+abbrev pub cti : List ℕ
+cti = 7 ∷ []
+
+abbrev pub TextItem : List ℕ → Type 0
+TextItem text = (content : List ℕ) × IsText content text
+
+-- Section 3.1.3: "the value of the audience claim is a StringOrURI when it is not an array or each of the audience array
+-- element values is a StringOrURI when the audience claim value is an array." The table in section 4 names only the text.
+abbrev pub Audiences : List ℕ → Type 0
+Audiences value = TextItem value ⊎ ((items : List (List ℕ)) × IsArray items value × Each TextItem items)
+
+abbrev pub Any : (Kind : List ℕ → Type 0) → List (List ℕ) → Type 0
+Any Kind [] = ⊥
+Any Kind (one ∷ more) = Kind one ⊎ Any Kind more
+
+-- The value is this text, or an array with this text in it.
+abbrev pub IsFor : (wanted value : List ℕ) → Type 0
+IsFor wanted value =
+  IsText wanted value ⊎ ((items : List (List ℕ)) × IsArray items value × Any (IsText wanted) items)
+
+-- What the claims say. The audience is not here, because it can be a list.
+pub record Said : Type 0 where
+  pub issuer : Option (List ℕ)
+  pub subject : Option (List ℕ)
+  pub expires : Option ℕ
+  pub not_before : Option ℕ
+  pub issued_at : Option ℕ
+  pub id : Option (List ℕ)
+
+-- Each registered claim has the type that the RFC gives it, and this is what it says.
+--
+-- Section 2, of NumericDate: "it is represented as a CBOR numeric date (from Section 2.4.1 of [RFC7049]) instead of a JSON
+-- number. The encoding is modified so that the leading tag 1 (epoch-based date/time) MUST be omitted." This library takes
+-- unsigned integers only, which are the whole seconds from 1970 on, below 2^64. It takes no floating-point number, which the
+-- RFC allows, and no negative number.
+pub record Typed (pairs : List (List ℕ × List ℕ)) (said : Said) : Type 0 where
+  pub issuer : Held IsText iss pairs said.issuer
+  pub subject : Held IsText sub pairs said.subject
+  pub audience : Absent aud pairs ⊎ Found aud Audiences pairs
+  pub expires : Held IsUnsigned exp pairs said.expires
+  pub not_before : Held IsUnsigned nbf pairs said.not_before
+  pub issued_at : Held IsUnsigned iat pairs said.issued_at
+  pub id : Held IsBytes cti pairs said.id
+
+abbrev pub HasExpiry : Policy → (expires : Option ℕ) → Type 0
+HasExpiry policy none = policy.expiry_required ≡ false
+HasExpiry policy (some date) = Unit {0}
+
+-- RFC 7519 section 4.1.4: "the current date/time MUST be before the expiration date/time", with "some small leeway"
+abbrev pub Unexpired : Policy → (now : ℕ) (expires : Option ℕ) → Type 0
+Unexpired policy now none = Unit {0}
+Unexpired policy now (some date) = now < date + policy.leeway
+
+-- RFC 7519 section 4.1.5: "the current date/time MUST be after or equal to the not-before date/time"
+abbrev pub Begun : Policy → (now : ℕ) (not_before : Option ℕ) → Type 0
+Begun policy now none = Unit {0}
+Begun policy now (some date) = date ≤ now + policy.leeway
+
+-- The issuer that the policy names, compared byte by byte.
+abbrev pub IssuerRight : (wanted : Option (RefValue (List ℕ))) (pairs : List (List ℕ × List ℕ)) → Type 0
+IssuerRight none pairs = Unit {0}
+IssuerRight (some wanted) pairs = Found iss (IsText wanted.now) pairs
+
+-- RFC 7519 section 4.1.3: "If the principal processing the claim does not identify itself with a value in the "aud" claim when
+-- this claim is present, then the JWT MUST be rejected." So without an audience in the policy, only tokens without `aud` are
+-- right.
+abbrev pub AudienceRight : (wanted : Option (RefValue (List ℕ))) (pairs : List (List ℕ × List ℕ)) → Type 0
+AudienceRight none pairs = Absent aud pairs
+AudienceRight (some wanted) pairs = Found aud (IsFor wanted.now) pairs
+
+pub record ClaimsRight (policy : Policy) (now : ℕ) (pairs : List (List ℕ × List ℕ)) (said : Said) : Type 0 where
+  pub typed : Typed pairs said
+  pub has_expiry : HasExpiry policy said.expires
+  pub unexpired : Unexpired policy now said.expires
+  pub begun : Begun policy now said.not_before
+  pub issuer : IssuerRight policy.issuer pairs
+  pub audience : AudienceRight policy.audience pairs
+
+-- ---- Tokens
+
+-- RFC 9597: the header parameter "CWT Claims" has the label 15.
+abbrev pub cwt_claims : List ℕ
+cwt_claims = 15 ∷ []
+
+-- RFC 9597 section 2: "In cases where CWT claims are present both in the payload and the header of a CWT, an application
+-- receiving such a structure MUST verify that their values are identical". This library does not compare them, so a token
+-- with that parameter in either header is not right.
+abbrev pub NoHeaderClaims : (signed other : List (List ℕ × List ℕ)) → Type 0
+NoHeaderClaims signed other = Absent cwt_claims signed × Absent cwt_claims other
+
+-- The message of a token: the payload is in it, there is no external data, and the caller understands no more header
+-- parameters than stack_cose does.
+abbrev pub SignedToken :
+  (Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (form : Form) (message protected payload : List ℕ) → Type 0
+SignedToken Right numbers form message protected payload = Signed Right numbers form none [] [] message protected payload
+
+-- The token is right for the key, which is inside of `Right`, for this policy at this time. These are its protected header, its
+-- payload, and what its claims say.
+pub record Accepted (Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (policy : Policy) (now : ℕ)
+  (token protected payload : List ℕ) (said : Said) : Type 0 where
+  pub message : List ℕ
+  pub form : Form
+  pub framed : Framed token message form
+  pub signed : SignedToken Right numbers form message protected payload
+  pub plain : NoHeaderClaims signed.well.signed signed.well.other
+  pub pairs : List (List ℕ × List ℕ)
+  -- Section 7.2, step 7: "Verify that the Message is a valid CBOR map; let the CWT Claims Set be this CBOR map."
+  pub map : IsMap pairs payload
+  pub right : ClaimsRight policy now pairs said
+
+-- With Ed25519 and this public key.
+abbrev pub AcceptedEd25519 :
+  (key : List ℕ) (policy : Policy) (now : ℕ) (token protected payload : List ℕ) (said : Said) → Type 0
+AcceptedEd25519 key = Accepted (Ed25519Right key) ed25519_numbers
+
+-- With ES256, which is ECDSA on P-256 with SHA-256, and this public key, x and then y.
+abbrev pub AcceptedEs256 :
+  (key : List ℕ) (policy : Policy) (now : ℕ) (token protected payload : List ℕ) (said : Said) → Type 0
+AcceptedEs256 key = Accepted (Es256Fits key) es256_numbers
+
+-- ---- Why a token is refused
+
+-- The payload is a map, and its pairs are not so.
+abbrev pub Fails : (payload : List ℕ) (Wanted : List (List ℕ × List ℕ) → Type 0) → Type 0
+Fails payload Wanted = (pairs : List (List ℕ × List ℕ)) × IsMap pairs payload × (Wanted pairs → ⊥)
+
+-- The payload is a map whose registered claims have the right types, and what they say is not so.
+abbrev pub FailsSaid : (payload : List ℕ) (Wanted : Said → Type 0) → Type 0
+FailsSaid payload Wanted =
+  (pairs : List (List ℕ × List ℕ)) × IsMap pairs payload × ((said : Said) × Typed pairs said × (Wanted said → ⊥))
+
+-- What is wrong with a token whose signature is right. `signed` and `other` are the pairs of its two headers.
+abbrev pub Fault :
+  Refusal → Policy → (now : ℕ) (signed other : List (List ℕ × List ℕ)) (payload : List ℕ) → Type 0
+Fault (Cose why) policy now signed other payload = ⊥
+Fault HeaderClaims policy now signed other payload = NoHeaderClaims signed other → ⊥
+Fault Payload policy now signed other payload = (pairs : List (List ℕ × List ℕ)) → IsMap pairs payload → ⊥
+Fault Claim policy now signed other payload = Fails payload (λ pairs. (said : Said) × Typed pairs said)
+Fault NoExpiry policy now signed other payload = FailsSaid payload (λ said. HasExpiry policy said.expires)
+Fault Expired policy now signed other payload = FailsSaid payload (λ said. Unexpired policy now said.expires)
+Fault TooEarly policy now signed other payload = FailsSaid payload (λ said. Begun policy now said.not_before)
+Fault Issuer policy now signed other payload = Fails payload (IssuerRight policy.issuer)
+Fault Audience policy now signed other payload = Fails payload (AudienceRight policy.audience)
+
+-- The signature is right, and this is wrong with the token.
+pub record Flawed (why : Refusal) (Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (policy : Policy)
+  (now : ℕ) (token : List ℕ) : Type 0 where
+  pub message : List ℕ
+  pub form : Form
+  pub framed : Framed token message form
+  pub protected : List ℕ
+  pub payload : List ℕ
+  pub signed : SignedToken Right numbers form message protected payload
+  pub fault : Fault why policy now signed.well.signed signed.well.other payload
+
+-- What each refusal says. `Cose` says that the message in the token is not right for the key, or that the buffer is too short,
+-- for a reason of stack_cose. `Weak`, `Fits` and `room` are those of its definition.
+abbrev pub Because :
+  Refusal → (Weak : Type 0) (Fits Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (policy : Policy)
+  (now : ℕ) (token : List ℕ) (room : ℕ) → Type 0
+Because (Cose why) Weak Fits Right numbers policy now token room =
+  (message : List ℕ) × (form : Form) × Framed token message form
+    × CoseBecause why Weak Fits numbers form none [] [] message room
+Because HeaderClaims Weak Fits Right numbers policy now token room = Flawed HeaderClaims Right numbers policy now token
+Because Payload Weak Fits Right numbers policy now token room = Flawed Payload Right numbers policy now token
+Because Claim Weak Fits Right numbers policy now token room = Flawed Claim Right numbers policy now token
+Because NoExpiry Weak Fits Right numbers policy now token room = Flawed NoExpiry Right numbers policy now token
+Because Expired Weak Fits Right numbers policy now token room = Flawed Expired Right numbers policy now token
+Because TooEarly Weak Fits Right numbers policy now token room = Flawed TooEarly Right numbers policy now token
+Because Issuer Weak Fits Right numbers policy now token room = Flawed Issuer Right numbers policy now token
+Because Audience Weak Fits Right numbers policy now token room = Flawed Audience Right numbers policy now token
+
+abbrev pub BecauseEd25519 : Refusal → (key : List ℕ) (policy : Policy) (now : ℕ) (token : List ℕ) (room : ℕ) → Type 0
+BecauseEd25519 why key = Because why (has_small_order key ≡ true) (Ed25519Fits key) (Ed25519Right key) ed25519_numbers
+
+abbrev pub BecauseEs256 : Refusal → (key : List ℕ) (policy : Policy) (now : ℕ) (token : List ℕ) (room : ℕ) → Type 0
+BecauseEs256 why key = Because why ⊥ (Es256Fits key) (Es256Fits key) es256_numbers
+
+-- ---- What is left in the buffer
+
+-- It is as before, or it starts with the text that the signature of the message has to be for.
+abbrev pub Left : (token old new : List ℕ) → Type 0
+Left token old new =
+  (message : List ℕ) × (form : Form) × Framed token message form × CoseLeft form none [] message old new
+
+-- ---- For the code
+
+-- What the claims of the code say.
+abbrev pub said : Claims → Said
+said claims = record {
+  issuer = shown claims.issuer;
+  subject = shown claims.subject;
+  expires = claims.expires;
+  not_before = claims.not_before;
+  issued_at = claims.issued_at;
+  id = shown claims.id;
+}
+
+-- The answer true means that it is so, and false that it is not.
+abbrev pub Tells : Bool → (It : Type 0) → Type 0
+Tells true It = It
+Tells false It = It → ⊥

@@ -1,0 +1,434 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from Rattle.stack_cbor.specs.Defs use Each, Has, IsBytes, IsMap, IsTag, IsText, IsUnsigned
+from Rattle.stack_cbor.specs.Lemmas.Encoding use tag-same
+from Rattle.stack_cose.specs.Defs use Ed25519Fits, Ed25519Right, Es256Fits, WellFormed, ed25519_numbers, es256_numbers, shown
+from Rattle.stack_cose.specs.Lemmas.Maps use no-elements
+from Rattle.stack_cose.specs.Lemmas.Messages use well-formed-read
+from Rattle.stack_cose.types use Tagged, Untagged
+from Rattle.stack_cwt.crate.needs use
+    all_texts-loop-elements-preserved-goal,
+    all_texts-returns-goal,
+    audience_right-returns-goal,
+    audience_typed-returns-goal,
+    bytes_claim-returns-else-as_bytes-clause-refused-goal,
+    check_claims-returns-clause-right-goal,
+    check_claims-returns-else-typed-clause-wrong-goal,
+    check_claims-returns-then-not-audience_right-clause-wrong-goal,
+    check_claims-returns-then-not-begun-clause-wrong-goal,
+    check_claims-returns-then-not-has_expiry-clause-wrong-goal,
+    check_claims-returns-then-not-issuer_right-clause-wrong-goal,
+    check_claims-returns-then-not-unexpired-clause-wrong-goal,
+    date-returns-else-as_u64-clause-refused-goal,
+    frame-returns-goal,
+    issuer_right-returns-goal,
+    plain-returns-else-read-goal,
+    plain-returns-goal,
+    some_says-returns-goal,
+    text_claim-returns-else-as_text-clause-refused-goal,
+    verify_ed25519-returns-clause-accepted-goal,
+    verify_ed25519-returns-clause-complete-goal,
+    verify_ed25519-returns-clause-refused-goal,
+    verify_es256-returns-clause-accepted-goal,
+    verify_es256-returns-clause-complete-goal,
+    verify_es256-returns-clause-refused-goal
+from Rattle.stack_cwt.specs.Defs use
+    Absent, Accepted, Any, Audiences, AudienceRight, Because, BecauseEd25519, BecauseEs256, Begun, ClaimsRight, Fault, Found, Framed, HasExpiry, IsFor, IssuerRight,
+    NoHeaderClaims, Said, SignedToken, Tells, TextItem, Typed, Unexpired, aud, cwt_claims, iss, said
+from Rattle.stack_cwt.specs.Lemmas.Rules use
+    accepted-is, because-fault, complete-is, empty, found-tells, headers-same, held-not, none-there, so-next, some-there,
+    typed-tells
+from Rattle.stack_cwt.types use
+    Audience, Claim, Claims, Cose, Expired, HeaderClaims, Issuer, NoExpiry, Payload, Refusal, TooEarly
+from Rattle.stack_ed25519.specs.Defs use has_small_order
+from native.List use length
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (with_elements)
+
+-- An answer that is known.
+so : (answer : Bool) (It : Type 0) → answer ≡ true → Tells answer It → It
+so answer It is told = subst (λ b. Tells b It) is told
+
+not-so : (answer : Bool) (It : Type 0) → answer ≡ false → Tells answer It → It → ⊥
+not-so answer It is told = subst (λ b. Tells b It) is told
+
+-- ---- The tags
+
+pub frame-returns {𝓁} : frame-returns-goal {𝓁}
+frame-returns known =
+  let token = known.args.token.now in
+  let item = known.in-Some.field-0 in
+  let same : item.text.now ≡ token = (known.parse-item.ensures.parsed item known.in-Some.is).0 in
+  elim known.match-tag.branch
+    [ inl way ↦
+        let pair = way.in-Some-tag.field-0 in
+        let tag = subst (λ t. IsTag pair.0 pair.1.text.now t) same
+          (known.tag.ensures.found pair.0 pair.1 way.in-Some-tag.is) in
+        elim way.match-tag-in-Some.branch
+          [ inl here ↦
+              subst (λ r. Framed token r.0.now r.1) (sym (way.value-is ∙ here.value-is))
+                (inl (subst (λ m. IsTag 61 m token) (sym here.encoded.ensures.value)
+                  (subst (λ n. IsTag n pair.1.text.now token) here.in_61.is tag), refl))
+          | inr here ↦
+              subst (λ r. Framed token r.0.now r.1) (sym (way.value-is ∙ here.value-is))
+                (inr (inl ((pair.0, pair.1.text.now, tag),
+                  (λ content other. here.in_default.is.0 (tag-same 127 pair.0 61 pair.1.text.now content token tag other).0),
+                  refl, refl))) ]
+    | inr way ↦
+        subst (λ r. Framed token r.0.now r.1) (sym way.value-is)
+          (inr (inr ((λ it. known.tag.ensures.refused way.in-None-tag.is it.0 it.1
+            (subst (λ t. IsTag it.0 it.1 t) (sym same) it.2)), refl, refl))) ]
+
+-- ---- Claims
+
+pub text_claim-returns-else-as_text-clause-refused {𝓁} : text_claim-returns-else-as_text-clause-refused-goal {𝓁}
+text_claim-returns-else-as_text-clause-refused known _ pairs map it =
+  let value = known.in-Some.field-0 in
+  held-not IsText known.args.key.now known.args.set.text.now value.text.now pairs it map
+    (known.get.ensures.found value known.in-Some.is pairs map) (known.as_text-text.ensures.refused known.in-None.is)
+
+pub bytes_claim-returns-else-as_bytes-clause-refused {𝓁} : bytes_claim-returns-else-as_bytes-clause-refused-goal {𝓁}
+bytes_claim-returns-else-as_bytes-clause-refused known _ pairs map it =
+  let value = known.in-Some.field-0 in
+  held-not IsBytes known.args.key.now known.args.set.text.now value.text.now pairs it map
+    (known.get.ensures.found value known.in-Some.is pairs map) (known.as_bytes-bytes.ensures.refused known.in-None.is)
+
+pub date-returns-else-as_u64-clause-refused {𝓁} : date-returns-else-as_u64-clause-refused-goal {𝓁}
+date-returns-else-as_u64-clause-refused known _ pairs map it =
+  let value = known.in-Some.field-0 in
+  held-not IsUnsigned known.args.key.now known.args.set.text.now value.text.now pairs it map
+    (known.get.ensures.found value known.in-Some.is pairs map) (known.as_u64-date.ensures.refused known.in-None.is)
+
+pub all_texts-loop-elements-preserved {𝓁} : all_texts-loop-elements-preserved-goal {𝓁}
+all_texts-loop-elements-preserved known =
+  let item = known.in-Some.field-0 in
+  let (text, there) = some-there known.as_text.result (sym known.is_none.ensures.value ∙ known.if-is_none.is) in
+  let is : TextItem item.text.now = (text.now, known.as_text.ensures.found text there) in
+  so-next (Each TextItem) _ _ _ item.text.now known.loop-elements.invariant
+    (λ more. ((λ r. (is, r)), (λ r. r.1))) (known.next.ensures.found item known.in-Some.is)
+
+pub all_texts-returns {𝓁} : all_texts-returns-goal {𝓁}
+all_texts-returns known items left =
+  let (more, left', to, _) = known.loop-elements.invariant items left in
+  to (subst (Each TextItem) (sym (no-elements more _ left' (known.next.ensures.done known.in-None.is).0)) tt)
+
+pub some_says-returns {𝓁} : some_says-returns-goal {𝓁}
+some_says-returns known items left it =
+  let (more, left', _, back) = known.loop-elements.invariant items left in
+  subst (Any (IsText known.args.wanted.now)) (no-elements more _ left' (known.next.ensures.done known.in-None.is).0) (back it)
+
+pub audience_typed-returns {𝓁} : audience_typed-returns-goal {𝓁}
+audience_typed-returns known pairs map =
+  let It : Type 0 = Typed-aud pairs in
+  elim known.match-get.branch
+    [ inl way ↦
+        let value = way.in-Some.field-0 in
+        subst (λ b. Tells b It) (sym way.value-is)
+          (typed-tells Audiences way.audiences.result aud known.args.set.text.now value.text.now pairs map
+            (known.get.ensures.found value way.in-Some.is pairs map) way.audiences.ensures.value)
+    | inr way ↦ subst (λ b. Tells b It) (sym way.value-is) (inl (known.get.ensures.missing way.in-None.is pairs map)) ]
+  where
+    Typed-aud : List (List ℕ × List ℕ) → Type 0
+    Typed-aud pairs = Absent aud pairs ⊎ Found aud Audiences pairs
+
+pub issuer_right-returns {𝓁} : issuer_right-returns-goal {𝓁}
+issuer_right-returns known pairs map =
+  let wanted = known.in-Some.field-0 in
+  let It : Type 0 = Found iss (IsText wanted.now) pairs in
+  subst (λ w. Tells known.match-get.value (IssuerRight w pairs)) (sym known.in-Some.is)
+    (elim known.match-get.branch
+      [ inl way ↦
+          let value = way.in-Some-get.field-0 in
+          subst (λ b. Tells b It) (sym way.value-is)
+            (found-tells (IsText wanted.now) way.says.result iss known.args.set.text.now value.text.now pairs map
+              (known.get.ensures.found value way.in-Some-get.is pairs map) way.says.ensures.value)
+      | inr way ↦ subst (λ b. Tells b It) (sym way.value-is)
+          (λ it. known.get.ensures.missing way.in-None-get.is pairs map it.0 it.1) ])
+
+pub audience_right-returns {𝓁} : audience_right-returns-goal {𝓁}
+audience_right-returns known pairs map =
+  let wanted = known.args.wanted in
+  let answer : Bool = known.after-match.value in
+  elim known.after-match.branch
+    [ inl way ↦
+        subst (λ b. Tells b (AudienceRight wanted pairs)) (sym way.value-is)
+          (subst (λ w. AudienceRight w pairs) (sym way.in-None.is) (known.get.ensures.missing way.in-None-2.is pairs map))
+    | inr (inl way) ↦
+        let value = way.in-Some-3.field-0 in
+        subst (λ b. Tells b (AudienceRight wanted pairs)) (sym way.value-is)
+          (subst (λ w. Tells way.is_for.result (AudienceRight w pairs)) (sym way.in-Some-2.is)
+            (found-tells (IsFor way.in-Some-2.field-0.now) way.is_for.result aud known.args.set.text.now value.text.now pairs
+              map (known.get.ensures.found value way.in-Some-3.is pairs map) way.is_for.ensures.value))
+    | inr (inr way) ↦
+        subst (λ b. Tells b (AudienceRight wanted pairs)) (sym way.value-is)
+          (λ right. elim way.match.branch
+            [ inl here ↦
+                let value = here.in-Some.field-0 in
+                subst (λ w. AudienceRight w pairs) here.in-None.is right value.text.now
+                  (known.get.ensures.found value here.in-Some.is pairs map)
+            | inr here ↦
+                let found = subst (λ w. AudienceRight w pairs) here.in-Some-2.is right in
+                known.get.ensures.missing here.in-None-3.is pairs map found.0 found.1 ]) ]
+
+pub check_claims-returns-else-typed-clause-wrong {𝓁} : check_claims-returns-else-typed-clause-wrong-goal {𝓁}
+check_claims-returns-else-typed-clause-wrong known why is signed other =
+  let set = known.in-Some.field-0 in
+  let policy = known.args.policy.now in
+  let now : ℕ = known.args.now in
+  let payload = known.args.payload.now in
+  let same_text : set.text.now ≡ payload = (known.parse-set.ensures.parsed set known.in-Some.is).0 in
+  let (start, there) = some-there known.members.result (sym known.is_none.ensures.value ∙ known.if-is_none.is) in
+  let (pairs, map, _) = known.members.ensures.found start there in
+  let map' : IsMap pairs payload = subst (IsMap pairs) same_text map in
+  let same : Claim ≡ why = cc only is in
+  subst (λ w. Fault w policy now signed other payload) same
+    (pairs, map', λ it. known.typed-claims.ensures.refused known.in-None-typed.is pairs map it.0 it.1)
+
+pub check_claims-returns-then-not-has_expiry-clause-wrong {𝓁} : check_claims-returns-then-not-has_expiry-clause-wrong-goal {𝓁}
+check_claims-returns-then-not-has_expiry-clause-wrong known why is signed other =
+  let set = known.in-Some.field-0 in
+  let policy = known.args.policy.now in
+  let now : ℕ = known.args.now in
+  let payload = known.args.payload.now in
+  let same_text : set.text.now ≡ payload = (known.parse-set.ensures.parsed set known.in-Some.is).0 in
+  let (start, there) = some-there known.members.result (sym known.is_none.ensures.value ∙ known.if-is_none.is) in
+  let (pairs, map, _) = known.members.ensures.found start there in
+  let map' : IsMap pairs payload = subst (IsMap pairs) same_text map in
+  let found = known.in-Some-typed.field-0 in
+  let (_, _, typed) = known.typed-claims.ensures.found found known.in-Some-typed.is in
+  let same : NoExpiry ≡ why = cc only is in
+  subst (λ w. Fault w policy now signed other payload) same
+    (pairs, map', (said found, typed pairs map,
+      not-so known.has_expiry.result (HasExpiry policy found.expires) known.if-not-has_expiry.is known.has_expiry.ensures.value))
+
+pub check_claims-returns-then-not-unexpired-clause-wrong {𝓁} : check_claims-returns-then-not-unexpired-clause-wrong-goal {𝓁}
+check_claims-returns-then-not-unexpired-clause-wrong known why is signed other =
+  let set = known.in-Some.field-0 in
+  let policy = known.args.policy.now in
+  let now : ℕ = known.args.now in
+  let payload = known.args.payload.now in
+  let same_text : set.text.now ≡ payload = (known.parse-set.ensures.parsed set known.in-Some.is).0 in
+  let (start, there) = some-there known.members.result (sym known.is_none.ensures.value ∙ known.if-is_none.is) in
+  let (pairs, map, _) = known.members.ensures.found start there in
+  let map' : IsMap pairs payload = subst (IsMap pairs) same_text map in
+  let found = known.in-Some-typed.field-0 in
+  let (_, _, typed) = known.typed-claims.ensures.found found known.in-Some-typed.is in
+  let same : Expired ≡ why = cc only is in
+  subst (λ w. Fault w policy now signed other payload) same
+    (pairs, map', (said found, typed pairs map,
+      not-so known.unexpired.result (Unexpired policy now found.expires) known.if-not-unexpired.is known.unexpired.ensures.value))
+
+pub check_claims-returns-then-not-begun-clause-wrong {𝓁} : check_claims-returns-then-not-begun-clause-wrong-goal {𝓁}
+check_claims-returns-then-not-begun-clause-wrong known why is signed other =
+  let set = known.in-Some.field-0 in
+  let policy = known.args.policy.now in
+  let now : ℕ = known.args.now in
+  let payload = known.args.payload.now in
+  let same_text : set.text.now ≡ payload = (known.parse-set.ensures.parsed set known.in-Some.is).0 in
+  let (start, there) = some-there known.members.result (sym known.is_none.ensures.value ∙ known.if-is_none.is) in
+  let (pairs, map, _) = known.members.ensures.found start there in
+  let map' : IsMap pairs payload = subst (IsMap pairs) same_text map in
+  let found = known.in-Some-typed.field-0 in
+  let (_, _, typed) = known.typed-claims.ensures.found found known.in-Some-typed.is in
+  let same : TooEarly ≡ why = cc only is in
+  subst (λ w. Fault w policy now signed other payload) same
+    (pairs, map', (said found, typed pairs map,
+      not-so known.begun.result (Begun policy now found.not_before) known.if-not-begun.is known.begun.ensures.value))
+
+pub check_claims-returns-then-not-issuer_right-clause-wrong {𝓁} : check_claims-returns-then-not-issuer_right-clause-wrong-goal {𝓁}
+check_claims-returns-then-not-issuer_right-clause-wrong known why is signed other =
+  let set = known.in-Some.field-0 in
+  let policy = known.args.policy.now in
+  let now : ℕ = known.args.now in
+  let payload = known.args.payload.now in
+  let same_text : set.text.now ≡ payload = (known.parse-set.ensures.parsed set known.in-Some.is).0 in
+  let (start, there) = some-there known.members.result (sym known.is_none.ensures.value ∙ known.if-is_none.is) in
+  let (pairs, map, _) = known.members.ensures.found start there in
+  let map' : IsMap pairs payload = subst (IsMap pairs) same_text map in
+  let same : Issuer ≡ why = cc only is in
+  subst (λ w. Fault w policy now signed other payload) same
+    (pairs, map', not-so known.issuer_right.result (IssuerRight policy.issuer pairs) known.if-not-issuer_right.is (known.issuer_right.ensures.value pairs map))
+
+pub check_claims-returns-then-not-audience_right-clause-wrong {𝓁} : check_claims-returns-then-not-audience_right-clause-wrong-goal {𝓁}
+check_claims-returns-then-not-audience_right-clause-wrong known why is signed other =
+  let set = known.in-Some.field-0 in
+  let policy = known.args.policy.now in
+  let now : ℕ = known.args.now in
+  let payload = known.args.payload.now in
+  let same_text : set.text.now ≡ payload = (known.parse-set.ensures.parsed set known.in-Some.is).0 in
+  let (start, there) = some-there known.members.result (sym known.is_none.ensures.value ∙ known.if-is_none.is) in
+  let (pairs, map, _) = known.members.ensures.found start there in
+  let map' : IsMap pairs payload = subst (IsMap pairs) same_text map in
+  let same : Audience ≡ why = cc only is in
+  subst (λ w. Fault w policy now signed other payload) same
+    (pairs, map', not-so known.audience_right.result (AudienceRight policy.audience pairs) known.if-not-audience_right.is (known.audience_right.ensures.value pairs map))
+
+pub check_claims-returns-clause-right {𝓁} : check_claims-returns-clause-right-goal {𝓁}
+check_claims-returns-clause-right known claims is =
+  let set = known.in-Some.field-0 in
+  let policy = known.args.policy.now in
+  let now : ℕ = known.args.now in
+  let payload = known.args.payload.now in
+  let same_text : set.text.now ≡ payload = (known.parse-set.ensures.parsed set known.in-Some.is).0 in
+  let (start, there) = some-there known.members.result (sym known.is_none.ensures.value ∙ known.if-is_none.is) in
+  let (pairs, map, _) = known.members.ensures.found start there in
+  let map' : IsMap pairs payload = subst (IsMap pairs) same_text map in
+  let found = known.in-Some-typed.field-0 in
+  let (protected_same, set_same, typed) = known.typed-claims.ensures.found found known.in-Some-typed.is in
+  let same : found ≡ claims = cc only is in
+  subst (λ c. (c.protected.text.now ≡ known.args.protected.text.now) × (c.set.text.now ≡ payload)
+      × ((pairs : List (List ℕ × List ℕ)) × IsMap pairs payload × ClaimsRight policy now pairs (said c))) same
+    (protected_same, set_same ∙ same_text, (pairs, map', record {
+      typed = typed pairs map;
+      has_expiry = so known.has_expiry.result (HasExpiry policy found.expires) known.if-not-has_expiry.is
+        known.has_expiry.ensures.value;
+      unexpired = so known.unexpired.result (Unexpired policy now found.expires) known.if-not-unexpired.is
+        known.unexpired.ensures.value;
+      begun = so known.begun.result (Begun policy now found.not_before) known.if-not-begun.is known.begun.ensures.value;
+      issuer = so known.issuer_right.result (IssuerRight policy.issuer pairs) known.if-not-issuer_right.is
+        (known.issuer_right.ensures.value pairs map);
+      audience = so known.audience_right.result (AudienceRight policy.audience pairs) known.if-not-audience_right.is
+        (known.audience_right.ensures.value pairs map);
+    }))
+
+-- ---- Tokens
+
+pub plain-returns-else-read {𝓁} : plain-returns-else-read-goal {𝓁}
+plain-returns-else-read known p u c s well =
+  absurd (well-formed-read known.in-Err.field-0 known.args.form p u c s known.args.message.now well
+    (known.read-it.ensures.refused known.in-Err.field-0 known.in-Err.is))
+
+pub plain-returns {𝓁} : plain-returns-goal {𝓁}
+plain-returns known p u c s well =
+  let it = known.in-Ok.field-0 in
+  let message = known.args.message.now in
+  let (content, text, read) = known.read-it.ensures.found it known.in-Ok.is in
+  let same = headers-same known.args.form content p it.unprotected.text.now u (shown it.payload) c it.signature.now s message
+    read.signed well.signed read.other well.other read.headers well.headers in
+  let one : IsMap read.signed it.protected.text.now = subst (IsMap read.signed) (sym text) read.headers.is_signed in
+  let two : IsMap read.other it.unprotected.text.now = read.headers.is_other in
+  let answer : Bool = known.after-if-is_none.value in
+  subst (λ o. Tells answer (NoHeaderClaims well.signed o)) same.other_same
+    (subst (λ g. Tells answer (NoHeaderClaims g read.other)) same.signed_same
+      (elim known.after-if-is_none.branch
+        [ inl way ↦ subst (λ b. Tells b (NoHeaderClaims read.signed read.other)) (sym way.value-is)
+            (known.get.ensures.missing
+                (none-there known.get.result (sym known.is_none.ensures.value ∙ way.if-is_none.is)) read.signed one,
+              way.get-then-is_none.ensures.missing
+                (none-there way.get-then-is_none.result
+                  (sym way.is_none-then-is_none.ensures.value ∙ way.if-is_none-then-is_none.is)) read.other two)
+        | inr way ↦ subst (λ b. Tells b (NoHeaderClaims read.signed read.other)) (sym way.value-is)
+            (λ nowhere. elim way.not-then-is_none.branch
+              [ inl here ↦
+                  let (value, there) = some-there known.get.result (sym known.is_none.ensures.value ∙ here.if-is_none.is) in
+                  nowhere.0 value.text.now (known.get.ensures.found value there read.signed one)
+              | inr here ↦
+                  let (value, there) = some-there here.get-then-is_none.result
+                    (sym here.is_none-then-is_none.ensures.value ∙ here.if-is_none-then-is_none.is) in
+                  nowhere.1 value.text.now (here.get-then-is_none.ensures.found value there read.other two) ]) ]))
+
+pub verify_ed25519-returns-clause-accepted {𝓁} : verify_ed25519-returns-clause-accepted-goal {𝓁}
+verify_ed25519-returns-clause-accepted known claims is =
+  let key = known.args.public_key.now in
+  let token = known.args.token.now in
+  let policy = known.args.policy.now in
+  let now : ℕ = known.args.now in
+  let message = known.frame-message.result.0.now in
+  let form = known.frame-message.result.1 in
+  elim known.match-verify_ed25519.branch
+    [ inl way ↦
+        let it = way.in-Ok.field-0 in
+        let (p_same, b_same, right, plain) = way.check.ensures.right claims (sym way.value-is ∙ is) in
+        accepted-is (Ed25519Right key) ed25519_numbers policy now token message form it.protected.text.now it.payload.now
+          claims.protected.text.now claims.set.text.now (said claims) known.frame-message.ensures.value
+          (known.verify_ed25519.ensures.accepted it way.in-Ok.is) p_same b_same right plain
+    | inr way ↦ absurd (cc only (way.value-is, is)) ]
+
+pub verify_ed25519-returns-clause-refused {𝓁} : verify_ed25519-returns-clause-refused-goal {𝓁}
+verify_ed25519-returns-clause-refused known why is =
+  let key = known.args.public_key.now in
+  let token = known.args.token.now in
+  let policy = known.args.policy.now in
+  let now : ℕ = known.args.now in
+  let room : ℕ = length known.args.work.old in
+  let message = known.frame-message.result.0.now in
+  let form = known.frame-message.result.1 in
+  elim known.match-verify_ed25519.branch
+    [ inl way ↦
+        let it = way.in-Ok.field-0 in
+        let signed : SignedToken (Ed25519Right key) ed25519_numbers form message it.protected.text.now it.payload.now =
+          known.verify_ed25519.ensures.accepted it way.in-Ok.is in
+        because-fault why (has_small_order key ≡ true) (Ed25519Fits key) (Ed25519Right key) ed25519_numbers policy now token room message form it.protected.text.now
+          it.payload.now known.frame-message.ensures.value signed
+          (way.check.ensures.wrong why (sym way.value-is ∙ is) it.protected.text.now signed.unprotected signed.carried
+            signed.signature signed.well)
+    | inr way ↦
+        let same : Cose way.in-Err.field-0 ≡ why = cc only (way.value-is, is) in
+        subst (λ w. BecauseEd25519 w key policy now token room) same
+          (message, form, known.frame-message.ensures.value,
+            known.verify_ed25519.ensures.refused way.in-Err.field-0 way.in-Err.is) ]
+
+pub verify_ed25519-returns-clause-complete {𝓁} : verify_ed25519-returns-clause-complete-goal {𝓁}
+verify_ed25519-returns-clause-complete known p b one =
+  let key = known.args.public_key.now in
+  complete-is (has_small_order key ≡ true) (Ed25519Fits key) (Ed25519Right key) ed25519_numbers known.args.policy.now known.args.now known.args.token.now
+    (length known.args.work.old) known.match-verify_ed25519.value
+    (λ input signature it. ((λ weak. absurd (cc only (weak, it.1))), it.0))
+    (verify_ed25519-returns-clause-accepted known) (verify_ed25519-returns-clause-refused known) p b one
+
+pub verify_es256-returns-clause-accepted {𝓁} : verify_es256-returns-clause-accepted-goal {𝓁}
+verify_es256-returns-clause-accepted known claims is =
+  let key = known.args.public_key.now in
+  let token = known.args.token.now in
+  let policy = known.args.policy.now in
+  let now : ℕ = known.args.now in
+  let message = known.frame-message.result.0.now in
+  let form = known.frame-message.result.1 in
+  elim known.match-verify_es256.branch
+    [ inl way ↦
+        let it = way.in-Ok.field-0 in
+        let (p_same, b_same, right, plain) = way.check.ensures.right claims (sym way.value-is ∙ is) in
+        accepted-is (Es256Fits key) es256_numbers policy now token message form it.protected.text.now it.payload.now
+          claims.protected.text.now claims.set.text.now (said claims) known.frame-message.ensures.value
+          (known.verify_es256.ensures.accepted it way.in-Ok.is) p_same b_same right plain
+    | inr way ↦ absurd (cc only (way.value-is, is)) ]
+
+pub verify_es256-returns-clause-refused {𝓁} : verify_es256-returns-clause-refused-goal {𝓁}
+verify_es256-returns-clause-refused known why is =
+  let key = known.args.public_key.now in
+  let token = known.args.token.now in
+  let policy = known.args.policy.now in
+  let now : ℕ = known.args.now in
+  let room : ℕ = length known.args.work.old in
+  let message = known.frame-message.result.0.now in
+  let form = known.frame-message.result.1 in
+  elim known.match-verify_es256.branch
+    [ inl way ↦
+        let it = way.in-Ok.field-0 in
+        let signed : SignedToken (Es256Fits key) es256_numbers form message it.protected.text.now it.payload.now =
+          known.verify_es256.ensures.accepted it way.in-Ok.is in
+        because-fault why ⊥ (Es256Fits key) (Es256Fits key) es256_numbers policy now token room message form it.protected.text.now
+          it.payload.now known.frame-message.ensures.value signed
+          (way.check.ensures.wrong why (sym way.value-is ∙ is) it.protected.text.now signed.unprotected signed.carried
+            signed.signature signed.well)
+    | inr way ↦
+        let same : Cose way.in-Err.field-0 ≡ why = cc only (way.value-is, is) in
+        subst (λ w. BecauseEs256 w key policy now token room) same
+          (message, form, known.frame-message.ensures.value,
+            known.verify_es256.ensures.refused way.in-Err.field-0 way.in-Err.is) ]
+
+pub verify_es256-returns-clause-complete {𝓁} : verify_es256-returns-clause-complete-goal {𝓁}
+verify_es256-returns-clause-complete known p b one =
+  let key = known.args.public_key.now in
+  complete-is ⊥ (Es256Fits key) (Es256Fits key) es256_numbers known.args.policy.now known.args.now known.args.token.now
+    (length known.args.work.old) known.match-verify_es256.value
+    (λ input signature it. ((λ none_such. none_such), it))
+    (verify_es256-returns-clause-accepted known) (verify_es256-returns-clause-refused known) p b one

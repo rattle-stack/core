@@ -1,0 +1,401 @@
+-- Each rule on its own, so that a wrong definition does not pass. The first part says what every accepted token is like, in the
+-- bytes of its payload: the keys are written out as numbers here, and not by their names. The second part is about single
+-- values at the edges of the rules.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.stack_cbor.specs.Defs use Each, Has, IsArray, IsBytes, IsMap, IsTag, IsText, IsUnsigned, Item
+from Rattle.stack_cbor.specs.Lemmas.Building use kind-same
+from Rattle.stack_cbor.specs.Lemmas.Encoding use array-same, map-same, tag-same, text-same
+from Rattle.stack_cbor.specs.Lemmas.Reading use leaf-item
+from Rattle.stack_cbor.types use
+    Array, Bytes, Float, Half, Map, Negative, Text as TextKind, Unsigned
+from Rattle.stack_cbor.types use Tag as TagKind
+from Rattle.stack_cose.specs.Defs use Ed25519Right, Es256Fits, Names, ed25519_numbers, es256_numbers
+from Rattle.stack_cose.specs.Lemmas.Maps use one-value
+from Rattle.stack_cose.types use Form, Tagged, Untagged
+from Rattle.stack_cwt.specs.Defs use
+    Accepted, Any, AudienceRight, Audiences, Begun, Found, Framed, HasExpiry, Held, IsFor, IssuerRight, NoHeaderClaims, Said,
+    TextItem, Unexpired, aud, cti, cwt_claims, exp, iat, iss, nbf, sub
+from Rattle.stack_cwt.types use Policy
+from RattleOwnership.References use RefValue
+from std.Bool use true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- What every accepted token is like
+
+-- The value of a key that is there has the kind that the rule asks for.
+held-there :
+  {A : Type 0} (Kind : A → List ℕ → Type 0) (key text value : List ℕ) (pairs : List (List ℕ × List ℕ)) (it : Option A)
+  → IsMap pairs text → Has key value pairs → Held Kind key pairs it → (a : A) × (it ≡ some a) × Kind a value
+held-there Kind key text value pairs none map has not = absurd (not value has)
+held-there Kind key text value pairs (some a) map has found =
+  (a, refl, subst (Kind a) (one-value pairs text key found.0 value map found.1 has) found.2)
+
+found-there :
+  (Kind : List ℕ → Type 0) (key text value : List ℕ) (pairs : List (List ℕ × List ℕ)) → IsMap pairs text → Has key value pairs
+  → Found key Kind pairs → Kind value
+found-there Kind key text value pairs map has found =
+  subst Kind (one-value pairs text key found.0 value map found.1 has) found.2
+
+-- 4 is exp. Its value is an unsigned integer, and the time is before it plus the leeway.
+pub exp-rule :
+  (Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (policy : Policy) (now : ℕ) (token p b : List ℕ)
+  (one : Said) (pairs : List (List ℕ × List ℕ)) → Accepted Right numbers policy now token p b one → IsMap pairs b
+  → (value : List ℕ) → Has (4 ∷ []) value pairs → (date : ℕ) × IsUnsigned date value × (now < date + policy.leeway)
+exp-rule Right numbers policy now token p b one pairs is map value has =
+  let here : is.pairs ≡ pairs = map-same 127 is.pairs pairs b is.map map in
+  let (date, it, kind) = held-there IsUnsigned exp b value pairs one.expires map has
+    (subst (λ l. Held IsUnsigned exp l one.expires) here is.right.typed.expires) in
+  (date, kind, subst (Unexpired policy now) it is.right.unexpired)
+
+-- 5 is nbf. Its value is an unsigned integer, and the time plus the leeway is not before it.
+pub nbf-rule :
+  (Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (policy : Policy) (now : ℕ) (token p b : List ℕ)
+  (one : Said) (pairs : List (List ℕ × List ℕ)) → Accepted Right numbers policy now token p b one → IsMap pairs b
+  → (value : List ℕ) → Has (5 ∷ []) value pairs → (date : ℕ) × IsUnsigned date value × (date ≤ now + policy.leeway)
+nbf-rule Right numbers policy now token p b one pairs is map value has =
+  let here : is.pairs ≡ pairs = map-same 127 is.pairs pairs b is.map map in
+  let (date, it, kind) = held-there IsUnsigned nbf b value pairs one.not_before map has
+    (subst (λ l. Held IsUnsigned nbf l one.not_before) here is.right.typed.not_before) in
+  (date, kind, subst (Begun policy now) it is.right.begun)
+
+-- If the policy asks for exp, it is there.
+pub exp-there :
+  (Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (policy : Policy) (now : ℕ) (token p b : List ℕ)
+  (one : Said) (pairs : List (List ℕ × List ℕ)) → Accepted Right numbers policy now token p b one → IsMap pairs b
+  → policy.expiry_required ≡ true → (value : List ℕ) × Has (4 ∷ []) value pairs
+exp-there Right numbers policy now token p b one pairs is map asked =
+  let here : is.pairs ≡ pairs = map-same 127 is.pairs pairs b is.map map in
+  there one.expires is.right.has_expiry
+    (subst (λ l. Held IsUnsigned exp l one.expires) here is.right.typed.expires)
+  where
+    there : (it : Option ℕ) → HasExpiry policy it → Held IsUnsigned exp pairs it → (value : List ℕ) × Has (4 ∷ []) value pairs
+    there none not _ = absurd (cc only (asked, not))
+    there (some date) _ found = (found.0, found.1)
+
+-- 1 is iss. If the policy names an issuer, it is there and is that text.
+pub iss-rule :
+  (Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (policy : Policy) (now : ℕ) (token p b : List ℕ)
+  (one : Said) (pairs : List (List ℕ × List ℕ)) → Accepted Right numbers policy now token p b one → IsMap pairs b
+  → (wanted : RefValue (List ℕ)) → policy.issuer ≡ some wanted → (value : List ℕ) × Has (1 ∷ []) value pairs × IsText wanted.now value
+iss-rule Right numbers policy now token p b one pairs is map wanted asked =
+  let here : is.pairs ≡ pairs = map-same 127 is.pairs pairs b is.map map in
+  subst (λ w. IssuerRight w pairs) asked (subst (IssuerRight policy.issuer) here is.right.issuer)
+
+-- 3 is aud. If the policy names an audience, it is there, and is that text or an array with that text in it.
+pub aud-rule :
+  (Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (policy : Policy) (now : ℕ) (token p b : List ℕ)
+  (one : Said) (pairs : List (List ℕ × List ℕ)) → Accepted Right numbers policy now token p b one → IsMap pairs b
+  → (wanted : RefValue (List ℕ)) → policy.audience ≡ some wanted → (value : List ℕ) × Has (3 ∷ []) value pairs × IsFor wanted.now value
+aud-rule Right numbers policy now token p b one pairs is map wanted asked =
+  let here : is.pairs ≡ pairs = map-same 127 is.pairs pairs b is.map map in
+  subst (λ w. AudienceRight w pairs) asked (subst (AudienceRight policy.audience) here is.right.audience)
+
+-- If the policy names no audience, aud is not there.
+pub aud-nobody :
+  (Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (policy : Policy) (now : ℕ) (token p b : List ℕ)
+  (one : Said) (pairs : List (List ℕ × List ℕ)) → Accepted Right numbers policy now token p b one → IsMap pairs b
+  → policy.audience ≡ none → (value : List ℕ) → Has (3 ∷ []) value pairs → ⊥
+aud-nobody Right numbers policy now token p b one pairs is map asked =
+  let here : is.pairs ≡ pairs = map-same 127 is.pairs pairs b is.map map in
+  subst (λ w. AudienceRight w pairs) asked (subst (AudienceRight policy.audience) here is.right.audience)
+
+-- All of aud is right, not only the part that the policy names.
+pub aud-type :
+  (Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (policy : Policy) (now : ℕ) (token p b : List ℕ)
+  (one : Said) (pairs : List (List ℕ × List ℕ)) → Accepted Right numbers policy now token p b one → IsMap pairs b
+  → (value : List ℕ) → Has (3 ∷ []) value pairs
+  → ((content : List ℕ) × IsText content value) ⊎ ((items : List (List ℕ)) × IsArray items value × Each TextItem items)
+aud-type Right numbers policy now token p b one pairs is map value has =
+  let here : is.pairs ≡ pairs = map-same 127 is.pairs pairs b is.map map in
+  elim is.right.typed.audience
+    [ inl not ↦ absurd (not value (subst (Has (3 ∷ []) value) (sym here) has))
+    | inr found ↦ found-there Audiences aud b value is.pairs is.map (subst (Has (3 ∷ []) value) (sym here) has) found ]
+
+-- 1 is iss, a text, and the caller gets this text.
+pub iss-type :
+  (Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (policy : Policy) (now : ℕ) (token p b : List ℕ)
+  (one : Said) (pairs : List (List ℕ × List ℕ)) → Accepted Right numbers policy now token p b one → IsMap pairs b
+  → (value : List ℕ) → Has (1 ∷ []) value pairs → (content : List ℕ) × (one.issuer ≡ some content) × IsText content value
+iss-type Right numbers policy now token p b one pairs is map value has =
+  let here : is.pairs ≡ pairs = map-same 127 is.pairs pairs b is.map map in
+  held-there IsText iss b value pairs one.issuer map has
+    (subst (λ l. Held IsText iss l one.issuer) here is.right.typed.issuer)
+
+-- Without the key 1, the caller gets nothing for it.
+pub iss-none :
+  (Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (policy : Policy) (now : ℕ) (token p b : List ℕ)
+  (one : Said) (pairs : List (List ℕ × List ℕ)) → Accepted Right numbers policy now token p b one → IsMap pairs b
+  → ((value : List ℕ) → Has (1 ∷ []) value pairs → ⊥) → one.issuer ≡ none
+iss-none Right numbers policy now token p b one pairs is map not =
+  let here : is.pairs ≡ pairs = map-same 127 is.pairs pairs b is.map map in
+  nothing one.issuer (subst (λ l. Held IsText iss l one.issuer) here is.right.typed.issuer)
+  where
+    nothing : (it : Option (List ℕ)) → Held IsText iss pairs it → it ≡ none
+    nothing none _ = refl
+    nothing (some a) found = absurd (not found.0 found.1)
+
+-- 2 is sub, a text, and the caller gets this text.
+pub sub-type :
+  (Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (policy : Policy) (now : ℕ) (token p b : List ℕ)
+  (one : Said) (pairs : List (List ℕ × List ℕ)) → Accepted Right numbers policy now token p b one → IsMap pairs b
+  → (value : List ℕ) → Has (2 ∷ []) value pairs → (content : List ℕ) × (one.subject ≡ some content) × IsText content value
+sub-type Right numbers policy now token p b one pairs is map value has =
+  let here : is.pairs ≡ pairs = map-same 127 is.pairs pairs b is.map map in
+  held-there IsText sub b value pairs one.subject map has
+    (subst (λ l. Held IsText sub l one.subject) here is.right.typed.subject)
+
+-- Without the key 2, the caller gets nothing for it.
+pub sub-none :
+  (Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (policy : Policy) (now : ℕ) (token p b : List ℕ)
+  (one : Said) (pairs : List (List ℕ × List ℕ)) → Accepted Right numbers policy now token p b one → IsMap pairs b
+  → ((value : List ℕ) → Has (2 ∷ []) value pairs → ⊥) → one.subject ≡ none
+sub-none Right numbers policy now token p b one pairs is map not =
+  let here : is.pairs ≡ pairs = map-same 127 is.pairs pairs b is.map map in
+  nothing one.subject (subst (λ l. Held IsText sub l one.subject) here is.right.typed.subject)
+  where
+    nothing : (it : Option (List ℕ)) → Held IsText sub pairs it → it ≡ none
+    nothing none _ = refl
+    nothing (some a) found = absurd (not found.0 found.1)
+
+-- 4 is exp, and the caller gets this number.
+pub exp-type :
+  (Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (policy : Policy) (now : ℕ) (token p b : List ℕ)
+  (one : Said) (pairs : List (List ℕ × List ℕ)) → Accepted Right numbers policy now token p b one → IsMap pairs b
+  → (value : List ℕ) → Has (4 ∷ []) value pairs → (date : ℕ) × (one.expires ≡ some date) × IsUnsigned date value
+exp-type Right numbers policy now token p b one pairs is map value has =
+  let here : is.pairs ≡ pairs = map-same 127 is.pairs pairs b is.map map in
+  held-there IsUnsigned exp b value pairs one.expires map has
+    (subst (λ l. Held IsUnsigned exp l one.expires) here is.right.typed.expires)
+
+-- Without the key 4, the caller gets nothing for it.
+pub exp-none :
+  (Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (policy : Policy) (now : ℕ) (token p b : List ℕ)
+  (one : Said) (pairs : List (List ℕ × List ℕ)) → Accepted Right numbers policy now token p b one → IsMap pairs b
+  → ((value : List ℕ) → Has (4 ∷ []) value pairs → ⊥) → one.expires ≡ none
+exp-none Right numbers policy now token p b one pairs is map not =
+  let here : is.pairs ≡ pairs = map-same 127 is.pairs pairs b is.map map in
+  nothing one.expires (subst (λ l. Held IsUnsigned exp l one.expires) here is.right.typed.expires)
+  where
+    nothing : (it : Option ℕ) → Held IsUnsigned exp pairs it → it ≡ none
+    nothing none _ = refl
+    nothing (some a) found = absurd (not found.0 found.1)
+
+-- 5 is nbf, and the caller gets this number.
+pub nbf-type :
+  (Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (policy : Policy) (now : ℕ) (token p b : List ℕ)
+  (one : Said) (pairs : List (List ℕ × List ℕ)) → Accepted Right numbers policy now token p b one → IsMap pairs b
+  → (value : List ℕ) → Has (5 ∷ []) value pairs → (date : ℕ) × (one.not_before ≡ some date) × IsUnsigned date value
+nbf-type Right numbers policy now token p b one pairs is map value has =
+  let here : is.pairs ≡ pairs = map-same 127 is.pairs pairs b is.map map in
+  held-there IsUnsigned nbf b value pairs one.not_before map has
+    (subst (λ l. Held IsUnsigned nbf l one.not_before) here is.right.typed.not_before)
+
+-- Without the key 5, the caller gets nothing for it.
+pub nbf-none :
+  (Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (policy : Policy) (now : ℕ) (token p b : List ℕ)
+  (one : Said) (pairs : List (List ℕ × List ℕ)) → Accepted Right numbers policy now token p b one → IsMap pairs b
+  → ((value : List ℕ) → Has (5 ∷ []) value pairs → ⊥) → one.not_before ≡ none
+nbf-none Right numbers policy now token p b one pairs is map not =
+  let here : is.pairs ≡ pairs = map-same 127 is.pairs pairs b is.map map in
+  nothing one.not_before (subst (λ l. Held IsUnsigned nbf l one.not_before) here is.right.typed.not_before)
+  where
+    nothing : (it : Option ℕ) → Held IsUnsigned nbf pairs it → it ≡ none
+    nothing none _ = refl
+    nothing (some a) found = absurd (not found.0 found.1)
+
+-- 6 is iat, an unsigned integer, and the caller gets this number.
+pub iat-type :
+  (Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (policy : Policy) (now : ℕ) (token p b : List ℕ)
+  (one : Said) (pairs : List (List ℕ × List ℕ)) → Accepted Right numbers policy now token p b one → IsMap pairs b
+  → (value : List ℕ) → Has (6 ∷ []) value pairs → (date : ℕ) × (one.issued_at ≡ some date) × IsUnsigned date value
+iat-type Right numbers policy now token p b one pairs is map value has =
+  let here : is.pairs ≡ pairs = map-same 127 is.pairs pairs b is.map map in
+  held-there IsUnsigned iat b value pairs one.issued_at map has
+    (subst (λ l. Held IsUnsigned iat l one.issued_at) here is.right.typed.issued_at)
+
+-- Without the key 6, the caller gets nothing for it.
+pub iat-none :
+  (Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (policy : Policy) (now : ℕ) (token p b : List ℕ)
+  (one : Said) (pairs : List (List ℕ × List ℕ)) → Accepted Right numbers policy now token p b one → IsMap pairs b
+  → ((value : List ℕ) → Has (6 ∷ []) value pairs → ⊥) → one.issued_at ≡ none
+iat-none Right numbers policy now token p b one pairs is map not =
+  let here : is.pairs ≡ pairs = map-same 127 is.pairs pairs b is.map map in
+  nothing one.issued_at (subst (λ l. Held IsUnsigned iat l one.issued_at) here is.right.typed.issued_at)
+  where
+    nothing : (it : Option ℕ) → Held IsUnsigned iat pairs it → it ≡ none
+    nothing none _ = refl
+    nothing (some a) found = absurd (not found.0 found.1)
+
+-- 7 is cti, a byte string, and the caller gets these bytes.
+pub cti-type :
+  (Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (policy : Policy) (now : ℕ) (token p b : List ℕ)
+  (one : Said) (pairs : List (List ℕ × List ℕ)) → Accepted Right numbers policy now token p b one → IsMap pairs b
+  → (value : List ℕ) → Has (7 ∷ []) value pairs → (content : List ℕ) × (one.id ≡ some content) × IsBytes content value
+cti-type Right numbers policy now token p b one pairs is map value has =
+  let here : is.pairs ≡ pairs = map-same 127 is.pairs pairs b is.map map in
+  held-there IsBytes cti b value pairs one.id map has
+    (subst (λ l. Held IsBytes cti l one.id) here is.right.typed.id)
+
+-- Without the key 7, the caller gets nothing for it.
+pub cti-none :
+  (Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (policy : Policy) (now : ℕ) (token p b : List ℕ)
+  (one : Said) (pairs : List (List ℕ × List ℕ)) → Accepted Right numbers policy now token p b one → IsMap pairs b
+  → ((value : List ℕ) → Has (7 ∷ []) value pairs → ⊥) → one.id ≡ none
+cti-none Right numbers policy now token p b one pairs is map not =
+  let here : is.pairs ≡ pairs = map-same 127 is.pairs pairs b is.map map in
+  nothing one.id (subst (λ l. Held IsBytes cti l one.id) here is.right.typed.id)
+  where
+    nothing : (it : Option (List ℕ)) → Held IsBytes cti pairs it → it ≡ none
+    nothing none _ = refl
+    nothing (some a) found = absurd (not found.0 found.1)
+
+-- 15 is the parameter of RFC 9597. It is in neither header.
+pub header-rule :
+  (signed other : List (List ℕ × List ℕ)) (value : List ℕ) → NoHeaderClaims signed other
+  → (Has (15 ∷ []) value signed ⊎ Has (15 ∷ []) value other) → ⊥
+header-rule signed other value (not, _) (inl has) = not value has
+header-rule signed other value (_, not) (inr has) = not value has
+
+-- No algorithm is in both lists, so a header with one algorithm is not for both functions.
+pub one-algorithm : (value : List ℕ) → Names ed25519_numbers ((1 ∷ [], value) ∷ []) → Names es256_numbers ((1 ∷ [], value) ∷ []) → ⊥
+one-algorithm value a b = elim (old value a)
+  [ inl x ↦ elim (new value b) [ inl y ↦ absurd (cc only (x, y)) | inr y ↦ absurd (cc only (x, y)) ]
+  | inr x ↦ elim (new value b) [ inl y ↦ absurd (cc only (x, y)) | inr y ↦ absurd (cc only (x, y)) ] ]
+  where
+    old : (value : List ℕ) → Names ed25519_numbers ((1 ∷ [], value) ∷ []) → (value ≡ 39 ∷ []) ⊎ (value ≡ 50 ∷ [])
+    old value (inl (inl (_, is))) = inl (sym is)
+    old value (inl (inr nowhere)) = absurd nowhere
+    old value (inr (inl (inl (_, is)))) = inr (sym is)
+    old value (inr (inl (inr nowhere))) = absurd nowhere
+    old value (inr (inr nowhere)) = absurd nowhere
+    new : (value : List ℕ) → Names es256_numbers ((1 ∷ [], value) ∷ []) → (value ≡ 38 ∷ []) ⊎ (value ≡ 40 ∷ [])
+    new value (inl (inl (_, is))) = inl (sym is)
+    new value (inl (inr nowhere)) = absurd nowhere
+    new value (inr (inl (inl (_, is)))) = inr (sym is)
+    new value (inr (inl (inr nowhere))) = absurd nowhere
+    new value (inr (inr nowhere)) = absurd nowhere
+
+-- ---- The times, at the edges
+
+-- The last second before exp plus the leeway is right, and that second is not.
+pub exp-last : (policy : Policy) (now date : ℕ) → now + 1 ≡ date + policy.leeway → Unexpired policy now (some date)
+exp-last policy now date is = omega only is
+
+pub exp-over : (policy : Policy) (now date : ℕ) → now ≡ date + policy.leeway → Unexpired policy now (some date) → ⊥
+exp-over policy now date is right = absurd (omega only (is, right))
+
+-- The second of nbf less the leeway is right, and the one before it is not.
+pub nbf-first : (policy : Policy) (now date : ℕ) → now + policy.leeway ≡ date → Begun policy now (some date)
+nbf-first policy now date is = omega only is
+
+pub nbf-early : (policy : Policy) (now date : ℕ) → now + policy.leeway + 1 ≡ date → Begun policy now (some date) → ⊥
+nbf-early policy now date is right = absurd (omega only (is, right))
+
+-- ---- The times, as items
+
+-- 1(0) is the time 0 with the tag 1, which section 2 forbids here.
+small : (n : ℕ) → n < 24 → Item 127 (n ∷ [])
+small n low = leaf-item 127 (n ∷ []) (inl (n, (omega only low, grind)))
+
+pub tagged-date-is-not : (date : ℕ) → IsUnsigned date (193 ∷ 0 ∷ []) → ⊥
+tagged-date-is-not date is = absurd (cc only (kind-same Unsigned TagKind (193 ∷ 0 ∷ []) (date, is)
+  (1, 0 ∷ [], (omega, small 0 omega, refl))))
+
+-- -1
+pub negative-date-is-not : (date : ℕ) → IsUnsigned date (32 ∷ []) → ⊥
+negative-date-is-not date is = absurd (cc only (kind-same Unsigned Negative (32 ∷ []) (date, is) (0, (omega, refl))))
+
+-- 1.5, and 1.0 too
+pub half-date-is-not : (date : ℕ) → IsUnsigned date (249 ∷ 62 ∷ 0 ∷ []) → ⊥
+half-date-is-not date is =
+  absurd (cc only (kind-same Unsigned Float (249 ∷ 62 ∷ 0 ∷ []) (date, is) (Half 15872, (omega, refl))))
+
+pub whole-float-date-is-not : (date : ℕ) → IsUnsigned date (249 ∷ 60 ∷ 0 ∷ []) → ⊥
+whole-float-date-is-not date is =
+  absurd (cc only (kind-same Unsigned Float (249 ∷ 60 ∷ 0 ∷ []) (date, is) (Half 15360, (omega, refl))))
+
+-- ---- The audience
+
+text-a : IsText (97 ∷ []) (97 ∷ 97 ∷ [])
+text-a = (omega, (97 ∷ [], (inl omega, tt), refl), refl)
+
+text-b : IsText (98 ∷ []) (97 ∷ 98 ∷ [])
+text-b = (omega, (98 ∷ [], (inl omega, tt), refl), refl)
+
+text-item : (content text : List ℕ) → IsText content text → Item 127 text
+text-item content text is = leaf-item 127 text (inr (inr (inr (inl (content, is)))))
+
+abbrev ab : List (List ℕ)
+ab = (97 ∷ 97 ∷ []) ∷ ((97 ∷ 98 ∷ []) ∷ [])
+
+list-ab : IsArray ab (130 ∷ 97 ∷ 97 ∷ 97 ∷ 98 ∷ [])
+list-ab = (omega, (text-item (97 ∷ []) (97 ∷ 97 ∷ []) text-a, (text-item (98 ∷ []) (97 ∷ 98 ∷ []) text-b, tt)), refl)
+
+-- ["a", "b"] is for "b", and for no one but "a" and "b".
+pub second-of-list : IsFor (98 ∷ []) (130 ∷ 97 ∷ 97 ∷ 97 ∷ 98 ∷ [])
+second-of-list = inr (ab, list-ab, inr (inl text-b))
+
+pub not-in-list :
+  (wanted : List ℕ) → (wanted ≡ 97 ∷ [] → ⊥) → (wanted ≡ 98 ∷ [] → ⊥) → IsFor wanted (130 ∷ 97 ∷ 97 ∷ 97 ∷ 98 ∷ []) → ⊥
+not-in-list wanted a b (inl is) =
+  absurd (cc only (kind-same TextKind Array (130 ∷ 97 ∷ 97 ∷ 97 ∷ 98 ∷ []) (wanted, is) (ab, list-ab)))
+not-in-list wanted a b (inr (items, is, any)) =
+  none_of (subst (Any (IsText wanted)) (array-same 127 items ab (130 ∷ 97 ∷ 97 ∷ 97 ∷ 98 ∷ []) is list-ab) any)
+  where
+    none_of : Any (IsText wanted) ab → ⊥
+    none_of (inl one) = a (text-same wanted (97 ∷ []) (97 ∷ 97 ∷ []) one text-a)
+    none_of (inr (inl one)) = b (text-same wanted (98 ∷ []) (97 ∷ 98 ∷ []) one text-b)
+    none_of (inr (inr nowhere)) = nowhere
+
+-- The empty list is for nobody, and "ab" is not for "a".
+pub empty-list-is-not : (wanted : List ℕ) → IsFor wanted (128 ∷ []) → ⊥
+empty-list-is-not wanted (inl is) =
+  absurd (cc only (kind-same TextKind Array (128 ∷ []) (wanted, is) ([], (omega, tt, refl))))
+empty-list-is-not wanted (inr (items, is, any)) =
+  subst (Any (IsText wanted)) (array-same 127 items [] (128 ∷ []) is (omega, tt, refl)) any
+
+pub longer-is-not : IsText (97 ∷ []) (98 ∷ 97 ∷ 98 ∷ []) → ⊥
+longer-is-not (_, _, is) = absurd (cc only is)
+
+-- ["a", 0] is for "a" by itself, but it is not the value of a right aud.
+abbrev a0 : List (List ℕ)
+a0 = (97 ∷ 97 ∷ []) ∷ ((0 ∷ []) ∷ [])
+
+mixed : IsArray a0 (130 ∷ 97 ∷ 97 ∷ 0 ∷ [])
+mixed = (omega, (text-item (97 ∷ []) (97 ∷ 97 ∷ []) text-a, (small 0 omega, tt)), refl)
+
+pub mixed-list-is-not : Audiences (130 ∷ 97 ∷ 97 ∷ 0 ∷ []) → ⊥
+mixed-list-is-not (inl is) = absurd (cc only (kind-same TextKind Array (130 ∷ 97 ∷ 97 ∷ 0 ∷ []) is (a0, mixed)))
+mixed-list-is-not (inr (items, is, each)) =
+  let each' = subst (Each TextItem) (array-same 127 items a0 (130 ∷ 97 ∷ 97 ∷ 0 ∷ []) is mixed) each in
+  absurd (cc only (kind-same TextKind Unsigned (0 ∷ []) each'.1.0 (0, (omega, refl))))
+
+-- ---- The tags
+
+-- Behind the tag 61 the message has to have its own tag.
+pub sixty-one : (message token : List ℕ) (form : Form) → IsTag 61 message token → Framed token message form → form ≡ Tagged
+sixty-one message token form is (inl (_, form_is)) = form_is
+sixty-one message token form is (inr (inl (_, not, _, _))) = absurd (not message is)
+sixty-one message token form is (inr (inr (not, _, _))) = absurd (not (61, message, is))
+
+-- Any other tag belongs to the message. So 61(61(..)) is no token: the message would begin with the tag 61, not 18.
+pub other-tag :
+  (n : ℕ) (content message token : List ℕ) (form : Form) → (n ≡ 61 → ⊥) → IsTag n content token → Framed token message form
+  → (message ≡ token) × (form ≡ Tagged)
+other-tag n content message token form not is (inl (is', _)) =
+  absurd (not (tag-same 127 n 61 content message token is is').0)
+other-tag n content message token form not is (inr (inl (_, _, same, form_is))) = (same, form_is)
+other-tag n content message token form not is (inr (inr (none_there, _, _))) = absurd (none_there (n, content, is))
+
+-- An array is a message without a tag.
+pub no-tag :
+  (items : List (List ℕ)) (message token : List ℕ) (form : Form) → IsArray items token → Framed token message form
+  → (message ≡ token) × (form ≡ Untagged)
+no-tag items message token form is (inl (is', _)) =
+  absurd (cc only (kind-same Array TagKind token (items, is) (61, message, is')))
+no-tag items message token form is (inr (inl (tag, _, _, _))) = absurd (cc only (kind-same Array TagKind token (items, is) tag))
+no-tag items message token form is (inr (inr (_, same, form_is))) = (same, form_is)

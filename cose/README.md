@@ -1,7 +1,7 @@
 # stack_cose
 
 Checks and makes signed messages in the form COSE_Sign1, as [RFC 9052](https://www.rfc-editor.org/rfc/rfc9052) defines
-it. CBOR Web Tokens (CWT) are often in this form.
+it. CBOR Web Tokens (CWT) are often in this form, and [`stack_cwt`](../cwt) checks them.
 
 The algorithms are EdDSA with Ed25519, and ES256, which is ECDSA on P-256 with SHA-256
 ([RFC 9053](https://www.rfc-editor.org/rfc/rfc9053)). Both can also be checked and made under the newer names Ed25519 and

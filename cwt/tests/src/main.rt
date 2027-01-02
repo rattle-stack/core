@@ -1,0 +1,174 @@
+//! Use stack_cwt from another crate, and run the generated cases. It returns zero, or the number of the first group of cases
+//! with one that fails.
+#![total]
+
+mod cases;
+
+use stack_cwt::{Claims, Policy, Refusal, verify_ed25519, verify_es256, work_len};
+
+ghost { use Rattle.stack_cwt.types as cwt };
+
+/// Check a token for an issuer and an audience. What comes back was accepted, and it has an expiry that is still to come.
+/// Proved from the contracts.
+fn live<'a>(
+    key: &[u8; 64], token: &'a [u8], issuer: &[u8], audience: &[u8], now: u64, work: &mut [u8],
+) -> Option<Claims<'a>>
+    ensures live {
+        (claims : cwt.Claims) → result ≡ Some claims → (date : ℕ) × (claims.expires ≡ Some date) × (now < date)
+    }
+{
+    let policy = Policy::new(Some(issuer), Some(audience));
+    match verify_es256(key, token, &policy, now, work) {
+        Ok(claims) => Some(claims),
+        Err(_) => None,
+    }
+}
+
+fn same(left: &[u8], right: &[u8]) -> bool {
+    left == right
+}
+
+fn same_bytes(found: Option<&[u8]>, expected: Option<&[u8]>) -> bool {
+    match (found, expected) {
+        (Some(a), Some(b)) => same(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn same_text(found: Option<&str>, expected: Option<&[u8]>) -> bool {
+    match found {
+        Some(text) => same_bytes(Some(text.as_bytes()), expected),
+        None => same_bytes(None, expected),
+    }
+}
+
+fn same_date(found: Option<u64>, expected: Option<u64>) -> bool {
+    match (found, expected) {
+        (Some(a), Some(b)) => a == b,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// The place of the reason in REASONS of reference.py. Zero is for a token that is accepted.
+fn number_of(why: Refusal) -> u8 {
+    match why {
+        Refusal::Cose(stack_cose::Refusal::Cbor) => 1,
+        Refusal::Cose(stack_cose::Refusal::Tag) => 2,
+        Refusal::Cose(stack_cose::Refusal::Structure) => 3,
+        Refusal::Cose(stack_cose::Refusal::Header) => 4,
+        Refusal::Cose(stack_cose::Refusal::Parameter) => 5,
+        Refusal::Cose(stack_cose::Refusal::Twice) => 6,
+        Refusal::Cose(stack_cose::Refusal::Algorithm) => 7,
+        Refusal::Cose(stack_cose::Refusal::Critical) => 8,
+        Refusal::Cose(stack_cose::Refusal::Payload) => 9,
+        Refusal::Cose(stack_cose::Refusal::Room) => 10,
+        Refusal::Cose(stack_cose::Refusal::Key) => 11,
+        Refusal::Cose(stack_cose::Refusal::Signature) => 12,
+        Refusal::HeaderClaims => 13,
+        Refusal::Payload => 14,
+        Refusal::Claim => 15,
+        Refusal::NoExpiry => 16,
+        Refusal::Expired => 17,
+        Refusal::TooEarly => 18,
+        Refusal::Issuer => 19,
+        Refusal::Audience => 20,
+    }
+}
+
+/// What a case expects: the reason or zero, and what the caller gets.
+#[derive(Clone, Copy)]
+struct Expected<'a> {
+    why: u8,
+    protected: &'a [u8],
+    set: &'a [u8],
+    issuer: Option<&'a [u8]>,
+    subject: Option<&'a [u8]>,
+    expires: Option<u64>,
+    not_before: Option<u64>,
+    issued_at: Option<u64>,
+    id: Option<&'a [u8]>,
+}
+
+/// What a refused token has to give.
+fn refusal<'a>(why: u8) -> Expected<'a> {
+    Expected {
+        why, protected: &[], set: &[], issuer: None, subject: None, expires: None, not_before: None, issued_at: None, id: None,
+    }
+}
+
+/// Whether the buffer starts with this text and has only 165 after it.
+fn holds(buffer: &[u8], text: &[u8]) -> bool {
+    let Some((front, rest)) = buffer.split_at_checked(text.len()) else { return false; };
+    let mut kept = true;
+    for &byte in rest {
+        kept = kept & (byte == 165);
+    }
+    kept && same(front, text)
+}
+
+/// One check with this buffer.
+fn check(
+    ed: bool, key: &[u8], token: &[u8], policy: &Policy<'_>, now: u64, expected: Expected<'_>, work: &mut [u8],
+) -> bool {
+    let found = if ed {
+        let Some(key) = key.as_array::<32>() else { return false; };
+        verify_ed25519(key, token, policy, now, work)
+    } else {
+        let Some(key) = key.as_array::<64>() else { return false; };
+        verify_es256(key, token, policy, now, work)
+    };
+    match found {
+        Ok(it) => expected.why == 0
+            && same(it.protected.encoded(), expected.protected)
+            && same(it.set.encoded(), expected.set)
+            && same_text(it.issuer, expected.issuer)
+            && same_text(it.subject, expected.subject)
+            && same_date(it.expires, expected.expires)
+            && same_date(it.not_before, expected.not_before)
+            && same_date(it.issued_at, expected.issued_at)
+            && same_bytes(it.id, expected.id),
+        Err(reason) => expected.why == number_of(reason),
+    }
+}
+
+/// `whole` is what the buffer has to hold afterwards: the text that was signed, or nothing. A buffer that is just long enough
+/// does too, and one byte less does not.
+fn checks(
+    ed: bool, key: &[u8], token: &[u8], policy: Policy<'_>, now: u64, expected: Expected<'_>, whole: &[u8],
+) -> bool {
+    let mut buffer = [165u8; 800];
+    if !check(ed, key, token, &policy, now, expected, &mut buffer) || !holds(&buffer, whole) {
+        return false;
+    }
+    if whole.len() == 0 {
+        return true;
+    }
+    let Some(enough) = work_len(token.len()) else { return false; };
+    let mut exact = [165u8; 800];
+    let Some((work, _)) = exact.split_at_mut_checked(whole.len()) else { return false; };
+    if whole.len() > enough || !check(ed, key, token, &policy, now, expected, work) {
+        return false;
+    }
+    let mut short = [165u8; 800];
+    let Some((work, _)) = short.split_at_mut_checked(whole.len() - 1) else { return false; };
+    check(ed, key, token, &policy, now, refusal(10), work) && holds(&short, &[])
+}
+
+fn main() -> u8 {
+    let mut work = [0u8; 300];
+    let es = cases::ES256_KEY;
+    let token = cases::RFC_TOKEN;
+    let issuer = b"coap://as.example.com";
+    let audience = b"coap://light.example.com";
+    // The signed CWT of RFC 8392 in its first and its last second, and the seconds around them.
+    if live(&es, token, issuer, audience, 1443944943, &mut work).is_some()
+        || live(&es, token, issuer, audience, 1443944944, &mut work).is_none()
+        || live(&es, token, issuer, audience, 1444064943, &mut work).is_none()
+        || live(&es, token, issuer, audience, 1444064944, &mut work).is_some()
+    {
+        return 1;
+    }
+    cases::all()
+}
