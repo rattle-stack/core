@@ -123,8 +123,9 @@ data first.
 
 - A P-256 key is checked to be a point of the curve. Whether an Ed25519 key is a point shows only in `verify`, which
   refuses every signature for one that is not.
-- An Ed25519 key of small order is not refused. Anyone can make signatures for such a key. It can only get into
-  your records by a registration, and then it harms the account that registered it.
+- An Ed25519 key of small order is not refused. Anyone can make signatures for such a key, so anyone can
+  log in to the account that has it. It can only get into your records by a registration: refuse it there, with
+  `stack_ed25519::has_small_order`.
 - ES256 signatures are in DER, in the one form that DER allows. If (r, s) is right then so is (r, n - s), as in the
   standard for ECDSA. Do not use a signature as an identifier.
 

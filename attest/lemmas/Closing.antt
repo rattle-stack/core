@@ -5,17 +5,20 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
 from Rattle.core.specs.Text.Utf8 use IsUtf8
 from Rattle.stack_attest.specs.Defs use
-    Accepted, Because, Certified, OtherFormat, Packed, PackedObject, StepFault, alg_of, object_pairs, statement_pairs
+    Accepted, Because, Certified, OtherFormat, Packed, PackedObject, StepFault, Strong, alg_of, object_pairs, statement_pairs
 from Rattle.stack_attest.specs.Lemmas.Objects use object-once
 from Rattle.stack_attest.types use
-    AttestationObject, Certificates, Common, DataTooLong, Format, OtherAlgorithm, Refusal, Signature
-from Rattle.stack_cbor.specs.Defs use ArrayOf, IsInteger, IsMap, Item, Leaf, MapOf, head, paired, text_item
+    AttestationObject, Certificates, Common, DataTooLong, Format, OtherAlgorithm, Refusal, Signature, WeakKey
+from Rattle.stack_cbor.specs.Defs use ArrayOf, Has, IsInteger, IsMap, IsText, Item, Leaf, MapOf, head, paired, text_item
 from Rattle.stack_cbor.specs.Lemmas.Items use item-deeper
+from Rattle.stack_ed25519.specs.Defs use has_small_order
 from Rattle.stack_ed25519.specs.Defs use verify as ed25519_verify
-from Rattle.stack_enroll.specs.Defs use AuthenticatorRight, ClientRight, KeyRead, ObjectRight, none_head, size_head
-from Rattle.stack_enroll.types use Algorithms, Registration
+from Rattle.stack_enroll.specs.Defs use
+    AuthenticatorRight, ClientFault, ClientRight, DataFault, KeyRead, ObjectRight, none_head, size_head
+from Rattle.stack_enroll.types use Algorithms, Registration, TooLong
 from Rattle.stack_enroll.types use AttestationObject as StepObject
 from Rattle.stack_enroll.types use Format as StepFormat
+from Rattle.stack_enroll.types use Refusal as StepRefusal
 from Rattle.stack_jws.specs.Defs use encode
 from Rattle.stack_p256.specs.Defs use der
 from Rattle.stack_p256.specs.Defs use verify as p256_verify
@@ -25,7 +28,7 @@ from Rattle.stack_passkey.types use PublicKey as Key
 from Rattle.stack_sha256.specs.Defs use sha256
 from RattleGenerated.Prelude use pos, ℤ, ◌-ℤ◌
 from native.List use get_or, length
-from std.Bool use true
+from std.Bool use Bool, false, true
 from std.List use List, [], append-nil, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
@@ -227,6 +230,16 @@ pub holds-signed :
 holds-signed (P256 key) auth_data client_data signature is = is
 holds-signed (Ed25519 key) auth_data client_data signature is = is
 
+-- ---- The order of the key, in both directions
+
+pub strong-not-small : (key : Key) → Strong key → (point : List ℕ) → key ≡ Ed25519 point → has_small_order point ≡ false
+strong-not-small (P256 _) _ point same = absurd (cc only same)
+strong-not-small (Ed25519 _) strong point same = subst Strong same strong
+
+pub not-small-strong : (key : Key) → ((point : List ℕ) → key ≡ Ed25519 point → has_small_order point ≡ false) → Strong key
+not-small-strong (P256 _) _ = tt
+not-small-strong (Ed25519 point) not = not point refl
+
 -- ---- An accepted registration, in both directions
 
 -- This is all that a registration needs. The two rules of stack_enroll speak of the client data and of the
@@ -240,6 +253,7 @@ pub record Enough (policy : Policy) (algorithms : Algorithms) (challenge client_
   pub object_is : Spelled (alg-byte registration.key) signature auth_data object
   pub data_size : length auth_data < 2049
   pub authenticator : AuthenticatorRight policy algorithms auth_data registration
+  pub not_small : (point : List ℕ) → registration.key ≡ Ed25519 point → has_small_order point ≡ false
   pub holds : Holds registration.key auth_data client_data signature
 
 pub accepted-enough :
@@ -249,6 +263,7 @@ accepted-enough policy algorithms challenge client_data object found is = record
   challenge_size = omega only is.fits; client = is.client; signature = is.signature; auth_data = is.auth_data;
   object_is = packed-spelled found.key is.signature is.auth_data object is.attestation;
   data_size = omega only is.small; authenticator = is.authenticator;
+  not_small = strong-not-small found.key is.strong;
   holds = signed-holds found.key is.auth_data client_data is.signature is.signed
 }
 
@@ -259,6 +274,7 @@ enough-accepted policy algorithms challenge client_data object found is = record
   fits = omega only is.challenge_size; client = is.client; signature = is.signature; auth_data = is.auth_data;
   attestation = spelled-packed found.key is.signature is.auth_data object is.object_is;
   small = omega only is.data_size; authenticator = is.authenticator;
+  strong = not-small-strong found.key is.not_small;
   signed = holds-signed found.key is.auth_data client_data is.signature is.holds
 }
 
@@ -398,3 +414,102 @@ pub because-unsigned :
 because-unsigned policy algorithms challenge client_data object (number, signature, auth_data, is, (key, rest, read, not)) =
   (number, signature, auth_data, is, (key, rest, read,
     λ holds. not (holds-signed key auth_data client_data signature holds)))
+
+-- WeakKey: the key in the authenticator data is an Ed25519 key of small order.
+abbrev pub Small-key : (object : List ℕ) → Type 0
+Small-key object =
+  (number : ℤ) × (signature : List ℕ) × (auth_data : List ℕ) × PackedObject number signature auth_data object
+  × ((point : List ℕ) × (rest : List ℕ) × KeyRead auth_data (Ed25519 point) rest × (has_small_order point ≡ true))
+
+pub because-small :
+  (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ)
+  → Because WeakKey policy algorithms challenge client_data object → Small-key object
+because-small policy algorithms challenge client_data object (number, signature, auth_data, is, (P256 key, rest, read, weak)) =
+  absurd (weak tt)
+because-small policy algorithms challenge client_data object (number, signature, auth_data, is, (Ed25519 point, rest, read, weak)) =
+  (number, signature, auth_data, is, (point, rest, read, not-false (has_small_order point) weak))
+  where
+    not-false : (answer : Bool) → (answer ≡ false → ⊥) → answer ≡ true
+    not-false true _ = refl
+    not-false false not = absurd (not refl)
+
+pub small-because :
+  (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ)
+  → Small-key object → Because WeakKey policy algorithms challenge client_data object
+small-because policy algorithms challenge client_data object (number, signature, auth_data, is, (point, rest, read, small)) =
+  (number, signature, auth_data, is, (Ed25519 point, rest, read, λ strong. absurd (cc only (strong, small))))
+
+-- Format: the object is a map that has under 63 "fmt" the text of another name than 70 61 63 6B 65 64, which is "packed".
+abbrev pub Other-name : (object : List ℕ) → Type 0
+Other-name object =
+  (pairs : List (List ℕ × List ℕ)) × (value : List ℕ) × (name : List ℕ)
+  × IsMap pairs object × Has (99 ∷ 102 ∷ 109 ∷ 116 ∷ []) value pairs × IsText name value
+  × (name ≡ 112 ∷ 97 ∷ 99 ∷ 107 ∷ 101 ∷ 100 ∷ [] → ⊥)
+
+pub because-format :
+  (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ)
+  → Because Format policy algorithms challenge client_data object → Other-name object
+because-format policy algorithms challenge client_data object because = because
+
+pub format-because :
+  (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ)
+  → Other-name object → Because Format policy algorithms challenge client_data object
+format-because policy algorithms challenge client_data object other = other
+
+-- Certificates: under 63 "fmt" is 66 "packed", and under 67 "attStmt" is a map that has 63 "x5c", with any value.
+abbrev pub Has-x5c : (object : List ℕ) → Type 0
+Has-x5c object =
+  (pairs : List (List ℕ × List ℕ)) × (statement : List ℕ) × (members : List (List ℕ × List ℕ)) × (chain : List ℕ)
+  × IsMap pairs object × Has (99 ∷ 102 ∷ 109 ∷ 116 ∷ []) (102 ∷ 112 ∷ 97 ∷ 99 ∷ 107 ∷ 101 ∷ 100 ∷ []) pairs
+  × Has (103 ∷ 97 ∷ 116 ∷ 116 ∷ 83 ∷ 116 ∷ 109 ∷ 116 ∷ []) statement pairs × IsMap members statement
+  × Has (99 ∷ 120 ∷ 53 ∷ 99 ∷ []) chain members
+
+pub because-certified :
+  (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ)
+  → Because Certificates policy algorithms challenge client_data object → Has-x5c object
+because-certified policy algorithms challenge client_data object because = because
+
+pub certified-because :
+  (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ)
+  → Has-x5c object → Because Certificates policy algorithms challenge client_data object
+certified-because policy algorithms challenge client_data object has = has
+
+-- A reason of stack_enroll is about a right object, and it is the fault that stack_enroll gives this name, and no other.
+abbrev pub Named-fault :
+  StepRefusal → Policy → Algorithms → (challenge client_data object : List ℕ) → Type 0
+Named-fault why policy algorithms challenge client_data object =
+  (number : ℤ) × (signature : List ℕ) × (auth_data : List ℕ) × PackedObject number signature auth_data object
+  × (((why ≡ TooLong) × (768 < length challenge))
+    ⊎ (ClientFault why policy (encode challenge) client_data ⊎ DataFault why policy algorithms auth_data))
+
+pub because-common :
+  (why : StepRefusal) (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ)
+  → Because (Common why) policy algorithms challenge client_data object → Named-fault why policy algorithms challenge client_data object
+because-common why policy algorithms challenge client_data object (number, signature, auth_data, is, inl (same, long)) =
+  (number, signature, auth_data, is, inl (same, omega only long))
+because-common why policy algorithms challenge client_data object (number, signature, auth_data, is, inr fault) =
+  (number, signature, auth_data, is, inr fault)
+
+pub common-because :
+  (why : StepRefusal) (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ)
+  → Named-fault why policy algorithms challenge client_data object → Because (Common why) policy algorithms challenge client_data object
+common-because why policy algorithms challenge client_data object (number, signature, auth_data, is, inl (same, long)) =
+  (number, signature, auth_data, is, inl (same, λ short. absurd (omega only (long, short))))
+common-because why policy algorithms challenge client_data object (number, signature, auth_data, is, inr fault) =
+  (number, signature, auth_data, is, inr fault)
+
+-- The two other directions of DataTooLong and Signature.
+pub long-because :
+  (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ)
+  (number : ℤ) (signature auth_data : List ℕ) → PackedObject number signature auth_data object → 2048 < length auth_data
+  → Because DataTooLong policy algorithms challenge client_data object
+long-because policy algorithms challenge client_data object number signature auth_data is long =
+  (number, signature, auth_data, is, λ short. absurd (omega only (long, short)))
+
+pub unsigned-because :
+  (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ)
+  (number : ℤ) (signature auth_data : List ℕ) (key : Key) (rest : List ℕ) → PackedObject number signature auth_data object
+  → KeyRead auth_data key rest → (Holds key auth_data client_data signature → ⊥)
+  → Because Signature policy algorithms challenge client_data object
+unsigned-because policy algorithms challenge client_data object number signature auth_data key rest is read not =
+  (number, signature, auth_data, is, (key, rest, read, λ signed. not (signed-holds key auth_data client_data signature signed)))

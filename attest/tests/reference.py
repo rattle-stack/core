@@ -81,6 +81,8 @@ def verify(expected, algorithms, challenge, client_data, attestation_object):
         return f"Common({step})", None
     if number != NUMBERS[found[0][0]]:
         return "OtherAlgorithm", None
+    if found[0][0] == "Ed25519" and ed25519.has_small_order(found[0][1]):
+        return "WeakKey", None
     if not passkey.right_signature(found[0], data + sha256(client_data), signature):
         return "Signature", None
     return "Ok", found
@@ -321,13 +323,38 @@ def signatures():
         ("EdDSA with s + L", ed[:32] + (s + ed25519.L).to_bytes(32, "little"), "Signature"),
         ("EdDSA with the signature of the other key", sign(-7, ed_data), "Signature"),
     ]
-    # The point of order 1. This signature is right for every message, and there is no private key.
-    weak = enroll.authenticator(write_item(Pairs({1: 1, 3: -8, -1: 6, -2: b"\1" + bytes(31)}.items())))
-    no_point = enroll.authenticator(write_item(Pairs({1: 1, 3: -8, -1: 6, -2: b"\xff" * 32}.items())))
     return ([(name, packed(-7, signature, data), outcome) for name, signature, outcome in es]
             + [(name, packed(-8, signature, ed_data), outcome) for name, signature, outcome in eds]
-            + [("EdDSA with a key of small order, which anyone can sign for", packed(-8, b"\1" + bytes(63), weak), "Ok"),
-               ("EdDSA with a key that is no point", packed(-8, ed, no_point), "Signature")])
+            + weak_keys())
+
+
+def weak_keys():
+    """Ed25519 keys that nobody made from a seed: name, object, outcome."""
+    def holder(public):
+        return enroll.authenticator(write_item(Pairs({1: 1, 3: -8, -1: 6, -2: public}.items())))
+
+    # R is the neutral point and s is 0. For a key of small order this is right for every message.
+    anyone = b"\1" + bytes(63)
+    rows = []
+    points = [ed25519.encode(point) for point in ed25519.small_points()]
+    if len(set(points)) != 8:
+        raise ValueError("These are not the eight points of small order.")
+    for n, public in enumerate(points):
+        data = holder(public)
+        if not ed25519.verify(public, data + sha256(CLIENT), anyone):
+            raise ValueError("This signature should be right for a key of small order.")
+        rows.append((f"EdDSA with {n} times a point of order 8 as the key, and a right signature that anyone can write",
+                     packed(-8, anyone, data), "WeakKey"))
+    data = holder(points[1])
+    return rows + [
+        ("a key of small order and a signature that is not right", packed(-8, b"\xff" * 64, data), "WeakKey"),
+        ("a key of small order and the other algorithm", packed(-7, anyone, data), "OtherAlgorithm"),
+        ("EdDSA with a key that is no point", packed(-8, sign(-8, data), holder(b"\xff" * 32)), "Signature"),
+        ("the neutral point with y = p + 1 as the key, which is no encoding",
+         packed(-8, anyone, holder((ed25519.P + 1).to_bytes(32, "little"))), "Signature"),
+        ("the neutral point with the sign of x set as the key, which is no encoding",
+         packed(-8, anyone, holder(b"\1" + bytes(30) + b"\x80")), "Signature"),
+    ]
 
 
 def clients():
@@ -444,8 +471,8 @@ def cases():
             case(group, name, "answers", (
                 enroll.policy_text(expected), enroll.algorithms_text(algorithms), literal(challenge), literal(client_data),
                 literal(whole), enroll.registration_text(found) if found else f"Err({refusal_text(result)})"))
-    # Ok, six reasons of this library, and those of stack_enroll but Format and AttestationObject.
-    if len(seen) != 23:
+    # Ok, seven reasons of this library, and those of stack_enroll but Format and AttestationObject.
+    if len(seen) != 24:
         raise ValueError(f"Not every outcome has a case: {len(seen)}, {sorted(seen)}")
     for row in ROWS:
         if row["section"] == "16.3":

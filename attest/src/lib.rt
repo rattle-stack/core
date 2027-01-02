@@ -7,6 +7,7 @@
 //! `none`, so this library gives it one with the same authenticator data.
 
 use stack_cbor::{Members, Value, parse};
+use stack_ed25519::has_small_order;
 use stack_enroll::{Algorithms, Registration};
 use stack_p256::decode_der;
 use stack_passkey::{Policy, PublicKey};
@@ -43,6 +44,8 @@ pub enum Refusal {
     Common(stack_enroll::Refusal),
     /// `alg` in the statement is not the algorithm of the key.
     OtherAlgorithm,
+    /// The key is an Ed25519 key of small order. Anyone can write a signature that is right for such a key.
+    WeakKey,
     /// The signature in the statement is not right for the key in the authenticator data and these bytes, or it is
     /// malformed.
     Signature,
@@ -353,6 +356,17 @@ fn alg_of(key: &PublicKey) -> i64
     }
 }
 
+/// Whether nobody can sign for a key only because of its small order. A key on P-256 has no such order.
+#[total]
+fn strong(key: &PublicKey) -> bool
+    ensures value { Tells result (specs.Strong key.now) }
+{
+    match key {
+        PublicKey::P256(_) => true,
+        PublicKey::Ed25519(key) => !has_small_order(key),
+    }
+}
+
 // ---- The whole registration
 
 /// The code of `verify`, which adds the clause `complete`.
@@ -386,6 +400,9 @@ fn judge<'a>(
     if !integer_is(it.alg, alg_of(&found.key)) {
         return Err(Refusal::OtherAlgorithm);
     }
+    if !strong(&found.key) {
+        return Err(Refusal::WeakKey);
+    }
     if !signed(&found.key, it.auth_data, client_data, it.signature) {
         return Err(Refusal::Signature);
     }
@@ -400,8 +417,11 @@ fn judge<'a>(
 ///   base64url.
 /// - The other two are `clientDataJSON` and `attestationObject` of the response, as bytes.
 ///
-/// After `Ok` the sender has shown that it can sign with the private key of the credential. Nothing is known about the
-/// device. The server has to see that no user has this credential id yet, and then store the registration.
+/// After `Ok` the sender has shown that it can sign with the private key of the credential. Ed25519 keys of small order,
+/// for which anyone can sign, are refused. Nothing is known about the device, nor whether the credential id is the
+/// sender's: anyone can sign for the id of another user with a key of their own. The server has to see that no user has
+/// this id yet, and then store the registration. A server that also takes the format `none` has only what `none` gives,
+/// because the sender chooses the format.
 #[total]
 pub fn verify<'a>(
     policy: &Policy<'_>, algorithms: Algorithms, challenge: &[u8], client_data: &[u8], attestation_object: &'a [u8],

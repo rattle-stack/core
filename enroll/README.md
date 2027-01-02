@@ -103,6 +103,7 @@ If the server asks for the attestation `none`, the browser replaces the statemen
 format with `none`. There is **one exception** in the standard: an authenticator with self attestation, which is the
 format `packed` without certificates (`x5c`), and with an AAGUID of zeros. The browser passes that on as it is, and
 it is refused here with `Format`. [`stack_attest`](../attest) checks that one: ask it after this library.
+It does not make your server stricter, because the sender chooses the format.
 
 ### Extensions
 
@@ -149,8 +150,9 @@ reason is defined in `specs.Because`. Nothing is signed, so anyone can cause any
 | `RpId`, `NotPresent`, `NotVerified`, `BackupState` | The hash or that flag is not right |
 
 A P-256 key is checked to be a point of the curve. Whether an Ed25519 key is a point shows only at a login, which
-then always fails. An Ed25519 key of small order is not refused. Anyone can make signatures for such a key, which
-harms the account that registered it.
+then always fails. **An Ed25519 key of small order is not refused.** Anyone can make signatures for such a key, so
+anyone can later log in to the account that registered it. Refuse the registration if `stack_ed25519::has_small_order` is true
+for the key. If you offer only ES256, there are no such keys.
 
 ## For a proof that uses this library
 
