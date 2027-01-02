@@ -13,12 +13,21 @@ The KEM is DHKEM(P-256, HKDF-SHA256) `0x0010` and the KDF is HKDF-SHA256 `0x0001
 
 - **The library makes no random bytes.** Every seal and every setup on the sender's side takes `ephemeral`: 32 fresh
   random bytes for each call, never used before or after. Using them twice for the same recipient and `info` gives the
-  same key and nonces twice. That can give the texts away, and with AES-128-GCM others can then make messages too. No
-  contract can check this.
+  same key and nonces twice. That gives the texts away, and with both AEADs others can then make messages too. No contract
+  can check this. `ephemeral` also opens its message, so erase it after the call.
 - **The proofs cover the output, not timing or other side channels.** The library is not audited. Do not protect real
   secrets with it.
 - **Base mode does not say who sent a message.** Anyone with the public key can send one. In PSK mode, it was somebody who
   has the PSK.
+- **A weak PSK can be guessed.** It must have at least 32 bytes of entropy, so a password will not do. Anyone can send
+  messages made with guessed PSKs and see which one opens. `psk_id` can tell who the sender is, if you send it along.
+- **Whoever gets the secret key later can read all old messages.** In PSK mode they need the PSK too. Change keys if that
+  matters.
+- **Anyone can send an old message again**, and `open_base` and `open_psk` open it again.
+- **A lost message ends a context.** `open` then refuses all that follow. Notice the loss, and throw the context away.
+- **A context goes one way.** Never seal answers with the sender's key and nonces. Export a key and a nonce for the answers,
+  each with its own context, as below.
+- **The length of a text is visible.** Pad it if that matters.
 - **After a refused seal, `data` is still the plaintext.** Check the result before you send it.
 - **Do not tell the other side why `open` refused.** The reasons are for you. Send one answer for all of them.
 - **One secret, one use.** Do not use the secret of a signature or of another protocol here.
@@ -45,9 +54,11 @@ let Ok(second_tag) = sender.seal(aad, second) else { return false; };    // numb
 let Ok(mut recipient) = setup_base_r(Aead::Aes128Gcm, &enc, &secret, b"my app v1") else { return false; };
 let Ok(_) = recipient.open(aad, first, &first_tag) else { return false; };
 
-// A secret that both sides know, from either context.
-let mut key = [0u8; 32];
+// Secrets that both sides know, from either context. These are for the answer.
+let mut key = [0u8; 16];
 let Ok(_) = recipient.export(b"response key", &mut key) else { return false; };
+let mut nonce = [0u8; 12];
+let Ok(_) = recipient.export(b"response nonce", &mut nonce) else { return false; };
 ```
 
 The RFC's `ct` is the encrypted text and then its 16-byte tag. Here they are two values. A public key and `enc` have 65
@@ -118,7 +129,11 @@ Other crates may import these from `Rattle.stack_hpkep256.specs.Lemmas`.
 | `RoundTrip.context-open-seal` | the same context opens what it sealed |
 | `Every.base-delivers`, `Every.psk-delivers` | no refusal between two honest sides |
 | `Every.open-only`, `Every.context-open-only` | what opens to a text is exactly what sealing that text gives, so no byte of the ciphertext or the tag can be another one |
-| `Every.nonces-apart` | two messages of one context have different nonces |
+| `Every.nonces-apart` | two different numbers give different nonces |
+| `Closing.increment-each` | after a message the number is one more, and the AEAD, the key, the base nonce and the exporter secret stay |
+| `Closing.next-nonce` | below the last number, the next message has another nonce |
+| `Closing.encap-refused`, `Closing.encap-key-refused`, `Closing.decap-refused`, `Closing.decap-key-refused`, `Closing.setups-refused` | the reason when a setup is refused |
+| `Closing.open-long`, `Closing.open-wrong`, `Closing.open-short` | the reason when a message is refused |
 | `Every.context-spent` | at number 2^64 - 1 a context neither seals nor opens |
 | `Every.pk-each`, `Every.pk-refused` | each secret in range has a public key, and no other |
 | `Every.dh-length`, `Every.dh-form`, `Every.dh-curve`, `Every.dh-infinity` | the public keys that are refused |
@@ -133,7 +148,8 @@ Other crates may import these from `Rattle.stack_hpkep256.specs.Lemmas`.
 |---|---|
 | The sequence number, section 5.2 | 64 bits, and not 96. The RFC allows a shorter one if an overflow is an error |
 | The message limit | Checked before anything is encrypted, so that a refusal leaves `data` as it was |
-| The entropy of the PSK, section 5.1.2 | Not checked. The RFC asks for at least 32 bytes of it, so a password will not do |
+| The entropy of the PSK, section 5.1.2 | Not checked. The RFC demands at least 32 bytes of it |
+| The length of `info`, `psk`, `psk_id`, `ikm` and the exporter context, section 7.2.1 | Any. The RFC recommends at most 64 bytes, and other implementations may refuse more |
 | The limits of section 7.2.1, near 2^61 bytes | Not checked. [`stack_sha256`](../sha256) says what its definition does from there on |
 
 Not here: the modes with a sender's key (`mode_auth`, `mode_auth_psk`), other suites such as AES-256-GCM, the export-only
@@ -145,7 +161,8 @@ AEAD, and the single-shot export of section 6.2, which is a setup and then `expo
 - Nothing about timing. No branch, index, shift amount or division in the source of this crate depends on a secret key in
   range, a shared secret, a PSK or a text, except on whether something is refused. `derive_key_pair` takes longer if the
   first candidate is out of range. That is how the code is written. No contract states it. The [timing test](../timing/) runs
-  the compiled code with six secrets, and the steps and addresses must be the same for all of them. That is a test and not a proof.
+  the compiled code with six secrets, and the steps and addresses must be the same for all of them. That is a sample at one level
+  of optimization, and not a proof.
   The check of the other side's public key does branch on its bytes, which are public.
 - That the tag is compared before anything is decrypted. The contract says that a refused message leaves `data` as it was.
   The order is how [`stack_aesgcm`](../aesgcm) and [`stack_aead`](../aead) are written.

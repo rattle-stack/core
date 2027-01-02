@@ -1,0 +1,96 @@
+-- What the definitions say about counting and about every refusal. The functions that come from stack_hpke are written out in
+-- its lemmas/Closing.antt.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from Rattle.stack_hpke.specs.Defs use ComputeNonce
+from Rattle.stack_hpkep256.specs.Defs use
+    Context, DH, Decap, Encap, ExtractAndExpand, IncrementSeq, KeySchedule, Open, OpenParts, SetupR, SetupS, decrypt, fits, pk,
+    same, tag, then
+from Rattle.stack_hpkep256.specs.Lemmas.Every use nonces-apart
+from Rattle.stack_hpkep256.specs.Lemmas.RoundTrip use open-parts, same-eq
+from Rattle.stack_hpkep256.types use Aead, Long, Refusal, Tag
+from RattleGenerated.Prelude use Bool, Err, List, Ok, Result, [], cond, drop, false, leb, length, take, true, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Counting
+
+-- After a message the number is one more, and nothing else is different.
+pub increment-each : (c : Context) → let next = IncrementSeq c in
+  (next.seq ≡ c.seq + 1) × (next.aead ≡ c.aead) × (next.key ≡ c.key) × (next.base_nonce ≡ c.base_nonce)
+    × (next.exporter_secret ≡ c.exporter_secret)
+increment-each c = (refl, refl, refl, refl, refl)
+
+-- So the next message has another nonce.
+pub next-nonce : (c : Context) → length c.base_nonce ≡ 12 → c.seq < 2 ^ 64 - 1
+  → ComputeNonce c.base_nonce c.seq ≡ ComputeNonce (IncrementSeq c).base_nonce (IncrementSeq c).seq → ⊥
+next-nonce c size below is =
+  let equal : c.seq ≡ c.seq + 1 = nonces-apart c.base_nonce c.seq (c.seq + 1) size (omega only below) (omega only below) is in
+  absurd (omega only equal)
+
+-- ---- Refusals
+
+-- A refusal passes through every function as it is, and a value goes on.
+pub then-each : {A B : Type 0} (why : Refusal) (value : A) (next : A → Result B Refusal)
+  → (then (Err why) next ≡ Err why) × (then (Ok value) next ≡ next value)
+then-each why value next = (refl, refl)
+
+-- The caller's own secret is looked at first, and then the other side's key. Each has the reason of `pk` or of `DH`.
+pub encap-refused : (skE pkR : List ℕ) (why : Refusal) → pk skE ≡ Err why → Encap skE pkR ≡ Err why
+encap-refused skE pkR why is = ap (λ r. then r (λ enc. then (DH skE pkR) (λ dh. Ok (ExtractAndExpand dh (enc ++ pkR), enc)))) is
+
+pub encap-key-refused : (skE pkR enc : List ℕ) (why : Refusal) → pk skE ≡ Ok enc → DH skE pkR ≡ Err why
+  → Encap skE pkR ≡ Err why
+encap-key-refused skE pkR enc why own is =
+  ap (λ r. then r (λ enc. then (DH skE pkR) (λ dh. Ok (ExtractAndExpand dh (enc ++ pkR), enc)))) own
+    ∙ ap (λ r. then r (λ dh. Ok (ExtractAndExpand dh (enc ++ pkR), enc))) is
+
+pub decap-refused : (enc skR : List ℕ) (why : Refusal) → pk skR ≡ Err why → Decap enc skR ≡ Err why
+decap-refused enc skR why is = ap (λ r. then r (λ pkRm. then (DH skR enc) (λ dh. Ok (ExtractAndExpand dh (enc ++ pkRm))))) is
+
+pub decap-key-refused : (enc skR pkR : List ℕ) (why : Refusal) → pk skR ≡ Ok pkR → DH skR enc ≡ Err why
+  → Decap enc skR ≡ Err why
+decap-key-refused enc skR pkR why own is =
+  ap (λ r. then r (λ pkRm. then (DH skR enc) (λ dh. Ok (ExtractAndExpand dh (enc ++ pkRm))))) own
+    ∙ ap (λ r. then r (λ dh. Ok (ExtractAndExpand dh (enc ++ pkR)))) is
+
+pub setups-refused : (aead : Aead) (mode : ℕ) (skE pkR enc skR info psk psk_id : List ℕ) (why : Refusal)
+  → (Encap skE pkR ≡ Err why → SetupS aead mode skE pkR info psk psk_id ≡ Err why)
+      × (Decap enc skR ≡ Err why → SetupR aead mode enc skR info psk psk_id ≡ Err why)
+setups-refused aead mode skE pkR enc skR info psk psk_id why =
+  ( (λ is. ap (λ r. then r (λ made. Ok (made.1, KeySchedule aead mode made.0 info psk psk_id))) is)
+  , (λ is. ap (λ r. then r (λ shared. Ok (KeySchedule aead mode shared info psk psk_id))) is) )
+
+-- A text that is too long is `Long`, whatever the tag is.
+pub open-long : (aead : Aead) (key nonce aad sent mac : List ℕ) → length mac ≡ 16
+  → fits aead (length aad) (length sent) ≡ false → Open aead key nonce aad (sent ++ mac) ≡ Err Long
+unfolding OpenParts
+open-long aead key nonce aad sent mac size long =
+  open-parts aead key nonce aad sent mac size
+    ∙ ap (λ t.
+        cond t (cond (same mac (tag aead key nonce aad sent)) (Ok (decrypt aead key nonce sent)) (Err Tag)) (Err Long))
+        long
+
+differ : (one other : List ℕ) → (one ≡ other → ⊥) → same one other ≡ false
+differ one other apart = pick (same one other) refl
+  where
+    pick : (t : Bool) → same one other ≡ t → same one other ≡ false
+    pick true is = absurd (apart (same-eq one other is))
+    pick false is = is
+
+-- Any other tag than the right one is `Tag`.
+pub open-wrong : (aead : Aead) (key nonce aad sent mac : List ℕ) → length mac ≡ 16
+  → fits aead (length aad) (length sent) ≡ true → (mac ≡ tag aead key nonce aad sent → ⊥)
+  → Open aead key nonce aad (sent ++ mac) ≡ Err Tag
+unfolding OpenParts
+open-wrong aead key nonce aad sent mac size room apart =
+  let right = tag aead key nonce aad sent in
+  open-parts aead key nonce aad sent mac size
+    ∙ ap (λ t. cond t (cond (same mac right) (Ok (decrypt aead key nonce sent)) (Err Tag)) (Err Long)) room
+    ∙ ap (λ t. cond t (Ok (decrypt aead key nonce sent)) (Err Tag)) (differ mac right apart)
+
+-- And so is a ct without room for a tag.
+pub open-short : (aead : Aead) (key nonce aad ct : List ℕ) → length ct < 16 → Open aead key nonce aad ct ≡ Err Tag
+unfolding Open
+open-short aead key nonce aad ct short =
+  let test : leb 16 (length ct) ≡ false = grind only short in
+  ap (λ t. cond t (OpenParts aead key nonce aad (take (length ct - 16) ct) (drop (length ct - 16) ct)) (Err Tag)) test

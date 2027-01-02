@@ -20,8 +20,8 @@ checking and [`stack_p256sign`](../p256sign) for signing.
 - **The proofs cover the output, not timing or other side channels.** The code is written so that no branch,
   index, shift amount or division depends on a key, a seed or a correct MAC, and the whole MAC is compared
   without an early exit. No theorem says so. The [timing test](../timing/jws/) runs the compiled HS256 functions
-  with six secrets and compares the steps. It leaves out `sign_ed25519`, which checks its own public signature, and
-  `sign_es256`. See [below](#es256).
+  with six secrets and compares the steps, and [another](../timing/es256sign/) does so for `sign_es256`. They leave out
+  `sign_ed25519`, which checks its own public signature. See [below](#es256).
 - **The payload is not interpreted.** It comes back as bytes. Nothing here checks when a token expires
   (`exp`, `nbf`), whom it is for (`aud`), who issued it (`iss`), or that it is JSON at all. Your program has
   to do that after the check, or use [`stack_jwt`](../jwt), which does both.
@@ -122,7 +122,7 @@ simpler.
   secret away. `sign_es256` does not do this check for you, and the proofs assume a computer without mistakes.
 - **What is not proved:** that ES256 is hard to forge, and anything about timing. The only branch of this library that
   depends on the secret is whether there is a signature. Read the
-  [notes on timing](../p256sign/README.md) of the signer too. The timing test does not run `sign_es256`.
+  [notes on timing](../p256sign/README.md) of the signer too.
 - **Who should use it:** people who try it out or build on the proofs. It is not audited, so do not sign with a secret
   that protects something real.
 - The public key is x and then y, and the signature is r and then s. Each number has 32 bytes, the highest first.

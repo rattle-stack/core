@@ -1,45 +1,86 @@
-//! Seal secret bytes with a secret ephemeral key and a secret PSK, and open with a secret key. Export a secret, and derive a
-//! key pair from a secret. `timing/trace.py` replaces the marker.
+//! Seal, open and export with secret keys, secret PSKs and secret texts. `timing/trace.py` replaces the marker.
 //!
-//! Two bits of the keys are fixed, so that they are in the range 1 to n - 1. The library says at once that another one is no
-//! secret key, and that is not a secret. The check of the other side's public key branches on its bytes, which are
-//! public. So that key is always the same here. The recipient then has a message that was not sealed for it, and refuses the tag.
+//! The first key is odd and below 2^255, and the second keeps its highest bit and may be even. Both are in range. The library says at once that
+//! another one is no secret key, and that is not a secret. The check of the other side's public key branches on its bytes, which are public, so
+//! these keys are always the same here. Two of them are chosen so that a product has x = 0.
 #![total]
 
-use stack_hpkep256::{Aead, Refusal, derive_key_pair, open_base, seal_base, setup_psk_r, setup_psk_s};
+use stack_hpkep256::{Aead, Refusal, derive_key_pair, open_base, public_key, seal_base, setup_base_s, setup_psk_r, setup_psk_s};
 
 const SECRET: [u8; 32] = *b"RATTLESTACK-TIMING-SECRET-BYTES!";
 
-/// pkRm of RFC 9180, appendix A.3.1.
-const THEIRS: [u8; 65] = [
-    0x04, 0xfe, 0x8c, 0x19, 0xce, 0x09, 0x05, 0x19, 0x1e, 0xbc, 0x29, 0x8a, 0x92, 0x45, 0x79, 0x25,
-    0x31, 0xf2, 0x6f, 0x0c, 0xec, 0xe2, 0x46, 0x06, 0x39, 0xe8, 0xbc, 0x39, 0xcb, 0x7f, 0x70, 0x6a,
-    0x82, 0x6a, 0x77, 0x9b, 0x4c, 0xf9, 0x69, 0xb8, 0xa0, 0xe5, 0x39, 0xc7, 0xf6, 0x2f, 0xb3, 0xd3,
-    0x0a, 0xd6, 0xaa, 0x8f, 0x80, 0xe3, 0x0f, 0x1d, 0x12, 0x8a, 0xaf, 0xd6, 0x8a, 0x2c, 0xe7, 0x2e,
-    0xa0,
+/// A point with x = 0. The secret 1 gives a product with x = 0.
+const ZERO: [u8; 65] = [
+    0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x66, 0x48, 0x5c, 0x78, 0x0e, 0x2f, 0x83, 0xd7, 0x24, 0x33, 0xbd, 0x5d, 0x84, 0xa0, 0x6b,
+    0xb6, 0x54, 0x1c, 0x2a, 0xf3, 0x1d, 0xae, 0x87, 0x17, 0x28, 0xbf, 0x85, 0x6a, 0x17, 0x4f, 0x93,
+    0xf4,
 ];
 
+/// Half of that point, so that an addition on the way meets x = 0.
+const HALF: [u8; 65] = [
+    0x04, 0x81, 0xbf, 0xb5, 0x5b, 0x01, 0x0b, 0x1b, 0xdf, 0x08, 0xb8, 0xd9, 0xd8, 0x59, 0x00, 0x87,
+    0xaa, 0x27, 0x8e, 0x28, 0xfe, 0xbf, 0xf3, 0xb0, 0x56, 0x32, 0xee, 0xff, 0x09, 0x01, 0x1c, 0x55,
+    0x79, 0x8c, 0xd2, 0xf1, 0x99, 0xd9, 0x81, 0x5d, 0x75, 0x85, 0x07, 0x30, 0x34, 0xeb, 0x76, 0xc9,
+    0x3d, 0x50, 0x79, 0x9b, 0x35, 0x4b, 0x0f, 0xb1, 0xe7, 0x7e, 0xb7, 0x5e, 0xba, 0x8b, 0xff, 0x3d,
+    0x58,
+];
+
+/// Two secret keys that stay the same, so that messages open.
+const FIRST: [u8; 32] = [
+    0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10,
+    0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f, 0x20,
+];
+const OTHER: [u8; 32] = [
+    0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f, 0x30,
+    0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f, 0x40,
+];
+
+/// Both sides of the PSK mode, with a secret PSK and secret texts: two messages that open, one whose tag is wrong at a secret place, and the
+/// exports of both.
+fn both(aead: Aead, public: &[u8; 65]) -> Option<u8> {
+    let Ok((enc, mut sender)) = setup_psk_s(aead, &FIRST, public, b"info", &SECRET, b"name") else { return None; };
+    let Ok(mut recipient) = setup_psk_r(aead, &enc, &OTHER, b"info", &SECRET, b"name") else { return None; };
+    let mut found = 0u8;
+    for _ in 0..2 {
+        let mut data = SECRET;
+        let Ok(tag) = sender.seal(b"aad", &mut data) else { return None; };
+        let mut wrong = tag;
+        for i in 0..16 {
+            wrong[i] = wrong[i] ^ ((i == (SECRET[31] & 15) as usize) as u8);
+        }
+        if recipient.open(b"aad", &mut data, &wrong) != Err(Refusal::Tag) {
+            return None;
+        }
+        let Ok(_) = recipient.open(b"aad", &mut data, &tag) else { return None; };
+        found = found ^ data[0] ^ tag[0];
+    }
+    let mut one = [0u8; 40];
+    let Ok(_) = sender.export(b"label", &mut one) else { return None; };
+    let mut two = [0u8; 40];
+    let Ok(_) = recipient.export(b"other", &mut two) else { return None; };
+    Some(found ^ one[39] ^ two[39])
+}
+
 fn main() -> u8 {
-    let secret = SECRET;
     let mut own = SECRET;
     own[0] = own[0] & 127;
     own[31] = own[31] | 1;
-    let Ok((made, public)) = derive_key_pair(&secret) else { return 1; };
-    let mut data = secret;
-    let Ok((enc, tag)) = seal_base(Aead::Aes128Gcm, &own, &THEIRS, b"info", b"aad", &mut data) else { return 2; };
-    if open_base(Aead::Aes128Gcm, &THEIRS, &own, b"info", b"aad", &mut data, &tag) != Err(Refusal::Tag) {
+    let mut high = SECRET;
+    for i in 4..12 {
+        high[i] = 0;
+    }
+    high[31] = high[31] | 2;
+    let Ok((made, public)) = derive_key_pair(&SECRET) else { return 1; };
+    let mut data = SECRET;
+    let Ok((enc, tag)) = seal_base(Aead::Aes128Gcm, &own, &ZERO, b"info", b"aad", &mut data) else { return 2; };
+    if open_base(Aead::ChaCha20Poly1305, &HALF, &own, b"info", b"aad", &mut data, &tag) != Err(Refusal::Tag) {
         return 3;
     }
-    let Ok((_, mut sender)) = setup_psk_s(Aead::ChaCha20Poly1305, &own, &THEIRS, b"info", &secret, b"name") else {
-        return 4;
-    };
-    let mut text = secret;
-    let Ok(tag) = sender.seal(b"aad", &mut text) else { return 5; };
-    let Ok(mut recipient) = setup_psk_r(Aead::ChaCha20Poly1305, &THEIRS, &own, b"info", &secret, b"name") else { return 6; };
-    if recipient.open(b"aad", &mut text, &tag) != Err(Refusal::Tag) {
-        return 7;
-    }
-    let mut shared = [0u8; 40];
-    let Ok(_) = recipient.export(b"label", &mut shared) else { return 8; };
-    made[0] ^ public[1] ^ enc[1] ^ data[0] ^ text[31] ^ shared[39]
+    let Ok((other, _)) = setup_base_s(Aead::ChaCha20Poly1305, &high, &HALF, b"info") else { return 4; };
+    let Ok(theirs) = public_key(&OTHER) else { return 5; };
+    let Some(aes) = both(Aead::Aes128Gcm, &theirs) else { return 6; };
+    let Some(chacha) = both(Aead::ChaCha20Poly1305, &theirs) else { return 7; };
+    made[0] ^ public[1] ^ enc[1] ^ data[0] ^ other[1] ^ aes ^ chacha
 }

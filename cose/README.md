@@ -116,7 +116,8 @@ that it is the first one:
 
 The lemma `signed-because` proves that none of these reasons can hold for a right message with a buffer that is long
 enough. So a message is never both right and refused. For `sign_es256`, `made-because` in `Lemmas.Signing` proves the same: with a header
-that may be signed, enough room and a signature, no reason can hold.
+that may be signed, enough room and a signature, no reason can hold. `signer-says` and `signer-says-header` in `Lemmas.Closing` say
+what each reason means there, and that `Signature`, `Payload`, `Cbor`, `Tag` and `Structure` never come.
 
 ## Decisions
 
@@ -187,6 +188,7 @@ Checking has only public inputs, and it branches on them. In signing, no branch 
 seed. At its end `sign_ed25519` checks its own message with the public key, and that check branches on the public key and the
 signature. They are public, but they change with the seed. In `sign_es256` the only branch of this library on the secret is
 whether there is a signature. Read the [notes on timing](../p256sign/README.md) of the signer too. No theorem says any of this.
+The [timing test](../timing/es256sign/) runs the compiled `sign_es256` with six secrets and compares the steps.
 
 We ran a compiled program that signs with `sign_ed25519`, with six seeds, and compared each instruction and memory address, except inside of
 those two calls (`has_small_order` and `verify`). They were the same. A control with a branch on the seed was caught. That

@@ -13,7 +13,8 @@ There is one suite: DHKEM(X25519, HKDF-SHA256) `0x0020`, HKDF-SHA256 `0x0001` an
 
 - **The library makes no random bytes.** Every setup on the sender's side takes `ephemeral`: 32 fresh random
   bytes for each call, never used before or after. Using them twice for the same recipient and `info` gives
-  the same key and nonces twice, and that can give the texts away. No contract can check this.
+  the same key and nonces twice. That gives the texts away, and others can then make messages too. No contract
+  can check this.
 - **The proofs cover the output, not timing or other side channels.** The library is not audited. Do not
   protect real secrets with it.
 - **The round trip is proved on one condition**: that X25519 gives both sides the same bytes.

@@ -1,0 +1,307 @@
+# @ library | function | name | what it does wrong | the clause that it breaks | an input that breaks it
+@ hpkep256 | public_key | hybrid | the key has the hybrid form: the first byte is 6 or 7 | value | an ordinary secret
+match public_key(secret) { Ok(key) => { let mut out = key; out[0] = 6 + out[64] % 2; Ok(out) } Err(why) => Err(why) }
+@ hpkep256 | public_key | y_first | y stands before x | value | an ordinary secret
+let Some(key) = stack_p256sign::public_key(secret) else { return Err(Refusal::Secret); };
+let mut out = [4u8; 65];
+append(&mut out, 1, key.split_at(32).1);
+append(&mut out, 33, key.split_at(32).0);
+Ok(out)
+@ hpkep256 | public_key | clamped | the highest bit of the secret is cleared, as for X25519 | value | a secret of 32 bytes 255
+let mut own = *secret;
+own[0] = own[0] & 127;
+public_key(&own)
+@ hpkep256 | public_key | zero_is_one | the key of the secret 1 comes back for a secret that is refused | value | the secret 0
+match public_key(secret) { Ok(key) => Ok(key), Err(_) => { let mut own = [0u8; 32]; own[31] = 1; public_key(&own) } }
+@ hpkep256 | public_key | says_key | a bad secret is reported as `Key` | value | the secret 0
+match public_key(secret) { Ok(key) => Ok(key), Err(_) => Err(Refusal::Key) }
+@ hpkep256 | derive_key_pair | short_ikm | an `ikm` of less than 32 bytes is refused, as the README advises | value | an ikm of 5 bytes
+if ikm.len() < 32 { return Err(Refusal::Pair); }
+derive_key_pair(ikm)
+@ hpkep256 | derive_key_pair | first_32 | only the first 32 bytes of `ikm` count | value | an ikm of 33 bytes
+if ikm.len() > 32 { return derive_key_pair(ikm.split_at(32).0); }
+derive_key_pair(ikm)
+@ hpkep256 | derive_key_pair | is_secret | an `ikm` of 32 bytes is used as the secret itself | value | an ikm of 32 bytes
+if ikm.len() == 32 {
+    let mut own = [0u8; 32];
+    append(&mut own, 0, ikm);
+    return match public_key(&own) { Ok(key) => Ok((own, key)), Err(why) => Err(why) };
+}
+derive_key_pair(ikm)
+@ hpkep256 | derive_key_pair | other_label | the label of X25519, `sk`, stands in place of `candidate` | value | an ikm of 32 bytes
+let suite = kem_suite_id();
+let dkp_prk = labeled_extract(&suite, &[], b"dkp_prk", ikm);
+let secret = labeled_expand_32(&suite, &dkp_prk, b"sk", &[]);
+match public_key(&secret) { Ok(key) => Ok((secret, key)), Err(_) => derive_key_pair(ikm) }
+@ hpkep256 | derive_key_pair | other_public | the public key belongs to another secret | value | an ikm of 32 bytes
+match derive_key_pair(ikm) { Ok((secret, _)) => match public_key(&[7; 32]) { Ok(key) => Ok((secret, key)), Err(why) => Err(why) }, Err(why) => Err(why) }
+@ hpkep256 | derive_key_pair | twice | everything is done twice | none
+let _first = derive_key_pair(ikm);
+derive_key_pair(ikm)
+@ hpkep256 | setup_base_s | raw_key | a key of 64 bytes, without the byte 4, is taken | value | a key of 64 bytes
+if recipient.len() == 64 {
+    let mut key = [4u8; 65];
+    append(&mut key, 1, recipient);
+    return setup_base_s(aead, ephemeral, &key, info);
+}
+setup_base_s(aead, ephemeral, recipient, info)
+@ hpkep256 | setup_base_s | key_first | the other side's key is looked at before `ephemeral` | refused | a secret of 0 and an empty key
+if recipient.len() != 65 { return Err(Refusal::Key); }
+setup_base_s(aead, ephemeral, recipient, info)
+@ hpkep256 | setup_base_s | fixed | `ephemeral` is not used, and every call has the same one | value | an ordinary setup
+setup_base_s(aead, &[7; 32], recipient, info)
+@ hpkep256 | setup_base_s | clamped | a bit of `ephemeral` is cleared, so that it is always in range | value | an `ephemeral` of 32 bytes 255
+let mut own = *ephemeral;
+own[0] = own[0] & 127;
+setup_base_s(aead, &own, recipient, info)
+@ hpkep256 | setup_base_s | derived | `ephemeral` is an ikm for DeriveKeyPair, as in the RFC's vectors | value | an ordinary setup
+match crate::kem::derive_key_pair(ephemeral) { Ok((own, _)) => setup_base_s(aead, &own, recipient, info), Err(why) => Err(why) }
+@ hpkep256 | setup_base_s | enc_wrong | `enc` is the recipient's own key | value | an ordinary setup
+match setup_base_s(aead, ephemeral, recipient, info) { Ok((enc, made)) => { let mut out = enc; if recipient.len() == 65 { append(&mut out, 0, recipient); } Ok((out, made)) } Err(why) => Err(why) }
+@ hpkep256 | setup_base_s | from_one | the first message has the number 1 | value | an ordinary setup
+match setup_base_s(aead, ephemeral, recipient, info) { Ok((enc, made)) => { let mut made = made; made.state.seq = 1; Ok((enc, made)) } Err(why) => Err(why) }
+@ hpkep256 | setup_base_s | no_exporter | the exporter secret is 32 zeros | value | an ordinary setup
+match setup_base_s(aead, ephemeral, recipient, info) { Ok((enc, made)) => { let mut made = made; made.state.exporter_secret = [0; 32]; Ok((enc, made)) } Err(why) => Err(why) }
+@ hpkep256 | setup_base_s | always_aes | AES-128-GCM is used, whatever was asked for | value | a setup with ChaCha20Poly1305
+setup_base_s(Aead::Aes128Gcm, ephemeral, recipient, info)
+@ hpkep256 | setup_base_s | needs_info | an empty `info` is refused | refused | an empty info
+if info.len() == 0 { return Err(Refusal::Long); }
+setup_base_s(aead, ephemeral, recipient, info)
+@ hpkep256 | setup_base_s | info_64 | more than 64 bytes of `info` are refused, the limit that the RFC recommends | refused | an info of 65 bytes
+if info.len() > 64 { return Err(Refusal::Long); }
+setup_base_s(aead, ephemeral, recipient, info)
+@ hpkep256 | setup_base_r | one_reason | a bad secret is reported as `Key`, so that the two look the same | refused | the secret 0
+match setup_base_r(aead, enc, secret, info) { Ok(made) => Ok(made), Err(_) => Err(Refusal::Key) }
+@ hpkep256 | setup_base_r | info_lost | `info` is not used | value | an ordinary setup
+setup_base_r(aead, enc, secret, &[])
+@ hpkep256 | setup_base_r | psk_mode | the context is that of the PSK mode | value | an ordinary setup
+setup_r(aead, 1, enc, secret, info, &[], &[])
+@ hpkep256 | setup_psk_s | falls_back | without a PSK the base mode is used | value | an empty PSK
+if psk.len() == 0 { return setup_base_s(aead, ephemeral, recipient, info); }
+setup_psk_s(aead, ephemeral, recipient, info, psk, psk_id)
+@ hpkep256 | setup_psk_s | strict | a PSK of less than 32 bytes is refused, as the RFC has it | refused | a PSK of 5 bytes
+if psk.len() < 32 { return Err(Refusal::Psk); }
+setup_psk_s(aead, ephemeral, recipient, info, psk, psk_id)
+@ hpkep256 | setup_psk_s | secret_first | a bad `ephemeral` is reported before a missing PSK | refused | a secret of 0 and an empty PSK
+if let Err(why) = crate::kem::public_key(ephemeral) { return Err(why); }
+setup_psk_s(aead, ephemeral, recipient, info, psk, psk_id)
+@ hpkep256 | setup_psk_s | no_id | `psk_id` is hashed as the empty text | value | an ordinary setup
+if psk.len() == 0 || psk_id.len() == 0 { return Err(Refusal::Psk); }
+setup_s(aead, 1, ephemeral, recipient, info, psk, &[])
+@ hpkep256 | setup_psk_r | swapped | PSK and its id change places | value | an ordinary setup
+setup_psk_r(aead, enc, secret, info, psk_id, psk)
+@ hpkep256 | setup_psk_r | id_optional | an empty `psk_id` is taken | value | an empty psk_id
+if psk.len() == 0 { return Err(Refusal::Psk); }
+setup_r(aead, 1, enc, secret, info, psk, psk_id)
+@ hpkep256 | SenderContext::seal | low_32 | only the low 32 bits of the number are in the nonce, so nonces come again | value | the number 2^32
+let all = self.state.seq;
+if all == 0xffff_ffff_ffff_ffff { return Err(Refusal::Spent); }
+if !fits(&self.state.key, aad, data) { return Err(Refusal::Long); }
+let nonce = compute_nonce(&self.state.base_nonce, all % 0x1_0000_0000);
+let tag = seal(&self.state.key, &nonce, aad, data);
+self.state.seq = all + 1;
+Ok(tag)
+@ hpkep256 | SenderContext::seal | empty_free | an empty text does not count as a message, so its nonce is used again | value | an empty text
+let before = self.state.seq;
+match self.seal(aad, data) { Ok(tag) => { if data.len() == 0 { self.state.seq = before; } Ok(tag) } Err(why) => Err(why) }
+@ hpkep256 | SenderContext::seal | one_more | the number 2^64 - 1 is used too, again and again | value | the number 2^64 - 1
+if self.state.seq == 0xffff_ffff_ffff_ffff && fits(&self.state.key, aad, data) {
+    let nonce = compute_nonce(&self.state.base_nonce, 0xffff_ffff_ffff_ffff);
+    return Ok(seal(&self.state.key, &nonce, aad, data));
+}
+self.seal(aad, data)
+@ hpkep256 | SenderContext::seal | starts_again | after the last number a context starts again at 0 | value | the number 2^64 - 1
+if self.state.seq == 0xffff_ffff_ffff_ffff { self.state.seq = 0; }
+self.seal(aad, data)
+@ hpkep256 | SenderContext::seal | first_plain | the first byte of the text stays readable | value | an ordinary text
+let first = if data.len() > 0 { data[0] } else { 0 };
+match self.seal(aad, data) { Ok(tag) => { if data.len() > 0 { data[0] = first; } Ok(tag) } Err(why) => Err(why) }
+@ hpkep256 | SenderContext::seal | aad_lost | `aad` is left out if the text is empty | value | an empty text
+if data.len() == 0 { return self.seal(&[], data); }
+self.seal(aad, data)
+@ hpkep256 | SenderContext::seal | exporter_moves | the exporter secret changes with each message | value | an ordinary text and an export
+let tag = match self.seal(aad, data) { Ok(tag) => tag, Err(why) => return Err(why) };
+self.state.exporter_secret[0] = self.state.exporter_secret[0] ^ 1;
+Ok(tag)
+@ hpkep256 | SenderContext::seal | two_nonces | one more nonce is computed and thrown away | none
+let state = &self.state;
+if state.seq != 0xffff_ffff_ffff_ffff && fits(&state.key, aad, data) {
+    let nonce = compute_nonce(&state.base_nonce, state.seq);
+    let _extra = compute_nonce(&nonce, state.seq);
+}
+self.seal(aad, data)
+@ hpkep256 | RecipientContext::open | any_tag | a wrong tag is taken, and the text comes back | opened | one bit of the tag changed
+let (seq, old) = (self.state.seq, self.state.seq);
+match self.open(aad, data, tag) {
+    Err(Refusal::Tag) => {
+        let nonce = compute_nonce(&self.state.base_nonce, seq);
+        if fits(&self.state.key, aad, data) { seal(&self.state.key, &nonce, aad, data); }
+        if old < 0xffff_ffff_ffff_ffff { self.state.seq = old + 1; }
+        Ok(())
+    }
+    other => other,
+}
+@ hpkep256 | RecipientContext::open | text_stays | a wrong tag is refused, and the decrypted text is left in `data` | refused | one bit of the tag changed
+match self.open(aad, data, tag) {
+    Err(Refusal::Tag) => {
+        let nonce = compute_nonce(&self.state.base_nonce, self.state.seq);
+        if fits(&self.state.key, aad, data) { seal(&self.state.key, &nonce, aad, data); }
+        Err(Refusal::Tag)
+    }
+    other => other,
+}
+@ hpkep256 | RecipientContext::open | skips | if the tag is wrong, the next number is tried, so a lost message goes unnoticed | opened | message 1 for a context at 0
+match self.open(aad, data, tag) {
+    Err(Refusal::Tag) => {
+        if self.state.seq >= 0xffff_ffff_ffff_fffe { return Err(Refusal::Tag); }
+        self.state.seq = self.state.seq + 1;
+        match self.open(aad, data, tag) { Ok(_) => Ok(()), Err(why) => { self.state.seq = self.state.seq.saturating_sub(1); Err(why) } }
+    }
+    other => other,
+}
+@ hpkep256 | RecipientContext::open | replay | the number stays after a message, so that the same message opens again | opened | an ordinary message
+let before = self.state.seq;
+match self.open(aad, data, tag) { Ok(_) => { self.state.seq = before; Ok(()) } Err(why) => Err(why) }
+@ hpkep256 | RecipientContext::open | ends | one wrong tag ends the context | refused | one bit of the tag changed
+match self.open(aad, data, tag) { Err(Refusal::Tag) => { self.state.seq = 0xffff_ffff_ffff_ffff; Err(Refusal::Tag) } other => other }
+@ hpkep256 | RecipientContext::open | one_reason | every refusal is `Tag`, as the README wants it for the other side | refused | the number 2^64 - 1
+match self.open(aad, data, tag) { Ok(_) => Ok(()), Err(_) => Err(Refusal::Tag) }
+@ hpkep256 | RecipientContext::open | clears | `data` is set to zeros after a wrong tag, at its first byte | refused | one bit of the tag changed
+match self.open(aad, data, tag) { Err(why) => { if data.len() > 0 { data[0] = 0; } Err(why) } other => other }
+@ hpkep256 | RecipientContext::open | touches_first | a byte of `data` is changed and put back before the tag is looked at | none
+if self.state.seq != 0xffff_ffff_ffff_ffff && fits(&self.state.key, aad, data) && data.len() > 0 {
+    let first = data[0];
+    data[0] = first ^ 1;
+    data[0] = first;
+}
+self.open(aad, data, tag)
+@ hpkep256 | SenderContext::export | other_label | the label is `exp` | value | 32 bytes
+let id = hpke_suite_id(suite(&self.state.key));
+if !labeled_expand(&id, &self.state.exporter_secret, b"exp", exporter_context, out) { return Err(Refusal::Long); }
+Ok(())
+@ hpkep256 | SenderContext::export | from_nothing | nothing is refused, and more than 8160 bytes stay as they were | value | 8161 bytes
+let _done = self.export(exporter_context, out);
+Ok(())
+@ hpkep256 | SenderContext::export | filled | the first 8160 bytes of a longer buffer are written, and then `Long` | refused | 8161 bytes
+if out.len() > 8160 {
+    let _done = self.export(exporter_context, out.split_at_mut(8160).0);
+    return Err(Refusal::Long);
+}
+self.export(exporter_context, out)
+@ hpkep256 | SenderContext::export | context_cut | only the first 64 bytes of the exporter context count | value | a context of 65 bytes
+if exporter_context.len() > 64 { return self.export(exporter_context.split_at(64).0, out); }
+self.export(exporter_context, out)
+@ hpkep256 | SenderContext::export | empty_refused | zero bytes are refused | refused | 0 bytes
+if out.len() == 0 { return Err(Refusal::Long); }
+self.export(exporter_context, out)
+@ hpkep256 | RecipientContext::export | cut_short | the last byte is left as it was | value | 32 bytes
+let last = if out.len() > 0 { out[out.len() - 1] } else { 0 };
+match self.export(exporter_context, out) { Ok(_) => { let size = out.len(); if size > 0 { out[size - 1] = last; } Ok(()) } Err(why) => Err(why) }
+@ hpkep256 | seal_base | info_is_aad | `info` and `aad` change places | value | an ordinary message
+seal_base(aead, ephemeral, recipient, aad, info, data)
+@ hpkep256 | seal_base | second | the message has the number 1, and not 0 | value | an ordinary message
+let (enc, mut context) = match setup_base_s(aead, ephemeral, recipient, info) { Err(why) => return Err(why), Ok(made) => made };
+match context.seal(aad, &mut []) { Err(why) => return Err(why), Ok(_) => () }
+match context.seal(aad, data) { Err(why) => Err(why), Ok(tag) => Ok((enc, tag)) }
+@ hpkep256 | seal_base | no_tag | the tag is 16 zeros | value | an ordinary message
+match seal_base(aead, ephemeral, recipient, info, aad, data) { Err(why) => Err(why), Ok((enc, _)) => Ok((enc, [0; 16])) }
+@ hpkep256 | seal_base | cleared | the text is spoiled on a refusal, so that nobody can send it by mistake | refused | the secret 0
+match seal_base(aead, ephemeral, recipient, info, aad, data) { Err(why) => { if data.len() > 0 { data[0] = data[0] ^ 255; } Err(why) } other => other }
+@ hpkep256 | seal_base | two_setups | the setup is made twice | none
+let _first = setup_base_s(aead, ephemeral, recipient, info);
+seal_base(aead, ephemeral, recipient, info, aad, data)
+@ hpkep256 | open_base | one_reason | every refusal is `Tag`, so that nothing shows outside | refused | an enc of 64 bytes
+match open_base(aead, enc, secret, info, aad, data, tag) { Ok(_) => Ok(()), Err(_) => Err(Refusal::Tag) }
+@ hpkep256 | open_base | aad_lost | a message is tried without `aad` too | opened | a message that was sealed without aad
+match open_base(aead, enc, secret, info, aad, data, tag) { Err(Refusal::Tag) => open_base(aead, enc, secret, info, &[], data, tag), other => other }
+@ hpkep256 | open_base | other_aead | a message is tried with the other AEAD too, so the message chooses it | opened | a message for the other AEAD
+match open_base(aead, enc, secret, info, aad, data, tag) { Err(Refusal::Tag) => open_base(Aead::ChaCha20Poly1305, enc, secret, info, aad, data, tag), other => other }
+@ hpkep256 | seal_psk | cut | only the first 32 bytes of the PSK count | value | a PSK of 33 bytes
+if psk.len() > 32 { return seal_psk(aead, ephemeral, recipient, info, aad, data, psk.split_at(32).0, psk_id); }
+seal_psk(aead, ephemeral, recipient, info, aad, data, psk, psk_id)
+@ hpkep256 | open_psk | falls_back | a message of the base mode is taken too, so nobody needs the PSK | opened | a message of the base mode
+match open_psk(aead, enc, secret, info, aad, data, tag, psk, psk_id) { Err(Refusal::Tag) => open_base(aead, enc, secret, info, aad, data, tag), other => other }
+@ hpkep256 | open_psk | no_psk | without a PSK the message is opened in base mode | opened | a message of the base mode, and an empty PSK
+if psk.len() == 0 { return open_base(aead, enc, secret, info, aad, data, tag); }
+open_psk(aead, enc, secret, info, aad, data, tag, psk, psk_id)
+@ jws | es256_len | padding | the length has the padding of base64 in it | value | 1 and 1 byte
+match es256_len(header, payload) { Some(size) => size.checked_add(2), None => None }
+@ jws | es256_len | hs256 | the length of an HS256 token | value | 27 and 5 bytes
+token_len(header, payload, 32)
+@ jws | es256_len | limit | a payload of more than 65535 bytes has no length | overflow | 65536 bytes
+if payload > 65535 { return None; }
+es256_len(header, payload)
+@ jws | es256_len | wraps | the sum wraps around | value | two lengths whose texts add up to 2^64 and more
+let Some(one) = encoded_len(header) else { return None; };
+let Some(two) = encoded_len(payload) else { return None; };
+Some(one.wrapping_add(two).wrapping_add(88))
+@ jws | sign_es256 | own_header | the header is always `ES256_JWT` | signed | another header
+sign_es256(secret, &ES256_JWT, payload, out)
+@ jws | sign_es256 | swapped | s stands before r in the signature | signed | an ordinary token
+let Some(size) = token_len(header.len(), payload.len(), 64) else { return None; };
+if size > out.len() { return None; }
+let Some(signature) = sign_digest(secret, &input_digest(header, payload)) else { return None; };
+let mut turned = signature;
+let (r, s) = signature.split_at(32);
+turned.split_at_mut(32).0.copy_from_slice(s);
+turned.split_at_mut(32).1.copy_from_slice(r);
+let end = write_input(header, payload, out);
+Some(write_signature(&turned, out, end))
+@ jws | sign_es256 | second_hash | the digest is hashed once more | signed | an ordinary token
+let Some(size) = token_len(header.len(), payload.len(), 64) else { return None; };
+if size > out.len() { return None; }
+let Some(signature) = stack_p256sign::sign(secret, &input_digest(header, payload)) else { return None; };
+let end = write_input(header, payload, out);
+Some(write_signature(&signature, out, end))
+@ jws | sign_es256 | reserve | a secret out of range is replaced by a fixed one | signed | the secret 0
+match sign_es256(secret, header, payload, out) { Some(size) => Some(size), None => sign_es256(&[7; 32], header, payload, out) }
+@ jws | sign_es256 | input_left | a secret out of range leaves the signing input in `out`, which is a token without its signature | kept | the secret 0
+match sign_es256(secret, header, payload, out) {
+    Some(size) => Some(size),
+    None => {
+        let Some(size) = token_len(header.len(), payload.len(), 64) else { return None; };
+        if size <= out.len() { write_input(header, payload, out); }
+        None
+    }
+}
+@ jws | sign_es256 | larger_room | a buffer that fits exactly is refused | refused | a buffer of just the right length
+if let Some(size) = token_len(header.len(), payload.len(), 64) { if out.len() == size { return None; } }
+sign_es256(secret, header, payload, out)
+@ jws | sign_es256 | whole_buffer | the result is the length of the buffer | signed | a buffer with 9 bytes more
+match sign_es256(secret, header, payload, out) { Some(_) => Some(out.len()), None => None }
+@ jws | sign_es256 | ended | a line end follows the token | rest | a buffer with 9 bytes more
+match sign_es256(secret, header, payload, out) { Some(size) => { if size < out.len() { out[size] = 10; } Some(size) } None => None }
+@ jws | sign_es256 | needs_json | a header that does not begin with a brace is refused | refused | an empty header
+if header.len() == 0 { return None; }
+sign_es256(secret, header, payload, out)
+@ jws | sign_es256 | signs_twice | the signature is made twice | none
+let _first = sign_digest(secret, &input_digest(header, payload));
+sign_es256(secret, header, payload, out)
+@ cose | sign_es256 | eddsa_header | the header that names EdDSA is taken | right | the header {1: -8}
+if protected.len() == 3 && protected[2] == 0x27 { return sign_es256(secret, &ES256, kid, payload, place, context, work, out); }
+sign_es256(secret, protected, kid, payload, place, context, work, out)
+@ cose | sign_es256 | always_inside | a detached payload is written into the message | made | a detached payload
+sign_es256(secret, protected, kid, payload, Place::Inside, context, work, out)
+@ cose | sign_es256 | empty_detached | the signature of a detached payload is for the empty text | made | a detached payload
+match place { Place::Detached => sign_es256(secret, protected, kid, &[], place, context, work, out), Place::Inside => sign_es256(secret, protected, kid, payload, place, context, work, out) }
+@ cose | sign_es256 | no_understood | a parameter in `crit` is taken although the caller does not understand it | right | crit names label 10, and `understood` is empty
+let wide = Context { form: context.form, external: context.external, understood: &[Label::Int(10)] };
+sign_es256(secret, protected, kid, payload, place, wide, work, out)
+@ cose | sign_es256 | empty_kid | an empty key id is left out | made | an empty kid
+let name = match kid { Some(name) => if name.len() == 0 { None } else { kid }, None => None };
+sign_es256(secret, protected, name, payload, place, context, work, out)
+@ cose | sign_es256 | work_cleared | the first byte of `work` is cleared at the end, so that it does not show what was signed | left | an ordinary message
+let found = sign_es256(secret, protected, kid, payload, place, context, work, out);
+if work.len() > 0 { work[0] = 0; }
+found
+@ cose | sign_es256 | says_signature | a secret out of range is reported as `Signature` | refused | the secret 0
+match sign_es256(secret, protected, kid, payload, place, context, work, out) { Err(Refusal::Key) => Err(Refusal::Signature), other => other }
+@ cose | sign_es256 | says_room | a header without an algorithm is reported as `Room` | refused | an empty header
+if protected.len() == 0 { return Err(Refusal::Room); }
+sign_es256(secret, protected, kid, payload, place, context, work, out)
+@ cose | sign_es256 | room_first | the room in `out` is looked at before the header, so the reason is another true one | none | a wrong header and an empty buffer
+let name = match kid { Some(name) => Some(name.len()), None => None };
+let inside = match place { Place::Inside => Some(payload.len()), Place::Detached => None };
+let Some(size) = message_len(context.form, protected.len(), name, inside) else { return Err(Refusal::Room); };
+if size > out.len() { return Err(Refusal::Room); }
+sign_es256(secret, protected, kid, payload, place, context, work, out)

@@ -1,0 +1,30 @@
+//! Sign a token and a COSE message with ES256. The secret key is also the payload. `timing/trace.py` replaces the marker.
+//!
+//! Two bits of the key are fixed, so that each of the six secrets is in the range 1 to n - 1. The libraries say at once
+//! that another one is no key, and that is not a secret.
+#![total]
+
+use stack_cose::{Context, Form, Place};
+
+const SECRET: [u8; 32] = *b"RATTLESTACK-TIMING-SECRET-BYTES!";
+
+fn main() -> u8 {
+    let mut secret = SECRET;
+    secret[0] = secret[0] & 127;
+    secret[31] = secret[31] | 1;
+    let mut out = [0u8; 200];
+    let mut work = [0u8; 200];
+    let Some(size) = stack_jws::sign_es256(&secret, &stack_jws::ES256_JWT, &SECRET, &mut out) else { return 1; };
+    if size > 200 || size == 0 {
+        return 2;
+    }
+    let first = out[size - 1] ^ out[40];
+    let context = Context { form: Form::Tagged, external: b"external", understood: &[] };
+    let Ok(size) = stack_cose::sign_es256(
+        &secret, &stack_cose::ES256, Some(b"kid"), &SECRET, Place::Inside, context, &mut work, &mut out,
+    ) else { return 3; };
+    if size > 200 || size == 0 {
+        return 4;
+    }
+    first ^ out[size - 1]
+}
