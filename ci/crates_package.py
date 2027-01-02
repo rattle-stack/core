@@ -63,6 +63,7 @@ ABOUT = {
     "crc": "CRC-32 (bitwise and nibble table) and CRC-16/CCITT-FALSE, each equal to its bit-by-bit definition",
     "cwt": "Checks and makes CBOR Web Tokens with Ed25519 or ES256: signature, dates, issuer and audience, by RFC 8392",
     "digest": "The HTTP headers Content-Digest and Repr-Digest of RFC 9530, with SHA-256 and SHA-512",
+    "dpop": "Checks a DPoP proof (RFC 9449) on the server: that the sender has the key that an access token is tied to",
     "ed25519": "Ed25519 public keys, signatures and verification, proved equal to the procedure of RFC 8032",
     "enroll": "Check the registration of a passkey on a server, with the attestation format none, by the WebAuthn standard",
     "frames": "Frames with a two-byte length prefix: write a header, read a frame that may be incomplete",

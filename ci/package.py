@@ -39,6 +39,7 @@ TARGETS = {
     "crc": [],
     "cwt": ["cbor", "cose", "ed25519", "p256sign"],
     "digest": ["base64", "sha256", "sha512"],
+    "dpop": ["ed25519", "ipaddr", "json", "jwk", "jws", "jwt", "sha256", "weburl"],
     "ed25519": ["sha512"],
     "enroll": ["ed25519", "json", "jws", "jwt", "p256", "passkey", "sha256"],
     "frames": ["binary"],

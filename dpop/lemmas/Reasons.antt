@@ -1,0 +1,464 @@
+-- The order of the reasons: no two stages fit one request. Inside `BadKey` and `Jwt` the reason is true, and another one may be true too.
+
+from Prim.Native.Nat use ℕ
+from Rattle.stack_dpop.specs.Defs use
+    Accepted, All, AtHeader, Because, BecauseHeader, BecauseKey, BecauseToken, Check, Fails, HeaderIn, IsClaim, Named, Reads, SignedBy,
+    Signer, alg_of, earlier, name, policy_of, stage
+from Rattle.stack_dpop.specs.Lemmas.Once use
+    accepted-never, line-once, named-once, one-line, shaped, signed-same, signer-never, signer-once, token-never, key-faultless
+from Rattle.stack_dpop.types use
+    Alg, Algorithm, Allowed, BadKey, Early, Expected, Header, Jti, Jwt, Malformed, Method, Missing, NoKey, NoTime, Nonce, Old, OtherKey,
+    Proof, PublicKey, Refusal, Repeated, TokenHash, Url, WeakKey
+from Rattle.stack_json.specs.Defs use Picks
+from Rattle.stack_jwt.specs.Defs use Found, HeaderOf, ObjectOf
+from Rattle.stack_jwt.specs.Lemmas.Members use found-value, members-once
+from RattleGenerated.Prelude use Err, Ok, Result
+from RattleOwnership.References use RefValue
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- The claims
+
+abbrev order : List Refusal
+order = [ Jti, Method, Url, Nonce, NoTime, Old, Early, TokenHash, OtherKey ]
+
+abbrev later : Refusal → List Refusal
+later Jti = [ Method, Url, Nonce, NoTime, Old, Early, TokenHash, OtherKey ]
+later Method = [ Url, Nonce, NoTime, Old, Early, TokenHash, OtherKey ]
+later Url = [ Nonce, NoTime, Old, Early, TokenHash, OtherKey ]
+later Nonce = [ NoTime, Old, Early, TokenHash, OtherKey ]
+later NoTime = [ Old, Early, TokenHash, OtherKey ]
+later Old = [ Early, TokenHash, OtherKey ]
+later Early = [ TokenHash, OtherKey ]
+later TokenHash = [ OtherKey ]
+later _ = []
+
+in-order : (why : Refusal) → IsClaim why → order ≡ earlier why ++ (why ∷ later why)
+in-order Jti _ = refl
+in-order Method _ = refl
+in-order Url _ = refl
+in-order Nonce _ = refl
+in-order NoTime _ = refl
+in-order Old _ = refl
+in-order Early _ = refl
+in-order TokenHash _ = refl
+in-order OtherKey _ = refl
+in-order Missing bad = absurd bad
+in-order Repeated bad = absurd bad
+in-order Malformed bad = absurd bad
+in-order Header bad = absurd bad
+in-order Algorithm bad = absurd bad
+in-order NoKey bad = absurd bad
+in-order (BadKey _) bad = absurd bad
+in-order WeakKey bad = absurd bad
+in-order (Jwt _) bad = absurd bad
+
+first-once : {A : Type 0} (Good : A → Type 0) (AllOf : List A → Type 0) → ((a : A) (more : List A) → AllOf (a ∷ more) → Good a × AllOf more)
+  → (front front' rest rest' : List A) (a b : A) → front ++ (a ∷ rest) ≡ front' ++ (b ∷ rest') → AllOf front → AllOf front' → (Good a → ⊥)
+  → (Good b → ⊥) → a ≡ b
+first-once Good AllOf split [] [] rest rest' a b is _ _ _ _ = cc only is
+first-once Good AllOf split [] (c ∷ front') rest rest' a b is _ all bad _ =
+  let same : c ≡ a = cc only is in absurd (bad (subst Good same (split c front' all).0))
+first-once Good AllOf split (c ∷ front) [] rest rest' a b is all _ _ bad =
+  let same : c ≡ b = cc only is in absurd (bad (subst Good same (split c front all).0))
+first-once Good AllOf split (c ∷ front) (d ∷ front') rest rest' a b is all all' bad bad' =
+  first-once Good AllOf split front front' rest rest' a b (cc only is) (split c front all).1 (split d front' all').1 bad bad'
+
+claims-once : (expected : Expected) (lines : List (RefValue (List ℕ))) (one other : Refusal) → IsClaim one → IsClaim other
+  → Fails one expected lines → Fails other expected lines → one ≡ other
+claims-once expected lines one other claim claim' (key, payload, claims, members, signed, object, all, bad)
+  (key', payload', claims', members', signed', object', all', bad') =
+  let (keys, payloads, same) = signed-same expected lines key' key payload' payload claims' claims signed' signed in
+  let them : members' ≡ members = members-once payload members' members (subst (λ p. ObjectOf p members') payloads object') object in
+  let Good : Refusal → Type 0 = λ why. Check why expected key claims.issued_at members in
+  let AllOf : List Refusal → Type 0 = λ list. All list expected key claims.issued_at members in
+  let move : ((K : PublicKey → (issued : Rattle.stack_jwt.types.Claims) → List (List ℕ) → Type 0) → K key' claims' members' → K key claims members) =
+    λ K it. subst (λ m. K key claims m) them (subst (λ c. K key c members') same (subst (λ k. K k claims' members') keys it)) in
+  first-once Good AllOf (λ a more it. it) (earlier one) (earlier other) (later one) (later other) one other
+    (sym (in-order one claim) ∙ in-order other claim') all (move (λ k c m. All (earlier other) expected k c.issued_at m) all') bad
+    (move (λ k c m. Check other expected k c.issued_at m → ⊥) bad')
+
+-- ---- Groups of stages: the line, the header, the signed token, and its claims
+
+abbrev IsLine : Refusal → Type 0
+IsLine Missing = Unit {0}
+IsLine Repeated = Unit {0}
+IsLine Malformed = Unit {0}
+IsLine _ = ⊥
+
+abbrev IsHead : Refusal → Type 0
+IsHead Header = Unit {0}
+IsHead Algorithm = Unit {0}
+IsHead NoKey = Unit {0}
+IsHead (BadKey _) = Unit {0}
+IsHead WeakKey = Unit {0}
+IsHead _ = ⊥
+
+abbrev IsToken : Refusal → Type 0
+IsToken (Jwt _) = Unit {0}
+IsToken _ = ⊥
+
+abbrev NoLine : List (RefValue (List ℕ)) → Type 0
+NoLine lines = (token : RefValue (List ℕ)) (header : List ℕ) → HeaderIn lines token header → ⊥
+
+-- The token is signed by a key that is allowed, and stack_jwt refuses it.
+abbrev BadToken : Expected → (lines : List (RefValue (List ℕ))) → Type 0
+BadToken expected lines = (why : Rattle.stack_jwt.types.Refusal) × Because (Jwt why) expected lines
+
+Group : Refusal → Expected → (lines : List (RefValue (List ℕ))) → Type 0
+Group why expected lines =
+  (IsLine why × NoLine lines) ⊎ ((IsHead why × AtHeader why expected lines) ⊎ ((IsToken why × BadToken expected lines) ⊎ (IsClaim why × Fails why expected lines)))
+
+group : (why : Refusal) (expected : Expected) (lines : List (RefValue (List ℕ))) → Because why expected lines → Group why expected lines
+unfolding Group
+group Missing expected lines bad = inl (tt, λ token header (is, _, _). cc only (sym bad ∙ is))
+group Repeated expected lines (one, two, more, bad) = inl (tt, λ token header (is, _, _). cc only (sym bad ∙ is))
+group Malformed expected lines (token, is, bad) =
+  inl (tt, λ token' header (is', head, short).
+    bad header (is, subst (λ t. HeaderOf t.now header) (one-line token' token (sym is' ∙ is)) head, short))
+group Header expected lines bad = inr (inl (tt, bad))
+group Algorithm expected lines bad = inr (inl (tt, bad))
+group NoKey expected lines bad = inr (inl (tt, bad))
+group (BadKey why) expected lines bad = inr (inl (tt, bad))
+group WeakKey expected lines bad = inr (inl (tt, bad))
+group (Jwt why) expected lines bad = inr (inr (inl (tt, (why, bad))))
+group Jti expected lines bad = inr (inr (inr (tt, bad)))
+group Method expected lines bad = inr (inr (inr (tt, bad)))
+group Url expected lines bad = inr (inr (inr (tt, bad)))
+group Nonce expected lines bad = inr (inr (inr (tt, bad)))
+group NoTime expected lines bad = inr (inr (inr (tt, bad)))
+group Old expected lines bad = inr (inr (inr (tt, bad)))
+group Early expected lines bad = inr (inr (inr (tt, bad)))
+group TokenHash expected lines bad = inr (inr (inr (tt, bad)))
+group OtherKey expected lines bad = inr (inr (inr (tt, bad)))
+
+lines-once : (one other : Refusal) (expected : Expected) (lines : List (RefValue (List ℕ))) → IsLine one → IsLine other
+  → Because one expected lines → Because other expected lines → stage one ≡ stage other
+lines-once Missing Missing expected lines _ _ _ _ = refl
+lines-once Missing Repeated expected lines _ _ none' (one, two, more, is) = absurd (cc only (sym none' ∙ is))
+lines-once Missing Malformed expected lines _ _ none' (token, is, _) = absurd (cc only (sym none' ∙ is))
+lines-once Repeated Missing expected lines _ _ (one, two, more, is) none' = absurd (cc only (sym none' ∙ is))
+lines-once Repeated Repeated expected lines _ _ _ _ = refl
+lines-once Repeated Malformed expected lines _ _ (one, two, more, is) (token, is', _) = absurd (cc only (sym is ∙ is'))
+lines-once Malformed Missing expected lines _ _ (token, is, _) none' = absurd (cc only (sym none' ∙ is))
+lines-once Malformed Repeated expected lines _ _ (token, is', _) (one, two, more, is) = absurd (cc only (sym is ∙ is'))
+lines-once Malformed Malformed expected lines _ _ _ _ = refl
+lines-once Header other expected lines bad _ _ _ = absurd bad
+lines-once Algorithm other expected lines bad _ _ _ = absurd bad
+lines-once NoKey other expected lines bad _ _ _ = absurd bad
+lines-once (BadKey _) other expected lines bad _ _ _ = absurd bad
+lines-once WeakKey other expected lines bad _ _ _ = absurd bad
+lines-once (Jwt _) other expected lines bad _ _ _ = absurd bad
+lines-once Jti other expected lines bad _ _ _ = absurd bad
+lines-once Method other expected lines bad _ _ _ = absurd bad
+lines-once Url other expected lines bad _ _ _ = absurd bad
+lines-once Nonce other expected lines bad _ _ _ = absurd bad
+lines-once NoTime other expected lines bad _ _ _ = absurd bad
+lines-once Old other expected lines bad _ _ _ = absurd bad
+lines-once Early other expected lines bad _ _ _ = absurd bad
+lines-once TokenHash other expected lines bad _ _ _ = absurd bad
+lines-once OtherKey other expected lines bad _ _ _ = absurd bad
+lines-once Missing Header expected lines _ bad _ _ = absurd bad
+lines-once Missing Algorithm expected lines _ bad _ _ = absurd bad
+lines-once Missing NoKey expected lines _ bad _ _ = absurd bad
+lines-once Missing (BadKey _) expected lines _ bad _ _ = absurd bad
+lines-once Missing WeakKey expected lines _ bad _ _ = absurd bad
+lines-once Missing (Jwt _) expected lines _ bad _ _ = absurd bad
+lines-once Missing Jti expected lines _ bad _ _ = absurd bad
+lines-once Missing Method expected lines _ bad _ _ = absurd bad
+lines-once Missing Url expected lines _ bad _ _ = absurd bad
+lines-once Missing Nonce expected lines _ bad _ _ = absurd bad
+lines-once Missing NoTime expected lines _ bad _ _ = absurd bad
+lines-once Missing Old expected lines _ bad _ _ = absurd bad
+lines-once Missing Early expected lines _ bad _ _ = absurd bad
+lines-once Missing TokenHash expected lines _ bad _ _ = absurd bad
+lines-once Missing OtherKey expected lines _ bad _ _ = absurd bad
+lines-once Repeated Header expected lines _ bad _ _ = absurd bad
+lines-once Repeated Algorithm expected lines _ bad _ _ = absurd bad
+lines-once Repeated NoKey expected lines _ bad _ _ = absurd bad
+lines-once Repeated (BadKey _) expected lines _ bad _ _ = absurd bad
+lines-once Repeated WeakKey expected lines _ bad _ _ = absurd bad
+lines-once Repeated (Jwt _) expected lines _ bad _ _ = absurd bad
+lines-once Repeated Jti expected lines _ bad _ _ = absurd bad
+lines-once Repeated Method expected lines _ bad _ _ = absurd bad
+lines-once Repeated Url expected lines _ bad _ _ = absurd bad
+lines-once Repeated Nonce expected lines _ bad _ _ = absurd bad
+lines-once Repeated NoTime expected lines _ bad _ _ = absurd bad
+lines-once Repeated Old expected lines _ bad _ _ = absurd bad
+lines-once Repeated Early expected lines _ bad _ _ = absurd bad
+lines-once Repeated TokenHash expected lines _ bad _ _ = absurd bad
+lines-once Repeated OtherKey expected lines _ bad _ _ = absurd bad
+lines-once Malformed Header expected lines _ bad _ _ = absurd bad
+lines-once Malformed Algorithm expected lines _ bad _ _ = absurd bad
+lines-once Malformed NoKey expected lines _ bad _ _ = absurd bad
+lines-once Malformed (BadKey _) expected lines _ bad _ _ = absurd bad
+lines-once Malformed WeakKey expected lines _ bad _ _ = absurd bad
+lines-once Malformed (Jwt _) expected lines _ bad _ _ = absurd bad
+lines-once Malformed Jti expected lines _ bad _ _ = absurd bad
+lines-once Malformed Method expected lines _ bad _ _ = absurd bad
+lines-once Malformed Url expected lines _ bad _ _ = absurd bad
+lines-once Malformed Nonce expected lines _ bad _ _ = absurd bad
+lines-once Malformed NoTime expected lines _ bad _ _ = absurd bad
+lines-once Malformed Old expected lines _ bad _ _ = absurd bad
+lines-once Malformed Early expected lines _ bad _ _ = absurd bad
+lines-once Malformed TokenHash expected lines _ bad _ _ = absurd bad
+lines-once Malformed OtherKey expected lines _ bad _ _ = absurd bad
+
+-- A later reason of the header says that the check of an earlier one has passed.
+bad-key :
+  (key : PublicKey) (why : Rattle.stack_jwk.types.Refusal) (value : List ℕ) (members : List (List ℕ)) {alg : Alg} → alg ≡ alg_of key
+  → Picks (bytes "jwk") members [ value ] → Found (bytes "jwk") (Reads key) members → BecauseKey alg why value → ⊥
+bad-key key why value members algs picks found bad =
+  key-faultless key why value (found-value (bytes "jwk") members (Reads key) value picks found) (subst (λ a. BecauseKey a why value) algs bad)
+
+heads-apart : (one other : Refusal) (allowed : Allowed) (header : List ℕ) → IsHead one → IsHead other → BecauseHeader one allowed header
+  → BecauseHeader other allowed header → stage one ≡ stage other
+heads-apart Header Header allowed header _ _ _ _ = refl
+heads-apart Header Algorithm allowed header _ _ bad (members, object, _) =
+  absurd (bad members object)
+heads-apart Header NoKey allowed header _ _ bad (members, object, _) =
+  absurd (bad members object)
+heads-apart Header (BadKey why) allowed header _ _ bad (members, object, _) =
+  absurd (bad members object)
+heads-apart Header WeakKey allowed header _ _ bad (members, object, _) =
+  absurd (bad members object)
+heads-apart Algorithm Header allowed header _ _ (members, object, _) bad =
+  absurd (bad members object)
+heads-apart Algorithm Algorithm allowed header _ _ _ _ = refl
+heads-apart Algorithm NoKey allowed header _ _ (members, object, bad) (members', object', ((alg, named), _)) =
+  absurd (bad alg (subst (Named allowed alg) (members-once header members' members object' object) named))
+heads-apart Algorithm (BadKey why) allowed header _ _ (members, object, bad) (members', object', (alg, _, named, _, _)) =
+  absurd (bad alg (subst (Named allowed alg) (members-once header members' members object' object) named))
+heads-apart Algorithm WeakKey allowed header _ _ (members, object, bad) (members', object', (key, named, _, _)) =
+  absurd (bad (alg_of key) (subst (Named allowed (alg_of key)) (members-once header members' members object' object) named))
+heads-apart NoKey Header allowed header _ _ (members, object, _) bad =
+  absurd (bad members object)
+heads-apart NoKey Algorithm allowed header _ _ (members', object', ((alg, named), _)) (members, object, bad) =
+  absurd (bad alg (subst (Named allowed alg) (members-once header members' members object' object) named))
+heads-apart NoKey NoKey allowed header _ _ _ _ = refl
+heads-apart NoKey (BadKey why) allowed header _ _ (members, object, (_, bad)) (members', object', (_, value, _, picks, _)) =
+  absurd (bad value (subst (λ m. Picks (bytes "jwk") m [ value ]) (members-once header members' members object' object) picks))
+heads-apart NoKey WeakKey allowed header _ _ (members, object, (_, bad)) (members', object', (_, _, (value, picks, _), _)) =
+  absurd (bad value (subst (λ m. Picks (bytes "jwk") m [ value ]) (members-once header members' members object' object) picks))
+heads-apart (BadKey why) Header allowed header _ _ (members, object, _) bad =
+  absurd (bad members object)
+heads-apart (BadKey why) Algorithm allowed header _ _ (members', object', (alg, _, named, _, _)) (members, object, bad) =
+  absurd (bad alg (subst (Named allowed alg) (members-once header members' members object' object) named))
+heads-apart (BadKey why) NoKey allowed header _ _ (members', object', (_, value, _, picks, _)) (members, object, (_, bad)) =
+  absurd (bad value (subst (λ m. Picks (bytes "jwk") m [ value ]) (members-once header members' members object' object) picks))
+heads-apart (BadKey why) (BadKey other) allowed header _ _ _ _ = refl
+heads-apart (BadKey why) WeakKey allowed header _ _ (members, object, (alg, value, named, picks, bad)) (members', object', (key, named', found, _)) =
+  absurd
+    (bad-key key why value members' (named-once allowed alg (alg_of key) members' (subst (Named allowed alg) (members-once header members members' object object') named) named')
+      (subst (λ m. Picks (bytes "jwk") m [ value ]) (members-once header members members' object object') picks) found bad)
+heads-apart WeakKey Header allowed header _ _ (members, object, _) bad =
+  absurd (bad members object)
+heads-apart WeakKey Algorithm allowed header _ _ (members', object', (key, named, _, _)) (members, object, bad) =
+  absurd (bad (alg_of key) (subst (Named allowed (alg_of key)) (members-once header members' members object' object) named))
+heads-apart WeakKey NoKey allowed header _ _ (members', object', (_, _, (value, picks, _), _)) (members, object, (_, bad)) =
+  absurd (bad value (subst (λ m. Picks (bytes "jwk") m [ value ]) (members-once header members' members object' object) picks))
+heads-apart WeakKey (BadKey why) allowed header _ _ (members', object', (key, named', found, _)) (members, object, (alg, value, named, picks, bad)) =
+  absurd
+    (bad-key key why value members' (named-once allowed alg (alg_of key) members' (subst (Named allowed alg) (members-once header members members' object object') named) named')
+      (subst (λ m. Picks (bytes "jwk") m [ value ]) (members-once header members members' object object') picks) found bad)
+heads-apart WeakKey WeakKey allowed header _ _ _ _ = refl
+heads-apart Missing other allowed header bad _ _ _ = absurd bad
+heads-apart Repeated other allowed header bad _ _ _ = absurd bad
+heads-apart Malformed other allowed header bad _ _ _ = absurd bad
+heads-apart (Jwt _) other allowed header bad _ _ _ = absurd bad
+heads-apart Jti other allowed header bad _ _ _ = absurd bad
+heads-apart Method other allowed header bad _ _ _ = absurd bad
+heads-apart Url other allowed header bad _ _ _ = absurd bad
+heads-apart Nonce other allowed header bad _ _ _ = absurd bad
+heads-apart NoTime other allowed header bad _ _ _ = absurd bad
+heads-apart Old other allowed header bad _ _ _ = absurd bad
+heads-apart Early other allowed header bad _ _ _ = absurd bad
+heads-apart TokenHash other allowed header bad _ _ _ = absurd bad
+heads-apart OtherKey other allowed header bad _ _ _ = absurd bad
+heads-apart Header Missing allowed header _ bad _ _ = absurd bad
+heads-apart Header Repeated allowed header _ bad _ _ = absurd bad
+heads-apart Header Malformed allowed header _ bad _ _ = absurd bad
+heads-apart Header (Jwt _) allowed header _ bad _ _ = absurd bad
+heads-apart Header Jti allowed header _ bad _ _ = absurd bad
+heads-apart Header Method allowed header _ bad _ _ = absurd bad
+heads-apart Header Url allowed header _ bad _ _ = absurd bad
+heads-apart Header Nonce allowed header _ bad _ _ = absurd bad
+heads-apart Header NoTime allowed header _ bad _ _ = absurd bad
+heads-apart Header Old allowed header _ bad _ _ = absurd bad
+heads-apart Header Early allowed header _ bad _ _ = absurd bad
+heads-apart Header TokenHash allowed header _ bad _ _ = absurd bad
+heads-apart Header OtherKey allowed header _ bad _ _ = absurd bad
+heads-apart Algorithm Missing allowed header _ bad _ _ = absurd bad
+heads-apart Algorithm Repeated allowed header _ bad _ _ = absurd bad
+heads-apart Algorithm Malformed allowed header _ bad _ _ = absurd bad
+heads-apart Algorithm (Jwt _) allowed header _ bad _ _ = absurd bad
+heads-apart Algorithm Jti allowed header _ bad _ _ = absurd bad
+heads-apart Algorithm Method allowed header _ bad _ _ = absurd bad
+heads-apart Algorithm Url allowed header _ bad _ _ = absurd bad
+heads-apart Algorithm Nonce allowed header _ bad _ _ = absurd bad
+heads-apart Algorithm NoTime allowed header _ bad _ _ = absurd bad
+heads-apart Algorithm Old allowed header _ bad _ _ = absurd bad
+heads-apart Algorithm Early allowed header _ bad _ _ = absurd bad
+heads-apart Algorithm TokenHash allowed header _ bad _ _ = absurd bad
+heads-apart Algorithm OtherKey allowed header _ bad _ _ = absurd bad
+heads-apart NoKey Missing allowed header _ bad _ _ = absurd bad
+heads-apart NoKey Repeated allowed header _ bad _ _ = absurd bad
+heads-apart NoKey Malformed allowed header _ bad _ _ = absurd bad
+heads-apart NoKey (Jwt _) allowed header _ bad _ _ = absurd bad
+heads-apart NoKey Jti allowed header _ bad _ _ = absurd bad
+heads-apart NoKey Method allowed header _ bad _ _ = absurd bad
+heads-apart NoKey Url allowed header _ bad _ _ = absurd bad
+heads-apart NoKey Nonce allowed header _ bad _ _ = absurd bad
+heads-apart NoKey NoTime allowed header _ bad _ _ = absurd bad
+heads-apart NoKey Old allowed header _ bad _ _ = absurd bad
+heads-apart NoKey Early allowed header _ bad _ _ = absurd bad
+heads-apart NoKey TokenHash allowed header _ bad _ _ = absurd bad
+heads-apart NoKey OtherKey allowed header _ bad _ _ = absurd bad
+heads-apart (BadKey _) Missing allowed header _ bad _ _ = absurd bad
+heads-apart (BadKey _) Repeated allowed header _ bad _ _ = absurd bad
+heads-apart (BadKey _) Malformed allowed header _ bad _ _ = absurd bad
+heads-apart (BadKey _) (Jwt _) allowed header _ bad _ _ = absurd bad
+heads-apart (BadKey _) Jti allowed header _ bad _ _ = absurd bad
+heads-apart (BadKey _) Method allowed header _ bad _ _ = absurd bad
+heads-apart (BadKey _) Url allowed header _ bad _ _ = absurd bad
+heads-apart (BadKey _) Nonce allowed header _ bad _ _ = absurd bad
+heads-apart (BadKey _) NoTime allowed header _ bad _ _ = absurd bad
+heads-apart (BadKey _) Old allowed header _ bad _ _ = absurd bad
+heads-apart (BadKey _) Early allowed header _ bad _ _ = absurd bad
+heads-apart (BadKey _) TokenHash allowed header _ bad _ _ = absurd bad
+heads-apart (BadKey _) OtherKey allowed header _ bad _ _ = absurd bad
+heads-apart WeakKey Missing allowed header _ bad _ _ = absurd bad
+heads-apart WeakKey Repeated allowed header _ bad _ _ = absurd bad
+heads-apart WeakKey Malformed allowed header _ bad _ _ = absurd bad
+heads-apart WeakKey (Jwt _) allowed header _ bad _ _ = absurd bad
+heads-apart WeakKey Jti allowed header _ bad _ _ = absurd bad
+heads-apart WeakKey Method allowed header _ bad _ _ = absurd bad
+heads-apart WeakKey Url allowed header _ bad _ _ = absurd bad
+heads-apart WeakKey Nonce allowed header _ bad _ _ = absurd bad
+heads-apart WeakKey NoTime allowed header _ bad _ _ = absurd bad
+heads-apart WeakKey Old allowed header _ bad _ _ = absurd bad
+heads-apart WeakKey Early allowed header _ bad _ _ = absurd bad
+heads-apart WeakKey TokenHash allowed header _ bad _ _ = absurd bad
+heads-apart WeakKey OtherKey allowed header _ bad _ _ = absurd bad
+
+token-stage : (why : Refusal) → IsToken why → stage why ≡ 8
+token-stage (Jwt _) _ = refl
+token-stage Missing bad = absurd bad
+token-stage Repeated bad = absurd bad
+token-stage Malformed bad = absurd bad
+token-stage Header bad = absurd bad
+token-stage Algorithm bad = absurd bad
+token-stage NoKey bad = absurd bad
+token-stage (BadKey _) bad = absurd bad
+token-stage WeakKey bad = absurd bad
+token-stage Jti bad = absurd bad
+token-stage Method bad = absurd bad
+token-stage Url bad = absurd bad
+token-stage Nonce bad = absurd bad
+token-stage NoTime bad = absurd bad
+token-stage Old bad = absurd bad
+token-stage Early bad = absurd bad
+token-stage TokenHash bad = absurd bad
+token-stage OtherKey bad = absurd bad
+
+heads-once : (one other : Refusal) (expected : Expected) (lines : List (RefValue (List ℕ))) → IsHead one → IsHead other
+  → AtHeader one expected lines → AtHeader other expected lines → stage one ≡ stage other
+heads-once one other expected lines is is' (token, header, line, bad) (token', header', line', bad') =
+  heads-apart one other expected.allowed header is is' bad
+    (subst (BecauseHeader other expected.allowed) (line-once lines token' token header' header line' line).1 bad')
+
+-- With a right key in the header, no reason of the header fits.
+head-signer : (why : Refusal) (expected : Expected) (lines : List (RefValue (List ℕ))) (token : RefValue (List ℕ)) (header : List ℕ) (key : PublicKey)
+  → AtHeader why expected lines → HeaderIn lines token header → Signer expected.allowed header key → ⊥
+head-signer why expected lines token header key (token', header', line', bad) line signer =
+  signer-never why expected.allowed header key signer
+    (subst (BecauseHeader why expected.allowed) (line-once lines token' token header' header line' line).1 bad)
+
+token-claim : (why : Refusal) (expected : Expected) (lines : List (RefValue (List ℕ))) → BadToken expected lines → Fails why expected lines → ⊥
+token-claim why expected lines (why', (token', header', key', line', signer', bad))
+  (key, payload, claims, _, (token, header, line, signer, fits, good), _, _, _) =
+  let (tokens, headers) = line-once lines token' token header' header line' line in
+  let keys : key' ≡ key = signer-once expected.allowed header key' key (subst (λ h. Signer expected.allowed h key') headers signer') signer in
+  token-never why' (SignedBy key token.now) (name (alg_of key)) (policy_of expected) expected.time token.now payload claims 4096
+    (shaped key token.now) good fits
+    (subst (λ t. BecauseToken why' key t.now expected) tokens (subst (λ k. BecauseToken why' k token'.now expected) keys bad))
+
+-- Two reasons for one request are of the same stage.
+pub reason-once :
+  (one other : Refusal) (expected : Expected) (lines : List (RefValue (List ℕ))) → Because one expected lines → Because other expected lines
+  → stage one ≡ stage other
+unfolding Group
+reason-once one other expected lines is that = go (group one expected lines is) (group other expected lines that)
+  where
+    go : Group one expected lines → Group other expected lines → stage one ≡ stage other
+    go (inl (a, _)) (inl (b, _)) = lines-once one other expected lines a b is that
+    go (inl (_, never)) (inr (inl (_, (token, header, line, _)))) = absurd (never token header line)
+    go (inl (_, never)) (inr (inr (inl (_, (_, (token, header, _, line, _, _)))))) = absurd (never token header line)
+    go (inl (_, never)) (inr (inr (inr (_, (_, _, _, _, (token, header, line, _, _, _), _, _, _))))) = absurd (never token header line)
+    go (inr (inl (_, (token, header, line, _)))) (inl (_, never)) = absurd (never token header line)
+    go (inr (inr (inl (_, (_, (token, header, _, line, _, _)))))) (inl (_, never)) = absurd (never token header line)
+    go (inr (inr (inr (_, (_, _, _, _, (token, header, line, _, _, _), _, _, _))))) (inl (_, never)) = absurd (never token header line)
+    go (inr (inl (a, bad))) (inr (inl (b, bad'))) = heads-once one other expected lines a b bad bad'
+    go (inr (inl (_, bad))) (inr (inr (inl (_, (_, (token, header, key, line, signer, _)))))) =
+      absurd (head-signer one expected lines token header key bad line signer)
+    go (inr (inl (_, bad))) (inr (inr (inr (_, (key, _, _, _, (token, header, line, signer, _, _), _, _, _))))) =
+      absurd (head-signer one expected lines token header key bad line signer)
+    go (inr (inr (inl (_, (_, (token, header, key, line, signer, _)))))) (inr (inl (_, bad))) =
+      absurd (head-signer other expected lines token header key bad line signer)
+    go (inr (inr (inr (_, (key, _, _, _, (token, header, line, signer, _, _), _, _, _))))) (inr (inl (_, bad))) =
+      absurd (head-signer other expected lines token header key bad line signer)
+    go (inr (inr (inl (a, _)))) (inr (inr (inl (b, _)))) = token-stage one a ∙ sym (token-stage other b)
+    go (inr (inr (inl (_, bad)))) (inr (inr (inr (_, fails)))) = absurd (token-claim other expected lines bad fails)
+    go (inr (inr (inr (_, fails)))) (inr (inr (inl (_, bad)))) = absurd (token-claim one expected lines bad fails)
+    go (inr (inr (inr (a, fails)))) (inr (inr (inr (b, fails')))) = ap stage (claims-once expected lines one other a b fails fails')
+
+-- From a true reason to the answer.
+pub reason-told :
+  (expected : Expected) (lines : List (RefValue (List ℕ))) (result : Result Proof Refusal)
+  → ((proof : Proof) → result ≡ Ok proof → Accepted expected lines proof) → ((why : Refusal) → result ≡ Err why → Because why expected lines)
+  → (why : Refusal) → Because why expected lines → (told : Refusal) × (result ≡ Err told) × (stage told ≡ stage why)
+reason-told expected lines (Ok proof) good bad why is = absurd (accepted-never why expected lines proof (good proof refl) is)
+reason-told expected lines (Err told) good bad why is = (told, refl, reason-once told why expected lines (bad told refl) is)
+
+-- Only one reason has the place of each of these two, for a server that answers them in their own way.
+pub nonce-stage : (why : Refusal) → stage why ≡ stage Nonce → why ≡ Nonce
+nonce-stage Missing is = absurd (omega only is)
+nonce-stage Repeated is = absurd (omega only is)
+nonce-stage Malformed is = absurd (omega only is)
+nonce-stage Header is = absurd (omega only is)
+nonce-stage Algorithm is = absurd (omega only is)
+nonce-stage NoKey is = absurd (omega only is)
+nonce-stage (BadKey _) is = absurd (omega only is)
+nonce-stage WeakKey is = absurd (omega only is)
+nonce-stage (Jwt _) is = absurd (omega only is)
+nonce-stage Jti is = absurd (omega only is)
+nonce-stage Method is = absurd (omega only is)
+nonce-stage Url is = absurd (omega only is)
+nonce-stage Nonce is = refl
+nonce-stage NoTime is = absurd (omega only is)
+nonce-stage Old is = absurd (omega only is)
+nonce-stage Early is = absurd (omega only is)
+nonce-stage TokenHash is = absurd (omega only is)
+nonce-stage OtherKey is = absurd (omega only is)
+
+pub other-key-stage : (why : Refusal) → stage why ≡ stage OtherKey → why ≡ OtherKey
+other-key-stage Missing is = absurd (omega only is)
+other-key-stage Repeated is = absurd (omega only is)
+other-key-stage Malformed is = absurd (omega only is)
+other-key-stage Header is = absurd (omega only is)
+other-key-stage Algorithm is = absurd (omega only is)
+other-key-stage NoKey is = absurd (omega only is)
+other-key-stage (BadKey _) is = absurd (omega only is)
+other-key-stage WeakKey is = absurd (omega only is)
+other-key-stage (Jwt _) is = absurd (omega only is)
+other-key-stage Jti is = absurd (omega only is)
+other-key-stage Method is = absurd (omega only is)
+other-key-stage Url is = absurd (omega only is)
+other-key-stage Nonce is = absurd (omega only is)
+other-key-stage NoTime is = absurd (omega only is)
+other-key-stage Old is = absurd (omega only is)
+other-key-stage Early is = absurd (omega only is)
+other-key-stage TokenHash is = absurd (omega only is)
+other-key-stage OtherKey is = refl

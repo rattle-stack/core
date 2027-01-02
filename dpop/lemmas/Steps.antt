@@ -1,0 +1,172 @@
+-- The definitions one step at a time, for the code, and the facts about keys and checks that its proofs need.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.stack_dpop.specs.Defs use All, Because, Check, Fails, IsClaim, SameHost, SameSite, bare, before, behind
+from Rattle.stack_dpop.types use
+    Algorithm, BadKey, Early, Expected, Header, Jti, Jwt, Malformed, Method, Missing as MissingLine, NoKey, NoTime, Nonce, Old, OtherKey,
+    PublicKey, Refusal, Repeated as RepeatedLine, TokenHash, Url, WeakKey
+from Rattle.stack_json.specs.Defs use ObjectText, Picks
+from Rattle.stack_json.types use Lookup, Missing, NotObject, Repeated as RepeatedName
+from Rattle.stack_jwt.specs.Defs use Found
+from Rattle.stack_jwt.specs.Lemmas.Members use Answers, not-both, repeated-found, short-members, short-picked
+from RattleOwnership.References use RefValue
+from Rattle.stack_weburl.specs.Defs use IsUrl
+from Rattle.stack_weburl.types use WebUrl
+from native.Bool use eqb
+from native.List use drop, length, set, take
+from std.Bool use cond, false, true, ◌||◌
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
+
+pub bare-on : (c : ℕ) (rest : List ℕ) → (c ≡ 63 → ⊥) → (c ≡ 35 → ⊥) → bare (c ∷ rest) ≡ c ∷ bare rest
+bare-on c rest not not' = let is : (eqb c 63 || eqb c 35) ≡ false = grind only (not, not') in ap (λ b. cond b [] (c ∷ bare rest)) is
+
+pub bare-question : (c : ℕ) (rest : List ℕ) → c ≡ 63 → bare (c ∷ rest) ≡ []
+bare-question c rest here = let is : (eqb c 63 || eqb c 35) ≡ true = grind only here in ap (λ b. cond b [] (c ∷ bare rest)) is
+
+pub bare-number : (c : ℕ) (rest : List ℕ) → c ≡ 35 → bare (c ∷ rest) ≡ []
+bare-number c rest here = let is : (eqb c 63 || eqb c 35) ≡ true = grind only here in ap (λ b. cond b [] (c ∷ bare rest)) is
+
+pub before-on : (n c : ℕ) (rest : List ℕ) → (c ≡ 47 → ⊥) → before n (c ∷ rest) ≡ c ∷ before n rest
+before-on zero c rest not = let is : eqb c 47 ≡ false = grind only not in ap (λ b. cond b [] (c ∷ before zero rest)) is
+before-on (suc n) c rest not =
+  let is : eqb c 47 ≡ false = grind only not in ap (λ b. c ∷ cond b (before n rest) (before (suc n) rest)) is
+
+pub before-slash : (n c : ℕ) (rest : List ℕ) → c ≡ 47 → before (suc n) (c ∷ rest) ≡ c ∷ before n rest
+before-slash n c rest here = let is : eqb c 47 ≡ true = grind only here in ap (λ b. c ∷ cond b (before n rest) (before (suc n) rest)) is
+
+pub before-end : (c : ℕ) (rest : List ℕ) → c ≡ 47 → before zero (c ∷ rest) ≡ []
+before-end c rest here = let is : eqb c 47 ≡ true = grind only here in ap (λ b. cond b [] (c ∷ before zero rest)) is
+
+pub behind-on : (n c : ℕ) (rest : List ℕ) → (c ≡ 47 → ⊥) → behind n (c ∷ rest) ≡ behind n rest
+behind-on zero c rest not = let is : eqb c 47 ≡ false = grind only not in ap (λ b. cond b (c ∷ rest) (behind zero rest)) is
+behind-on (suc n) c rest not = let is : eqb c 47 ≡ false = grind only not in ap (λ b. cond b (behind n rest) (behind (suc n) rest)) is
+
+pub behind-slash : (n c : ℕ) (rest : List ℕ) → c ≡ 47 → behind (suc n) (c ∷ rest) ≡ behind n rest
+behind-slash n c rest here = let is : eqb c 47 ≡ true = grind only here in ap (λ b. cond b (behind n rest) (behind (suc n) rest)) is
+
+pub behind-end : (c : ℕ) (rest : List ℕ) → c ≡ 47 → behind zero (c ∷ rest) ≡ c ∷ rest
+behind-end c rest here = let is : eqb c 47 ≡ true = grind only here in ap (λ b. cond b (c ∷ rest) (behind zero rest)) is
+
+-- One more byte behind the front.
+pub longer : (front rest : List ℕ) (c : ℕ) → (front ++ [ c ]) ++ rest ≡ front ++ (c ∷ rest)
+longer front rest c = append_assoc front [ c ] rest
+
+
+write-suc : (out : List ℕ) (i v : ℕ) → i < length out → take (suc i) (set out i v) ≡ take i out ++ [ v ]
+write-suc [] i v inside = absurd omega
+write-suc (c ∷ out) zero v inside = refl
+write-suc (c ∷ out) (suc i) v inside = λ j. c ∷ write-suc out i v omega j
+
+-- A byte written behind the first ones.
+pub write-next : (out : List ℕ) (i v : ℕ) → i < length out → take (i + 1) (set out i v) ≡ take i out ++ [ v ]
+write-next out i v inside =
+  let one : i + 1 ≡ suc i = omega in
+  ap (λ n. take n (set out i v)) one ∙ write-suc out i v inside
+
+pub length-zero : (list : List ℕ) → length list ≡ 0 → list ≡ []
+length-zero [] _ = refl
+length-zero (c ∷ list) is = absurd omega
+
+-- What `is_some` tells of an option.
+pub none-there : {A : Type 0} (found : Option A) → elim found [ some _ ↦ true | none ↦ false ] ≡ false → found ≡ none
+none-there (some it) is = absurd (cc only is)
+none-there none _ = refl
+
+-- If each text is no other URL than this one, then these two decide.
+pub site-only :
+  (one other : List ℕ) (a b : WebUrl) → ((url : WebUrl) → IsUrl url one → url ≡ a) → ((url : WebUrl) → IsUrl url other → url ≡ b)
+  → SameSite one other → (a.scheme ≡ b.scheme) × (a.port ≡ b.port) × SameHost a.host b.host
+site-only one other a b first second (a', b', is, is', scheme, port, host) =
+  subst (λ url. (url.scheme ≡ b.scheme) × (url.port ≡ b.port) × SameHost url.host b.host) (first a' is.0)
+    (subst (λ url. (a'.scheme ≡ url.scheme) × (a'.port ≡ url.port) × SameHost a'.host url.host) (second b' is'.0) (scheme, port, host))
+
+-- What `is_none` tells of an option.
+pub there : {A : Type 0} (found : Option A) → elim found [ some _ ↦ false | none ↦ true ] ≡ false → (it : A) × (found ≡ some it)
+there (some it) _ = (it, refl)
+there none is = absurd (cc only is)
+
+pub gone : {A : Type 0} (found : Option A) → elim found [ some _ ↦ false | none ↦ true ] ≡ true → found ≡ none
+gone (some it) is = absurd (cc only is)
+gone none _ = refl
+
+-- If the code has not found one member with the name, then there is none.
+pub not-one :
+  (name : List ℕ) (members : List (List ℕ)) (Kind : List ℕ → Type 0) (found : Lookup) → Answers name members found
+  → (found ≡ Missing) ⊎ ((found ≡ RepeatedName) ⊎ (found ≡ NotObject)) → Found name Kind members → ⊥
+not-one name members Kind found answers (inl is) it = not-both name members Kind (subst (Answers name members) is answers) it
+not-one name members Kind found answers (inr (inl is)) it = repeated-found name members Kind (subst (Answers name members) is answers) it
+not-one name members Kind found answers (inr (inr is)) _ = subst (Answers name members) is answers
+
+-- The value of a member is no longer than the object.
+pub value-short :
+  (name : List ℕ) (members : List (List ℕ)) (value object : List ℕ) → ObjectText 127 members object → Picks name members [ value ]
+  → length value ≤ length object
+value-short name members value object is picks =
+  (short-picked (length object) name members [ value ] (short-members (length object) members object is omega) picks).0
+
+-- All checks, one after another.
+pub every-check :
+  (expected : Expected) (key : PublicKey) (issued : Option ℕ) (members : List (List ℕ))
+  → All [ Jti, Method, Url, Nonce, NoTime, Old, Early, TokenHash, OtherKey ] expected key issued members
+  → (why : Refusal) → Check why expected key issued members
+every-check expected key issued members (jti, (method, (url, (nonce, (time, (old, (early, (hash, (same, _))))))))) why = go why
+  where
+    go : (why : Refusal) → Check why expected key issued members
+    go Jti = jti
+    go Method = method
+    go Url = url
+    go Nonce = nonce
+    go NoTime = time
+    go Old = old
+    go Early = early
+    go TokenHash = hash
+    go OtherKey = same
+    go MissingLine = tt
+    go RepeatedLine = tt
+    go Malformed = tt
+    go Header = tt
+    go Algorithm = tt
+    go NoKey = tt
+    go (BadKey _) = tt
+    go WeakKey = tt
+    go (Jwt _) = tt
+
+-- A check of a claim that fails is the reason.
+pub because-claim : (why : Refusal) (expected : Expected) (lines : List (RefValue (List ℕ))) → IsClaim why → Fails why expected lines
+  → Because why expected lines
+because-claim Jti expected lines _ bad = bad
+because-claim Method expected lines _ bad = bad
+because-claim Url expected lines _ bad = bad
+because-claim Nonce expected lines _ bad = bad
+because-claim NoTime expected lines _ bad = bad
+because-claim Old expected lines _ bad = bad
+because-claim Early expected lines _ bad = bad
+because-claim TokenHash expected lines _ bad = bad
+because-claim OtherKey expected lines _ bad = bad
+because-claim MissingLine expected lines none' _ = absurd none'
+because-claim RepeatedLine expected lines none' _ = absurd none'
+because-claim Malformed expected lines none' _ = absurd none'
+because-claim Header expected lines none' _ = absurd none'
+because-claim Algorithm expected lines none' _ = absurd none'
+because-claim NoKey expected lines none' _ = absurd none'
+because-claim (BadKey _) expected lines none' _ = absurd none'
+because-claim WeakKey expected lines none' _ = absurd none'
+because-claim (Jwt _) expected lines none' _ = absurd none'
+
+pub lines-none : (lines : List (RefValue (List ℕ))) → length lines ≡ 0 → lines ≡ []
+lines-none [] _ = refl
+lines-none (one ∷ more) is = absurd omega
+
+pub lines-one : (lines : List (RefValue (List ℕ))) (one : RefValue (List ℕ)) → lines ≡ one ∷ drop 1 lines → length lines ≡ 1 → lines ≡ [ one ]
+lines-one [] one is long = absurd omega
+lines-one (a ∷ []) one is long = is
+lines-one (a ∷ (b ∷ more)) one is long = absurd omega
+
+pub lines-more : (lines : List (RefValue (List ℕ))) → (length lines ≡ 0 → ⊥) → (length lines ≡ 1 → ⊥)
+  → (one two : RefValue (List ℕ)) × (more : List (RefValue (List ℕ))) × (lines ≡ one ∷ two ∷ more)
+lines-more [] some' _ = absurd (some' refl)
+lines-more (a ∷ []) _ more' = absurd (more' refl)
+lines-more (a ∷ (b ∷ more)) _ _ = (a, b, more, refl)

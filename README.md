@@ -41,6 +41,7 @@ A proof is only as good as its contract, so we [attacked our own contracts](docs
 | [Web addresses](weburl/) | Read an absolute http or https URL into its parts, and refuse texts that the two standards for URLs read differently. For a server that fetches an address from a user, with IP addresses. | hex, ipaddr |
 | [Gate for a local server](localgate/) | Decide whether a request that perhaps comes from a browser may reach a server on a person's own computer, such as an MCP server: by `Host`, `Origin` and `Sec-Fetch-Site`, against pages of other sites and DNS rebinding. This is not authentication. | None |
 | [OAuth metadata for clients](mcpmeta/) | For a client of an MCP server or another OAuth resource: from the 401 answer to the right authorization server. It reads the challenge, makes the well-known URLs, and checks `resource`, `issuer`, PKCE support and the `iss` of the response. It fetches nothing. | hex, json, weburl |
+| [DPoP proofs](dpop/) | For a server: check the proof in a `DPoP` header (RFC 9449), so that a stolen access token is worth nothing without the key of its client. A program that forgets to ask whether the proof was used before does not compile. | ed25519, ipaddr, json, jwk, jws, jwt, sha256, weburl |
 | [Calendar](calendar/) | Leap years, month lengths, dates to day numbers and back, weekdays. | None |
 | [SHA-256](sha256/) | SHA-256 of a message, whole or in pieces, proved equal to FIPS 180-4. | None |
 | [SHA-512](sha512/) | SHA-512 and SHA-384 of a message, whole or in pieces, proved equal to FIPS 180-4. | None |

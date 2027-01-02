@@ -1,0 +1,185 @@
+-- Which URLs are the same.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌≤◌
+from Rattle.stack_dpop.specs.Defs use
+    SameHost, SameOrigin, SameUrl, bare, before, behind, escaped, hex_value, is_hex, path, small, units, unreserved
+from Rattle.stack_dpop.specs.Lemmas.Steps use
+    bare-number, bare-on, bare-question, before-end, before-on, before-slash, behind-end, behind-on, behind-slash
+from Rattle.stack_ipaddr.types use Address as IpAddress
+from Rattle.stack_jws.specs.Defs use Lacks
+from Rattle.stack_weburl.specs.Defs use IsUrl, marked
+from Rattle.stack_weburl.specs.Lemmas.Closing use picked
+from Rattle.stack_weburl.specs.Lemmas.Whole use front-cut
+from Rattle.stack_weburl.specs.Lemmas.Cutting use Free
+from Rattle.stack_weburl.types use Address, Host, Https, Name, WebUrl
+from RattleOwnership.References use RefValue
+from native.Bool use eqb
+from native.List use length
+from std.Bool use cond, false, not, true, ◌&&◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- Tables, for all 256 bytes
+
+pub unreserved-table : picked unreserved 0 256 ≡ bytes "-.0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz~"
+unreserved-table = refl
+
+pub hex-table : picked is_hex 0 256 ≡ bytes "0123456789ABCDEFabcdef"
+hex-table = refl
+
+pub hex-values : map hex_value (bytes "0123456789ABCDEFabcdef") ≡ [ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 10, 11, 12, 13, 14, 15 ]
+hex-values = refl
+
+pub small-table : picked (λ c. not (eqb (small c) c)) 0 256 ≡ bytes "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+small-table = refl
+
+pub small-letters : map small (bytes "ABCDEFGHIJKLMNOPQRSTUVWXYZ") ≡ bytes "abcdefghijklmnopqrstuvwxyz"
+small-letters = refl
+
+-- ---- Without query and fragment
+
+pub bare-free : (text : List ℕ) → Lacks 63 text → Lacks 35 text → bare text ≡ text
+bare-free [] _ _ = refl
+bare-free (c ∷ text) (one, more) (one', more') = bare-on c text one one' ∙ ap (λ l. c ∷ l) (bare-free text more more')
+
+pub bare-cut : (front rest : List ℕ) (mark : ℕ) → Lacks 63 front → Lacks 35 front → (mark ≡ 63) ⊎ (mark ≡ 35) → bare (front ++ (mark ∷ rest)) ≡ front
+bare-cut [] rest mark _ _ (inl is) = bare-question mark rest is
+bare-cut [] rest mark _ _ (inr is) = bare-number mark rest is
+bare-cut (c ∷ front) rest mark (one, more) (one', more') is =
+  bare-on c (front ++ (mark ∷ rest)) one one' ∙ ap (λ l. c ∷ l) (bare-cut front rest mark more more' is)
+
+-- ---- Origin and path
+
+-- A path is empty or starts with a slash.
+abbrev pub Path : List ℕ → Type 0
+Path [] = Unit {0}
+Path (c ∷ rest) = c ≡ 47
+
+host-cut : (host rest : List ℕ) → Lacks 47 host → Path rest → (before 0 (host ++ rest) ≡ host) × (behind 0 (host ++ rest) ≡ rest)
+host-cut [] [] _ _ = (refl, refl)
+host-cut [] (c ∷ rest) _ is = (before-end c rest is, behind-end c rest is)
+host-cut (c ∷ host) rest (one, more) is =
+  let (front, back) = host-cut host rest more is in
+  (before-on 0 c (host ++ rest) one ∙ ap (λ l. c ∷ l) front, behind-on 0 c (host ++ rest) one ∙ back)
+
+-- https://server.example.com:8443 and then /token.
+pub cut-url : (scheme host rest : List ℕ) → Lacks 47 scheme → Lacks 47 host → Path rest
+  → (before 2 (scheme ++ (47 ∷ 47 ∷ (host ++ rest))) ≡ scheme ++ (47 ∷ 47 ∷ host)) × (behind 2 (scheme ++ (47 ∷ 47 ∷ (host ++ rest))) ≡ rest)
+cut-url [] host rest _ free is =
+  let (front, back) = host-cut host rest free is in
+  (before-slash 1 47 (47 ∷ (host ++ rest)) refl ∙ ap (λ l. 47 ∷ l) (before-slash 0 47 (host ++ rest) refl ∙ ap (λ l. 47 ∷ l) front),
+    behind-slash 1 47 (47 ∷ (host ++ rest)) refl ∙ behind-slash 0 47 (host ++ rest) refl ∙ back)
+cut-url (c ∷ scheme) host rest (one, more) free is =
+  let (front, back) = cut-url scheme host rest more free is in
+  (before-on 2 c (scheme ++ (47 ∷ 47 ∷ (host ++ rest))) one ∙ ap (λ l. c ∷ l) front,
+    behind-on 2 c (scheme ++ (47 ∷ 47 ∷ (host ++ rest))) one ∙ back)
+
+-- ---- Units
+
+pub units-end : units [] ≡ []
+units-end = refl
+
+pub units-byte : (c : ℕ) (rest : List ℕ) → (c ≡ 37 → ⊥) → units (c ∷ rest) ≡ c ∷ units rest
+units-byte c [] _ = refl
+units-byte c (d ∷ []) _ = refl
+units-byte c (d ∷ e ∷ rest) else' =
+  let other : eqb c 37 ≡ false = grind only else' in
+  ap (λ b. cond (b && is_hex d && is_hex e) (escaped (hex_value d * 16 + hex_value e) ∷ units rest) (c ∷ units (d ∷ e ∷ rest))) other
+
+-- %41 is the letter A,
+pub units-plain : (d e : ℕ) (rest : List ℕ) → is_hex d ≡ true → is_hex e ≡ true → unreserved (hex_value d * 16 + hex_value e) ≡ true
+  → units (37 ∷ d ∷ e ∷ rest) ≡ (hex_value d * 16 + hex_value e) ∷ units rest
+units-plain d e rest one two is =
+  (λ i. cond (one i && two i) (escaped (hex_value d * 16 + hex_value e) ∷ units rest) (37 ∷ units (d ∷ e ∷ rest)))
+    ∙ ap (λ b. cond b (hex_value d * 16 + hex_value e) (256 + (hex_value d * 16 + hex_value e)) ∷ units rest) is
+
+-- and %2F is no slash, nor any other byte.
+pub units-apart : (d e : ℕ) (rest : List ℕ) → is_hex d ≡ true → is_hex e ≡ true → unreserved (hex_value d * 16 + hex_value e) ≡ false
+  → units (37 ∷ d ∷ e ∷ rest) ≡ (256 + (hex_value d * 16 + hex_value e)) ∷ units rest
+units-apart d e rest one two is =
+  (λ i. cond (one i && two i) (escaped (hex_value d * 16 + hex_value e) ∷ units rest) (37 ∷ units (d ∷ e ∷ rest)))
+    ∙ ap (λ b. cond b (hex_value d * 16 + hex_value e) (256 + (hex_value d * 16 + hex_value e)) ∷ units rest) is
+
+-- No path is /, and every other path is its units.
+pub path-none : path [] ≡ bytes "/"
+path-none = refl
+
+pub path-some : (c : ℕ) (rest : List ℕ) → path (c ∷ rest) ≡ units (c ∷ rest)
+path-some c rest = refl
+
+-- Without percent signs, paths are the same only if their bytes are.
+pub units-same : (text : List ℕ) → Lacks 37 text → units text ≡ text
+units-same [] _ = refl
+units-same (c ∷ text) (one, more) = units-byte c text one ∙ ap (λ l. c ∷ l) (units-same text more)
+
+-- ---- Origins
+
+-- In the words of stack_weburl: both are URLs without path, query and fragment when they are written with small letters, with the same scheme,
+-- port and host.
+pub origin-is :
+  (one other : List ℕ) → SameOrigin one other
+  → (a b : WebUrl) × IsUrl a (map small one) × IsUrl b (map small other) × (a.path.now ≡ []) × (b.path.now ≡ []) × (a.query ≡ none) × (b.query ≡ none)
+    × (a.fragment ≡ none) × (b.fragment ≡ none) × (a.scheme ≡ b.scheme) × (a.port ≡ b.port) × SameHost a.host b.host × (length one ≤ 267)
+    × (length other ≤ 267)
+origin-is one other (short, short', (a, b, (is, path', query, fragment), (is', path'', query', fragment'), scheme, port, host)) =
+  (a, b, is, is', path', path'', query, query', fragment, fragment', scheme, port, host, short, short')
+
+pub is-origin :
+  (one other : List ℕ) (a b : WebUrl) → IsUrl a (map small one) → IsUrl b (map small other) → a.path.now ≡ [] → b.path.now ≡ [] → a.query ≡ none
+  → b.query ≡ none → a.fragment ≡ none → b.fragment ≡ none → a.scheme ≡ b.scheme → a.port ≡ b.port → SameHost a.host b.host → length one ≤ 267
+  → length other ≤ 267 → SameOrigin one other
+is-origin one other a b is is' path' path'' query query' fragment fragment' scheme port host short short' =
+  (short, short', (a, b, (is, path', query, fragment), (is', path'', query', fragment'), scheme, port, host))
+
+-- Two names are the same only if their bytes are, and a name is never an address.
+pub host-name : (one : Host) (name : RefValue (List ℕ)) → SameHost one (Name name)
+  → (same : RefValue (List ℕ)) × (one ≡ Name same) × (same.now ≡ name.now)
+host-name (Name same) name is = (same, refl, is)
+host-name (Address _) name bad = absurd bad
+
+pub host-address : (one : Host) (address : IpAddress)
+  → SameHost one (Address address) → one ≡ Address address
+host-address (Name _) address bad = absurd bad
+host-address (Address same) address is = ap Address is
+
+-- ---- Examples
+
+abbrev server : WebUrl
+server = record {
+  scheme = Https; authority = record { now = bytes "server.example.com" }; host = Name (record { now = bytes "server.example.com" }); port = 443;
+  port_written = false; path = record { now = [] }; query = none; fragment = none
+}
+
+server-is : IsUrl server (bytes "https://server.example.com")
+server-is = (refl, (bytes "server.example.com", [], refl, (refl, refl), (refl, refl)), refl, tt, tt)
+
+abbrev written : WebUrl
+written = record server { authority = record { now = bytes "server.example.com:443" }; port_written = true }
+
+written-is : IsUrl written (bytes "https://server.example.com:443")
+written-is = (refl, (bytes "server.example.com", bytes ":443", refl, (refl, refl), (bytes "443", refl, (omega, refl, refl, refl, omega))), refl, tt, tt)
+
+-- The token endpoint of the RFC. A query and a fragment change nothing, nor do capital letters in the host, the port 443 and %74 for the t.
+pub rfc-url : SameUrl (bytes "https://server.example.com") (bytes "/token?page=1") (bytes "https://server.example.com/token")
+rfc-url = ((omega, omega, (server, server, (server-is, refl, refl, refl), (server-is, refl, refl, refl), refl, refl, refl)), refl)
+
+pub rfc-url-written : SameUrl (bytes "https://server.example.com") (bytes "/token") (bytes "HTTPS://Server.Example.com:443/%74oken?a#b")
+rfc-url-written = ((omega, omega, (written, server, (written-is, refl, refl, refl), (server-is, refl, refl, refl), refl, refl, refl)), refl)
+
+host-free : Free 47 63 35 (bytes "server.example.com")
+host-free =
+  (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, tt))))))))))))))))))
+
+-- Another path is another URL. An origin with a slash at its end is none, so with it every proof is refused.
+pub other-path-not : SameUrl (bytes "https://server.example.com") (bytes "/token") (bytes "https://server.example.com/Token") → ⊥
+other-path-not (_, is) = absurd (cc only is)
+
+pub slash-not : (target said : List ℕ) → SameUrl (bytes "https://server.example.com/") target said → ⊥
+slash-not target said ((_, _, (a, b, _, (is, path', query, fragment), _, _, _)), _) =
+  let (_, _, tail) =
+    front-cut b (bytes "https://server.example.com/") Https (bytes "server.example.com/") (bytes "server.example.com") (bytes "/") is refl refl
+      host-free refl in
+  absurd (cc only (sym (λ i. path' i ++ (marked 63 (query i) ++ marked 35 (fragment i))) ∙ tail))

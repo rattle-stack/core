@@ -80,6 +80,7 @@ targets=(
     //codeflow:stack_codeflow
     //localgate:stack_localgate
     //mcpmeta:stack_mcpmeta
+    //dpop:stack_dpop
     //examples/roundtrip:roundtrip //examples/frame:frame //examples/cursor:cursor
     //examples/stream:stream //examples/compressed_receiver:compressed_receiver
     //examples/sealed:sealed //examples/minisign:minisign_verify //examples/age:age_decrypt
@@ -165,6 +166,7 @@ executables=(
     //codeflow/tests:codeflow_vectors
     //localgate/tests:localgate_vectors
     //mcpmeta/tests:mcpmeta_vectors
+    //dpop/tests:dpop_vectors
 )
 
 case "${1:-full}" in

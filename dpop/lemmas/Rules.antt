@@ -1,0 +1,325 @@
+-- What a right proof has, and what is enough for one, in the words of stack_json, stack_jwk, stack_jws, stack_jwt and stack_sha256. The
+-- definitions of this crate are used only for the URL, which is in Urls.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.stack_dpop.specs.Defs use
+    Accepted, Check, EarlyRight, HashRight, KeyRight, NonceIn, NonceRight, OldRight, Reads, SameUrl, Signed, SignedBy, Strong, after,
+    alg_of, allows, name, policy_of, print
+from Rattle.stack_dpop.specs.Lemmas.Once use line-once, shaped
+from Rattle.stack_dpop.specs.Lemmas.Steps use every-check
+from Rattle.stack_dpop.types use
+    AccessToken, Allowed, Bound, Ed25519Key, EdDsa, Either, Es256, Expected, First, Method, NewKey, Nonce, NotAsked, NotChecked, Old, OneOf,
+    OnlyEdDsa, OnlyEs256, OtherKey, P256Key, Proof, PublicKey, Refusal, SameKey, Seen, TokenHash, Early, Url
+from Rattle.stack_ed25519.specs.Defs use has_small_order
+from Rattle.stack_json.specs.Defs use IsNatural, Says
+from Rattle.stack_jwk.specs.Defs use ReadsKey, ReadsP256, key_json, p256_json, p256_thumbprint, thumbprint
+from Rattle.stack_jws.specs.Defs use Bytes, ES256, EdDSA, encode, token_of
+from Rattle.stack_jws.specs.Lemmas.Tokens use token-unique
+from Rattle.stack_jwt.specs.Defs use
+    Absent, AcceptedES256, AcceptedEdDSA, Begun, Date, Found, HeaderOf, ObjectOf, SameType, TypRight, Unexpired
+from Rattle.stack_jwt.specs.Lemmas.Members use date-once, members-once
+from Rattle.stack_jwt.specs.Lemmas.Rules use header-once, signed-header
+from Rattle.stack_jwt.types use Claims, Policy
+from Rattle.stack_sha256.specs.Defs use sha256
+from Rattle.stack_sha256.specs.Lemmas.Blocks use length-sha256
+from RattleGenerated.Prelude use min
+from RattleOwnership.References use RefValue
+from native.List use drop, drop_left, length, take, take_left
+from std.Bool use false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- The text stands somewhere in the list.
+abbrev pub InList : RefValue (List ℕ) → List (RefValue (List ℕ)) → Type 0
+InList one list = (front back : List (RefValue (List ℕ))) × (list ≡ front ++ (one ∷ back))
+
+-- The signature, with one of two algorithms. `digest` is the thumbprint of the key.
+abbrev pub SignedEs256 : Allowed → (token header payload : List ℕ) (members : List (List ℕ)) (digest : List ℕ) → Type 0
+SignedEs256 allowed token header payload members digest =
+  (key : List ℕ) × (allowed ≡ OnlyEdDsa → ⊥) × Found (bytes "alg") (λ value. Says value (bytes "ES256")) members
+  × Found (bytes "jwk") (λ value. ReadsP256 value key) members × ES256 key header payload token × (digest ≡ p256_thumbprint key)
+
+abbrev pub SignedEdDsa : Allowed → (token header payload : List ℕ) (members : List (List ℕ)) (digest : List ℕ) → Type 0
+SignedEdDsa allowed token header payload members digest =
+  (key : List ℕ) × (allowed ≡ OnlyEs256 → ⊥) × Found (bytes "alg") (λ value. Says value (bytes "EdDSA")) members
+  × Found (bytes "jwk") (λ value. ReadsKey value key) members × (has_small_order key ≡ false) × EdDSA key header payload token
+  × (digest ≡ thumbprint key)
+
+-- The twelve points of section 4.3, and what the caller gets.
+pub record Plain (expected : Expected) (lines : List (RefValue (List ℕ))) (proof : Proof) : Type 0 where
+  pub token : List ℕ
+  pub header : List ℕ
+  pub payload : List ℕ
+  pub digest : List ℕ
+  -- 1. "There is not more than one DPoP HTTP request header field."
+  pub one : lines ≡ [ record { now = token } ]
+  -- 2. "The DPoP HTTP request header field value is a single and well-formed JWT."
+  pub head : HeaderOf token header
+  pub short : length header ≤ 1024
+  pub small : length payload ≤ 4096
+  -- 3. "All required claims per Section 4.2 are contained in the JWT."
+  pub head_members : List (List ℕ)
+  pub head_object : ObjectOf header head_members
+  pub members : List (List ℕ)
+  pub object : ObjectOf payload members
+  pub jti : List ℕ
+  pub has_jti : Found (bytes "jti") (λ value. Says value jti) members
+  -- 4.
+  pub typ : Found (bytes "typ") (λ value. (said : List ℕ) × Says value said × SameType said (bytes "dpop+jwt")) head_members
+  -- 5, 6 and 7.
+  pub signed :
+    SignedEs256 expected.allowed token header payload head_members digest ⊎ SignedEdDsa expected.allowed token header payload head_members digest
+  -- 8.
+  pub method : Found (bytes "htm") (λ value. Says value expected.method.now) members
+  -- 9.
+  pub said : List ℕ
+  pub has_url : Found (bytes "htu") (λ value. Says value said) members
+  pub same_url : SameUrl expected.origin.now expected.target.now said
+  -- 10.
+  pub nonce :
+    (nonces : RefValue (List (RefValue (List ℕ)))) → expected.nonce ≡ OneOf nonces
+    → (one : RefValue (List ℕ)) × InList one nonces.now × Found (bytes "nonce") (λ value. Says value one.now) members
+  -- 11.
+  pub time : ℕ
+  pub has_time : Found (bytes "iat") (λ value. IsNatural value time × (time < 2 ^ 64)) members
+  pub not_old : expected.time ≤ time + expected.past
+  pub not_early : time ≤ expected.time + expected.future
+  -- 12.
+  pub hash :
+    (it : Bound) → expected.purpose ≡ AccessToken it
+    → Found (bytes "ath") (λ value. Says value (encode (sha256 it.token.now))) members × (it.jkt.now ≡ encode digest)
+  pub known : (jkt : RefValue (List ℕ)) → expected.purpose ≡ SameKey jkt → jkt.now ≡ encode digest
+  -- What section 4.3 does not ask for: `exp` and `nbf` count if they are there, no extension is critical, and there is no audience.
+  pub expires :
+    (date : ℕ) → Found (bytes "exp") (λ value. IsNatural value date × (date < 2 ^ 64)) members → expected.time < date + expected.future
+  pub begins :
+    (date : ℕ) → Found (bytes "nbf") (λ value. IsNatural value date × (date < 2 ^ 64)) members → date ≤ expected.time + expected.future
+  pub crit : Absent (bytes "crit") head_members
+  pub aud : Absent (bytes "aud") members
+  -- The answer.
+  pub jkt : proof.jkt ≡ encode digest
+  pub replay : proof.replay ≡ sha256 (digest ++ jti)
+  pub until : proof.until ≡ min (time + expected.past) (2 ^ 64 - 1)
+
+one-nonce : (nonces : List (RefValue (List ℕ))) (members : List (List ℕ)) → NonceIn nonces members
+  → (one : RefValue (List ℕ)) × InList one nonces × Found (bytes "nonce") (λ value. Says value one.now) members
+one-nonce [] members bad = absurd bad
+one-nonce (one ∷ more) members (inl it) = (one, ([], more, refl), it)
+one-nonce (one ∷ more) members (inr rest) =
+  let (other, (front, back, is), it) = one-nonce more members rest in
+  (other, (one ∷ front, back, (λ i. one ∷ is i)), it)
+
+nonce-in : (front back : List (RefValue (List ℕ))) (members : List (List ℕ)) (one : RefValue (List ℕ))
+  → Found (bytes "nonce") (λ value. Says value one.now) members → NonceIn (front ++ (one ∷ back)) members
+nonce-in [] back members one it = inl it
+nonce-in (other ∷ front) back members one it = inr (nonce-in front back members one it)
+
+same-date : (name' : List ℕ) (members : List (List ℕ)) (found : Option ℕ) (date : ℕ) (Good : Option ℕ → Type 0) → Date name' members found
+  → Found name' (λ value. IsNatural value date × (date < 2 ^ 64)) members → Good found → Good (some date)
+same-date name' members found date Good is that good = subst Good (date-once name' members found (some date) is that) good
+
+signed-plain : (allowed : Allowed) (key : PublicKey) (token header payload : List ℕ) (members : List (List ℕ))
+  → allows allowed (alg_of key) ≡ true → Found (bytes "alg") (λ value. Says value (name (alg_of key))) members → Found (bytes "jwk") (Reads key) members
+  → Strong key → SignedBy key token header payload
+  → SignedEs256 allowed token header payload members (print key) ⊎ SignedEdDsa allowed token header payload members (print key)
+signed-plain allowed (P256Key key) token header payload members may alg jwk _ good =
+  inl (key, (λ only. cc only (sym may ∙ ap (λ a. allows a Es256) only)), alg, jwk, good, refl)
+signed-plain allowed (Ed25519Key key) token header payload members may alg jwk strong good =
+  inr (key, (λ only. cc only (sym may ∙ ap (λ a. allows a EdDsa) only)), alg, jwk, strong, good, refl)
+
+-- Every proof that `check` accepts has all of this,
+pub plain : (expected : Expected) (lines : List (RefValue (List ℕ))) (proof : Proof) → Accepted expected lines proof → Plain expected lines proof
+plain expected lines proof
+  (key, payload, claims, members,
+    (token, header, (one, head, short), (head_members, head_object, (may, alg), jwk, strong), small, good),
+    object, checks, (jkt, (jti, has_jti, replay), (time, at, until))) =
+  let same-header : good.header ≡ header =
+    header-once token.now good.header header
+      (signed-header (SignedBy key token.now) token.now good.header payload
+        (shaped key token.now) good.header_bytes good.signed) head in
+  let heads : good.right.header_members ≡ head_members =
+    members-once header good.right.header_members head_members (subst (λ h. ObjectOf h good.right.header_members) same-header good.right.header_object)
+      head_object in
+  let all : good.right.members ≡ members = members-once payload good.right.members members good.right.object object in
+  let typed = good.right.right.typed in
+  record {
+    token = token.now; header = header; payload = payload; digest = print key; one = one; head = head; short = short; small = small;
+    head_members = head_members; head_object = head_object; members = members; object = object; jti = jti; has_jti = has_jti;
+    typ = elim (subst (λ m. TypRight (policy_of expected) m) heads good.right.header_right.typ)
+      [ inl bad ↦ absurd (cc only (bad.0)) | inr it ↦ it ];
+    signed = signed-plain expected.allowed key token.now header payload head_members may alg jwk strong
+      (subst (λ h. SignedBy key token.now h payload) same-header good.signed);
+    method = checks Method; said = (checks Url).0; has_url = (checks Url).1; same_url = (checks Url).2;
+    nonce = λ nonces is. one-nonce nonces.now members (subst (λ n. NonceRight n members) is (checks Nonce));
+    time = time;
+    has_time = subst (Date (bytes "iat") members) at (subst (λ m. Date (bytes "iat") m claims.issued_at) all typed.iat);
+    not_old = subst (OldRight expected) at (checks Old);
+    not_early = subst (EarlyRight expected) at (checks Early);
+    hash = λ it is. (subst (λ p. HashRight p members) is (checks TokenHash), subst (λ p. KeyRight p key) is (checks OtherKey));
+    known = λ it is. subst (λ p. KeyRight p key) is (checks OtherKey);
+    expires = λ date found.
+      same-date (bytes "exp") members claims.expires date (Unexpired (policy_of expected) expected.time)
+        (subst (λ m. Date (bytes "exp") m claims.expires) all typed.exp) found good.right.right.unexpired;
+    begins = λ date found.
+      same-date (bytes "nbf") members claims.not_before date (Begun (policy_of expected) expected.time)
+        (subst (λ m. Date (bytes "nbf") m claims.not_before) all typed.nbf) found good.right.right.begun;
+    crit = subst (Absent (bytes "crit")) heads good.right.header_right.crit;
+    aud = subst (Absent (bytes "aud")) all good.right.right.audience;
+    jkt = jkt; replay = replay; until = until
+  }
+
+-- and this is enough. The policy is written out here: stack_jwt says what it asks for.
+abbrev pub dpop_policy : (future : ℕ) → Policy
+dpop_policy future = record {
+  issuer = none; audience = none; typ = record { now = [ 100, 112, 111, 112, 43, 106, 119, 116 ] }; typ_required = true; expiry_required = false;
+  leeway = future
+}
+
+-- The claims that this library looks at, for a key with this digest.
+pub record Claimed (expected : Expected) (members : List (List ℕ)) (issued : Option ℕ) (digest jti : List ℕ) (time : ℕ) : Type 0 where
+  pub has_jti : Found (bytes "jti") (λ value. Says value jti) members
+  pub method : Found (bytes "htm") (λ value. Says value expected.method.now) members
+  pub said : List ℕ
+  pub has_url : Found (bytes "htu") (λ value. Says value said) members
+  pub same_url : SameUrl expected.origin.now expected.target.now said
+  pub nonce : (expected.nonce ≡ NotAsked)
+    ⊎ ((nonces : RefValue (List (RefValue (List ℕ)))) × (one : RefValue (List ℕ)) × (expected.nonce ≡ OneOf nonces) × InList one nonces.now
+        × Found (bytes "nonce") (λ value. Says value one.now) members)
+  pub at : issued ≡ some time
+  pub not_old : expected.time ≤ time + expected.past
+  pub not_early : time ≤ expected.time + expected.future
+  pub purpose : (expected.purpose ≡ NewKey)
+    ⊎ (((jkt : RefValue (List ℕ)) × (expected.purpose ≡ SameKey jkt) × (jkt.now ≡ encode digest))
+      ⊎ ((it : Bound) × (expected.purpose ≡ AccessToken it) × (it.jkt.now ≡ encode digest)
+          × Found (bytes "ath") (λ value. Says value (encode (sha256 it.token.now))) members))
+
+all-right : (expected : Expected) (key : PublicKey) (members : List (List ℕ)) (issued : Option ℕ) (jti : List ℕ) (time : ℕ)
+  → Claimed expected members issued (print key) jti time → (why : Refusal) → Check why expected key issued members
+all-right expected key members issued jti time it =
+  every-check expected key issued members
+    ((jti, it.has_jti), (it.method, ((it.said, it.has_url, it.same_url), (nonce', ((time, it.at),
+      (subst (OldRight expected) (sym it.at) it.not_old,
+        (subst (EarlyRight expected) (sym it.at) it.not_early, (hash', (key', tt)))))))))
+  where
+    nonce' : NonceRight expected.nonce members
+    nonce' = elim it.nonce
+      [ inl is ↦ subst (λ n. NonceRight n members) (sym is) tt
+      | inr (nonces, one, is, (front, back, there), found) ↦
+          subst (λ n. NonceRight n members) (sym is) (subst (λ l. NonceIn l members) (sym there) (nonce-in front back members one found)) ]
+    hash' : HashRight expected.purpose members
+    hash' = elim it.purpose
+      [ inl is ↦ subst (λ p. HashRight p members) (sym is) tt
+      | inr (inl (jkt, is, _)) ↦ subst (λ p. HashRight p members) (sym is) tt
+      | inr (inr (bound, is, _, found)) ↦ subst (λ p. HashRight p members) (sym is) found ]
+    key' : KeyRight expected.purpose key
+    key' = elim it.purpose
+      [ inl is ↦ subst (λ p. KeyRight p key) (sym is) tt
+      | inr (inl (jkt, is, same)) ↦ subst (λ p. KeyRight p key) (sym is) same
+      | inr (inr (bound, is, same, _)) ↦ subst (λ p. KeyRight p key) (sym is) same ]
+
+abbrev pub answer : (expected : Expected) (digest jti : List ℕ) (time : ℕ) → Proof
+answer expected digest jti time =
+  record { jkt = encode digest; replay = sha256 (digest ++ jti); until = min (time + expected.past) (2 ^ 64 - 1) }
+
+pub enough-ES256 :
+  (expected : Expected) (key token header payload jti : List ℕ) (head_members members : List (List ℕ)) (claims : Claims) (time : ℕ)
+  → (expected.allowed ≡ Either) ⊎ (expected.allowed ≡ OnlyEs256) → HeaderOf token header → length header ≤ 1024 → length payload ≤ 4096
+  → ObjectOf header head_members → Found (bytes "alg") (λ value. Says value [ 69, 83, 50, 53, 54 ]) head_members
+  → Found (bytes "jwk") (λ value. ReadsP256 value key) head_members
+  → AcceptedES256 key token (dpop_policy expected.future) expected.time payload claims → ObjectOf payload members
+  → Claimed expected members claims.issued_at (p256_thumbprint key) jti time
+  → Accepted expected [ record { now = token } ] (answer expected (p256_thumbprint key) jti time)
+enough-ES256 expected key token header payload jti head_members members claims time may head short small head_object alg jwk good object it =
+  let allowed : allows expected.allowed Es256 ≡ true =
+    elim may [ inl is ↦ ap (λ a. allows a Es256) is | inr is ↦ ap (λ a. allows a Es256) is ] in
+  (P256Key key, payload, claims, members,
+    (record { now = token }, header, (refl, head, short), (head_members, head_object, (allowed, alg), jwk, tt), small, good),
+    object, all-right expected (P256Key key) members claims.issued_at jti time it,
+    (refl, (jti, it.has_jti, refl), (time, it.at, refl)))
+
+pub enough-EdDSA :
+  (expected : Expected) (key token header payload jti : List ℕ) (head_members members : List (List ℕ)) (claims : Claims) (time : ℕ)
+  → (expected.allowed ≡ Either) ⊎ (expected.allowed ≡ OnlyEdDsa) → HeaderOf token header → length header ≤ 1024 → length payload ≤ 4096
+  → ObjectOf header head_members → Found (bytes "alg") (λ value. Says value [ 69, 100, 68, 83, 65 ]) head_members
+  → Found (bytes "jwk") (λ value. ReadsKey value key) head_members → has_small_order key ≡ false
+  → AcceptedEdDSA key token (dpop_policy expected.future) expected.time payload claims → ObjectOf payload members
+  → Claimed expected members claims.issued_at (thumbprint key) jti time
+  → Accepted expected [ record { now = token } ] (answer expected (thumbprint key) jti time)
+enough-EdDSA expected key token header payload jti head_members members claims time may head short small head_object alg jwk strong good object it =
+  let allowed : allows expected.allowed EdDsa ≡ true =
+    elim may [ inl is ↦ ap (λ a. allows a EdDsa) is | inr is ↦ ap (λ a. allows a EdDsa) is ] in
+  (Ed25519Key key, payload, claims, members,
+    (record { now = token }, header, (refl, head, short), (head_members, head_object, (allowed, alg), jwk, strong), small, good),
+    object, all-right expected (Ed25519Key key) members claims.issued_at jti time it,
+    (refl, (jti, it.has_jti, refl), (time, it.at, refl)))
+
+-- ---- Replay
+
+-- The date of a token is the same in every reading.
+abbrev Parts : (token header payload : List ℕ) → Type 0
+Parts token header payload =
+  Bytes header × ((signature : List ℕ) × Bytes payload × Bytes signature × (token ≡ token_of header payload signature))
+
+parts : (key : PublicKey) (token header payload : List ℕ) → Bytes header → SignedBy key token header payload → Parts token header payload
+parts key token header payload fits signed = (fits, shaped key token header payload signed)
+
+payload-once : (token h h' p p' : List ℕ) → Parts token h p → Parts token h' p' → p ≡ p'
+payload-once token h h' p p' (fits, (s, p_fits, s_fits, is)) (fits', (s', p_fits', s_fits', is')) =
+  (token-unique h p s h' p' s' fits p_fits s_fits fits' p_fits' s_fits' (sym is ∙ is')).1
+
+issued-same : (before' after' : Expected) (lines : List (RefValue (List ℕ))) (key key' : PublicKey) (payload payload' : List ℕ)
+  (claims claims' : Claims) → Signed before' lines key payload claims → Signed after' lines key' payload' claims'
+  → claims.issued_at ≡ claims'.issued_at
+issued-same before' after' lines key key' payload payload' claims claims' (token, header, line, _, _, good) (token', header', line', _, _, good') =
+  let (tokens, _) = line-once lines token token' header header' line line' in
+  let same : payload ≡ payload' =
+    payload-once token'.now good.header good'.header payload payload'
+      (subst (λ t. Parts t good.header payload) (ap (λ t. t.now) tokens) (parts key token.now good.header payload good.header_bytes good.signed))
+      (parts key' token'.now good'.header payload' good'.header_bytes good'.signed) in
+  let a = good.right in
+  let b = good'.right in
+  let all : a.members ≡ b.members = members-once payload' a.members b.members (subst (λ p. ObjectOf p a.members) same a.object) b.object in
+  date-once (bytes "iat") b.members claims.issued_at claims'.issued_at
+    (subst (λ m. Date (bytes "iat") m claims.issued_at) all a.right.typed.iat) b.right.typed.iat
+
+
+-- After its last second a proof is refused, whatever else the server expects then, as long as `past` has not become longer.
+pub stale :
+  (before' after' : Expected) (lines : List (RefValue (List ℕ))) (one other : Proof) → Accepted before' lines one → after'.past ≤ before'.past
+  → after'.time < 2 ^ 64 → one.until < after'.time → Accepted after' lines other → ⊥
+stale before' after' lines one other (key, payload, claims, _, signed, _, _, (_, _, (time, at, until))) shorter fits late
+  (key', payload', claims', _, signed', _, checks, (_, _, (time', at', _))) =
+  let times : time ≡ time' = cc only (sym at ∙ issued-same before' after' lines key key' payload payload' claims claims' signed signed' ∙ at') in
+  let old : after'.time ≤ time' + after'.past = subst (OldRight after') at' (checks Old) in
+  absurd (omega only (times, old, shorter, fits, late, until))
+
+-- The same key and the same `jti` give the same 32 bytes, in every request.
+pub same-replay :
+  (one' other' : Expected) (lines lines' : List (RefValue (List ℕ))) (one other : Proof) (a : Plain one' lines one) (b : Plain other' lines' other)
+  → a.digest ≡ b.digest → a.jti ≡ b.jti → one.replay ≡ other.replay
+same-replay one' other' lines lines' one other a b keys jtis = a.replay ∙ (λ i. sha256 (keys i ++ jtis i)) ∙ sym b.replay
+
+-- What is hashed for them is another text if the key or the `jti` is another one. So two such proofs get the same 32 bytes only if somebody
+-- finds a collision of SHA-256.
+pub replay-apart :
+  (digest digest' jti jti' : List ℕ) → length digest ≡ length digest' → digest ++ jti ≡ digest' ++ jti' → (digest ≡ digest') × (jti ≡ jti')
+replay-apart digest digest' jti jti' long is =
+  (sym (take_left digest jti) ∙ (λ i. take (long i) (is i)) ∙ take_left digest' jti',
+    sym (drop_left digest jti) ∙ (λ i. drop (long i) (is i)) ∙ drop_left digest' jti')
+
+pub digest-long : (key : PublicKey) → length (print key) ≡ 32
+digest-long (P256Key key) = length-sha256 (p256_json key)
+digest-long (Ed25519Key key) = length-sha256 (key_json key)
+
+-- The thumbprint comes out for every answer but one.
+pub after-first : (jkt : List ℕ) → after First jkt ≡ some jkt
+after-first jkt = refl
+
+pub after-unchecked : (jkt : List ℕ) → after NotChecked jkt ≡ some jkt
+after-unchecked jkt = refl
+
+pub after-seen : (jkt : List ℕ) → after Seen jkt ≡ none
+after-seen jkt = refl

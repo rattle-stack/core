@@ -1,0 +1,249 @@
+-- A request has at most one right proof, and then no reason fits. A reason is the only one of its stage.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌^◌
+from Rattle.stack_dpop.specs.Defs use
+    Accepted, AtHeader, Because, BecauseHeader, BecauseKey, BecauseToken, Check, Fails, HeaderIn, IsProof, Named, Reads, Signed, SignedBy,
+    Signer, Strong, alg_of, name, policy_of, print
+from Rattle.stack_dpop.types use
+    Alg, Algorithm, Allowed, BadKey, Ed25519Key, EdDsa, Early, Es256, Expected, Header, Jti, Jwt, Malformed, Method, Missing, NoKey, NoTime,
+    Nonce, Old, OtherKey, P256Key, Proof, PublicKey, Refusal, Repeated, TokenHash, Url, WeakKey
+from Rattle.stack_json.specs.Defs use Picks, Says
+from Rattle.stack_json.specs.Lemmas.Sayings use says_same
+from Rattle.stack_jwk.specs.Lemmas.Keys use reads-faultless, reads-faultless-P256, reads-once, reads-once-P256
+from Rattle.stack_jwt.specs.Defs use Accepted as JwtAccepted, Flawed, Found, HeaderOf, ObjectOf, Signing
+from Rattle.stack_jwt.specs.Lemmas.Members use found-value, members-once
+from Rattle.stack_jwt.specs.Lemmas.Rules use
+    Shaped, header-once, right-faultless, right-once, shaped-ES256, shaped-EdDSA, signed-header, signed-once
+from Rattle.stack_jwt.types use Claims, Refusal as JwtRefusal
+use Rattle.stack_jwt.types as jwt
+from Rattle.stack_sha256.specs.Defs use sha256
+from RattleGenerated.Prelude use Err, Ok, Result, min
+from RattleOwnership.References use RefValue
+from native.List use length
+from std.List use List, ◌++◌, [], ◌∷◌
+from std.Option use Option
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- What a string member says is one text.
+pub says-once : (name : List ℕ) (members : List (List ℕ)) (one other : List ℕ) → Found name (λ value. Says value one) members
+  → Found name (λ value. Says value other) members → one ≡ other
+says-once name members one other (value, picks, is) that =
+  says_same value one other is (found-value name members (λ value. Says value other) value picks that)
+
+-- ---- Keys
+
+names-differ : bytes "ES256" ≡ bytes "EdDSA" → ⊥
+names-differ is = grind only is
+
+name-once : (one other : Alg) → name one ≡ name other → one ≡ other
+name-once Es256 Es256 _ = refl
+name-once Es256 EdDsa is = absurd (names-differ is)
+name-once EdDsa Es256 is = absurd (names-differ (sym is))
+name-once EdDsa EdDsa _ = refl
+
+pub named-once : (allowed : Allowed) (one other : Alg) (members : List (List ℕ)) → Named allowed one members → Named allowed other members
+  → one ≡ other
+named-once allowed one other members (_, is) (_, that) = name-once one other (says-once (bytes "alg") members (name one) (name other) is that)
+
+reads-key-once : (one other : PublicKey) (value : List ℕ) → alg_of one ≡ alg_of other → Reads one value → Reads other value → one ≡ other
+reads-key-once (P256Key a) (P256Key b) value _ is that = ap P256Key (reads-once-P256 value a b is that)
+reads-key-once (P256Key a) (Ed25519Key b) value same _ _ = absurd (cc only same)
+reads-key-once (Ed25519Key a) (P256Key b) value same _ _ = absurd (cc only same)
+reads-key-once (Ed25519Key a) (Ed25519Key b) value _ is that = ap Ed25519Key (reads-once value a b is that)
+
+pub signer-once : (allowed : Allowed) (header : List ℕ) (one other : PublicKey) → Signer allowed header one → Signer allowed header other
+  → one ≡ other
+signer-once allowed header one other (members, object, named, (value, picks, reads), _) (members', object', named', found', _) =
+  let same : members' ≡ members = members-once header members' members object' object in
+  let algs : alg_of one ≡ alg_of other =
+    named-once allowed (alg_of one) (alg_of other) members named (subst (Named allowed (alg_of other)) same named') in
+  reads-key-once one other value algs reads
+    (found-value (bytes "jwk") members (Reads other) value picks (subst (Found (bytes "jwk") (Reads other)) same found'))
+
+pub key-faultless : (key : PublicKey) (why : Rattle.stack_jwk.types.Refusal) (value : List ℕ) → Reads key value → BecauseKey (alg_of key) why value → ⊥
+key-faultless (P256Key key) why value = reads-faultless-P256 why value key
+key-faultless (Ed25519Key key) why value = reads-faultless why value key
+
+-- A header with a right key has nothing wrong with it.
+pub signer-never : (why : Refusal) (allowed : Allowed) (header : List ℕ) (key : PublicKey) → Signer allowed header key
+  → BecauseHeader why allowed header → ⊥
+signer-never Header allowed header key (members, object, _, _, _) bad = bad members object
+signer-never Algorithm allowed header key (members, object, named, _, _) (members', object', bad) =
+  bad (alg_of key) (subst (Named allowed (alg_of key)) (members-once header members members' object object') named)
+signer-never NoKey allowed header key (members, object, _, (value, picks, _), _) (members', object', (_, bad)) =
+  bad value (subst (λ m. Picks (bytes "jwk") m [ value ]) (members-once header members members' object object') picks)
+signer-never (BadKey why) allowed header key (members, object, named, found, _) (members', object', (alg, value, named', picks', bad)) =
+  let same : members ≡ members' = members-once header members members' object object' in
+  let algs : alg ≡ alg_of key = named-once allowed alg (alg_of key) members' named' (subst (Named allowed (alg_of key)) same named) in
+  key-faultless key why value
+    (found-value (bytes "jwk") members' (Reads key) value picks' (subst (Found (bytes "jwk") (Reads key)) same found))
+    (subst (λ a. BecauseKey a why value) algs bad)
+signer-never WeakKey allowed header key (members, object, named, found, strong) (members', object', (key', named', found', weak)) =
+  let same : members ≡ members' = members-once header members members' object object' in
+  let algs : alg_of key ≡ alg_of key' =
+    named-once allowed (alg_of key) (alg_of key') members' (subst (Named allowed (alg_of key)) same named) named' in
+  let (value, picks, reads) = found' in
+  let keys : key ≡ key' =
+    reads-key-once key key' value algs
+      (found-value (bytes "jwk") members' (Reads key) value picks (subst (Found (bytes "jwk") (Reads key)) same found)) reads in
+  weak (subst Strong keys strong)
+signer-never Missing allowed header key _ bad = bad
+signer-never Repeated allowed header key _ bad = bad
+signer-never Malformed allowed header key _ bad = bad
+signer-never (Jwt _) allowed header key _ bad = bad
+signer-never Jti allowed header key _ bad = bad
+signer-never Method allowed header key _ bad = bad
+signer-never Url allowed header key _ bad = bad
+signer-never Nonce allowed header key _ bad = bad
+signer-never NoTime allowed header key _ bad = bad
+signer-never Old allowed header key _ bad = bad
+signer-never Early allowed header key _ bad = bad
+signer-never TokenHash allowed header key _ bad = bad
+signer-never OtherKey allowed header key _ bad = bad
+
+-- ---- The signed token
+
+pub shaped : (key : PublicKey) (token : List ℕ) → Shaped (SignedBy key token) token
+shaped (P256Key key) token = shaped-ES256 key token
+shaped (Ed25519Key key) token = shaped-EdDSA key token
+
+pub one-line : (one other : RefValue (List ℕ)) → [ one ] ≡ [ other ] → one ≡ other
+one-line one other is = cc only is
+
+-- The line, its header and its key are those of every other reading.
+pub line-once : (lines : List (RefValue (List ℕ))) (token token' : RefValue (List ℕ)) (header header' : List ℕ)
+  → HeaderIn lines token header → HeaderIn lines token' header' → (token ≡ token') × (header ≡ header')
+line-once lines token token' header header' (is, head, _) (is', head', _) =
+  let same : token ≡ token' = one-line token token' (sym is ∙ is') in
+  (same, header-once token'.now header header' (subst (λ t. HeaderOf t.now header) same head) head')
+
+pub signed-same : (expected : Expected) (lines : List (RefValue (List ℕ))) (key key' : PublicKey) (payload payload' : List ℕ)
+  (claims claims' : Claims) → Signed expected lines key payload claims → Signed expected lines key' payload' claims'
+  → (key ≡ key') × (payload ≡ payload') × (claims ≡ claims')
+signed-same expected lines key key' payload payload' claims claims'
+  (token, header, line, signer, _, good) (token', header', line', signer', _, good') =
+  let (tokens, headers) = line-once lines token' token header' header line' line in
+  let keys : key' ≡ key = signer-once expected.allowed header key' key (subst (λ h. Signer expected.allowed h key') headers signer') signer in
+  let that : JwtAccepted (SignedBy key token.now) (name (alg_of key)) (policy_of expected) expected.time payload' claims' =
+    subst (λ t. JwtAccepted (SignedBy key t.now) (name (alg_of key)) (policy_of expected) expected.time payload' claims') tokens
+      (subst (λ k. JwtAccepted (SignedBy k token'.now) (name (alg_of k)) (policy_of expected) expected.time payload' claims') keys good') in
+  let (h, p) =
+    signed-once (SignedBy key token.now) token.now good.header that.header payload payload' (shaped key token.now) good.header_bytes
+      that.header_bytes good.signed that.signed in
+  (sym keys, p,
+    right-once (name (alg_of key)) (policy_of expected) expected.time that.header payload' claims claims'
+      (subst (λ x. Rattle.stack_jwt.specs.Defs.Right (name (alg_of key)) (policy_of expected) expected.time x payload' claims) h
+        (subst (λ x. Rattle.stack_jwt.specs.Defs.Right (name (alg_of key)) (policy_of expected) expected.time good.header x claims) p good.right))
+      that.right)
+
+pub proof-once : (expected : Expected) (key : PublicKey) (issued : Option ℕ) (members : List (List ℕ)) (one other : Proof)
+  → IsProof expected key issued members one → IsProof expected key issued members other → one ≡ other
+proof-once expected key issued members one other (jkt, (jti, found, replay), (time, at, until)) (jkt', (jti', found', replay'), (time', at', until')) =
+  let jtis : jti ≡ jti' = says-once (bytes "jti") members jti jti' found found' in
+  let times : time ≡ time' = cc only (sym at ∙ at') in
+  let a : one.jkt ≡ other.jkt = jkt ∙ sym jkt' in
+  let b : one.replay ≡ other.replay = replay ∙ ap (λ t. sha256 (print key ++ t)) jtis ∙ sym replay' in
+  let c : one.until ≡ other.until = until ∙ ap (λ t. min (t + expected.past) (2 ^ 64 - 1)) times ∙ sym until' in
+  λ i. record { jkt = a i; replay = b i; until = c i }
+
+pub accepted-once : (expected : Expected) (lines : List (RefValue (List ℕ))) (one other : Proof) → Accepted expected lines one
+  → Accepted expected lines other → one ≡ other
+accepted-once expected lines one other (key, payload, claims, members, signed, object, _, is) (key', payload', claims', members', signed', object', _, is') =
+  let (keys, payloads, all) = signed-same expected lines key' key payload' payload claims' claims signed' signed in
+  let same : members' ≡ members = members-once payload members' members (subst (λ p. ObjectOf p members') payloads object') object in
+  proof-once expected key claims.issued_at members one other is
+    (subst (λ m. IsProof expected key claims.issued_at m other) same
+      (subst (λ c. IsProof expected key c.issued_at members' other) all (subst (λ k. IsProof expected k claims'.issued_at members' other) keys is')))
+
+-- ---- No reason fits a right proof
+
+flawed-never : (why : JwtRefusal) (Signed' : Signing) (algorithm : List ℕ) (policy : Rattle.stack_jwt.types.Policy) (now : ℕ)
+  (token payload : List ℕ) (claims : Claims) → Shaped Signed' token → JwtAccepted Signed' algorithm policy now payload claims
+  → Flawed Signed' why algorithm policy now → ⊥
+flawed-never why Signed' algorithm policy now token payload claims shape is (header, payload', fits, signed, fault) =
+  let (h, p) = signed-once Signed' token is.header header payload payload' shape is.header_bytes fits is.signed signed in
+  right-faultless why algorithm policy now is.header payload claims is.right
+    (subst (λ x. Rattle.stack_jwt.specs.Defs.Fault why algorithm policy now x payload) (sym h)
+      (subst (λ x. Rattle.stack_jwt.specs.Defs.Fault why algorithm policy now header x) (sym p) fault))
+
+pub token-never : (why : JwtRefusal) (Signed' : Signing) (algorithm : List ℕ) (policy : Rattle.stack_jwt.types.Policy) (now : ℕ)
+  (token payload : List ℕ) (claims : Claims) (room : ℕ) → Shaped Signed' token → JwtAccepted Signed' algorithm policy now payload claims
+  → length payload ≤ room → Rattle.stack_jwt.specs.Defs.Because why Signed' algorithm policy now token room → ⊥
+token-never jwt.Malformed Signed' algorithm policy now token payload claims room shape is fits bad =
+  absurd (omega only (is.short, bad is.header (signed-header Signed' token is.header payload shape is.header_bytes is.signed)))
+token-never jwt.NoRoom Signed' algorithm policy now token payload claims room shape is fits bad =
+  let (signature, _, _, parts) = shape is.header payload is.signed in
+  absurd (omega only (fits, bad is.header payload signature parts))
+token-never jwt.Signature Signed' algorithm policy now token payload claims room shape is fits bad = bad is.header payload is.header_bytes is.signed
+token-never jwt.Header Signed' algorithm policy now token payload claims room shape is fits bad =
+  flawed-never jwt.Header Signed' algorithm policy now token payload claims shape is bad
+token-never jwt.Algorithm Signed' algorithm policy now token payload claims room shape is fits bad =
+  flawed-never jwt.Algorithm Signed' algorithm policy now token payload claims shape is bad
+token-never jwt.Critical Signed' algorithm policy now token payload claims room shape is fits bad =
+  flawed-never jwt.Critical Signed' algorithm policy now token payload claims shape is bad
+token-never jwt.Typ Signed' algorithm policy now token payload claims room shape is fits bad =
+  flawed-never jwt.Typ Signed' algorithm policy now token payload claims shape is bad
+token-never jwt.Payload Signed' algorithm policy now token payload claims room shape is fits bad =
+  flawed-never jwt.Payload Signed' algorithm policy now token payload claims shape is bad
+token-never jwt.Claim Signed' algorithm policy now token payload claims room shape is fits bad =
+  flawed-never jwt.Claim Signed' algorithm policy now token payload claims shape is bad
+token-never jwt.NoExpiry Signed' algorithm policy now token payload claims room shape is fits bad =
+  flawed-never jwt.NoExpiry Signed' algorithm policy now token payload claims shape is bad
+token-never jwt.Expired Signed' algorithm policy now token payload claims room shape is fits bad =
+  flawed-never jwt.Expired Signed' algorithm policy now token payload claims shape is bad
+token-never jwt.TooEarly Signed' algorithm policy now token payload claims room shape is fits bad =
+  flawed-never jwt.TooEarly Signed' algorithm policy now token payload claims shape is bad
+token-never jwt.Issuer Signed' algorithm policy now token payload claims room shape is fits bad =
+  flawed-never jwt.Issuer Signed' algorithm policy now token payload claims shape is bad
+token-never jwt.Audience Signed' algorithm policy now token payload claims room shape is fits bad =
+  flawed-never jwt.Audience Signed' algorithm policy now token payload claims shape is bad
+
+fails-never : (why : Refusal) (expected : Expected) (lines : List (RefValue (List ℕ))) (proof : Proof) → Accepted expected lines proof
+  → Fails why expected lines → ⊥
+fails-never why expected lines proof (key, payload, claims, members, signed, object, checks, _) (key', payload', claims', members', signed', object', _, bad) =
+  let (keys, payloads, all) = signed-same expected lines key key' payload payload' claims claims' signed signed' in
+  let same : members ≡ members' = members-once payload' members members' (subst (λ p. ObjectOf p members) payloads object) object' in
+  bad (subst (λ m. Check why expected key' claims'.issued_at m) same
+    (subst (λ c. Check why expected key' c.issued_at members) all (subst (λ k. Check why expected k claims.issued_at members) keys (checks why))))
+
+header-never : (why : Refusal) (expected : Expected) (lines : List (RefValue (List ℕ))) (proof : Proof) → Accepted expected lines proof
+  → AtHeader why expected lines → ⊥
+header-never why expected lines proof (key, _, _, _, (token, header, line, signer, _, _), _, _, _) (token', header', line', bad) =
+  signer-never why expected.allowed header key signer
+    (subst (BecauseHeader why expected.allowed) (line-once lines token' token header' header line' line).1 bad)
+
+pub accepted-never : (why : Refusal) (expected : Expected) (lines : List (RefValue (List ℕ))) (proof : Proof) → Accepted expected lines proof
+  → Because why expected lines → ⊥
+accepted-never Missing expected lines proof (_, _, _, _, (token, _, (is, _, _), _, _, _), _, _, _) bad = absurd (cc only (sym is ∙ bad))
+accepted-never Repeated expected lines proof (_, _, _, _, (token, _, (is, _, _), _, _, _), _, _, _) (one, two, more, bad) = absurd (cc only (sym is ∙ bad))
+accepted-never Malformed expected lines proof (_, _, _, _, (token, header, (is, head, short), _, _, _), _, _, _) (token', is', bad) =
+  bad header (is', subst (λ t. HeaderOf t.now header) (one-line token token' (sym is ∙ is')) head, short)
+accepted-never Header expected lines proof is bad = header-never Header expected lines proof is bad
+accepted-never Algorithm expected lines proof is bad = header-never Algorithm expected lines proof is bad
+accepted-never NoKey expected lines proof is bad = header-never NoKey expected lines proof is bad
+accepted-never (BadKey why) expected lines proof is bad = header-never (BadKey why) expected lines proof is bad
+accepted-never WeakKey expected lines proof is bad = header-never WeakKey expected lines proof is bad
+accepted-never (Jwt why) expected lines proof (key, payload, claims, _, (token, header, line, signer, fits, good), _, _, _) (token', header', key', line', signer', bad) =
+  let (tokens, headers) = line-once lines token' token header' header line' line in
+  let keys : key' ≡ key = signer-once expected.allowed header key' key (subst (λ h. Signer expected.allowed h key') headers signer') signer in
+  token-never why (SignedBy key token.now) (name (alg_of key)) (policy_of expected) expected.time token.now payload claims 4096
+    (shaped key token.now) good fits
+    (subst (λ t. BecauseToken why key t.now expected) tokens (subst (λ k. BecauseToken why k token'.now expected) keys bad))
+accepted-never Jti expected lines proof is bad = fails-never Jti expected lines proof is bad
+accepted-never Method expected lines proof is bad = fails-never Method expected lines proof is bad
+accepted-never Url expected lines proof is bad = fails-never Url expected lines proof is bad
+accepted-never Nonce expected lines proof is bad = fails-never Nonce expected lines proof is bad
+accepted-never NoTime expected lines proof is bad = fails-never NoTime expected lines proof is bad
+accepted-never Old expected lines proof is bad = fails-never Old expected lines proof is bad
+accepted-never Early expected lines proof is bad = fails-never Early expected lines proof is bad
+accepted-never TokenHash expected lines proof is bad = fails-never TokenHash expected lines proof is bad
+accepted-never OtherKey expected lines proof is bad = fails-never OtherKey expected lines proof is bad
+
+-- From a right answer to the only answer.
+pub answer-only :
+  (expected : Expected) (lines : List (RefValue (List ℕ))) (result : Result Proof Refusal)
+  → ((proof : Proof) → result ≡ Ok proof → Accepted expected lines proof) → ((why : Refusal) → result ≡ Err why → Because why expected lines)
+  → (proof : Proof) → Accepted expected lines proof → result ≡ Ok proof
+answer-only expected lines (Ok found) good bad proof is = ap Ok (accepted-once expected lines found proof (good found refl) is)
+answer-only expected lines (Err why) good bad proof is = absurd (accepted-never why expected lines proof is (bad why refl))

@@ -1,0 +1,148 @@
+//! Use stack_dpop from another crate, and run the generated cases. It returns zero, or the number of the first group of cases with one that
+//! fails.
+#![total]
+
+mod cases;
+
+use stack_dpop::{Allowed, Binding, Bound, Expected, Nonces, Proof, Purpose, Refusal, Replay, binding, check};
+
+ghost { use Rattle.stack_dpop.specs as dpop };
+ghost { use Rattle.stack_dpop.types as types_of };
+
+/// The second example of the README: what a server answers if it does not serve.
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub enum Answer {
+    /// `invalid_token`: the token is tied to another key, or to none. At the token endpoint `invalid_grant`.
+    InvalidToken,
+    /// `use_dpop_nonce`, and a new nonce in `DPoP-Nonce`.
+    NewNonce,
+    /// `invalid_dpop_proof`.
+    InvalidProof,
+}
+
+/// A request with `Authorization: DPoP` at a protected resource. `claims` are those of the access token, which was checked before. What
+/// `wanted` says about the purpose does not matter. Proved from the contracts.
+fn protect(lines: &[&[u8]], token: &[u8], claims: &[u8], wanted: Expected<'_>) -> Result<Proof, Answer>
+    ensures served {
+        (proof : _) → result ≡ Ok proof
+            → (jkt : List ℕ) × dpop.BoundTo claims.now jkt × dpop.Accepted (specs.for_token token.now jkt wanted) lines.now proof
+    }
+    ensures always {
+        (jkt : List ℕ) (proof : _) → dpop.BoundTo claims.now jkt → dpop.Accepted (specs.for_token token.now jkt wanted) lines.now proof
+            → result ≡ Ok proof
+    }
+    ensures invalid_token {
+        result ≡ Err types.InvalidToken
+            → (jkt : List ℕ) → dpop.BoundTo claims.now jkt → dpop.Because types_of.OtherKey (specs.for_token token.now jkt wanted) lines.now
+    }
+    ensures not_bound { ((jkt : List ℕ) → dpop.BoundTo claims.now jkt → ⊥) → result ≡ Err types.InvalidToken }
+    ensures other_key {
+        (jkt : List ℕ) → dpop.BoundTo claims.now jkt → dpop.Because types_of.OtherKey (specs.for_token token.now jkt wanted) lines.now
+            → result ≡ Err types.InvalidToken
+    }
+    ensures new_nonce {
+        result ≡ Err types.NewNonce
+            → (jkt : List ℕ) × dpop.BoundTo claims.now jkt × dpop.Because types_of.Nonce (specs.for_token token.now jkt wanted) lines.now
+    }
+    ensures nonce_needed {
+        (jkt : List ℕ) → dpop.BoundTo claims.now jkt → dpop.Because types_of.Nonce (specs.for_token token.now jkt wanted) lines.now
+            → result ≡ Err types.NewNonce
+    }
+{
+    let Binding::ToKey(jkt) = binding(claims) else { return Err(Answer::InvalidToken); };
+    match check(lines, Expected { purpose: Purpose::AccessToken(Bound { token, jkt: &jkt }), ..wanted }) {
+        Ok(proof) => Ok(proof),
+        Err(Refusal::OtherKey) => Err(Answer::InvalidToken),
+        Err(Refusal::Nonce) => Err(Answer::NewNonce),
+        Err(_) => Err(Answer::InvalidProof),
+    }
+}
+
+/// A request with `Authorization: Bearer`. Only a token that is tied to no key may come like that. Proved from the contracts.
+fn bearer(claims: &[u8]) -> bool
+    ensures only { result ≡ true → dpop.Unbound claims.now }
+    ensures always { dpop.Unbound claims.now → result ≡ true }
+{
+    binding(claims) == Binding::NotBound
+}
+
+/// The third example: a token request. `tied` is the thumbprint that the refresh token is tied to, or the `dpop_jkt` of the code. What `wanted`
+/// says about the purpose does not matter. Proved from the contracts.
+fn token_request(lines: &[&[u8]], tied: Option<&[u8]>, wanted: Expected<'_>) -> Result<Proof, Answer>
+    ensures served { (proof : _) → result ≡ Ok proof → dpop.Accepted (specs.for_key tied wanted) lines.now proof }
+    ensures always { (proof : _) → dpop.Accepted (specs.for_key tied wanted) lines.now proof → result ≡ Ok proof }
+    ensures invalid_token { result ≡ Err types.InvalidToken → dpop.Because types_of.OtherKey (specs.for_key tied wanted) lines.now }
+    ensures other_key { dpop.Because types_of.OtherKey (specs.for_key tied wanted) lines.now → result ≡ Err types.InvalidToken }
+    ensures new_nonce { result ≡ Err types.NewNonce → dpop.Because types_of.Nonce (specs.for_key tied wanted) lines.now }
+    ensures nonce_needed { dpop.Because types_of.Nonce (specs.for_key tied wanted) lines.now → result ≡ Err types.NewNonce }
+{
+    let purpose = match tied {
+        Some(jkt) => Purpose::SameKey(jkt),
+        None => Purpose::NewKey,
+    };
+    match check(lines, Expected { purpose, ..wanted }) {
+        Ok(proof) => Ok(proof),
+        Err(Refusal::OtherKey) => Err(Answer::InvalidToken),
+        Err(Refusal::Nonce) => Err(Answer::NewNonce),
+        Err(_) => Err(Answer::InvalidProof),
+    }
+}
+
+/// The last step of both. `new` says whether `replay` was new in the store. What comes back is the thumbprint, and None for a replay.
+fn finish(proof: Proof, new: bool) -> Option<[u8; 43]>
+    ensures value { result ≡ elim new [ true ↦ Some proof.jkt | false ↦ None ] }
+{
+    proof.finish(if new { Replay::First } else { Replay::Seen })
+}
+
+/// The bytes of an answer, for the cases.
+fn accepts(lines: &[&[u8]], expected: Expected<'_>, jkt: &[u8; 43], replay: &[u8; 32], until: u64) -> bool {
+    match check(lines, expected) {
+        Ok(proof) => {
+            let same = proof.replay() == *replay && proof.until() == until;
+            proof.finish(Replay::First) == Some(*jkt) && same
+        }
+        Err(_) => false,
+    }
+}
+
+fn refuses(lines: &[&[u8]], expected: Expected<'_>, why: Refusal) -> bool {
+    match check(lines, expected) {
+        Ok(proof) => proof.finish(Replay::Seen).is_some(),
+        Err(found) => found == why,
+    }
+}
+
+fn resource(lines: &[&[u8]], claims: &[u8], expected: Expected<'_>, answer: Option<Answer>) -> bool {
+    let token: &[u8] = b"Kz~8mXK1EalYznwH-LC-1fBAo.4Ljp~zsPE_NeO.gxU";
+    match protect(lines, token, claims, expected) {
+        Ok(proof) => finish(proof, true).is_some() && answer.is_none(),
+        Err(found) => answer == Some(found),
+    }
+}
+
+fn tokens(lines: &[&[u8]], tied: Option<&[u8]>, expected: Expected<'_>, answer: Option<Answer>) -> bool {
+    match token_request(lines, tied, expected) {
+        Ok(proof) => finish(proof, false).is_none() && answer.is_none(),
+        Err(found) => answer == Some(found),
+    }
+}
+
+/// The server of the RFC's token request.
+fn server<'a>(time: u64, purpose: Purpose<'a>) -> Expected<'a> {
+    Expected {
+        method: b"POST",
+        origin: b"https://server.example.com",
+        target: b"/token",
+        time,
+        past: 300,
+        future: 5,
+        allowed: Allowed::Either,
+        nonce: Nonces::NotAsked,
+        purpose,
+    }
+}
+
+fn main() -> u8 {
+    cases::all()
+}

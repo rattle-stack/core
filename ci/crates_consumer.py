@@ -97,6 +97,7 @@ TESTS = [
     ("codeflow/tests", "codeflow_vectors", "codeflow"),
     ("localgate/tests", "localgate_vectors", "localgate"),
     ("mcpmeta/tests", "mcpmeta_vectors", "mcpmeta"),
+    ("dpop/tests", "dpop_vectors", "dpop"),
 ]
 FOLDERS = ("src", "specs", "lemmas", "proofs")
 MODULE = """bazel_dep(name = "rattle")

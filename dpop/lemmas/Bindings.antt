@@ -1,0 +1,79 @@
+-- The key in an access token.
+
+from Prim.Native.Nat use ℕ
+from Rattle.stack_dpop.specs.Defs use BoundTo, IsBinding, IsPrint, Unbound, jkt_of, print
+from Rattle.stack_dpop.types use Binding, Ed25519Key, NotBound, Otherwise, P256Key, PublicKey, ToKey
+from Rattle.stack_json.specs.Defs use ObjectText, Picks, Says
+from Rattle.stack_json.specs.Lemmas.Sayings use says_same
+from Rattle.stack_jwk.specs.Defs use key_json, p256_json
+from Rattle.stack_jwk.specs.Lemmas.Keys use object-once
+from Rattle.stack_jws.specs.Defs use Bytes, text_size
+from Rattle.stack_jws.specs.Lemmas.RoundTrip use length-encode
+from Rattle.stack_jwt.specs.Defs use Found, ObjectOf
+from Rattle.stack_jwt.specs.Lemmas.Members use found-value, members-once, not-both
+from Rattle.stack_sha256.specs.Lemmas.Blocks use AllBytes, all_bytes-sha256, length-sha256
+from native.List use length
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+pub inner-once : (members one other : List (List ℕ)) → Found (bytes "cnf") (ObjectText 127 one) members
+  → Found (bytes "cnf") (ObjectText 127 other) members → one ≡ other
+inner-once members one other (value, picks, object) that =
+  object-once value one other object (found-value (bytes "cnf") members (ObjectText 127 other) value picks that)
+
+print-once : (members : List (List ℕ)) (one other : List ℕ) → Found (bytes "jkt") (IsPrint one) members
+  → Found (bytes "jkt") (IsPrint other) members → one ≡ other
+print-once members one other (value, picks, (_, is)) that =
+  says_same value one other is (found-value (bytes "jkt") members (IsPrint other) value picks that).1
+
+pub bound-once : (claims one other : List ℕ) → BoundTo claims one → BoundTo claims other → one ≡ other
+bound-once claims one other (members, inner, object, found, print) (members', inner', object', found', print') =
+  let same : members' ≡ members = members-once claims members' members object' object in
+  let inners : inner' ≡ inner = inner-once members inner' inner (subst (Found (bytes "cnf") (ObjectText 127 inner')) same found') found in
+  print-once inner one other print (subst (Found (bytes "jkt") (IsPrint other)) inners print')
+
+pub not-both-ways : (claims jkt : List ℕ) → Unbound claims → BoundTo claims jkt → ⊥
+not-both-ways claims jkt (members, object, none') (members', inner, object', found, _) =
+  not-both (bytes "cnf") members (ObjectText 127 inner) none'
+    (subst (Found (bytes "cnf") (ObjectText 127 inner)) (members-once claims members' members object' object) found)
+
+-- There is one answer for each text.
+pub binding-once : (claims : List ℕ) (one other : Binding) → IsBinding one claims → IsBinding other claims → one ≡ other
+binding-once claims NotBound NotBound _ _ = refl
+binding-once claims NotBound (ToKey jkt) is that = absurd (not-both-ways claims jkt is that)
+binding-once claims NotBound Otherwise is that = absurd (that.0 is)
+binding-once claims (ToKey jkt) NotBound is that = absurd (not-both-ways claims jkt that is)
+binding-once claims (ToKey one) (ToKey other) is that = ap ToKey (bound-once claims one other is that)
+binding-once claims (ToKey jkt) Otherwise is that = absurd (that.1 jkt is)
+binding-once claims Otherwise NotBound is that = absurd (is.0 that)
+binding-once claims Otherwise (ToKey jkt) is that = absurd (is.1 jkt that)
+binding-once claims Otherwise Otherwise _ _ = refl
+
+-- ---- From outside: the names and lengths are written out here.
+
+all-bytes : (list : List ℕ) → AllBytes list → Bytes list
+all-bytes [] _ = tt
+all-bytes (c ∷ rest) (fits, more) = (fits, all-bytes rest more)
+
+print-bytes : (key : PublicKey) → (length (print key) ≡ 32) × Bytes (print key)
+print-bytes (P256Key key) = (length-sha256 (p256_json key), all-bytes (print (P256Key key)) (all_bytes-sha256 (p256_json key)))
+print-bytes (Ed25519Key key) = (length-sha256 (key_json key), all-bytes (print (Ed25519Key key)) (all_bytes-sha256 (key_json key)))
+
+-- Claims with {"cnf":{"jkt":...}}, and there the thumbprint of a key, are tied to this key. So `binding` and `check` fit together.
+pub tied-to : (key : PublicKey) (claims : List ℕ) (members inner : List (List ℕ)) → ObjectOf claims members
+  → Found [ 99, 110, 102 ] (ObjectText 127 inner) members → Found [ 106, 107, 116 ] (λ value. Says value (jkt_of key)) inner
+  → BoundTo claims (jkt_of key)
+tied-to key claims members inner object cnf (value, picks, says) =
+  (members, inner, object, cnf, (value, picks, ((print key, print-bytes key, refl), says)))
+
+-- In the other direction: what a token is tied to stands in it, and has 43 characters.
+pub stands : (claims jkt : List ℕ) → BoundTo claims jkt
+  → (length jkt ≡ 43) × ((members inner : List (List ℕ)) × ObjectOf claims members × Found [ 99, 110, 102 ] (ObjectText 127 inner) members
+      × Found [ 106, 107, 116 ] (λ value. Says value jkt) inner)
+stands claims jkt (members, inner, object, cnf, (value, picks, ((digest, (long, _), is), says))) =
+  (ap length is ∙ length-encode digest ∙ ap text_size long, (members, inner, object, cnf, (value, picks, says)))
+
+-- A bearer token has no `cnf` at all, whatever its value is.
+pub free : (claims : List ℕ) (members : List (List ℕ)) → Unbound claims → ObjectOf claims members → Picks [ 99, 110, 102 ] members []
+free claims members (members', object', none') object = subst (λ m. Picks [ 99, 110, 102 ] m []) (members-once claims members' members object' object) none'

@@ -1,0 +1,402 @@
+-- What a right DPoP proof is: RFC 9449, section 4.3, whose text is quoted here. A byte is a natural number below 256, and a text is the
+-- list of its bytes.
+--
+-- The signature, the header and the registered claims are those of stack_jwt, keys are those of stack_jwk, JSON is that of stack_json, and
+-- URLs are those of stack_weburl. `Found name Kind members` means that one member and no other has the name, and that its value is of
+-- this kind. `Says value text` means that the value is a string that says this text when its escapes are read.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌≤◌, ◌^◌
+from Rattle.stack_dpop.types use
+    AccessToken, Alg, Algorithm, Allowed, BadKey, Binding, Ed25519Key, EdDsa, Either, Early, Es256, Expected, First, Header, Jti, Jwt,
+    Malformed, Method, Missing, NewKey, NoKey, NoTime, Nonce, Nonces, NotAsked, NotBound, NotChecked, Old, OneOf, OnlyEdDsa, OnlyEs256,
+    OtherKey, Otherwise, P256Key, Proof, PublicKey, Purpose, Refusal, Repeated, Replay, SameKey, Seen, ToKey, TokenHash, Url, WeakKey
+from Rattle.stack_ed25519.specs.Defs use has_small_order
+from Rattle.stack_json.specs.Defs use ObjectText, Picks, Says
+from Rattle.stack_jwk.specs.Defs use BecauseRead, BecauseReadP256, ReadsKey, ReadsP256, p256_thumbprint, thumbprint
+from Rattle.stack_jwk.types use Refusal as JwkRefusal
+from Rattle.stack_jws.specs.Defs use ES256, EdDSA, SomeBytes, encode
+from Rattle.stack_jwt.specs.Defs use Absent, Accepted as JwtAccepted, AlgRight, Because as JwtBecause, Found, HeaderOf, ObjectOf, Signing
+from Rattle.stack_jwt.types use Claims, Policy, Refusal as JwtRefusal
+from Rattle.stack_sha256.specs.Defs use sha256
+from Rattle.stack_weburl.specs.Defs use IsUrl
+from Rattle.stack_weburl.types use Address, Host, Name, WebUrl
+from RattleOwnership.References use RefValue
+from native.Bool use eqb, leb
+from native.List use length
+from RattleGenerated.Prelude use min
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- The URL. RFC 9449, 4.3, 9: "The htu claim matches the HTTP URI value for the HTTP request in which the JWT was received, ignoring
+-- any query and fragment parts." And: "servers SHOULD employ syntax-based normalization (Section 6.2.2 of [RFC3986]) and scheme-based
+-- normalization (Section 6.2.3 of [RFC3986]) before comparing the htu claim."
+
+-- The text before the first question mark, 63, or number sign, 35.
+abbrev pub bare : List ℕ → List ℕ
+bare [] = []
+bare (c ∷ rest) = cond (eqb c 63 || eqb c 35) [] (c ∷ bare rest)
+
+-- The text before the slash, 47, that comes after this many others, and the rest from there. For a URL and two slashes, that is the
+-- origin, such as https://server.example.com:8443, and the path.
+abbrev pub before : (slashes : ℕ) → List ℕ → List ℕ
+before _ [] = []
+before zero (c ∷ rest) = cond (eqb c 47) [] (c ∷ before zero rest)
+before (suc n) (c ∷ rest) = c ∷ cond (eqb c 47) (before n rest) (before (suc n) rest)
+
+abbrev pub behind : (slashes : ℕ) → List ℕ → List ℕ
+behind _ [] = []
+behind zero (c ∷ rest) = cond (eqb c 47) (c ∷ rest) (behind zero rest)
+behind (suc n) (c ∷ rest) = cond (eqb c 47) (behind n rest) (behind (suc n) rest)
+
+-- RFC 3986, 6.2.2.1: "the scheme and host are case-insensitive and therefore should be normalized to lowercase."
+abbrev pub small : ℕ → ℕ
+small c = cond (leb 65 c && leb c 90) (c + 32) c
+
+-- The text is a URL with nothing behind the port.
+abbrev pub IsOrigin : WebUrl → List ℕ → Type 0
+IsOrigin url text = IsUrl url text × (url.path.now ≡ []) × (url.query ≡ none) × (url.fragment ≡ none)
+
+-- Two names are compared as texts, and two addresses as numbers.
+abbrev pub SameHost : Host → Host → Type 0
+SameHost (Name a) (Name b) = a.now ≡ b.now
+SameHost (Address a) (Address b) = a ≡ b
+SameHost (Name _) (Address _) = ⊥
+SameHost (Address _) (Name _) = ⊥
+
+-- RFC 3986, 6.2.3: "an explicit ":port", for which the port is empty or the default for the scheme, is equivalent to one where the port
+-- and its ":" delimiter are elided". The port of a WebUrl is the default if none is written. An empty port is refused.
+abbrev pub SameSite : (one other : List ℕ) → Type 0
+SameSite one other =
+  (a b : WebUrl) × IsOrigin a one × IsOrigin b other × (a.scheme ≡ b.scheme) × (a.port ≡ b.port) × SameHost a.host b.host
+
+-- Both with small letters. An origin has at most 267 bytes: https://, a name of 253, and a port.
+abbrev pub SameOrigin : (one other : List ℕ) → Type 0
+SameOrigin one other = (length one ≤ 267) × (length other ≤ 267) × SameSite (map small one) (map small other)
+
+-- RFC 3986, 2.3: unreserved = ALPHA / DIGIT / "-" / "." / "_" / "~"
+abbrev pub unreserved : ℕ → Bool
+unreserved c =
+  (leb 97 c && leb c 122) || (leb 65 c && leb c 90) || (leb 48 c && leb c 57) || eqb c 45 || eqb c 46 || eqb c 95 || eqb c 126
+
+-- HEXDIG, in both cases, and its value.
+abbrev pub is_hex : ℕ → Bool
+is_hex c = (leb 48 c && leb c 57) || (leb 65 c && leb c 70) || (leb 97 c && leb c 102)
+
+abbrev pub hex_value : ℕ → ℕ
+hex_value c = cond (leb c 57) (c - 48) (cond (leb c 70) (c - 55) (c - 87))
+
+-- RFC 3986, 6.2.2.2: "normalized by decoding any percent-encoded octet that corresponds to an unreserved character". Every other escape
+-- is a unit of its own, 256 above all bytes, so that %2F is never a slash. By 6.2.2.1 the case of its two digits does not count.
+abbrev pub escaped : (byte : ℕ) → ℕ
+escaped byte = cond (unreserved byte) byte (256 + byte)
+
+-- A text as its units: bytes, and escapes. A percent sign, 37, without two digits behind it is a byte like any other.
+abbrev pub units : List ℕ → List ℕ
+units [] = []
+units (c ∷ []) = [ c ]
+units (c ∷ d ∷ []) = c ∷ d ∷ []
+units (c ∷ d ∷ e ∷ rest) =
+  cond (eqb c 37 && is_hex d && is_hex e) (escaped (hex_value d * 16 + hex_value e) ∷ units rest) (c ∷ units (d ∷ e ∷ rest))
+
+-- RFC 3986, 6.2.3: "a URI that uses the generic syntax for authority with an empty path should be normalized to a path of "/"."
+abbrev pub path : List ℕ → List ℕ
+path [] = [ 47 ]
+path (c ∷ rest) = units (c ∷ rest)
+
+-- What the claim says is the origin of the server and the target of the request, without its query.
+abbrev pub SameUrl : (origin target said : List ℕ) → Type 0
+SameUrl origin target said =
+  SameOrigin (before 2 (bare said)) origin × (path (behind 2 (bare said)) ≡ path (bare target))
+
+-- ---- Keys
+
+-- 4.3, 5: "The alg JOSE Header Parameter indicates a registered asymmetric digital signature algorithm [IANA.JOSE.ALGS], is not none,
+-- is supported by the application, and is acceptable per local policy."
+abbrev pub name : Alg → List ℕ
+name Es256 = bytes "ES256"
+name EdDsa = bytes "EdDSA"
+
+abbrev pub allows : Allowed → Alg → Bool
+allows Either _ = true
+allows OnlyEs256 Es256 = true
+allows OnlyEs256 EdDsa = false
+allows OnlyEdDsa Es256 = false
+allows OnlyEdDsa EdDsa = true
+
+abbrev pub Named : Allowed → Alg → (members : List (List ℕ)) → Type 0
+Named allowed alg members = (allows allowed alg ≡ true) × AlgRight (name alg) members
+
+abbrev pub alg_of : PublicKey → Alg
+alg_of (P256Key _) = Es256
+alg_of (Ed25519Key _) = EdDsa
+
+-- The value of `jwk` is this key. 4.3, 7: "The jwk JOSE Header Parameter does not contain a private key." That is a part of both.
+abbrev pub Reads : PublicKey → (value : List ℕ) → Type 0
+Reads (P256Key key) value = ReadsP256 value key
+Reads (Ed25519Key key) value = ReadsKey value key
+
+abbrev pub BecauseKey : Alg → JwkRefusal → (value : List ℕ) → Type 0
+BecauseKey Es256 why value = BecauseReadP256 why value
+BecauseKey EdDsa why value = BecauseRead why value
+
+-- For an Ed25519 key of small order anybody can make signatures. A right key for P-256 is never like that.
+abbrev pub Strong : PublicKey → Type 0
+Strong (P256Key _) = Unit {0}
+Strong (Ed25519Key key) = has_small_order key ≡ false
+
+-- 4.3, 6: "The JWT signature verifies with the public key contained in the jwk JOSE Header Parameter."
+abbrev pub SignedBy : PublicKey → (token : List ℕ) → Signing
+SignedBy (P256Key key) token header payload = ES256 key header payload token
+SignedBy (Ed25519Key key) token header payload = EdDSA key header payload token
+
+-- RFC 7638: the thumbprint, and its text as it stands in `jkt`.
+abbrev pub print : PublicKey → List ℕ
+print (P256Key key) = p256_thumbprint key
+print (Ed25519Key key) = thumbprint key
+
+abbrev pub jkt_of : PublicKey → List ℕ
+jkt_of key = encode (print key)
+
+-- The header of this token names an algorithm that is allowed, and it has a key for it.
+abbrev pub Signer : Allowed → (header : List ℕ) → PublicKey → Type 0
+Signer allowed header key =
+  (members : List (List ℕ)) × ObjectOf header members × Named allowed (alg_of key) members × Found (bytes "jwk") (Reads key) members × Strong key
+
+-- ---- The token
+
+-- 4.3, 4: "The typ JOSE Header Parameter has the value dpop+jwt." `exp` and `nbf` are not asked for. If they are there, they count,
+-- with the seconds that a clock may be ahead.
+abbrev pub policy_with : (future : ℕ) → Policy
+policy_with future = record {
+  issuer = none; audience = none; typ = record { now = bytes "dpop+jwt" }; typ_required = true; expiry_required = false; leeway = future
+}
+
+abbrev pub policy_of : Expected → Policy
+policy_of expected = policy_with expected.future
+
+-- Why stack_jwt refuses the token. The payload may have 4096 bytes, which is a limit of this library.
+abbrev pub BecauseToken : JwtRefusal → PublicKey → (token : List ℕ) → Expected → Type 0
+BecauseToken why key token expected =
+  JwtBecause why (SignedBy key token) (name (alg_of key)) (policy_of expected) expected.time token 4096
+
+-- ---- The claims
+
+-- 4.3, 10: "If the server provided a nonce value to the client, the nonce claim matches the server-provided nonce value."
+abbrev pub NonceIn : List (RefValue (List ℕ)) → (members : List (List ℕ)) → Type 0
+NonceIn [] members = ⊥
+NonceIn (one ∷ more) members = Found (bytes "nonce") (λ value. Says value one.now) members ⊎ NonceIn more members
+
+abbrev pub NonceRight : Nonces → (members : List (List ℕ)) → Type 0
+NonceRight NotAsked members = Unit {0}
+NonceRight (OneOf nonces) members = NonceIn nonces.now members
+
+-- 4.2: "The value MUST be the result of a base64url encoding [...] the SHA-256 [SHS] hash of the ASCII encoding of the associated access
+-- token's value." 4.3, 12: "ensure that the value of the ath claim equals the hash of that access token".
+abbrev pub HashRight : Purpose → (members : List (List ℕ)) → Type 0
+HashRight NewKey members = Unit {0}
+HashRight (SameKey jkt) members = Unit {0}
+HashRight (AccessToken it) members = Found (bytes "ath") (λ value. Says value (encode (sha256 it.token.now))) members
+
+-- 4.3, 12: "confirm that the public key to which the access token is bound matches the public key from the DPoP proof."
+abbrev pub KeyRight : Purpose → PublicKey → Type 0
+KeyRight NewKey key = Unit {0}
+KeyRight (SameKey jkt) key = jkt.now ≡ jkt_of key
+KeyRight (AccessToken it) key = it.jkt.now ≡ jkt_of key
+
+-- 11.1: "servers MUST only accept DPoP proofs for a limited time after their creation", and they may accept an `iat` "in the reasonably
+-- near future". Both ends count as inside.
+abbrev pub OldRight : Expected → (issued : Option ℕ) → Type 0
+OldRight expected none = Unit {0}
+OldRight expected (some issued) = expected.time ≤ issued + expected.past
+
+abbrev pub EarlyRight : Expected → (issued : Option ℕ) → Type 0
+EarlyRight expected none = Unit {0}
+EarlyRight expected (some issued) = issued ≤ expected.time + expected.future
+
+-- What each refusal of a claim denies. Every other refusal is no such one.
+abbrev pub Check :
+  Refusal → Expected → PublicKey → (issued : Option ℕ) → (members : List (List ℕ)) → Type 0
+Check Jti expected key issued members = (jti : List ℕ) × Found (bytes "jti") (λ value. Says value jti) members
+Check Method expected key issued members = Found (bytes "htm") (λ value. Says value expected.method.now) members
+Check Url expected key issued members =
+  (said : List ℕ) × Found (bytes "htu") (λ value. Says value said) members × SameUrl expected.origin.now expected.target.now said
+Check Nonce expected key issued members = NonceRight expected.nonce members
+Check NoTime expected key issued members = (time : ℕ) × (issued ≡ some time)
+Check Old expected key issued members = OldRight expected issued
+Check Early expected key issued members = EarlyRight expected issued
+Check TokenHash expected key issued members = HashRight expected.purpose members
+Check OtherKey expected key issued members = KeyRight expected.purpose key
+Check _ expected key issued members = Unit {0}
+
+-- The refusals that are about a claim.
+abbrev pub IsClaim : Refusal → Type 0
+IsClaim Jti = Unit {0}
+IsClaim Method = Unit {0}
+IsClaim Url = Unit {0}
+IsClaim Nonce = Unit {0}
+IsClaim NoTime = Unit {0}
+IsClaim Old = Unit {0}
+IsClaim Early = Unit {0}
+IsClaim TokenHash = Unit {0}
+IsClaim OtherKey = Unit {0}
+IsClaim _ = ⊥
+
+abbrev pub All : List Refusal → Expected → PublicKey → (issued : Option ℕ) → (members : List (List ℕ)) → Type 0
+All [] expected key issued members = Unit {0}
+All (why ∷ more) expected key issued members = Check why expected key issued members × All more expected key issued members
+
+-- The checks that come before it, in order.
+abbrev pub earlier : Refusal → List Refusal
+earlier Method = [ Jti ]
+earlier Url = [ Jti, Method ]
+earlier Nonce = [ Jti, Method, Url ]
+earlier NoTime = [ Jti, Method, Url, Nonce ]
+earlier Old = [ Jti, Method, Url, Nonce, NoTime ]
+earlier Early = [ Jti, Method, Url, Nonce, NoTime, Old ]
+earlier TokenHash = [ Jti, Method, Url, Nonce, NoTime, Old, Early ]
+earlier OtherKey = [ Jti, Method, Url, Nonce, NoTime, Old, Early, TokenHash ]
+earlier _ = []
+
+-- ---- The whole
+
+-- 4.3, 1 and 2: there is one line, and its token starts with the base64url text of a header of at most 1024 bytes. That is a limit of
+-- stack_jwt.
+abbrev pub HeaderIn : (lines : List (RefValue (List ℕ))) → (token : RefValue (List ℕ)) → (header : List ℕ) → Type 0
+HeaderIn lines token header = (lines ≡ [ token ]) × HeaderOf token.now header × (length header ≤ 1024)
+
+-- The one line is a token that this key has signed, with this payload, and it is right as a JSON Web Token. The payload has at most
+-- 4096 bytes. That is a limit of this library.
+abbrev pub Signed :
+  Expected → (lines : List (RefValue (List ℕ))) → PublicKey → (payload : List ℕ) → Claims → Type 0
+Signed expected lines key payload claims =
+  (token : RefValue (List ℕ)) × (header : List ℕ) × HeaderIn lines token header × Signer expected.allowed header key
+  × (length payload ≤ 4096)
+  × JwtAccepted (SignedBy key token.now) (name (alg_of key)) (policy_of expected) expected.time payload claims
+
+-- What the caller gets: the thumbprint, what to remember for this proof, and until when. 11.1: "servers can store the jti value of each
+-- DPoP proof for the time window in which the respective DPoP proof JWT would be accepted", "or store only a hash thereof".
+abbrev pub IsProof : Expected → PublicKey → (issued : Option ℕ) → (members : List (List ℕ)) → Proof → Type 0
+IsProof expected key issued members proof =
+  (proof.jkt ≡ jkt_of key)
+  × ((jti : List ℕ) × Found (bytes "jti") (λ value. Says value jti) members × (proof.replay ≡ sha256 (print key ++ jti)))
+  × ((time : ℕ) × (issued ≡ some time) × (proof.until ≡ min (time + expected.past) (2 ^ 64 - 1)))
+
+-- The lines have one right proof and nothing else: every check passes.
+abbrev pub Accepted : Expected → (lines : List (RefValue (List ℕ))) → Proof → Type 0
+Accepted expected lines proof =
+  (key : PublicKey) × (payload : List ℕ) × (claims : Claims) × (members : List (List ℕ))
+  × Signed expected lines key payload claims × ObjectOf payload members
+  × ((why : Refusal) → Check why expected key claims.issued_at members)
+  × IsProof expected key claims.issued_at members proof
+
+-- ---- Why a proof is refused. Each reason says that all checks before it have passed, so it is the first that fits in the order of the
+-- list in the source.
+
+abbrev pub AtMembers : (header : List ℕ) → (Wrong : List (List ℕ) → Type 0) → Type 0
+AtMembers header Wrong = (members : List (List ℕ)) × ObjectOf header members × Wrong members
+
+abbrev pub BecauseHeader : Refusal → Allowed → (header : List ℕ) → Type 0
+BecauseHeader Header allowed header = (members : List (List ℕ)) → ObjectOf header members → ⊥
+BecauseHeader Algorithm allowed header = AtMembers header (λ members. (alg : Alg) → Named allowed alg members → ⊥)
+BecauseHeader NoKey allowed header =
+  AtMembers header (λ members.
+    ((alg : Alg) × Named allowed alg members) × ((value : List ℕ) → Picks (bytes "jwk") members [ value ] → ⊥))
+BecauseHeader (BadKey why) allowed header =
+  AtMembers header (λ members.
+    (alg : Alg) × (value : List ℕ) × Named allowed alg members × Picks (bytes "jwk") members [ value ] × BecauseKey alg why value)
+BecauseHeader WeakKey allowed header =
+  AtMembers header (λ members.
+    (key : PublicKey) × Named allowed (alg_of key) members × Found (bytes "jwk") (Reads key) members × (Strong key → ⊥))
+BecauseHeader _ allowed header = ⊥
+
+abbrev pub AtHeader : Refusal → Expected → (lines : List (RefValue (List ℕ))) → Type 0
+AtHeader why expected lines =
+  (token : RefValue (List ℕ)) × (header : List ℕ) × HeaderIn lines token header × BecauseHeader why expected.allowed header
+
+-- The token is signed, and this is the first check of its claims that fails.
+abbrev pub Fails : Refusal → Expected → (lines : List (RefValue (List ℕ))) → Type 0
+Fails why expected lines =
+  (key : PublicKey) × (payload : List ℕ) × (claims : Claims) × (members : List (List ℕ))
+  × Signed expected lines key payload claims × ObjectOf payload members
+  × All (earlier why) expected key claims.issued_at members × (Check why expected key claims.issued_at members → ⊥)
+
+abbrev pub Because : Refusal → Expected → (lines : List (RefValue (List ℕ))) → Type 0
+Because Missing expected lines = lines ≡ []
+Because Repeated expected lines = (one two : RefValue (List ℕ)) × (more : List (RefValue (List ℕ))) × (lines ≡ one ∷ two ∷ more)
+Because Malformed expected lines =
+  (token : RefValue (List ℕ)) × (lines ≡ [ token ]) × ((header : List ℕ) → HeaderIn lines token header → ⊥)
+Because Header expected lines = AtHeader Header expected lines
+Because Algorithm expected lines = AtHeader Algorithm expected lines
+Because NoKey expected lines = AtHeader NoKey expected lines
+Because (BadKey why) expected lines = AtHeader (BadKey why) expected lines
+Because WeakKey expected lines = AtHeader WeakKey expected lines
+Because (Jwt why) expected lines =
+  (token : RefValue (List ℕ)) × (header : List ℕ) × (key : PublicKey) × HeaderIn lines token header × Signer expected.allowed header key
+  × BecauseToken why key token.now expected
+Because Jti expected lines = Fails Jti expected lines
+Because Method expected lines = Fails Method expected lines
+Because Url expected lines = Fails Url expected lines
+Because Nonce expected lines = Fails Nonce expected lines
+Because NoTime expected lines = Fails NoTime expected lines
+Because Old expected lines = Fails Old expected lines
+Because Early expected lines = Fails Early expected lines
+Because TokenHash expected lines = Fails TokenHash expected lines
+Because OtherKey expected lines = Fails OtherKey expected lines
+
+-- The place of a reason in the order, without what stands in the parentheses.
+abbrev pub stage : Refusal → ℕ
+stage Missing = 0
+stage Repeated = 1
+stage Malformed = 2
+stage Header = 3
+stage Algorithm = 4
+stage NoKey = 5
+stage (BadKey _) = 6
+stage WeakKey = 7
+stage (Jwt _) = 8
+stage Jti = 9
+stage Method = 10
+stage Url = 11
+stage Nonce = 12
+stage NoTime = 13
+stage Old = 14
+stage Early = 15
+stage TokenHash = 16
+stage OtherKey = 17
+
+-- ---- After the check
+
+-- 11.1: "HTTP requests to the same URI for which the jti value has been seen before would be declined."
+abbrev pub after : Replay → (jkt : List ℕ) → Option (List ℕ)
+after First jkt = some jkt
+after NotChecked jkt = some jkt
+after Seen jkt = none
+
+-- ---- The key in an access token. RFC 9449, 6.1: "The value of the jkt member MUST be the base64url encoding (as defined in [RFC7515])
+-- of the JWK SHA-256 Thumbprint". It is a member of `cnf`, of RFC 7800.
+
+abbrev pub IsPrint : (jkt value : List ℕ) → Type 0
+IsPrint jkt value = ((digest : List ℕ) × SomeBytes 32 digest × (jkt ≡ encode digest)) × Says value jkt
+
+abbrev pub BoundTo : (claims jkt : List ℕ) → Type 0
+BoundTo claims jkt =
+  (members inner : List (List ℕ)) × ObjectOf claims members × Found (bytes "cnf") (ObjectText 127 inner) members
+  × Found (bytes "jkt") (IsPrint jkt) inner
+
+abbrev pub Unbound : (claims : List ℕ) → Type 0
+Unbound claims = (members : List (List ℕ)) × ObjectOf claims members × Absent (bytes "cnf") members
+
+abbrev pub IsBinding : Binding → (claims : List ℕ) → Type 0
+IsBinding NotBound claims = Unbound claims
+IsBinding (ToKey jkt) claims = BoundTo claims jkt
+IsBinding Otherwise claims = (Unbound claims → ⊥) × ((jkt : List ℕ) → BoundTo claims jkt → ⊥)
+
+-- ---- For the code's own functions
+
+abbrev pub Tells : Bool → (It : Type 0) → Type 0
+Tells true It = It
+Tells false It = It → ⊥
