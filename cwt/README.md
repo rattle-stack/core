@@ -11,7 +11,7 @@ and nothing can panic. The signed message comes from [`stack_cose`](../cose) and
 
 - **The library is not audited. Do not protect real secrets with it.**
 - **The proofs cover the output, not timing or other side channels.** The [timing test](../timing/cwtsign/) runs the compiled
-  `sign_es256` with six secrets and compares the steps. `sign_ed25519` checks its own signature, and the steps of that check
+  `sign_es256` with six secrets and two sets of claims, and compares the steps. `sign_ed25519` checks its own signature, and the steps of that check
   depend on the public key. The [signer](../timing/ed25519/) that it uses has a test of its own.
 - **No theorem here is about security.** That Ed25519 and ECDSA are hard to forge is an assumption.
 - **Only deterministic CBOR.** RFC 8392 does not ask issuers for that, so some right tokens from other programs are refused.
@@ -36,6 +36,8 @@ and nothing can panic. The signed message comes from [`stack_cose`](../cose) and
 - **Limit the size of what you read.** Nothing here does, and the time grows with it.
 - **Check a new ES256 token before you send it**, with `verify_es256` and the public key that you stored when you made the secret.
   If the computer makes a mistake while it signs, a wrong signature can give the secret away. `sign_es256` does not check itself.
+- **Nothing erases the secret.** Copies of it, and with ES256 the nonce, from which the secret can be computed, stay on the stack
+  after a call.
 - **A token without `exp` never expires.** `NewClaims::until(exp)` sets one. Without it you have to write `expires: None` yourself.
 - Tokens with a MAC and encrypted tokens are not here, neither checking nor making them.
 
@@ -60,6 +62,7 @@ let Some(end) = now.checked_add(600) else { return false; };
 let mut claims = NewClaims::until(end);
 claims.issuer = Some("coap://as.example.com");
 claims.audience = Some("coap://light.example.com");
+// A server whose clock is behind refuses the token until this time, unless its policy has a leeway.
 claims.not_before = Some(now);
 let mut work = [0u8; 512];
 let mut out = [0u8; 512];
@@ -160,7 +163,7 @@ With every refusal `out` is unchanged.
 | COSE_Mac0, COSE_Encrypt0, COSE_Sign and the others | Not here. With their tags they are refused as `Cose(Tag)`. Without a tag a COSE_Mac0 looks like a COSE_Sign1, and the algorithm in its header refuses it |
 | Making tokens | Here, with the seven claims and nothing else. For a key id, a `typ`, a list of audiences, the tag 61 or a claim of your own, write the map with `stack_cbor` and sign it with `stack_cose` |
 | A token without `exp` | Can be made, because the RFC leaves every claim to the caller. `Policy::new` refuses it |
-| The numbers -8 and -7 in new tokens | RFC 9864 prefers -19 and -9. The older ones are those of the RFC's examples, and more programs know them |
+| The numbers -8 and -7 in new tokens | [RFC 9864](https://www.rfc-editor.org/rfc/rfc9864) has deprecated them, and says that new deployments SHOULD use -19 and -9. These signers write the older ones, which are those of the examples in RFC 8392. For the new ones, write the map with `stack_cbor` and sign it with `stack_cose`. The checks here accept both |
 
 ## Only deterministic CBOR
 
@@ -221,6 +224,9 @@ text has the claims in it. The clause `left` says so. If the claims are secret, 
   gave, and nothing of a claim that was not given. `accepted-suits` is above. `rfc-payload` says that the claims of appendix A.1
   give exactly the bytes of that appendix, and `rfc-suits` that they suit the policy of the example from `nbf` until the second
   before `exp`.
+- `Lemmas.Made` has the same for new tokens as `Lemmas.Closing` has for the checks: `payload-spelled` gives every byte of the
+  payload, with the keys as numbers, `ed25519-spelled` and `es256-spelled` every byte of the token, `saying-each` what comes back,
+  `token-size` and `work-size` the lengths, and others each reason and what is left in `work`.
 - `there_and_back` and `there_and_back_es256` in the [tests](tests/src/main.rt) make a token and check it. They prove from the
   contracts that what suits is accepted, and that the claims come back as they were.
 - `live` in the [tests](tests/src/main.rt) is a small function that proves, from the contracts, that what it lets in has not

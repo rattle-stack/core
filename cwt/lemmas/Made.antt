@@ -1,0 +1,258 @@
+-- What the definitions for new tokens say, written out with the numbers of RFC 8392 and RFC 9052 and without the words of Defs: each
+-- byte of the payload and of the token, the sizes, what comes back, each reason, and what is left in the buffer. Claims that change
+-- their places, a claim that is lost or changed on the way, or a reason that says something else do not pass here.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.stack_cbor.specs.Defs use head
+from Rattle.stack_cose.specs.Defs use head_size, input_size, made, made_with, message_size, shown, to_be_signed
+from Rattle.stack_cose.specs.Lemmas.Making use length-signature
+from Rattle.stack_cose.specs.Lemmas.Signing use signature-good
+from Rattle.stack_cose.specs.Lemmas.Writing use input-length
+from Rattle.stack_cose.types use Tagged
+from Rattle.stack_cwt.specs.Defs use
+    BecauseSignEd25519, BecauseSignEs256, LeftBySigner, bytes_value, claim_text, claims_map, claims_size, cti, date_value,
+    eddsa_header, es256_header, exp, given, iat, iss, nbf, aud, payload_of, present, saying, sign_work_size, sub, text_value,
+    token_ed25519, token_es256, token_size
+from Rattle.stack_cwt.specs.Lemmas.Making use Slots, payload-length, payload-pieces
+from Rattle.stack_cwt.types use Key, NewClaims, Room, Signature
+from Rattle.stack_ed25519.specs.Defs use has_small_order, public_key, sign
+from Rattle.stack_ed25519.specs.Defs use verify as ed25519_verify
+from Rattle.stack_p256sign.specs.Defs use sign as p256_sign
+from RattleOwnership.References use RefValue
+from native.List use drop, length
+from std.Bool use false, true
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- The words of this file
+
+-- A claim as it is in the map: its key, and then the value. 3 is the kind of a text, 2 of a byte string and 0 of a number.
+abbrev pub row-text : ℕ → Option (RefValue (List ℕ)) → List ℕ
+row-text key none = []
+row-text key (some text) = key ∷ (head 3 (length text.now) ++ text.now)
+
+abbrev pub row-bytes : ℕ → Option (RefValue (List ℕ)) → List ℕ
+row-bytes key none = []
+row-bytes key (some content) = key ∷ (head 2 (length content.now) ++ content.now)
+
+abbrev pub row-date : ℕ → Option ℕ → List ℕ
+row-date key none = []
+row-date key (some date) = key ∷ head 0 date
+
+abbrev pub one-if : {A : Type 0} → Option A → ℕ
+one-if none = 0
+one-if (some _) = 1
+
+abbrev pub how-many : NewClaims → ℕ
+how-many claims =
+  one-if claims.issuer + (one-if claims.subject + (one-if claims.audience + (one-if claims.expires + (one-if claims.not_before
+    + (one-if claims.issued_at + one-if claims.id)))))
+
+-- RFC 8392, section 4: iss is 1, sub is 2, aud is 3, exp is 4, nbf is 5, iat is 6 and cti is 7.
+abbrev pub rows : NewClaims → List ℕ
+rows claims =
+  row-text 1 claims.issuer ++ (row-text 2 claims.subject ++ (row-text 3 claims.audience ++ (row-date 4 claims.expires
+    ++ (row-date 5 claims.not_before ++ (row-date 6 claims.issued_at ++ row-bytes 7 claims.id)))))
+
+-- ---- The payload, byte by byte
+
+count-one :
+  (key : List ℕ) (value : Option (List ℕ)) (more : Slots) → length (present ((key, value) ∷ more)) ≡ one-if value + length (present more)
+count-one key none more = omega
+count-one key (some value) more = omega
+
+if-text : (it : Option (RefValue (List ℕ))) → one-if (text_value it) ≡ one-if it
+if-text none = refl
+if-text (some _) = refl
+
+if-bytes : (it : Option (RefValue (List ℕ))) → one-if (bytes_value it) ≡ one-if it
+if-bytes none = refl
+if-bytes (some _) = refl
+
+if-date : (it : Option ℕ) → one-if (date_value it) ≡ one-if it
+if-date none = refl
+if-date (some _) = refl
+
+counted : (claims : NewClaims) → length (claims_map claims) ≡ how-many claims
+counted claims =
+  let g : Slots = (cti, bytes_value claims.id) ∷ [] in
+  let f : Slots = (iat, date_value claims.issued_at) ∷ g in
+  let e : Slots = (nbf, date_value claims.not_before) ∷ f in
+  let d : Slots = (exp, date_value claims.expires) ∷ e in
+  let c : Slots = (aud, text_value claims.audience) ∷ d in
+  let b : Slots = (sub, text_value claims.subject) ∷ c in
+  omega only (count-one iss (text_value claims.issuer) b, count-one sub (text_value claims.subject) c,
+    count-one aud (text_value claims.audience) d, count-one exp (date_value claims.expires) e,
+    count-one nbf (date_value claims.not_before) f, count-one iat (date_value claims.issued_at) g,
+    count-one cti (bytes_value claims.id) [], if-text claims.issuer, if-text claims.subject, if-text claims.audience,
+    if-date claims.expires, if-date claims.not_before, if-date claims.issued_at, if-bytes claims.id)
+
+text-row : (key : ℕ) (it : Option (RefValue (List ℕ))) → claim_text (key ∷ []) (text_value it) ≡ row-text key it
+text-row key none = refl
+text-row key (some _) = refl
+
+bytes-row : (key : ℕ) (it : Option (RefValue (List ℕ))) → claim_text (key ∷ []) (bytes_value it) ≡ row-bytes key it
+bytes-row key none = refl
+bytes-row key (some _) = refl
+
+date-row : (key : ℕ) (it : Option ℕ) → claim_text (key ∷ []) (date_value it) ≡ row-date key it
+date-row key none = refl
+date-row key (some _) = refl
+
+at-most-one : {A : Type 0} (it : Option A) → one-if it ≤ 1
+at-most-one none = omega
+at-most-one (some _) = omega
+
+pub at-most-seven : (claims : NewClaims) → how-many claims ≤ 7
+at-most-seven claims =
+  omega only (at-most-one claims.issuer, at-most-one claims.subject, at-most-one claims.audience, at-most-one claims.expires,
+    at-most-one claims.not_before, at-most-one claims.issued_at, at-most-one claims.id)
+
+small-head : (n : ℕ) → n ≤ 7 → head 5 n ≡ (160 + n) ∷ []
+small-head n few = grind only few
+
+-- A0 and the number of the claims, and then the claims that are given, each under its own key.
+pub payload-spelled : (claims : NewClaims) → payload_of claims ≡ (160 + how-many claims) ∷ rows claims
+payload-spelled claims =
+  payload-pieces claims
+    ∙ (λ i. head 5 (counted claims i) ++ (text-row 1 claims.issuer i ++ (text-row 2 claims.subject i ++ (text-row 3 claims.audience i
+        ++ (date-row 4 claims.expires i ++ (date-row 5 claims.not_before i ++ (date-row 6 claims.issued_at i ++ bytes-row 7 claims.id i)))))))
+    ∙ ap (λ h. h ++ rows claims) (small-head (how-many claims) (at-most-seven claims))
+
+-- Three dates that differ: {4: 3, 5: 1, 6: 2}. The example of the RFC has the same date for `nbf` and `iat`.
+abbrev pub three_dates : NewClaims
+three_dates = record {
+  issuer = none; subject = none; audience = none; expires = some 3; not_before = some 1; issued_at = some 2; id = none;
+}
+
+pub three-payload : payload_of three_dates ≡ 163 ∷ 4 ∷ 3 ∷ 5 ∷ 1 ∷ 6 ∷ 2 ∷ []
+three-payload = refl
+
+-- What comes back is each claim as it was given.
+pub saying-each :
+  (claims : NewClaims)
+  → ((saying claims).issuer ≡ shown claims.issuer) × ((saying claims).subject ≡ shown claims.subject)
+    × ((saying claims).expires ≡ claims.expires) × ((saying claims).not_before ≡ claims.not_before)
+    × ((saying claims).issued_at ≡ claims.issued_at) × ((saying claims).id ≡ shown claims.id)
+saying-each claims = (refl, refl, refl, refl, refl, refl)
+
+-- ---- The token, byte by byte
+
+-- D2 is the tag 18, 84 an array of four, 43 the head of the protected header, A1 01 27 is {1: -8} and A1 01 26 is {1: -7}, and A0 is the
+-- empty other header. Then the payload with its head, and 58 40 and the 64 bytes of the signature.
+abbrev pub Spelled-token : (last : ℕ) (payload signature token : List ℕ) → Type 0
+Spelled-token last payload signature token =
+  (length signature ≡ 64)
+  × (token ≡ 210 ∷ 132 ∷ 67 ∷ 161 ∷ 1 ∷ last ∷ 160 ∷ (head 2 (length payload) ++ (payload ++ (88 ∷ 64 ∷ signature))))
+
+frame :
+  (last : ℕ) (b s : List ℕ) → length s ≡ 64
+  → made Tagged (161 ∷ 1 ∷ last ∷ []) none (some b) s
+    ≡ 210 ∷ 132 ∷ 67 ∷ 161 ∷ 1 ∷ last ∷ 160 ∷ (head 2 (length b) ++ (b ++ (88 ∷ 64 ∷ s)))
+frame last b s long =
+  ap (λ l. 210 ∷ 132 ∷ 67 ∷ 161 ∷ 1 ∷ last ∷ 160 ∷ l)
+    (append_assoc (head 2 (length b)) b (head 2 (length s) ++ s) ∙ ap (λ n. head 2 (length b) ++ (b ++ (head 2 n ++ s))) long)
+
+pub ed25519-spelled :
+  (seed : List ℕ) (claims : NewClaims)
+  → Spelled-token 39 (payload_of claims) (sign seed (to_be_signed eddsa_header [] (payload_of claims))) (token_ed25519 seed claims)
+ed25519-spelled seed claims =
+  let input = to_be_signed eddsa_header [] (payload_of claims) in
+  (length-signature seed input, frame 39 (payload_of claims) (sign seed input) (length-signature seed input))
+
+pub es256-spelled :
+  (secret : List ℕ) (claims : NewClaims) (token : List ℕ) → token_es256 secret claims ≡ some token
+  → (signature : List ℕ) × (p256_sign secret (to_be_signed es256_header [] (payload_of claims)) ≡ some signature)
+    × Spelled-token 38 (payload_of claims) signature token
+es256-spelled secret claims token = pick (p256_sign secret input) refl
+  where
+    input : List ℕ
+    input = to_be_signed es256_header [] (payload_of claims)
+    pick : (signature : Option (List ℕ)) → p256_sign secret input ≡ signature
+      → made_with Tagged es256_header none (some (payload_of claims)) signature ≡ some token
+      → (one : List ℕ) × (p256_sign secret input ≡ some one) × Spelled-token 38 (payload_of claims) one token
+    pick none _ is = absurd (cc only is)
+    pick (some one) one_is is =
+      let long = (signature-good secret input one one_is).1 in
+      (one, one_is, (long, sym (cc only is) ∙ frame 38 (payload_of claims) one long))
+
+-- ---- The sizes
+
+-- A token has 73 bytes around the payload and its head.
+pub token-size : (claims : NewClaims) → token_size claims ≡ 73 + (head_size (length (payload_of claims)) + length (payload_of claims))
+token-size claims =
+  let is = payload-length claims in
+  ap (λ n. message_size Tagged 3 none (some n)) (sym is) ∙ omega
+
+-- The buffer holds the payload twice, once with its head, and 17 bytes more: 84 6A "Signature1" 43 A1 01 27 40.
+pub work-size :
+  (claims : NewClaims) → sign_work_size claims ≡ 17 + (head_size (length (payload_of claims)) + 2 * length (payload_of claims))
+work-size claims =
+  let is = payload-length claims in
+  ap (λ n. n + input_size 3 0 n) (sym is) ∙ omega
+
+-- And this is what the two texts need, with each of the two headers.
+pub work-used :
+  (claims : NewClaims)
+  → (sign_work_size claims ≡ length (payload_of claims) + length (to_be_signed eddsa_header [] (payload_of claims)))
+    × (sign_work_size claims ≡ length (payload_of claims) + length (to_be_signed es256_header [] (payload_of claims)))
+work-used claims =
+  let b = payload_of claims in
+  let n = ap (λ n. n + input_size 3 0 n) (sym (payload-length claims)) in
+  (n ∙ ap (λ m. length b + m) (sym (input-length eddsa_header [] b)), n ∙ ap (λ m. length b + m) (sym (input-length es256_header [] b)))
+
+-- ---- The reasons
+
+-- Room: the two texts do not fit in `work`, or the token does not fit in `out`, and nothing else.
+abbrev pub No-room : (claims : NewClaims) (work out : ℕ) → Type 0
+No-room claims work out =
+  (work < 17 + (head_size (length (payload_of claims)) + 2 * length (payload_of claims)))
+  ⊎ (out < 73 + (head_size (length (payload_of claims)) + length (payload_of claims)))
+
+no-room :
+  (claims : NewClaims) (work out : ℕ) → (work < sign_work_size claims) ⊎ (out < token_size claims) → No-room claims work out
+no-room claims work out (inl short) = inl (omega only (short, work-size claims))
+no-room claims work out (inr short) = inr (omega only (short, token-size claims))
+
+pub ed25519-room :
+  (seed : List ℕ) (claims : NewClaims) (work out : ℕ) → BecauseSignEd25519 Room seed claims work out → No-room claims work out
+ed25519-room seed claims work out because = no-room claims work out because
+
+pub es256-room :
+  (secret : List ℕ) (claims : NewClaims) (work out : ℕ) → BecauseSignEs256 Room secret claims work out → No-room claims work out
+es256-room secret claims work out because = no-room claims work out because
+
+-- Key: the public key has a small order, or there is no signature with this secret.
+pub ed25519-key :
+  (seed : List ℕ) (claims : NewClaims) (work out : ℕ) → BecauseSignEd25519 Key seed claims work out
+  → has_small_order (public_key seed) ≡ true
+ed25519-key seed claims work out because = because
+
+pub es256-key :
+  (secret : List ℕ) (claims : NewClaims) (work out : ℕ) → BecauseSignEs256 Key secret claims work out
+  → p256_sign secret (to_be_signed es256_header [] (payload_of claims)) ≡ none
+es256-key secret claims work out because = because
+
+-- Signature: the signature was made and does not hold. `sign_es256` never says so.
+pub ed25519-signature :
+  (seed : List ℕ) (claims : NewClaims) (work out : ℕ) → BecauseSignEd25519 Signature seed claims work out
+  → ed25519_verify (public_key seed) (to_be_signed eddsa_header [] (payload_of claims))
+      (sign seed (to_be_signed eddsa_header [] (payload_of claims))) ≡ false
+ed25519-signature seed claims work out because = because
+
+pub es256-signature : (secret : List ℕ) (claims : NewClaims) (work out : ℕ) → BecauseSignEs256 Signature secret claims work out → ⊥
+es256-signature secret claims work out because = because
+
+-- ---- What is left in `work`
+
+-- Only the payload and the text that is signed are written there, and what follows them stays. So no byte is from the secret.
+abbrev pub Front : (text old new : List ℕ) → Type 0
+Front text old new = new ≡ text ++ drop (length text) old
+
+pub left-words :
+  (protected old new : List ℕ) (claims : NewClaims) → LeftBySigner protected claims old new
+  → (new ≡ old) ⊎ (Front (payload_of claims) old new
+    ⊎ Front (payload_of claims ++ to_be_signed protected [] (payload_of claims)) old new)
+left-words protected old new claims is = is
