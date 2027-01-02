@@ -91,7 +91,7 @@ Everything in the first column is refused, unless the second says that it is acc
 | `http://good.example./`, `http://127.0.0.1./` | Refused. A dot at the end is a second spelling of the same server, and lists of names miss it. The URL Standard reads the second as 127.0.0.1 |
 | `good_host`, `-a`, `a-`, `a..b` | Refused. They are no host names by RFC 1123. A DNS name may have an underscore, but the host in a URL is a host name |
 | Long names | At most 63 bytes in a label and 253 in the name, which is what the 255 bytes of RFC 1034 leave for the text |
-| `xn--...` | Accepted as any other label, and not decoded. Some of these labels stand for nothing, and a reader that decodes them may refuse the URL. Use the name as it is written. Do not decode it and hand the result on: some labels decode to other writings of ASCII, such as full-width digits |
+| `xn--...` | Accepted as any other label, and not decoded. Some of these labels stand for nothing, and a reader that decodes them may refuse the URL: Node 18, 20 and 22 refuse `http://xn--a.example/`, and Node 24 takes it. Use the name as it is written. Do not decode it and hand the result on: some labels decode to other writings of ASCII, such as full-width digits |
 | `a.1b`, `1.2.3.4a` | Accepted. Both standards read a name. `java.net.URI` of Java 8 gives null as the host, without an exception |
 | `localhost`, `a.localhost`, `intranet`, `db.internal` | Accepted. All are names, and each can lead inside. A list of names does not help: check the address that comes out |
 | `http://[::1]/` | Accepted, in every form of RFC 4291, also with capital letters. `[::ffff:127.0.0.1]` stays an IPv6 address: call `unmapped` |
@@ -138,7 +138,8 @@ the [cases](tests/src/cases.rt), and compares the model on 158,782 texts with th
 [VECTORS.txt](tests/VECTORS.txt) says where the cases come from.
 
 With Python 3.15.3 and 3.9.6 and Node 24.20.0, all 40,019 texts that the model accepts have the same scheme, host, port, path, query and fragment for
-all of them, but for one thing: `urlsplit` does not tell an empty query or fragment from none. `URL` of Node made only the three changes above. The other programs accept many of the texts that are refused here. The script gives a
+all of them, but for one thing: `urlsplit` does not tell an empty query or fragment from none. `URL` of Node made only the three changes above. Node 18.20.8, 20.20.2
+and 22.24.0 say the same, but refuse 75 of these texts, all with a label that starts with `xn--` and stands for nothing. The other programs accept many of the texts that are refused here. The script gives a
 reason for each and counts them. Examples with Python 3.15.3 and Node 24.20.0:
 
 | Refused here | `urlsplit` | `URL` of Node |

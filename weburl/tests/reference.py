@@ -300,7 +300,7 @@ def compare():
     rng = random.Random(20270102)
     texts = list(dict.fromkeys(GOOD + BAD + list(random_texts(rng, 60000)) + list(good_texts(rng, 40000))))
     version, theirs = node(texts)
-    accepted = 0
+    accepted = undecoded = 0
     table = {name: [0, 0, 0] for name, _ in REASONS}
     examples, split = {}, 0
     for i, text in enumerate(texts):
@@ -326,6 +326,10 @@ def compare():
         if (other[0], number_of(other[1])) + other[2:] != (scheme, host, port, path, query or '', fragment or ''):
             raise ValueError(f'{text!r} is {mine} here and {other} for urlsplit')
         if theirs:
+            if whatwg is None and any(label.startswith('xn--') for label in authority.split(':')[0].split('.')):
+                # Older versions decode such a label, and refuse the URL if it stands for nothing.
+                undecoded += 1
+                continue
             if whatwg is None:
                 raise ValueError(f'{text!r} is refused by Node')
             shown = f'[{ipaddress.IPv6Address(host[1])}]' if host[0] == 6 else whatwg[2]
@@ -340,6 +344,8 @@ def compare():
                 raise ValueError(f'{text!r} is {whatwg[0]!r} for Node and should be {whole!r}')
     print(f'{len(texts)} texts, {accepted} of them accepted here. Each of these has the same parts for the regular expression of RFC 3986,')
     print(f'for urlsplit of Python {sys.version.split()[0]}' + (f' and for URL of Node {version}.' if theirs else '. There is no Node, so the URL Standard was NOT compared.'))
+    if theirs:
+        print(f'Node refuses {undecoded} of them, all with a label that starts with xn--.')
     print('Refused here, and how many of them each other reader accepts:')
     print(f'  {"texts":>6} {"urlsplit":>8} {"Node" if theirs else "-":>6}')
     for name, (count, one, two) in table.items():
