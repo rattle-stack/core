@@ -19,6 +19,8 @@ for signed commits. Only for keys of the type `ssh-ed25519`. Each public functio
   signatures are hard to forge or that two messages with the same hash are hard to find. Nothing proves that the
   Ed25519 formulas are the group law of the curve.
 - **Nothing shows whose key it is.** Get the public key from a place you trust.
+- **Ed25519 keys of small order are not refused**, neither by `parse_public_key` nor when a signature is checked. `ssh-keygen` 10.3 accepts them too.
+  Anyone can sign any message for such a key. If you take keys from people you do not know, refuse a key for which `stack_ed25519::has_small_order` is true.
 
 Not here: OpenSSH's private key files, `allowed_signers` files, certificates, security keys (`sk-` types), RSA,
 ECDSA, and git objects themselves.

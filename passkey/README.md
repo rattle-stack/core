@@ -123,9 +123,11 @@ data first.
 
 - A P-256 key is checked to be a point of the curve. Whether an Ed25519 key is a point shows only in `verify`, which
   refuses every signature for one that is not.
-- An Ed25519 key of small order is not refused. Anyone can make signatures for such a key, so anyone can
-  log in to the account that has it. It can only get into your records by a registration: refuse it there, with
-  `stack_ed25519::has_small_order`.
+- **An Ed25519 key of small order is not refused here**, and the standard does not ask for it. Anyone can make signatures
+  for such a key, so anyone can log in to the account that has it. It can only get into your records by a registration.
+  [`stack_enroll`](../enroll) and [`stack_attest`](../attest) refuse it there. But `stack_enroll` accepted it up to version
+  0.24.0, and other libraries may accept it. `decode_cose_key` accepts it too. So for a key that was registered with one of
+  those, ask `stack_ed25519::has_small_order`. If it is true, remove the credential.
 - ES256 signatures are in DER, in the one form that DER allows. If (r, s) is right then so is (r, n - s), as in the
   standard for ECDSA. Do not use a signature as an identifier.
 

@@ -70,7 +70,7 @@ data. The client data has your challenge. So after `Ok`, if signatures cannot be
 
 `specs.Accepted` is a record, and each line of it can be read on its own. Steps 5 to 11, 14 to 17, 20 and 25 are those of
 `stack_enroll`: the record uses `ClientRight` and `AuthenticatorRight` from there, and their choices and limits apply here
-too. These are the others.
+too. So does its rule against Ed25519 keys of small order. These are the others.
 
 | Step | What has to hold |
 |---|---|
@@ -78,7 +78,6 @@ too. These are the others.
 | 21 | `fmt` is `packed` |
 | 22 | The statement is the map of `alg`, an integer, and `sig`, a byte string, and nothing else |
 | 22 | `alg` is the algorithm of the key in the authenticator data: -7 for ES256 and -8 for EdDSA |
-| none | The key is not an Ed25519 key of small order |
 | 12, 22 | `sig` is right for that key, over the authenticator data and then the SHA-256 hash of the client data |
 
 An ES256 signature is an `Ecdsa-Sig-Value` in DER, and only its one DER form is accepted. An Ed25519 signature has 64 bytes.
@@ -87,7 +86,8 @@ Where this library is stricter than the standard:
 
 - **Ed25519 keys of small order are refused.** Neither the standard nor RFC 8032 asks for this. For such a key everybody can
   write a signature that is right for any text. So self attestation would show nothing, and everybody could log in to the
-  account later. The definition is `has_small_order` of [`stack_ed25519`](../ed25519). `stack_enroll` does not refuse them.
+  account later. The check is that of [`stack_enroll`](../enroll/README.md#keys-of-small-order), and the reason is
+  `Common(WeakKey)`. Up to version 0.24.0 this library had a check and a reason `WeakKey` of its own.
 - **Limits.** At most 768 bytes of challenge and 2048 of authenticator data. The longest credential id and a key on P-256 take
   1155 bytes of authenticator data, so 893 are left for extensions. Client data has no limit, so limit the size of a
   request before you call.
@@ -126,9 +126,8 @@ defined in `specs.Because`.
 | `Certificates` | The format is `packed`, and the statement has a member `x5c`, whatever is in it |
 | `AttestationObject` | It is not the canonical form of an object with self attestation. This is true for the two above as well |
 | `DataTooLong` | The authenticator data has more than 2048 bytes |
-| `Common(step)` | A step that does not depend on the format is not right. `step` is the reason of `stack_enroll`, and never its `Format` or `AttestationObject` |
+| `Common(step)` | A step that does not depend on the format is not right. `step` is the reason of `stack_enroll`, and never its `Format` or `AttestationObject`. `Common(WeakKey)` is for an Ed25519 key of small order, for which anyone can sign |
 | `OtherAlgorithm` | `alg` is not the algorithm of the key |
-| `WeakKey` | The key is an Ed25519 key of small order, for which anyone can sign |
 | `Signature` | The signature is not right for this key and these bytes, or it is malformed |
 
 ## How it works
@@ -136,7 +135,7 @@ defined in `specs.Because`.
 `stack_enroll` takes an attestation object and has no function for the authenticator data alone. So `verify` cuts the
 authenticator data out of the object, writes an object of the format `none` with it into a buffer, and gives that to
 `stack_enroll::verify`. This is not visible in the contract: the definitions speak of the object that you passed. Then it
-checks the algorithm, the order of the key and the signature.
+checks the algorithm and the signature.
 
 ## For a proof that uses this library
 
@@ -163,7 +162,7 @@ and its own reading of the statement.
 - **Ours:** all others, made with test keys, with each refusal among them. **The standard has no self attestation with
   Ed25519,** so every right case for Ed25519 is ours. One of them signs the data of section 16.11 with the private key that
   the standard gives for it. Eight have the eight keys of small order, each with a signature that is right for it and that
-  anyone can write. Each has to be refused as `WeakKey`.
+  anyone can write. Each has to be refused as `Common(WeakKey)`.
 
 The test keys are public, so never use them for anything else. One case goes on to the login of section 16.3, with the key
 that the registration gave.

@@ -246,6 +246,8 @@ def verify(expected, algorithms, challenge, client_data, attestation_object):
         return "NotVerified", None
     if flags & 0x18 == 0x10:
         return "BackupState", None
+    if key[0] == "Ed25519" and ed25519.has_small_order(key[1]):
+        return "WeakKey", None
     count = int.from_bytes(data[33:37], "big")
     return "Ok", (key, data[55:55 + size], data[37:53], count, bool(flags & 4), bool(flags & 8), bool(flags & 16))
 
@@ -538,6 +540,36 @@ def authenticators():
     ]
 
 
+def weak_keys():
+    """Ed25519 keys that nobody made from a seed, in a good object: name, data, policy, algorithms, outcome."""
+    def key(public):
+        return write_item(Pairs({1: 1, 3: -8, -1: 6, -2: public}.items()))
+
+    usual, strict = policy(), policy(verified=True)
+    points = [ed25519.encode(point) for point in ed25519.small_points()]
+    if len(set(points)) != 8 or sum(public[31] >> 7 for public in points) != 3:
+        raise ValueError("These are not the eight points of small order, three of them with the sign of x set.")
+    top = 2**255
+    others = [("y = p", ed25519.P), ("y = p and the sign of x", ed25519.P + top), ("y = p + 1", ed25519.P + 1),
+              ("y = p + 1 and the sign of x", ed25519.P + 1 + top), ("y = 1 and the sign of x", 1 + top),
+              ("y = p - 1 and the sign of x", ed25519.P - 1 + top)]
+    weak = key(points[1])
+    return [(f"{n} times a point of order 8 as the key, for which anyone can sign", authenticator(key(public)), usual, BOTH,
+             "WeakKey") for n, public in enumerate(points)] + [
+        # These are no points, so they have no small order, and no login with them is ever right.
+        *((f"an Ed25519 key with {name}, which is no point", authenticator(key(number.to_bytes(32, "little"))), usual, BOTH,
+           "Ok") for name, number in others),
+        ("an Ed25519 key that is the sum of a good one and a point of order 8",
+         authenticator(key(ed25519.encode(ed25519.add(ed25519.decode(ED), ed25519.small_order())))), usual, BOTH, "Ok"),
+        ("a key of small order where only Ed25519 is allowed", authenticator(weak), usual, ED25519, "WeakKey"),
+        ("a key of small order where only ES256 is allowed", authenticator(weak), usual, ES256, "Algorithm"),
+        ("a key of small order and an extension", authenticator(weak, 0xc1, rest=b"\xa1\x63foo\xf5"), usual, BOTH, "WeakKey"),
+        ("a key of small order and a verified user", authenticator(weak, 0x45), strict, BOTH, "WeakKey"),
+        ("a key of small order and a user who is not verified", authenticator(weak), strict, BOTH, "NotVerified"),
+        ("a key of small order and another RP ID", authenticator(weak, rp_id="example.com"), usual, BOTH, "RpId"),
+    ]
+
+
 def challenges():
     """Challenges of other lengths: name, challenge, outcome."""
     long = b"".join(sha256(bytes([i])) for i in range(25))
@@ -556,6 +588,8 @@ def registrations():
         "objects": [(name, policy(), BOTH, CHALLENGE, client_data, whole, outcome) for name, whole, outcome in objects()],
         "authenticators": [(name, expected, algorithms, CHALLENGE, client_data, attestation(data), outcome)
                            for name, data, expected, algorithms, outcome in authenticators()],
+        "weak_keys": [(name, expected, algorithms, CHALLENGE, client_data, attestation(data), outcome)
+                      for name, data, expected, algorithms, outcome in weak_keys()],
         "challenges": [(name, policy(), BOTH, challenge, CLIENT.replace(TEXT, encode(challenge).decode()).encode(), good,
                         outcome) for name, challenge, outcome in challenges()],
     }
@@ -629,6 +663,7 @@ TITLES = {
     "clients": "Client data.",
     "objects": "Attestation objects.",
     "authenticators": "Authenticator data.",
+    "weak_keys": "Ed25519 keys of small order, and other keys that nobody made from a seed.",
     "challenges": "Lengths of the challenge.",
     "logins": "Ceremonies of the standard from the registration to the login.",
 }
@@ -657,7 +692,7 @@ def cases():
             case(group, name, "answers", (
                 policy_text(expected), algorithms_text(algorithms), literal(challenge), literal(client_data),
                 literal(whole), registration_text(found) if found else f"Err(Refusal::{result})"))
-    if len(seen) != 19:
+    if len(seen) != 20:
         raise ValueError(f"Not every outcome has a case: {sorted(seen)}")
     for row in json.loads((HERE / "vectors.json").read_text(encoding="utf-8")):
         if row["section"] in ("16.2", "16.11"):

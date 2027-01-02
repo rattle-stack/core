@@ -6,7 +6,8 @@ ES256 on P-256 or EdDSA with Ed25519, and the attestation format is `none`. Logi
 [`stack_passkey`](../passkey), which takes the key and the sign count that come out here.
 
 `verify` is proved against a [definition](specs/Defs.antt), for every input. Nothing allocates and nothing can
-panic. JSON comes from [`stack_json`](../json), and the form of a key from `stack_passkey`.
+panic. JSON comes from [`stack_json`](../json), the form of a key from `stack_passkey`, and the order of a key from
+[`stack_ed25519`](../ed25519).
 
 **Read this before use.**
 
@@ -17,6 +18,8 @@ panic. JSON comes from [`stack_json`](../json), and the form of a key from `stac
   has the private key, or what kind of device made it. The first login shows the former.
 - **Ask the browser for the attestation `none`**, which is the default. [Other formats are
   refused](#other-attestation-formats), and so are some authenticators that attest for themselves.
+- **Ed25519 keys of small order are refused**, which the standard does not ask for. Versions up to 0.24.0 accepted them, so
+  [check the keys that you have stored](#keys-of-small-order).
 - **Some steps are [left to you](#what-is-left-to-you)**, and a registration is not safe without them.
 - RS256 (RSA), ES384, ES512 and Ed448 are not here.
 
@@ -67,6 +70,7 @@ stands for.
 | 20 | The key is for an algorithm that you allow |
 | 21, 22 | The format is `none` and its statement is the empty map |
 | 25 | The credential id has at most 1023 bytes |
+| none | The key is not an Ed25519 key of small order |
 
 Step 12 hashes the client data for the attestation statement. The format `none` does not use that hash, so it is
 not computed.
@@ -75,6 +79,7 @@ Where the standard leaves room, or this library is stricter:
 
 - **Client data** is read as in `stack_passkey`: no repeated name among the five that count, no bytes that are not
   UTF-8, at most 128 levels, one origin, and a top origin in the policy for frames.
+- **Ed25519 keys of small order** are refused. [See below](#keys-of-small-order).
 - **Canonical CBOR.** Section 2.4 requires the canonical form of CTAP2, so there is one text for each authenticator
   data, and the code compares with it. Another order of the members or a longer form of a length is refused.
 - **Presence.** Step 15 does not require UP when the browser was asked with `mediation: "conditional"`. That case is
@@ -86,6 +91,22 @@ Where the standard leaves room, or this library is stricter:
   at least 16 bytes, or ids that are an encrypted key source. Section 7.1 has no step that checks it: step 25 has only
   the upper limit. If you want a lower limit, look at the length of `found.credential_id`.
 - **The two reserved flags** are ignored.
+
+### Keys of small order
+
+Eight Ed25519 public keys have small order: 8 times the point is the neutral point. For such a key anyone can write a
+signature that is right for any text. So anyone could log in to the account that registered it. Neither the standard nor
+RFC 8032 refuses these keys. This library does, with the reason `WeakKey`. The definition is `has_small_order` of
+[`stack_ed25519`](../ed25519). Keys on P-256 are never refused for this.
+
+- **Keys that you have already** are not checked by this. Versions up to 0.24.0 accepted them, other libraries may too, and
+  [`stack_passkey`](../passkey) still accepts them at a login, as the standard does. Go through the Ed25519 keys in your
+  store once and ask `stack_ed25519::has_small_order`. If it is true, remove that credential.
+- **Bytes that are no point** are not refused here. Among them are six other ways to write such a point, which some programs
+  read and RFC 8032 does not. No login with such a key is ever right.
+
+The code asks this last, because it needs arithmetic on the curve. So every registration that was refused before has the
+same reason as before. The contract does not promise the order.
 
 ### Other attestation formats
 
@@ -148,22 +169,24 @@ reason is defined in `specs.Because`. Nothing is signed, so anyone can cause any
 | `Extensions` | The flag for extensions and what follows the key do not fit |
 | `Algorithm` | You do not allow the algorithm of the key |
 | `RpId`, `NotPresent`, `NotVerified`, `BackupState` | The hash or that flag is not right |
+| `WeakKey` | The key is an Ed25519 key of small order, for which anyone can sign |
 
 A P-256 key is checked to be a point of the curve. Whether an Ed25519 key is a point shows only at a login, which
-then always fails. **An Ed25519 key of small order is not refused.** Anyone can make signatures for such a key, so
-anyone can later log in to the account that registered it. Refuse the registration if `stack_ed25519::has_small_order` is true
-for the key. If you offer only ES256, there are no such keys.
+then always fails.
 
 ## For a proof that uses this library
 
 - `Lemmas.Rules` has `accepted-key`: the key of a right registration satisfies `KeyRight` of `stack_passkey`, so it is
-  in the form that the check of a login needs. `accepted-id` bounds the length of the credential id.
+  in the form that the check of a login needs. `accepted-id` bounds the length of the credential id, and `accepted-strong`
+  says that the key is no Ed25519 key of small order.
 - `accepted-faultless`, in the same place, says that no reason for a refusal fits a right registration, and
   `accepted-once` that there is only one right answer.
+- `Lemmas.Weak` writes the rule for keys of small order out, in both directions. `steps-enough` says that the steps of the
+  standard and a key that is not of small order are all that right authenticator data needs.
 - `Lemmas.Examples` has `vector-accepted`: the registration of section 16.2 of the standard is right by the
   definitions alone. The checker computes the JSON, the hash and the equation of the curve.
 - `enroll` in the [tests](tests/src/main.rt) is a small program that proves, from the contract, that with the strict
-  policy the user was verified and the key satisfies `KeyRight`.
+  policy the user was verified, the key satisfies `KeyRight`, and it has no small order.
 
 ## Check the examples
 
@@ -175,7 +198,8 @@ in section 16 of the standard ([source](tests/VECTORS.txt)), and registrations m
 among them. Only four of the eleven have the format `none`. Each of the other seven has to be refused, and there is a
 second case for it with the format `none`, an empty statement and the same authenticator data. The only ceremony for
 Ed25519 is one of those seven. Two cases go on to the login of the same ceremony, with the key that the registration
-gave. The test keys are public, so never use them for anything else.
+gave. Eight cases have the eight keys of small order, and six have the other ways to write one. The test keys are
+public, so never use them for anything else.
 
 On a [Linux proof host](../README.md#build-and-check), run the actual consumer and its negative control.
 

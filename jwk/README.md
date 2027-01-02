@@ -108,7 +108,8 @@ often: whoever sends a token chooses its key id.
 ## What is left to you
 
 - For Ed25519, nothing checks that the 32 bytes are a point on the curve, or that they are not one of the weak keys, such as
-  32 zero bytes. `verify_ed25519` does what RFC 8032 says with them.
+  32 zero bytes. `verify_ed25519` does what RFC 8032 says with them, and for a weak key anyone can write a token.
+  If others choose the keys, refuse one for which `stack_ed25519::has_small_order` is true.
 - Which issuer a key set belongs to. Keep one set for each issuer, and name that issuer in the policy.
 - `x5u`, `x5c`, `x5t` and all other members are not read. So a certificate beside the key is not compared with it.
 - `key_ops` may have other operations beside `verify`, repeated ones too, and `use` and `key_ops` are checked each

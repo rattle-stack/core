@@ -13,6 +13,7 @@ README, and a key that the library should not have accepted.
   those. We registered one, and then 200 of 200 logins passed `passkey` with one signature that everybody can write down. `attest` now refuses such keys with a
   reason of its own. `enroll` and `passkey`, which are older, still accept them, as the standard does. Their READMEs had said only that this harms the account. They
   now say that anyone can log in to it, and how to refuse the key.
+  Since version 0.25.0 `enroll` refuses these keys itself.
 - **What a user has to know.** Anyone can sign for the credential id of another user with a key of their own, so an id that is known already has to be refused
   here too. Making a token leaves copies of the secret in memory. RFC 9864 has deprecated the two algorithm numbers that the new tokens have.
 

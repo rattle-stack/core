@@ -14,6 +14,8 @@ nothing can panic. Signatures come from [`stack_jws`](../jws) and JSON from [`st
 - **No theorem here is about security.** That HMAC, Ed25519 and ECDSA are hard to forge is an assumption.
 - RSA tokens, ECDSA tokens other than ES256 (such as ES384), encrypted tokens (JWE), making tokens, and fetching keys
   are not here. To make a token, use the signers of `stack_jws`.
+- **Ed25519 keys of small order are not refused.** For such a key anyone can write a token that `verify_ed25519` accepts. If you take public keys
+  from people you do not know, refuse a key for which `stack_ed25519::has_small_order` is true.
 - Each key must belong to one algorithm. Never call `verify_hs256` with a public key.
 
 ## Use

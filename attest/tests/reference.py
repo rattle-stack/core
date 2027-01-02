@@ -81,8 +81,6 @@ def verify(expected, algorithms, challenge, client_data, attestation_object):
         return f"Common({step})", None
     if number != NUMBERS[found[0][0]]:
         return "OtherAlgorithm", None
-    if found[0][0] == "Ed25519" and ed25519.has_small_order(found[0][1]):
-        return "WeakKey", None
     if not passkey.right_signature(found[0], data + sha256(client_data), signature):
         return "Signature", None
     return "Ok", found
@@ -344,11 +342,11 @@ def weak_keys():
         if not ed25519.verify(public, data + sha256(CLIENT), anyone):
             raise ValueError("This signature should be right for a key of small order.")
         rows.append((f"EdDSA with {n} times a point of order 8 as the key, and a right signature that anyone can write",
-                     packed(-8, anyone, data), "WeakKey"))
+                     packed(-8, anyone, data), "Common(WeakKey)"))
     data = holder(points[1])
     return rows + [
-        ("a key of small order and a signature that is not right", packed(-8, b"\xff" * 64, data), "WeakKey"),
-        ("a key of small order and the other algorithm", packed(-7, anyone, data), "OtherAlgorithm"),
+        ("a key of small order and a signature that is not right", packed(-8, b"\xff" * 64, data), "Common(WeakKey)"),
+        ("a key of small order and the other algorithm", packed(-7, anyone, data), "Common(WeakKey)"),
         ("EdDSA with a key that is no point", packed(-8, sign(-8, data), holder(b"\xff" * 32)), "Signature"),
         ("the neutral point with y = p + 1 as the key, which is no encoding",
          packed(-8, anyone, holder((ed25519.P + 1).to_bytes(32, "little"))), "Signature"),
@@ -471,7 +469,7 @@ def cases():
             case(group, name, "answers", (
                 enroll.policy_text(expected), enroll.algorithms_text(algorithms), literal(challenge), literal(client_data),
                 literal(whole), enroll.registration_text(found) if found else f"Err({refusal_text(result)})"))
-    # Ok, seven reasons of this library, and those of stack_enroll but Format and AttestationObject.
+    # Ok, six reasons of this library, and those of stack_enroll but Format and AttestationObject.
     if len(seen) != 24:
         raise ValueError(f"Not every outcome has a case: {len(seen)}, {sorted(seen)}")
     for row in ROWS:

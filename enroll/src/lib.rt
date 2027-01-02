@@ -2,6 +2,7 @@
 //! Authentication Level 3, for keys on P-256 (ES256) and Ed25519 (EdDSA), without attestation. The definitions
 //! are in `specs/Defs.antt`, with the numbers of the steps. `stack_passkey` checks the logins that follow.
 
+use stack_ed25519::has_small_order;
 use stack_json::{Kind, Lookup, Value, parse};
 use stack_passkey::{Policy, PublicKey, decode_cose_key};
 use stack_sha256::sha256;
@@ -104,6 +105,9 @@ pub enum Refusal {
     NotVerified,
     /// The key is said to be backed up and not to be eligible for that.
     BackupState,
+    /// The key is an Ed25519 key of small order. Anyone can write a signature that is right for such a key. The standard
+    /// does not ask for this check.
+    WeakKey,
 }
 
 // ---- Members of the client data. These functions are the same as in stack_passkey, where they are private.
@@ -445,6 +449,17 @@ fn allowed(algorithms: Algorithms, key: &PublicKey) -> bool
     }
 }
 
+/// Whether a key is no Ed25519 key of small order. P-256 has no points of small order.
+#[total]
+fn strong(key: &PublicKey) -> bool
+    ensures value { Tells result (specs.Strong key.now) }
+{
+    match key {
+        PublicKey::P256(_) => true,
+        PublicKey::Ed25519(key) => !has_small_order(key),
+    }
+}
+
 /// What the authenticator data says, with a key that was read from it.
 #[total]
 fn registration<'a>(auth_data: &'a [u8], key: PublicKey) -> Registration<'a>
@@ -526,6 +541,10 @@ fn check_authenticator<'a>(
     if let Some(why) = flags_fault(policy, auth_data) {
         return Err(why);
     }
+    // The last step, because it needs arithmetic on the curve, and so that all that was refused without it keeps its reason.
+    if !strong(&key) {
+        return Err(Refusal::WeakKey);
+    }
     Ok(registration(auth_data, key))
 }
 
@@ -565,7 +584,8 @@ fn judge<'a>(
 ///   base64url.
 /// - The other two are `clientDataJSON` and `attestationObject` of the response, as bytes.
 ///
-/// After `Ok` the server has to see that no user has this credential id yet, and then store the registration.
+/// Ed25519 keys of small order, for which anyone can sign, are refused, which the standard does not ask for. After `Ok`
+/// the server has to see that no user has this credential id yet, and then store the registration.
 #[total]
 pub fn verify<'a>(
     policy: &Policy<'_>, algorithms: Algorithms, challenge: &[u8], client_data: &[u8], attestation_object: &'a [u8],

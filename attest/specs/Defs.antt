@@ -5,14 +5,14 @@
 -- bytes.
 --
 -- The steps that do not depend on the format are those of stack_enroll: `ClientRight` has steps 5 to 11, and
--- `AuthenticatorRight` has steps 14 to 17, 20 and 25. What a signature is comes from stack_passkey, and CBOR from
--- stack_cbor.
+-- `AuthenticatorRight` has steps 14 to 17, 20 and 25, and refuses Ed25519 keys of small order, which is not a step of the
+-- standard. Without that, self attestation would show nothing for such a key, because everybody can sign for it. What a
+-- signature is comes from stack_passkey, and CBOR from stack_cbor.
 
 from Prim.Native.Nat use ℕ, ◌≤◌
 from Rattle.stack_attest.types use
-    AttestationObject, Certificates, Common, DataTooLong, Format, OtherAlgorithm, Refusal, Signature, WeakKey
+    AttestationObject, Certificates, Common, DataTooLong, Format, OtherAlgorithm, Refusal, Signature
 from Rattle.stack_cbor.specs.Defs use Has, IsBytes, IsInteger, IsMap, IsText, text_item
-from Rattle.stack_ed25519.specs.Defs use has_small_order
 from Rattle.stack_enroll.specs.Defs use AuthenticatorRight, ClientFault, ClientRight, DataFault, KeyRead
 from Rattle.stack_enroll.types use Algorithms, Registration, TooLong
 from Rattle.stack_enroll.types use Refusal as StepRefusal
@@ -74,13 +74,6 @@ abbrev pub alg_of : Key → ℤ
 alg_of (P256 _) = pos 0 -ℤ pos 7
 alg_of (Ed25519 _) = pos 0 -ℤ pos 8
 
--- The key is not an Ed25519 key of small order: 8 times its point is not the neutral point. The standard does not ask for
--- this, and neither does RFC 8032. We do, because everybody can write a signature that is right for such a key, for any
--- text. So self attestation would show nothing, and everybody could log in later. P-256 has no points of small order.
-abbrev pub Strong : Key → Type 0
-Strong (P256 _) = Unit {0}
-Strong (Ed25519 key) = has_small_order key ≡ false
-
 -- ---- The whole registration
 
 -- The registration is right, and this is what it says. The limits of 768 bytes of challenge and 2048 bytes of
@@ -96,10 +89,8 @@ pub record Accepted (policy : Policy) (algorithms : Algorithms) (challenge clien
   -- the credentialPublicKey in authenticatorData."
   pub attestation : PackedObject (alg_of registration.key) signature auth_data object
   pub small : length auth_data ≤ 2048
-  -- Steps 14 to 17, 20 and 25. The key is the one in the authenticator data.
+  -- Steps 14 to 17, 20 and 25, and no Ed25519 key of small order. The key is the one in the authenticator data.
   pub authenticator : AuthenticatorRight policy algorithms auth_data registration
-  -- Not a step of the standard: no Ed25519 key of small order, for which everybody can sign.
-  pub strong : Strong registration.key
   -- Steps 12 and 22: "Verify that sig is a valid signature over the concatenation of authenticatorData and
   -- clientDataHash using the credential public key with alg."
   pub signed : Signed registration.key auth_data client_data signature
@@ -150,9 +141,6 @@ Because (Common why) policy algorithms challenge client_data object =
 Because OtherAlgorithm policy algorithms challenge client_data object =
   (number : ℤ) × (signature : List ℕ) × (auth_data : List ℕ) × PackedObject number signature auth_data object
   × ((key : Key) × (rest : List ℕ) × KeyRead auth_data key rest × (number ≡ alg_of key → ⊥))
-Because WeakKey policy algorithms challenge client_data object =
-  (number : ℤ) × (signature : List ℕ) × (auth_data : List ℕ) × PackedObject number signature auth_data object
-  × ((key : Key) × (rest : List ℕ) × KeyRead auth_data key rest × (Strong key → ⊥))
 Because Signature policy algorithms challenge client_data object =
   (number : ℤ) × (signature : List ℕ) × (auth_data : List ℕ) × PackedObject number signature auth_data object
   × ((key : Key) × (rest : List ℕ) × KeyRead auth_data key rest

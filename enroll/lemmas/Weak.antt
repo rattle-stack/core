@@ -1,0 +1,86 @@
+-- What the rule against Ed25519 keys of small order says, in both directions and without the word `Strong` of Defs. A rule
+-- that lets such a key in, or that refuses another key, does not pass here.
+
+from Prim.Native.Nat use ℕ
+from Rattle.stack_ed25519.specs.Defs use has_small_order
+from Rattle.stack_enroll.specs.Defs use
+    Accepted, Allowed, AttestedRight, AuthenticatorRight, Because, DataFault, IdRight, KeyRead, ObjectRight, RestRight,
+    Strong, registration_of
+from Rattle.stack_enroll.types use Algorithms, Registration, WeakKey
+from Rattle.stack_passkey.specs.Defs use BackupRight, PresentRight, RpIdRight, VerifiedRight
+from Rattle.stack_passkey.types use Ed25519, P256, Policy
+from Rattle.stack_passkey.types use PublicKey as Key
+from std.Bool use Bool, false, true
+from std.List use List
+from std.Path use refl, subst, ◌≡◌
+
+-- ---- The key
+
+abbrev pub Not-small : Key → Type 0
+Not-small key = (point : List ℕ) → key ≡ Ed25519 point → has_small_order point ≡ false
+
+pub strong-not-small : (key : Key) → Strong key → Not-small key
+strong-not-small (P256 _) _ point same = absurd (cc only same)
+strong-not-small (Ed25519 _) strong point same = subst Strong same strong
+
+pub not-small-strong : (key : Key) → Not-small key → Strong key
+not-small-strong (P256 _) _ = tt
+not-small-strong (Ed25519 point) not = not point refl
+
+-- ---- What is accepted
+
+pub accepted-not-small :
+  (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ) (found : Registration)
+  → Accepted policy algorithms challenge client_data object found → Not-small found.key
+accepted-not-small policy algorithms challenge client_data object found is =
+  strong-not-small found.key is.authenticator.strong
+
+-- The steps of the standard and a key that is not of small order are all that right authenticator data needs.
+pub steps-enough :
+  (policy : Policy) (algorithms : Algorithms) (auth_data : List ℕ) (key : Key) (rest : List ℕ)
+  → AttestedRight auth_data → IdRight auth_data → KeyRead auth_data key rest → RestRight auth_data rest
+  → Allowed algorithms key → RpIdRight policy.rp_id.now auth_data → PresentRight auth_data
+  → VerifiedRight policy.user_verification auth_data → BackupRight auth_data → Not-small key
+  → AuthenticatorRight policy algorithms auth_data (registration_of auth_data key)
+steps-enough policy algorithms auth_data key rest form id read extensions algorithm rp_id present verified backup not =
+  record {
+    form = form; id = id; rest = rest; key = read; extensions = extensions; algorithm = algorithm; rp_id = rp_id;
+    present = present; verified = verified; backup = backup; strong = not-small-strong key not; says = refl
+  }
+
+-- ---- The reason
+
+-- The key in the authenticator data is an Ed25519 key of small order.
+abbrev pub Small-key : (auth_data : List ℕ) → Type 0
+Small-key auth_data =
+  (point : List ℕ) × (rest : List ℕ) × KeyRead auth_data (Ed25519 point) rest × (has_small_order point ≡ true)
+
+pub fault-small :
+  (policy : Policy) (algorithms : Algorithms) (auth_data : List ℕ)
+  → DataFault WeakKey policy algorithms auth_data → Small-key auth_data
+fault-small policy algorithms auth_data (P256 key, rest, read, weak) = absurd (weak tt)
+fault-small policy algorithms auth_data (Ed25519 point, rest, read, weak) =
+  (point, rest, read, not-false (has_small_order point) weak)
+  where
+    not-false : (answer : Bool) → (answer ≡ false → ⊥) → answer ≡ true
+    not-false true _ = refl
+    not-false false not = absurd (not refl)
+
+pub small-fault :
+  (policy : Policy) (algorithms : Algorithms) (auth_data : List ℕ)
+  → Small-key auth_data → DataFault WeakKey policy algorithms auth_data
+small-fault policy algorithms auth_data (point, rest, read, small) =
+  (Ed25519 point, rest, read, λ strong. absurd (cc only (strong, small)))
+
+pub because-small :
+  (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ)
+  → Because WeakKey policy algorithms challenge client_data object
+  → (auth_data : List ℕ) × ObjectRight object auth_data × Small-key auth_data
+because-small policy algorithms challenge client_data object (auth_data, right, fault) =
+  (auth_data, right, fault-small policy algorithms auth_data fault)
+
+pub small-because :
+  (policy : Policy) (algorithms : Algorithms) (challenge client_data object auth_data : List ℕ)
+  → ObjectRight object auth_data → Small-key auth_data → Because WeakKey policy algorithms challenge client_data object
+small-because policy algorithms challenge client_data object auth_data right small =
+  (auth_data, right, small-fault policy algorithms auth_data small)

@@ -7,10 +7,11 @@
 -- than `type`, the flags, the sign count and the form of a public key.
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.stack_ed25519.specs.Defs use has_small_order
 from Rattle.stack_enroll.types use
     Algorithm, Algorithms, AttestationObject, AuthenticatorData, BackupState, Challenge, ClientData, CredentialId,
     CrossOrigin, Extensions, Format, NotPresent, NotVerified, Origin, PublicKey, Refusal, Registration, RpId,
-    TooLong, TopOrigin, WrongType
+    TooLong, TopOrigin, WeakKey, WrongType
 from Rattle.stack_json.specs.Defs use Every, Says
 from Rattle.stack_jws.specs.Defs use encode
 from Rattle.stack_jwt.specs.Defs use Fails, Found, ObjectOf
@@ -147,6 +148,13 @@ abbrev pub Allowed : Algorithms → Key → Type 0
 Allowed algorithms (P256 _) = algorithms.es256 ≡ true
 Allowed algorithms (Ed25519 _) = algorithms.ed25519 ≡ true
 
+-- Not a step of the standard: the key is not an Ed25519 key of small order, where 8 times the point is the neutral point.
+-- Everybody can write a signature that is right for such a key, for any text. So everybody could log in to the
+-- account that has it. RFC 8032 does not ask for this either. P-256 has no points of small order.
+abbrev pub Strong : Key → Type 0
+Strong (P256 _) = Unit {0}
+Strong (Ed25519 key) = has_small_order key ≡ false
+
 -- What a server stores, step 27.
 abbrev pub registration_of : (auth_data : List ℕ) (key : Key) → Registration
 registration_of auth_data key = record {
@@ -161,7 +169,7 @@ registration_of auth_data key = record {
 
 -- Steps 14 to 17, 20 and 25. Steps 14 to 17 say the same as steps 15 to 18 of a login: the hash of the RP ID,
 -- UP, UV if the policy requires it, and no BS without BE. Step 15 leaves out UP "If options.mediation is
--- [...] set to conditional". That is not here, so UP is always required.
+-- [...] set to conditional". That is not here, so UP is always required. `strong` is stricter than the standard.
 pub record AuthenticatorRight (policy : Policy) (algorithms : Algorithms) (auth_data : List ℕ)
     (registration : Registration) : Type 0 where
   pub form : AttestedRight auth_data
@@ -174,6 +182,7 @@ pub record AuthenticatorRight (policy : Policy) (algorithms : Algorithms) (auth_
   pub present : PresentRight auth_data
   pub verified : VerifiedRight policy.user_verification auth_data
   pub backup : BackupRight auth_data
+  pub strong : Strong registration.key
   pub says : registration ≡ registration_of auth_data registration.key
 
 -- ---- The whole registration
@@ -213,6 +222,8 @@ DataFault RpId policy algorithms auth_data = RpIdRight policy.rp_id.now auth_dat
 DataFault NotPresent policy algorithms auth_data = PresentRight auth_data → ⊥
 DataFault NotVerified policy algorithms auth_data = VerifiedRight policy.user_verification auth_data → ⊥
 DataFault BackupState policy algorithms auth_data = BackupRight auth_data → ⊥
+DataFault WeakKey policy algorithms auth_data =
+  (key : Key) × (rest : List ℕ) × KeyRead auth_data key rest × (Strong key → ⊥)
 DataFault _ policy algorithms auth_data = ⊥
 
 -- What each refusal says. The last line is for the refusals of DataFault: the attestation object is right, and

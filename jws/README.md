@@ -27,6 +27,8 @@ checking and [`stack_p256sign`](../p256sign) for signing.
   to do that after the check, or use [`stack_jwt`](../jwt), which does both.
 - **The header has to be one that you list**, byte for byte. See below.
 - **No theorem here is about security.** That HMAC, Ed25519 and ECDSA are hard to forge is an assumption.
+- **Ed25519 keys of small order are not refused.** `verify_ed25519` does what RFC 8032 says, and for such a key anyone can write a token that is
+  right. If you take public keys from people you do not know, refuse a key for which `stack_ed25519::has_small_order` is true.
 - Nothing erases keys from memory.
 
 ## Use
