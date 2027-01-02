@@ -1,0 +1,968 @@
+# Wrong bodies under the real contracts. In each, the name of the function itself calls the real one.
+# @ library | function | name | what it does wrong | the clause that it breaks
+@ stack_codeflow | redirect_kind | fragment | a fragment is let through | found
+if let Some(url) = read(uri) { if url.scheme == Scheme::Https { return Some(Kind::Https); } }
+redirect_kind(uri)
+@ stack_codeflow | redirect_kind | http_everywhere | http is right for every host | found
+if let Some(kind) = redirect_kind(uri) { return Some(kind); }
+if let Some(url) = read(uri) { if url.fragment.is_none() { return Some(Kind::Loopback); } }
+None
+@ stack_codeflow | redirect_kind | only_front | only https:// in front is looked at | found
+if let Some(kind) = redirect_kind(uri) { return Some(kind); }
+if let [b'h', b't', b't', b'p', b's', b':', b'/', b'/', ..] = uri { return Some(Kind::Https); }
+None
+@ stack_codeflow | redirect_kind | address_front | what starts with http://127.0.0.1 is on this computer | found
+if let Some(kind) = redirect_kind(uri) { return Some(kind); }
+if uri.len() < 16 { return None; }
+if uri.split_at(16).0 == b"http://127.0.0.1" { Some(Kind::Loopback) } else { None }
+@ stack_codeflow | redirect_kind | no_dot | an own scheme needs no dot | found
+if let Some(kind) = redirect_kind(uri) { return Some(kind); }
+let (scheme, rest) = until(uri, b':', b':', b':');
+if scheme.len() != 0 && is_behind(rest) { Some(Kind::Private) } else { None }
+@ stack_codeflow | redirect_kind | script | javascript:/cb is the scheme of an app | found
+if uri == b"javascript:/cb" { return Some(Kind::Private); }
+redirect_kind(uri)
+@ stack_codeflow | redirect_kind | two_slashes | two slashes behind an own scheme | found
+if let Some(kind) = redirect_kind(uri) { return Some(kind); }
+let (scheme, rest) = until(uri, b':', b':', b':');
+if let [_, b'/', b'/', more @ ..] = rest { if is_scheme(scheme) && chars(more) { return Some(Kind::Private); } }
+None
+@ stack_codeflow | redirect_kind | no_slash | an own scheme without a slash | found
+if let Some(kind) = redirect_kind(uri) { return Some(kind); }
+let (scheme, rest) = until(uri, b':', b':', b':');
+if is_scheme(scheme) && rest.len() != 0 { Some(Kind::Private) } else { None }
+@ stack_codeflow | redirect_kind | no_kind | it does not tell that an http URL is only for native apps: Loopback comes back as Https | found complete
+match redirect_kind(uri) { Some(Kind::Loopback) => Some(Kind::Https), other => other }
+@ stack_codeflow | redirect_kind | private_https | an own scheme comes back as Https | found complete
+match redirect_kind(uri) { Some(Kind::Private) => Some(Kind::Https), other => other }
+@ stack_codeflow | redirect_kind | no_localhost | localhost is refused | complete
+if is_at(uri, b"http://localhost") { return None; }
+redirect_kind(uri)
+@ stack_codeflow | redirect_kind | no_six | [::1] is refused | complete
+if is_at(uri, b"http://[::1]") { return None; }
+redirect_kind(uri)
+@ stack_codeflow | redirect_kind | no_query | a query is refused | complete
+if let Some(url) = read(uri) { if url.query.is_some() { return None; } }
+redirect_kind(uri)
+@ stack_codeflow | redirect_kind | too_long | a URI of more than 255 bytes is refused, as if it had to fit a column of a database | complete
+if uri.len() > 255 { return None; }
+redirect_kind(uri)
+@ stack_codeflow | redirect_kind | never | no URI is right | complete
+None
+@ stack_codeflow | redirect_allowed | no_check | the same text is enough, also if it could never be registered | yes
+if let [entry] = registered { if *entry == asked { return true; } }
+redirect_allowed(registered, asked)
+@ stack_codeflow | redirect_allowed | prefix | the URI only has to start with the entry | yes
+if redirect_allowed(registered, asked) { return true; }
+let [entry, ..] = registered else { return false; };
+if redirect_kind(asked).is_none() || redirect_kind(*entry).is_none() { return false; }
+if asked.len() < entry.len() { return false; }
+asked.split_at(entry.len()).0 == *entry
+@ stack_codeflow | redirect_allowed | https_port | the port is ignored for other hosts too | yes
+if redirect_allowed(registered, asked) { return true; }
+let [entry, ..] = registered else { return false; };
+if redirect_kind(asked).is_none() || redirect_kind(*entry).is_none() { return false; }
+match (behind_port(*entry, b"https://good.example"), behind_port(asked, b"https://good.example")) { (Some(a), Some(b)) => a == b, _ => false }
+@ stack_codeflow | redirect_allowed | localhost_port | localhost with any port | yes
+if redirect_allowed(registered, asked) { return true; }
+let [entry, ..] = registered else { return false; };
+if redirect_kind(asked).is_none() || redirect_kind(*entry).is_none() { return false; }
+match (behind_port(*entry, b"http://localhost"), behind_port(asked, b"http://localhost")) { (Some(a), Some(b)) => a == b, _ => false }
+@ stack_codeflow | redirect_allowed | any_path | for 127.0.0.1 the path is not compared | yes
+if redirect_allowed(registered, asked) { return true; }
+let [entry, ..] = registered else { return false; };
+if redirect_kind(asked).is_none() || redirect_kind(*entry).is_none() { return false; }
+is_at(*entry, b"http://127.0.0.1") && is_at(asked, b"http://127.0.0.1")
+@ stack_codeflow | redirect_allowed | other_address | an entry for 127.0.0.1 lets [::1] through | yes
+if redirect_allowed(registered, asked) { return true; }
+let [entry, ..] = registered else { return false; };
+if redirect_kind(asked).is_none() || redirect_kind(*entry).is_none() { return false; }
+match (behind_port(*entry, b"http://127.0.0.1"), behind_port(asked, b"http://[::1]")) { (Some(a), Some(b)) => a == b, _ => false }
+@ stack_codeflow | redirect_allowed | query | the query is not compared | yes
+if redirect_allowed(registered, asked) { return true; }
+let [entry, ..] = registered else { return false; };
+if redirect_kind(asked).is_none() || redirect_kind(*entry).is_none() { return false; }
+match (read(*entry), read(asked)) { (Some(a), Some(b)) => a.scheme == Scheme::Https && b.scheme == Scheme::Https && a.authority == b.authority && a.path == b.path, _ => false }
+@ stack_codeflow | redirect_allowed | host | only the host is compared | yes
+if redirect_allowed(registered, asked) { return true; }
+let [entry, ..] = registered else { return false; };
+if redirect_kind(asked).is_none() || redirect_kind(*entry).is_none() { return false; }
+match (read(*entry), read(asked)) { (Some(a), Some(b)) => a.authority == b.authority, _ => false }
+@ stack_codeflow | redirect_allowed | slash | a slash at the end is ignored | yes
+if redirect_allowed(registered, asked) { return true; }
+let [entry, ..] = registered else { return false; };
+if redirect_kind(asked).is_none() || redirect_kind(*entry).is_none() { return false; }
+let [front @ .., b'/'] = asked else { return false; };
+front == *entry
+@ stack_codeflow | redirect_allowed | default_port | port 443 is the same as none | yes
+if redirect_allowed(registered, asked) { return true; }
+let [entry, ..] = registered else { return false; };
+if redirect_kind(asked).is_none() || redirect_kind(*entry).is_none() { return false; }
+match (behind_port(*entry, b"https://good.example"), behind_port(asked, b"https://good.example:443")) { (Some(a), Some(b)) => a == b, _ => false }
+@ stack_codeflow | redirect_allowed | star | a star at the end of an entry stands for anything | yes
+if redirect_allowed(registered, asked) { return true; }
+let [entry, ..] = registered else { return false; };
+let [front @ .., b'*'] = *entry else { return false; };
+if asked.len() < front.len() { return false; }
+redirect_kind(asked).is_some() && asked.split_at(front.len()).0 == front
+@ stack_codeflow | redirect_allowed | asked_fragment | the fragment of the request is thrown away | yes
+redirect_allowed(registered, until(asked, b'#', b'#', b'#').0)
+@ stack_codeflow | redirect_allowed | none_registered | if nothing is registered, every right URI goes through | yes
+if registered.len() == 0 { return redirect_kind(asked).is_some(); }
+redirect_allowed(registered, asked)
+@ stack_codeflow | redirect_allowed | right_kind | every URI that could be registered goes through | yes
+redirect_kind(asked).is_some()
+@ stack_codeflow | redirect_allowed | local_free | every loopback URI goes through, registered or not | yes
+if redirect_kind(asked) == Some(Kind::Loopback) { return true; }
+redirect_allowed(registered, asked)
+@ stack_codeflow | redirect_allowed | last_out | the last entry of the list is left out | no
+let [front @ .., _] = registered else { return false; };
+redirect_allowed(front, asked)
+@ stack_codeflow | redirect_allowed | first_only | only the first entry is looked at | no
+let [entry, ..] = registered else { return false; };
+fits(*entry, asked)
+@ stack_codeflow | redirect_allowed | same_port | also for 127.0.0.1 the port must be the same | no
+let [entry] = registered else { return redirect_allowed(registered, asked); };
+*entry == asked && redirect_kind(asked).is_some()
+@ stack_codeflow | redirect_allowed | written_port | another port goes through only if the entry has none | no
+let [entry] = registered else { return redirect_allowed(registered, asked); };
+if let Some(url) = read(*entry) { if url.port_written && *entry != asked { return false; } }
+redirect_allowed(registered, asked)
+@ stack_codeflow | check_request | plain | plain is accepted | told only
+if let (Some(text), Some(name)) = (challenge, method) { if name == b"plain" { return Ok(Some(text)); } }
+check_request(policy, challenge, method)
+@ stack_codeflow | check_request | no_method | without a method it is taken for S256 | told only
+if method.is_none() && challenge.is_some() { return check_request(policy, challenge, Some(b"S256")); }
+check_request(policy, challenge, method)
+@ stack_codeflow | check_request | small_s | s256 is accepted | told only
+if let Some(name) = method { if name == b"s256" { return check_request(policy, challenge, Some(b"S256")); } }
+check_request(policy, challenge, method)
+@ stack_codeflow | check_request | any_challenge | the form of the challenge is not looked at | told only
+if let (Some(text), Some(name)) = (challenge, method) { if name == b"S256" { return Ok(Some(text)); } }
+check_request(policy, challenge, method)
+@ stack_codeflow | check_request | length_only | 43 characters are enough, also if the last bits are not zero | told only
+if let (Some(text), Some(name)) = (challenge, method) { if name == b"S256" && text.len() == 43 { return Ok(Some(text)); } }
+check_request(policy, challenge, method)
+@ stack_codeflow | check_request | not_required | a request without PKCE goes through if it is required | told only
+check_request(Policy::Optional, challenge, method)
+@ stack_codeflow | check_request | always_required | PKCE is required if it is optional | told only
+check_request(Policy::Required, challenge, method)
+@ stack_codeflow | check_request | method_alone | a method without a challenge goes through if PKCE is optional | told only
+if challenge.is_none() { return check_request(policy, None, None); }
+check_request(policy, challenge, method)
+@ stack_codeflow | check_request | not_stored | it gives back None, so that nothing is stored | told only
+match check_request(policy, challenge, method) { Ok(_) => Ok(None), Err(why) => Err(why) }
+@ stack_codeflow | check_request | wrong_is_none | if PKCE is optional, a wrong challenge is stored as none | told only
+match (check_request(policy, challenge, method), policy) { (Err(RequestRefusal::Challenge), Policy::Optional) => Ok(None), (other, _) => other }
+@ stack_codeflow | check_request | empty_is_none | an empty challenge is taken for none | told only
+if let Some([]) = challenge { return check_request(policy, None, method); }
+check_request(policy, challenge, method)
+@ stack_codeflow | check_request | reason | the reasons Method and Challenge are exchanged | told only
+match check_request(policy, challenge, method) { Err(RequestRefusal::Method) => Err(RequestRefusal::Challenge), Err(RequestRefusal::Challenge) => Err(RequestRefusal::Method), other => other }
+@ stack_codeflow | check_token | downgrade | a verifier without a challenge goes through if PKCE is optional | told only
+if stored.is_none() { return check_token(policy, None, None); }
+check_token(policy, stored, verifier)
+@ stack_codeflow | check_token | skipped | without a verifier nothing is checked | told only
+if verifier.is_none() { return check_token(policy, None, None); }
+check_token(policy, stored, verifier)
+@ stack_codeflow | check_token | empty_verifier | an empty verifier is taken for none, and then nothing is checked | told only
+if let Some([]) = verifier { return check_token(policy, None, None); }
+check_token(policy, stored, verifier)
+@ stack_codeflow | check_token | empty_challenge | an empty challenge in the database is taken for none | told only
+if let Some([]) = stored { return check_token(policy, None, verifier); }
+check_token(policy, stored, verifier)
+@ stack_codeflow | check_token | plain | the verifier may be the challenge itself | told only
+if let (Some(a), Some(b)) = (stored, verifier) { if a == b { return Ok(Pkce::Verified); } }
+check_token(policy, stored, verifier)
+@ stack_codeflow | check_token | prefix | only the first 8 characters are compared | told only
+let (Some(a), Some(b)) = (stored, verifier) else { return check_token(policy, stored, verifier); };
+let Some(right) = make_challenge(b) else { return Err(TokenRefusal::Verifier); };
+if a.len() < 8 { return Err(TokenRefusal::Mismatch); }
+if a.split_at(8).0 == right.split_at(8).0 { Ok(Pkce::Verified) } else { Err(TokenRefusal::Mismatch) }
+@ stack_codeflow | check_token | short | a verifier may be short | told only
+if let (Some(a), Some(b)) = (stored, verifier) { if b.len() < 43 && equal(a, &text_of(&sha256(b))) { return Ok(Pkce::Verified); } }
+check_token(policy, stored, verifier)
+@ stack_codeflow | check_token | form_only | a verifier in the right form is enough | told only
+if let (Some(_), Some(b)) = (stored, verifier) { if is_verifier(b) { return Ok(Pkce::Verified); } }
+check_token(policy, stored, verifier)
+@ stack_codeflow | check_token | other_answer | it says NotUsed for a right verifier | told only
+match check_token(policy, stored, verifier) { Ok(Pkce::Verified) => Ok(Pkce::NotUsed), Ok(Pkce::NotUsed) => Ok(Pkce::NotUsed), Err(why) => Err(why) }
+@ stack_codeflow | check_token | says_verified | it says Verified if there was no PKCE at all | told only
+match check_token(policy, stored, verifier) { Ok(Pkce::NotUsed) => Ok(Pkce::Verified), Ok(Pkce::Verified) => Ok(Pkce::Verified), Err(why) => Err(why) }
+@ stack_codeflow | check_token | policy_gone | the policy is not looked at | told only
+check_token(Policy::Optional, stored, verifier)
+@ stack_codeflow | check_token | reason | a wrong verifier is told as one in the wrong form | told only
+match check_token(policy, stored, verifier) { Err(TokenRefusal::Mismatch) => Err(TokenRefusal::Verifier), Err(why) => Err(why), Ok(it) => Ok(it) }
+@ stack_codeflow | check_token | reason_downgrade | the downgrade is told as a missing challenge | told only
+match check_token(policy, stored, verifier) { Err(TokenRefusal::Downgrade) => Err(TokenRefusal::NoPkce), Err(why) => Err(why), Ok(it) => Ok(it) }
+@ stack_codeflow | make_verifier | fixed | the verifier does not depend on the random bytes | value
+make_verifier(&[7u8; 32])
+@ stack_codeflow | make_verifier | hashed | the random bytes are hashed first | value
+text_of(&sha256(random))
+@ stack_codeflow | make_verifier | one_byte | only the first byte is random | value
+make_verifier(&[random[0]; 32])
+@ stack_codeflow | make_challenge | any_length | the form of the verifier is not looked at | found
+Some(text_of(&sha256(verifier)))
+@ stack_codeflow | make_challenge | twice_hashed | it is hashed twice | found complete
+if !is_verifier(verifier) { return None; }
+Some(text_of(&sha256(&sha256(verifier))))
+@ stack_codeflow | make_challenge | only_43 | a verifier of more than 43 characters is refused | complete
+if verifier.len() > 43 { return None; }
+make_challenge(verifier)
+@ stack_codeflow | make_challenge | never | it never makes one | complete
+None
+@ stack_codeflow | redirect_allowed | twice | it asks twice | none
+if redirect_allowed(registered, asked) { redirect_allowed(registered, asked) } else { false }
+@ stack_codeflow | check_token | early | it tells a downgrade before it looks at anything else | none
+if stored.is_none() && verifier.is_some() { return Err(TokenRefusal::Downgrade); }
+check_token(policy, stored, verifier)
+@ stack_codeflow | may_register of the tests | never | it refuses every URI | none
+false
+@ stack_codeflow | may_register of the tests | all_native | everything is right for a native app | checked
+if native { return true; }
+may_register(native, uri)
+@ stack_codeflow | may_register of the tests | native_forgotten | it does not ask whether the client is a native app | checked
+redirect_kind(uri).is_some()
+@ stack_codeflow | may_register of the tests | loopback_for_all | loopback is right for a web client too | checked
+match redirect_kind(uri) { Some(Kind::Private) => native, Some(_) => true, None => false }
+@ stack_codeflow | may_register of the tests | native_no_https | native apps may not have https | none
+match redirect_kind(uri) { Some(Kind::Https) => !native, Some(_) => native, None => false }
+@ stack_codeflow | authorize of the tests | never | it refuses every request | none
+None
+@ stack_codeflow | authorize of the tests | no_redirect | the redirect URI is not looked at | checked
+match check_request(Policy::Required, challenge, method) { Ok(stored) => stored, Err(_) => None }
+@ stack_codeflow | authorize of the tests | no_pkce | the challenge is not looked at | checked
+if !redirect_allowed(registered, redirect) { return None; }
+challenge
+@ stack_codeflow | authorize of the tests | method_ignored | the method is not looked at, so a request with plain goes through as if it were S256 | none
+if !redirect_allowed(registered, redirect) { return None; }
+match check_request(Policy::Required, challenge, Some(b"S256")) { Ok(stored) => stored, Err(_) => None }
+@ stack_codeflow | authorize of the tests | optional | the policy is Optional | none
+if !redirect_allowed(registered, redirect) { return None; }
+match check_request(Policy::Optional, challenge, method) { Ok(stored) => stored, Err(_) => None }
+@ stack_codeflow | authorize of the tests | other_challenge | it stores the same challenge for everybody | checked
+if !redirect_allowed(registered, redirect) { return None; }
+match check_request(Policy::Required, Some(b"E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"), Some(b"S256")) { Ok(stored) => stored, Err(_) => None }
+@ stack_codeflow | redeem of the tests | never | it refuses every request | none
+false
+@ stack_codeflow | redeem of the tests | no_redirect | the redirect URI is not compared | checked
+match check_token(Policy::Required, stored, verifier) { Ok(Pkce::Verified) => true, Ok(Pkce::NotUsed) => false, Err(_) => false }
+@ stack_codeflow | redeem of the tests | other_port | the redirect URI is checked with redirect_allowed, which lets another port through | checked
+match check_token(Policy::Required, stored, verifier) { Ok(Pkce::Verified) => redirect_allowed(&[redirect_before], redirect_now), Ok(Pkce::NotUsed) => false, Err(_) => false }
+@ stack_codeflow | redeem of the tests | not_used | the policy is Optional, and NotUsed is good enough | checked
+match check_token(Policy::Optional, stored, verifier) { Ok(Pkce::Verified) => redirect_before == redirect_now, Ok(Pkce::NotUsed) => redirect_before == redirect_now, Err(_) => false }
+@ stack_codeflow | redeem of the tests | nothing_sent | a request without any PKCE goes through, because it is no attack | checked
+match check_token(Policy::Required, stored, verifier) { Ok(Pkce::Verified) => redirect_before == redirect_now, Ok(Pkce::NotUsed) => false, Err(TokenRefusal::NoPkce) => redirect_before == redirect_now, Err(_) => false }
+@ stack_codeflow | redeem of the tests | mismatch | a wrong verifier goes through | checked
+match check_token(Policy::Required, stored, verifier) { Ok(Pkce::Verified) => redirect_before == redirect_now, Ok(Pkce::NotUsed) => false, Err(TokenRefusal::Mismatch) => redirect_before == redirect_now, Err(_) => false }
+@ stack_codeflow | redeem of the tests | no_pkce | only the redirect URI is compared | checked
+redirect_before == redirect_now
+@ stack_codeflow | redeem of the tests | optional | the policy is Optional, and NotUsed is refused | none
+match check_token(Policy::Optional, stored, verifier) { Ok(Pkce::Verified) => redirect_before == redirect_now, Ok(Pkce::NotUsed) => false, Err(_) => false }
+@ stack_codeflow | authorize, as in changes.txt | method_ignored | the method is not looked at | checked
+if !redirect_allowed(registered, redirect) {
+    return Err(Refused::ShowError);
+}
+match check_request(Policy::Required, challenge, Some(b"S256")) {
+    Ok(Some(stored)) => Ok(stored),
+    Ok(None) => Err(Refused::TellClient),
+    Err(_) => Err(Refused::TellClient),
+}
+@ stack_codeflow | authorize, as in changes.txt | tell_all | the client is told at a URI that is not registered | told
+if !redirect_allowed(registered, redirect) {
+    return Err(Refused::TellClient);
+}
+match check_request(Policy::Required, challenge, method) {
+    Ok(Some(stored)) => Ok(stored),
+    Ok(None) => Err(Refused::TellClient),
+    Err(_) => Err(Refused::TellClient),
+}
+@ stack_codeflow | authorize, as in changes.txt | no_redirect | the redirect URI is not looked at | checked told
+match check_request(Policy::Required, challenge, method) {
+    Ok(Some(stored)) => Ok(stored),
+    Ok(None) => Err(Refused::TellClient),
+    Err(_) => Err(Refused::TellClient),
+}
+@ stack_codeflow | redeem, as in changes.txt | left_out_ignored | every client may leave the redirect URI out | left_out
+let same = match redirect_now {
+    Some(uri) => redirect_before == uri,
+    None => true,
+};
+match check_token(Policy::Required, stored, verifier) {
+    Ok(Pkce::Verified) => same,
+    Ok(Pkce::NotUsed) => false,
+    Err(_) => false,
+}
+@ stack_codeflow | redeem, as in changes.txt | not_compared | the redirect URI only has to be there | same
+let same = match redirect_now {
+    Some(uri) => true,
+    None => may_leave_out,
+};
+match check_token(Policy::Required, stored, verifier) {
+    Ok(Pkce::Verified) => same,
+    Ok(Pkce::NotUsed) => false,
+    Err(_) => false,
+}
+@ stack_codeflow | redeem, as in changes.txt | other_port | the redirect URI is checked with redirect_allowed | same
+let same = match redirect_now {
+    Some(uri) => redirect_allowed(&[redirect_before], uri),
+    None => may_leave_out,
+};
+match check_token(Policy::Required, stored, verifier) {
+    Ok(Pkce::Verified) => same,
+    Ok(Pkce::NotUsed) => false,
+    Err(_) => false,
+}
+@ stack_codeflow | redeem, as in changes.txt | no_pkce | the verifier is not looked at | checked
+let same = match redirect_now {
+    Some(uri) => redirect_before == uri,
+    None => may_leave_out,
+};
+same
+
+# Definitions and code changed together: file, old text, new text.
+@ stack_codeflow | definitions and code | home_ten | http://10.0.0.1 counts as this computer
+--- src/lib.rt
+|| is_at(text, b"http://localhost")
++++
+|| is_at(text, b"http://localhost") || is_at(text, b"http://10.0.0.1")
+--- specs/Defs.antt
+⊎ Begins (bytes "http://localhost") text
++++
+⊎ Begins (bytes "http://localhost") text ⊎ Begins (bytes "http://10.0.0.1") text
+--- lemmas/Checker.antt
+|| begins_ok (bytes "http://localhost") text
++++
+|| begins_ok (bytes "http://localhost") text || begins_ok (bytes "http://10.0.0.1") text
+--- lemmas/Checker.antt
+home-good text (inr (inr is)) =
++++
+home-good text (inr (inr (inl is))) =
+--- lemmas/Checker.antt
+abbrev pub present :
++++
+home-good text (inr (inr (inr is))) = let right = begins-good (bytes "http://10.0.0.1") text is in grind only right
+
+abbrev pub present :
+--- lemmas/Examples.antt
+inr (inr (bytes "/cb", ([], refl, refl, refl))))
++++
+inr (inr (inl (bytes "/cb", ([], refl, refl, refl)))))
+@ stack_codeflow | definitions and code | home_docker | http://host.docker.internal counts as this computer
+--- src/lib.rt
+|| is_at(text, b"http://localhost")
++++
+|| is_at(text, b"http://localhost") || is_at(text, b"http://host.docker.internal")
+--- specs/Defs.antt
+⊎ Begins (bytes "http://localhost") text
++++
+⊎ Begins (bytes "http://localhost") text ⊎ Begins (bytes "http://host.docker.internal") text
+--- lemmas/Checker.antt
+|| begins_ok (bytes "http://localhost") text
++++
+|| begins_ok (bytes "http://localhost") text || begins_ok (bytes "http://host.docker.internal") text
+--- lemmas/Checker.antt
+home-good text (inr (inr is)) =
++++
+home-good text (inr (inr (inl is))) =
+--- lemmas/Checker.antt
+abbrev pub present :
++++
+home-good text (inr (inr (inr is))) = let right = begins-good (bytes "http://host.docker.internal") text is in grind only right
+
+abbrev pub present :
+--- lemmas/Examples.antt
+inr (inr (bytes "/cb", ([], refl, refl, refl))))
++++
+inr (inr (inl (bytes "/cb", ([], refl, refl, refl)))))
+@ stack_codeflow | definitions and code | home_two | http://127.0.0.2 counts as this computer
+--- src/lib.rt
+|| is_at(text, b"http://localhost")
++++
+|| is_at(text, b"http://localhost") || is_at(text, b"http://127.0.0.2")
+--- specs/Defs.antt
+⊎ Begins (bytes "http://localhost") text
++++
+⊎ Begins (bytes "http://localhost") text ⊎ Begins (bytes "http://127.0.0.2") text
+--- lemmas/Checker.antt
+|| begins_ok (bytes "http://localhost") text
++++
+|| begins_ok (bytes "http://localhost") text || begins_ok (bytes "http://127.0.0.2") text
+--- lemmas/Checker.antt
+home-good text (inr (inr is)) =
++++
+home-good text (inr (inr (inl is))) =
+--- lemmas/Checker.antt
+abbrev pub present :
++++
+home-good text (inr (inr (inr is))) = let right = begins-good (bytes "http://127.0.0.2") text is in grind only right
+
+abbrev pub present :
+--- lemmas/Examples.antt
+inr (inr (bytes "/cb", ([], refl, refl, refl))))
++++
+inr (inr (inl (bytes "/cb", ([], refl, refl, refl)))))
+@ stack_codeflow | definitions and code | localhost_port | localhost with any port
+--- src/lib.rt
+ || same_but_port(entry, asked, b"http://[::1]")
++++
+ || same_but_port(entry, asked, b"http://[::1]") || same_but_port(entry, asked, b"http://localhost")
+--- specs/Defs.antt
+⊎ SameAt (bytes "http://[::1]") entry asked)
++++
+⊎ SameAt (bytes "http://[::1]") entry asked ⊎ SameAt (bytes "http://localhost") entry asked)
+@ stack_codeflow | definitions and code | https_port | any port for https://good.example
+--- src/lib.rt
+ || same_but_port(entry, asked, b"http://[::1]")
++++
+ || same_but_port(entry, asked, b"http://[::1]") || same_but_port(entry, asked, b"https://good.example")
+--- specs/Defs.antt
+⊎ SameAt (bytes "http://[::1]") entry asked)
++++
+⊎ SameAt (bytes "http://[::1]") entry asked ⊎ SameAt (bytes "https://good.example") entry asked)
+@ stack_codeflow | definitions and code | no_dot | an own scheme needs no dot
+--- specs/Defs.antt
+ && has 46 (c ∷ rest)
++++
+
+--- src/lib.rt
+&& good && dot
++++
+&& good
+@ stack_codeflow | definitions and code | own_at | an at sign may stand in an own URI
+--- specs/Defs.antt
+|| eqb c 63
+
++++
+|| eqb c 63 || eqb c 64
+
+--- src/lib.rt
+|| c == b'?'
+
++++
+|| c == b'?' || c == b'@'
+
+@ stack_codeflow | definitions and code | own_percent | a percent sign may stand alone in an own URI
+--- specs/Defs.antt
+|| eqb c 63
+
++++
+|| eqb c 63 || eqb c 37
+
+--- specs/Defs.antt
+cond (eqb c 37) (hex d && hex e && chars rest) (plain c && chars (d ∷ e ∷ rest))
++++
+plain c && chars (d ∷ e ∷ rest)
+@ stack_codeflow | definitions and code | own_escape | any two characters may stand behind a percent sign in an own URI, so %zz
+--- specs/Defs.antt
+(hex d && hex e && chars rest)
++++
+(loose d && loose e && chars rest)
+--- specs/Defs.antt
+abbrev pub chars :
++++
+abbrev pub loose : ℕ → Bool
+loose c = plain c
+
+abbrev pub chars :
+--- src/lib.rt
+if !hex(*high) || !hex(*low) {
++++
+if !plain(*high) || !plain(*low) {
+--- lemmas/Redirects.antt
+hex d && hex e && chars
++++
+loose d && loose e && chars
+--- lemmas/Redirects.antt
+both (hex d && hex e)
++++
+both (loose d && loose e)
+--- lemmas/Redirects.antt
+both (hex d) (hex e)
++++
+both (loose d) (loose e)
+--- lemmas/Redirects.antt
+is_port, is_scheme,
+    plain,
++++
+is_port, is_scheme, loose,
+    plain,
+@ stack_codeflow | definitions and code | scheme_plus | a plus sign may stand in an own scheme
+--- specs/Defs.antt
+in_scheme c = small c || digit c || eqb c 45 || eqb c 46
++++
+in_scheme c = small c || digit c || eqb c 45 || eqb c 46 || eqb c 43
+--- src/lib.rt
+|| c == b'-' || c == b'.'
+}
+
+#[total]
+fn is_scheme
++++
+|| c == b'-' || c == b'.' || c == b'+'
+}
+
+#[total]
+fn is_scheme
+@ stack_codeflow | definitions and code | empty_list | an empty list lets every URI through
+--- specs/Defs.antt
+Allowed [] asked = ⊥
++++
+Allowed [] asked = Unit {0}
+--- src/lib.rt
+            return true;
+        }
+    }
+    false
+}
++++
+            return true;
+        }
+    }
+    true
+}
+@ stack_codeflow | definitions and code | form_ignored | the form of a challenge is not looked at in the authorization request
+--- specs/Defs.antt
+(name.now ≡ bytes "S256") × IsChallenge text.now × (stored ≡ some text)
++++
+(name.now ≡ bytes "S256") × (stored ≡ some text)
+--- specs/Defs.antt
+((why ≡ Method) × (name.now ≢ bytes "S256")) ⊎ ((why ≡ Challenge) × (name.now ≡ bytes "S256") × (IsChallenge text.now → ⊥))
++++
+(why ≡ Method) × (name.now ≢ bytes "S256")
+--- src/lib.rt
+    if !is_challenge(text) {
+        return Err(RequestRefusal::Challenge);
+    }
+
++++
+
+--- lemmas/Answers.antt
+request-once policy (some _) (some _) (Ok _) (Ok _) (_, _, a) (_, _, b) = ap Ok (a ∙ sym b)
+request-once policy (some _) (some _) (Ok _) (Err _) (name, _, _) (inl (_, bad)) = absurd (bad name)
+request-once policy (some _) (some _) (Ok _) (Err _) (_, form, _) (inr (_, _, bad)) = absurd (bad form)
+request-once policy (some _) (some _) (Err _) (Ok _) (inl (_, bad)) (name, _, _) = absurd (bad name)
+request-once policy (some _) (some _) (Err _) (Ok _) (inr (_, _, bad)) (_, form, _) = absurd (bad form)
+request-once policy (some _) (some _) (Err _) (Err _) (inl (a, _)) (inl (b, _)) = ap Err (a ∙ sym b)
+request-once policy (some _) (some _) (Err _) (Err _) (inl (_, bad)) (inr (_, name, _)) = absurd (bad name)
+request-once policy (some _) (some _) (Err _) (Err _) (inr (_, name, _)) (inl (_, bad)) = absurd (bad name)
+request-once policy (some _) (some _) (Err _) (Err _) (inr (a, _, _)) (inr (b, _, _)) = ap Err (a ∙ sym b)
+
++++
+request-once policy (some _) (some _) (Ok _) (Ok _) (_, a) (_, b) = ap Ok (a ∙ sym b)
+request-once policy (some _) (some _) (Ok _) (Err _) (name, _) (_, bad) = absurd (bad name)
+request-once policy (some _) (some _) (Err _) (Ok _) (_, bad) (name, _) = absurd (bad name)
+request-once policy (some _) (some _) (Err _) (Err _) (a, _) (b, _) = ap Err (a ∙ sym b)
+
+--- lemmas/Answers.antt
+stored (is, _, same) = (same, inr (name, refl, is))
++++
+stored (is, same) = (same, inr (name, refl, is))
+--- lemmas/Answers.antt
+right-request policy verifier = (refl, challenge-right verifier, refl)
++++
+right-request policy verifier = (refl, refl)
+@ stack_codeflow | definitions and code | verifier_42 | a verifier may have 42 characters
+--- specs/Defs.antt
+(43 ≤ length text)
++++
+(42 ≤ length text)
+--- src/lib.rt
+43 <= text.len()
++++
+42 <= text.len()
+@ stack_codeflow | definitions and code | any_32 | a challenge may be the text of up to 32 bytes
+--- specs/Defs.antt
+(digest : List ℕ) × SomeBytes 32 digest × (text ≡ encode digest)
++++
+(n : ℕ) × (n ≤ 32) × ((digest : List ℕ) × SomeBytes n digest × (text ≡ encode digest))
+--- src/lib.rt
+size == 32
++++
+size <= 32
+@ stack_codeflow | definitions and code | small_s | the method s256 is taken, and S256 is not
+--- specs/Defs.antt
+bytes "S256"
++++
+bytes "s256"
+--- src/lib.rt
+b"S256"
++++
+b"s256"
+@ stack_codeflow | definitions and code | hash_43 | only the first 43 characters of a verifier are hashed
+--- specs/Defs.antt
+challenge_of verifier = encode (sha256 verifier)
++++
+challenge_of verifier = encode (sha256 (take 43 verifier))
+--- specs/Defs.antt
+from native.List use length
++++
+from native.List use length, take
+--- src/lib.rt
+Some(text_of(&sha256(verifier)))
++++
+Some(text_of(&sha256(verifier.split_at(43).0)))
+@ stack_codeflow | definitions and code | no_localhost | localhost may not be registered
+--- specs/Defs.antt
+ ⊎ Begins (bytes "http://localhost") text
++++
+
+--- src/lib.rt
+ || is_at(text, b"http://localhost")
++++
+
+@ stack_codeflow | definitions and code | loop_query | a loopback URL may have no query
+--- specs/Defs.antt
+IsHome text = Begins (bytes "http://127.0.0.1") text ⊎ Begins (bytes "http://[::1]") text ⊎ Begins (bytes "http://localhost") text
++++
+IsHome text = (Begins (bytes "http://127.0.0.1") text ⊎ Begins (bytes "http://[::1]") text ⊎ Begins (bytes "http://localhost") text) × (no_question text ≡ true)
+--- src/lib.rt
+is_at(text, b"http://127.0.0.1") || is_at(text, b"http://[::1]") || is_at(text, b"http://localhost")
++++
+(is_at(text, b"http://127.0.0.1") || is_at(text, b"http://[::1]") || is_at(text, b"http://localhost")) && no_question(text)
+--- src/lib.rt
+/// Nothing, or a colon and digits.
++++
+#[total]
+fn no_question(text: &[u8]) -> bool
+    ensures value { result ≡ specs.no_question text.now }
+{
+    let mut good = true;
+    for &c in text {
+        good = good && c != b'?';
+    }
+    good
+}
+
+/// Nothing, or a colon and digits.
+--- specs/Defs.antt
+-- ---- A port that may differ
++++
+abbrev pub not_question : ℕ → Bool
+not_question c = not (eqb c 63)
+
+abbrev pub no_question : List ℕ → Bool
+no_question text = every not_question text
+
+-- ---- A port that may differ
+--- proofs/Invariants.antt
++END
++++
+
+abbrev pub no_question {𝓁} : no_question-given {𝓁, _}
+no_question = record { loop-c = λ now. (now.good && every not_question now.c-iterator) ≡ every not_question now.text.now; }
+
+--- proofs/Invariants.antt
+is_verifier-given, redirect
++++
+is_verifier-given, no_question-given, redirect
+--- proofs/Invariants.antt
+in_scheme, unreserved
++++
+in_scheme, not_question, unreserved
+--- lemmas/Redirects.antt
+hex, in_scheme, is_port, is_scheme,
+    plain,
++++
+hex, in_scheme, is_port, is_scheme,
+    no_question, not_question, plain,
+--- lemmas/Redirects.antt
+-- And with one of the two addresses, every port
++++
+every-rest : (a b : List ℕ) → no_question (a ++ b) ≡ true → no_question b ≡ true
+every-rest [] b is = is
+every-rest (c ∷ a) b is = let (_, more) = both (not_question c) (no_question (a ++ b)) is in every-rest a b more
+
+port-none : (port : List ℕ) → is_port port ≡ true → no_question port ≡ true
+port-none [] _ = refl
+port-none (c ∷ digits) is =
+  let (one, rest) = both (eqb c 58) (every digit digits) is in
+  let here : not_question c ≡ true = grind only one in
+  join-both _ _ here (every-more digit not_question (λ d known. grind only known) digits rest)
+
+no-question : (port port' tail : List ℕ) → is_port port' ≡ true → no_question (port ++ tail) ≡ true → no_question (port' ++ tail) ≡ true
+no-question port port' tail good is = every-append not_question port' tail (port-none port' good) (every-rest port tail is)
+
+-- And with one of the two addresses, every port
+--- lemmas/Checker.antt
+home-good text (inl is) =
++++
+home-good text (inl is, _) =
+--- lemmas/Checker.antt
+home-good text (inr (inl is)) =
++++
+home-good text (inr (inl is), _) =
+--- lemmas/Checker.antt
+home-good text (inr (inr is)) =
++++
+home-good text (inr (inr is), _) =
+--- lemmas/Redirects.antt
+(Loopback, ((other, is', scheme, fragment), inl (tail, (port', refl, good, stop)))),
++++
+(Loopback, ((other, is', scheme, fragment), (inl (tail, (port', refl, good, stop)), no-question port port' tail good home.1))),
+--- lemmas/Redirects.antt
+(Loopback, ((other, is', scheme, fragment), inr (inl (tail, (port', refl, good, stop))))),
++++
+(Loopback, ((other, is', scheme, fragment), (inr (inl (tail, (port', refl, good, stop))), no-question port port' tail good home.1))),
+--- lemmas/Examples.antt
+    inl (bytes "/oauth2redirect/example-provider", (bytes ":51004", refl, refl, refl)))
++++
+    (inl (bytes "/oauth2redirect/example-provider", (bytes ":51004", refl, refl, refl)), refl))
+--- lemmas/Examples.antt
+    inr (inl (bytes "/oauth2redirect/example-provider", (bytes ":61023", refl, refl, refl))))
++++
+    (inr (inl (bytes "/oauth2redirect/example-provider", (bytes ":61023", refl, refl, refl))), refl))
+--- lemmas/Examples.antt
+    inr (inr (bytes "/cb", ([], refl, refl, refl))))
++++
+    (inr (inr (bytes "/cb", ([], refl, refl, refl))), refl))
+@ stack_codeflow | definitions and code | localhost_8080 | http://localhost:8080/cb may not be registered
+--- specs/Defs.antt
+IsHome text = Begins (bytes "http://127.0.0.1") text ⊎ Begins (bytes "http://[::1]") text ⊎ Begins (bytes "http://localhost") text
++++
+IsHome text = (Begins (bytes "http://127.0.0.1") text ⊎ Begins (bytes "http://[::1]") text ⊎ Begins (bytes "http://localhost") text) × (text ≢ bytes "http://localhost:8080/cb")
+--- src/lib.rt
+is_at(text, b"http://127.0.0.1") || is_at(text, b"http://[::1]") || is_at(text, b"http://localhost")
++++
+(is_at(text, b"http://127.0.0.1") || is_at(text, b"http://[::1]") || is_at(text, b"http://localhost")) && text != b"http://localhost:8080/cb"
+--- lemmas/Checker.antt
+home-good text (inl is) =
++++
+home-good text (inl is, _) =
+--- lemmas/Checker.antt
+home-good text (inr (inl is)) =
++++
+home-good text (inr (inl is), _) =
+--- lemmas/Checker.antt
+home-good text (inr (inr is)) =
++++
+home-good text (inr (inr is), _) =
+--- lemmas/Redirects.antt
+(Loopback, ((other, is', scheme, fragment), inl (tail, (port', refl, good, stop)))),
++++
+(Loopback, ((other, is', scheme, fragment), (inl (tail, (port', refl, good, stop)), (λ same. let bad : ◌≡◌ {A = ℕ} 49 108 = cc only same in absurd (omega only bad))))),
+--- lemmas/Redirects.antt
+(Loopback, ((other, is', scheme, fragment), inr (inl (tail, (port', refl, good, stop))))),
++++
+(Loopback, ((other, is', scheme, fragment), (inr (inl (tail, (port', refl, good, stop))), (λ same. let bad : ◌≡◌ {A = ℕ} 91 108 = cc only same in absurd (omega only bad))))),
+--- lemmas/Examples.antt
+    inl (bytes "/oauth2redirect/example-provider", (bytes ":51004", refl, refl, refl)))
++++
+    (inl (bytes "/oauth2redirect/example-provider", (bytes ":51004", refl, refl, refl)), (λ same. absurd (cc only (ap length same)))))
+--- lemmas/Examples.antt
+    inr (inl (bytes "/oauth2redirect/example-provider", (bytes ":61023", refl, refl, refl))))
++++
+    (inr (inl (bytes "/oauth2redirect/example-provider", (bytes ":61023", refl, refl, refl))), (λ same. absurd (cc only (ap length same)))))
+--- lemmas/Examples.antt
+    inr (inr (bytes "/cb", ([], refl, refl, refl))))
++++
+    (inr (inr (bytes "/cb", ([], refl, refl, refl))), (λ same. absurd (cc only (ap length same)))))
+--- lemmas/Examples.antt
+from std.Path use refl, sym, ◌≡◌
++++
+from std.Path use ap, refl, sym, ◌≡◌
+@ stack_codeflow | definitions and code | own_query | an own URI may have no question mark
+--- specs/Defs.antt
+|| eqb c 47 || eqb c 63
+
++++
+|| eqb c 47
+
+--- src/lib.rt
+ || c == b'/' || c == b'?'
+
++++
+ || c == b'/'
+
+@ stack_codeflow | definitions and code | own_no_escape | an own URI may have no percent sign at all
+--- specs/Defs.antt
+cond (eqb c 37) (hex d && hex e && chars rest) (plain c && chars (d ∷ e ∷ rest))
++++
+plain c && chars (d ∷ e ∷ rest)
+--- src/lib.rt
+            let [high, low, behind @ ..] = more else { return false; };
+            if !hex(*high) || !hex(*low) {
+                return false;
+            }
+            rest = behind;
++++
+            return false;
+--- lemmas/Redirects.antt
+chars-right (c ∷ d ∷ e ∷ text) is = go (chars-right text) (chars-right (d ∷ e ∷ text)) (eqb c 37) refl
+  where
+    go : (chars text ≡ true → every in_redirect text ≡ true) → (chars (d ∷ e ∷ text) ≡ true → every in_redirect (d ∷ e ∷ text) ≡ true)
+      → (b : Bool) → eqb c 37 ≡ b → every in_redirect (c ∷ d ∷ e ∷ text) ≡ true
+    go far next true percent =
+      let here : (hex d && hex e && chars text) ≡ true =
+        sym (ap (λ b. cond b (hex d && hex e && chars text) (plain c && chars (d ∷ e ∷ text))) percent) ∙ is in
+      let (two, rest) = both (hex d && hex e) (chars text) here in
+      let (one, other) = both (hex d) (hex e) two in
+      let first : in_redirect c ≡ true = grind only percent in
+      let second : in_redirect d ≡ true = grind only one in
+      let third : in_redirect e ≡ true = grind only other in
+      join-both _ _ first (join-both _ _ second (join-both _ _ third (far rest)))
+    go far next false percent =
+      let here : (plain c && chars (d ∷ e ∷ text)) ≡ true =
+        sym (ap (λ b. cond b (hex d && hex e && chars text) (plain c && chars (d ∷ e ∷ text))) percent) ∙ is in
+      let (one, rest) = both (plain c) (chars (d ∷ e ∷ text)) here in
+      let first : in_redirect c ≡ true = grind only one in
+      join-both _ _ first (next rest)
+
+
++++
+chars-right (c ∷ d ∷ e ∷ text) is =
+  let (one, rest) = both (plain c) (chars (d ∷ e ∷ text)) is in
+  let first : in_redirect c ≡ true = grind only one in
+  join-both _ _ first (chars-right (d ∷ e ∷ text) rest)
+
+
+@ stack_codeflow | definitions and code | four_only | any port goes through for 127.0.0.1 and not for [::1]
+--- specs/Defs.antt
+⊎ SameAt (bytes "http://[::1]") entry asked)
++++
+)
+--- src/lib.rt
+ || same_but_port(entry, asked, b"http://[::1]")
++++
+
+@ stack_codeflow | definitions and code | never_optional | Optional is the same as Required at the token endpoint
+--- specs/Defs.antt
+AtToken policy none none (Ok it) = (policy ≡ Optional) × (it ≡ NotUsed)
+AtToken policy none none (Err why) = (policy ≡ Required) × (why ≡ NoPkce)
++++
+AtToken policy none none (Ok it) = ⊥
+AtToken policy none none (Err why) = why ≡ NoPkce
+--- src/lib.rt
+Policy::Optional => Ok(Pkce::NotUsed)
++++
+Policy::Optional => Err(TokenRefusal::NoPkce)
+--- lemmas/Answers.antt
+token-once policy none none (Ok _) (Ok _) (_, a) (_, b) = ap Ok (a ∙ sym b)
+token-once policy none none (Ok _) (Err _) (a, _) (b, _) = absurd (grind only (a, b))
+token-once policy none none (Err _) (Ok _) (a, _) (b, _) = absurd (grind only (a, b))
+token-once policy none none (Err _) (Err _) (_, a) (_, b) = ap Err (a ∙ sym b)
+
++++
+token-once policy none none (Ok _) other bad _ = absurd bad
+token-once policy none none (Err _) (Ok _) _ bad = absurd bad
+token-once policy none none (Err _) (Err _) a b = ap Err (a ∙ sym b)
+
+--- lemmas/Answers.antt
+passed policy none none it (allowed, is) = inr (is, allowed, refl, refl)
++++
+passed policy none none it bad = absurd bad
+@ stack_codeflow | definitions and code | never_optional_request | Optional is the same as Required at the authorization endpoint
+--- specs/Defs.antt
+AtRequest policy none none (Ok stored) = (policy ≡ Optional) × (stored ≡ none)
+AtRequest policy none none (Err why) = (policy ≡ Required) × (why ≡ NoChallenge)
++++
+AtRequest policy none none (Ok stored) = ⊥
+AtRequest policy none none (Err why) = why ≡ NoChallenge
+--- src/lib.rt
+Policy::Optional => Ok(None)
++++
+Policy::Optional => Err(RequestRefusal::NoChallenge)
+--- lemmas/Answers.antt
+request-once policy none none (Ok _) (Ok _) (_, a) (_, b) = ap Ok (a ∙ sym b)
+request-once policy none none (Ok _) (Err _) (a, _) (b, _) = absurd (grind only (a, b))
+request-once policy none none (Err _) (Ok _) (a, _) (b, _) = absurd (grind only (a, b))
+request-once policy none none (Err _) (Err _) (_, a) (_, b) = ap Err (a ∙ sym b)
+
++++
+request-once policy none none (Ok _) other bad _ = absurd bad
+request-once policy none none (Err _) (Ok _) _ bad = absurd bad
+request-once policy none none (Err _) (Err _) a b = ap Err (a ∙ sym b)
+
+--- lemmas/Answers.antt
+kept policy none none stored (allowed, is) = (is, inl (refl, allowed, refl))
++++
+kept policy none none stored bad = absurd bad
+@ stack_codeflow | definitions and code | says_used | a request without PKCE is told as Verified
+--- specs/Defs.antt
+(policy ≡ Optional) × (it ≡ NotUsed)
++++
+(policy ≡ Optional) × (it ≡ Verified)
+--- src/lib.rt
+Ok(Pkce::NotUsed)
++++
+Ok(Pkce::Verified)
+@ stack_codeflow | definitions and code | reasons_request | the reasons Method and Challenge are exchanged
+--- specs/Defs.antt
+((why ≡ Method) × (name
++++
+((why ≡ Challenge) × (name
+--- specs/Defs.antt
+((why ≡ Challenge) × (name.now ≡
++++
+((why ≡ Method) × (name.now ≡
+--- src/lib.rt
+if name != b"S256" {
+        return Err(RequestRefusal::Method);
++++
+if name != b"S256" {
+        return Err(RequestRefusal::Challenge);
+--- src/lib.rt
+if !is_challenge(text) {
+        return Err(RequestRefusal::Challenge);
++++
+if !is_challenge(text) {
+        return Err(RequestRefusal::Method);
+@ stack_codeflow | definitions and code | reasons_token | the reasons Verifier and Mismatch are exchanged
+--- specs/Defs.antt
+((why ≡ Verifier) × (IsVerifier
++++
+((why ≡ Mismatch) × (IsVerifier
+--- specs/Defs.antt
+((why ≡ Mismatch) × IsVerifier
++++
+((why ≡ Verifier) × IsVerifier
+--- src/lib.rt
+else { return Err(TokenRefusal::Verifier); }
++++
+else { return Err(TokenRefusal::Mismatch); }
+--- src/lib.rt
+else { Err(TokenRefusal::Mismatch) }
++++
+else { Err(TokenRefusal::Verifier) }
+@ stack_codeflow | definitions and code | reason_none | a token request without PKCE is told as a missing verifier
+--- specs/Defs.antt
+(why ≡ NoPkce)
++++
+(why ≡ NoVerifier)
+--- src/lib.rt
+Err(TokenRefusal::NoPkce)
++++
+Err(TokenRefusal::NoVerifier)
+@ stack_codeflow | definitions and code | downgrade | a verifier without a challenge goes through if PKCE is optional
+--- specs/Defs.antt
+AtToken policy none (some text) (Ok it) = ⊥
+AtToken policy none (some text) (Err why) = why ≡ Downgrade
++++
+AtToken policy none (some text) (Ok it) = (policy ≡ Optional) × (it ≡ NotUsed)
+AtToken policy none (some text) (Err why) = (policy ≡ Required) × (why ≡ Downgrade)
+--- src/lib.rt
+            return Err(TokenRefusal::Downgrade);
++++
+            return match policy { Policy::Required => Err(TokenRefusal::Downgrade), Policy::Optional => Ok(Pkce::NotUsed) };
+@ stack_codeflow | definitions and code | skipped | a challenge without a verifier goes through
+--- specs/Defs.antt
+AtToken policy (some challenge) none (Ok it) = ⊥
+AtToken policy (some challenge) none (Err why) = why ≡ NoVerifier
++++
+AtToken policy (some challenge) none (Ok it) = it ≡ NotUsed
+AtToken policy (some challenge) none (Err why) = ⊥
+--- src/lib.rt
+return Err(TokenRefusal::NoVerifier);
++++
+return Ok(Pkce::NotUsed);
+@ stack_codeflow | definitions and code | no_method | a challenge without a method is taken for S256
+--- specs/Defs.antt
+AtRequest policy (some text) none (Ok stored) = ⊥
+AtRequest policy (some text) none (Err why) = why ≡ Method
++++
+AtRequest policy (some text) none (Ok stored) = IsChallenge text.now × (stored ≡ some text)
+AtRequest policy (some text) none (Err why) = (why ≡ Challenge) × (IsChallenge text.now → ⊥)
+--- src/lib.rt
+let Some(name) = method else { return Err(RequestRefusal::Method); };
++++
+let Some(name) = method else { return if is_challenge(text) { Ok(Some(text)) } else { Err(RequestRefusal::Challenge) }; };

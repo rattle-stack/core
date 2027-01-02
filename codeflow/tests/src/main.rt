@@ -26,34 +26,51 @@ fn may_register(native: bool, uri: &[u8]) -> bool
     }
 }
 
+/// What to do with a request that is refused.
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub enum Refused {
+    /// Show an error to the person. Never send them to this URI.
+    ShowError,
+    /// The redirect URI is right, and PKCE is not. Send `invalid_request` to the client at this URI.
+    TellClient,
+}
+
 /// The second example: an authorization request. What comes back is to be stored with the code. Proved from the contracts.
-fn authorize<'a>(registered: &[&[u8]], redirect: &[u8], challenge: Option<&'a [u8]>, method: Option<&[u8]>) -> Option<&'a [u8]>
+fn authorize<'a>(registered: &[&[u8]], redirect: &[u8], challenge: Option<&'a [u8]>, method: Option<&[u8]>) -> Result<&'a [u8], Refused>
     ensures checked {
-        (stored : _) → result ≡ Some stored
+        (stored : _) → result ≡ Ok stored
             → codeflow.Allowed registered.now redirect.now × codeflow.IsChallenge stored.now × (challenge ≡ Some stored)
+                × ((name : RefValue (List ℕ)) × (method ≡ Some name) × (name.now ≡ [ 83, 50, 53, 54 ]))
     }
+    ensures told { result ≡ Err types.TellClient → codeflow.Allowed registered.now redirect.now }
 {
     if !redirect_allowed(registered, redirect) {
-        // Show an error to the person. Never send them to this URI.
-        return None;
+        return Err(Refused::ShowError);
     }
     match check_request(Policy::Required, challenge, method) {
-        Ok(stored) => stored,
-        Err(_) => None,
+        Ok(Some(stored)) => Ok(stored),
+        Ok(None) => Err(Refused::TellClient),
+        Err(_) => Err(Refused::TellClient),
     }
 }
 
 /// The third example: a token request. The code was looked up before, it is not used up or too old, and it belongs to this client.
-fn redeem(stored: Option<&[u8]>, verifier: Option<&[u8]>, redirect_before: &[u8], redirect_now: &[u8]) -> bool
+/// `may_leave_out`: this client follows OAuth 2.1, which has no `redirect_uri` in this request.
+fn redeem(stored: Option<&[u8]>, verifier: Option<&[u8]>, redirect_before: &[u8], redirect_now: Option<&[u8]>, may_leave_out: bool) -> bool
     ensures checked {
         result ≡ true
-            → (redirect_before.now ≡ redirect_now.now)
-                × ((challenge text : RefValue (List ℕ)) × (stored ≡ Some challenge) × (verifier ≡ Some text)
-                    × (challenge.now ≡ codeflow.challenge_of text.now))
+            → ((challenge text : RefValue (List ℕ)) × (stored ≡ Some challenge) × (verifier ≡ Some text)
+                × (challenge.now ≡ codeflow.challenge_of text.now))
     }
+    ensures same { (uri : _) → result ≡ true → redirect_now ≡ Some uri → redirect_before.now ≡ uri.now }
+    ensures left_out { result ≡ true → redirect_now ≡ None → may_leave_out ≡ true }
 {
+    let same = match redirect_now {
+        Some(uri) => redirect_before == uri,
+        None => may_leave_out,
+    };
     match check_token(Policy::Required, stored, verifier) {
-        Ok(Pkce::Verified) => redirect_before == redirect_now,
+        Ok(Pkce::Verified) => same,
         Ok(Pkce::NotUsed) => false,
         Err(_) => false,
     }
@@ -117,13 +134,13 @@ fn made(random: &[u8; 32], verifier: &[u8; 43], challenge: &[u8; 43]) -> bool {
 fn main() -> u8 {
     let list: [&[u8]; 3] = [b"https://good.example/cb", b"http://127.0.0.1/cb", b"com.example.app:/cb"];
     let right: &[u8] = b"E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
-    if authorize(&list, b"http://127.0.0.1:51004/cb", Some(right), Some(b"S256")).is_none()
-        || authorize(&list, b"https://good.example/cb", Some(right), Some(b"S256")).is_none()
-        || authorize(&list, b"com.example.app:/cb", Some(right), Some(b"S256")).is_none()
-        || authorize(&list, b"https://good.example:444/cb", Some(right), Some(b"S256")).is_some()
-        || authorize(&[], b"https://good.example/cb", Some(right), Some(b"S256")).is_some()
-        || authorize(&list, b"https://good.example/cb", None, None).is_some()
-        || authorize(&list, b"https://good.example/cb", Some(right), None).is_some()
+    if authorize(&list, b"http://127.0.0.1:51004/cb", Some(right), Some(b"S256")).is_err()
+        || authorize(&list, b"https://good.example/cb", Some(right), Some(b"S256")).is_err()
+        || authorize(&list, b"com.example.app:/cb", Some(right), Some(b"S256")).is_err()
+        || authorize(&list, b"https://good.example:444/cb", Some(right), Some(b"S256")).is_ok()
+        || authorize(&[], b"https://good.example/cb", Some(right), Some(b"S256")).is_ok()
+        || authorize(&list, b"https://good.example/cb", None, None).is_ok()
+        || authorize(&list, b"https://good.example/cb", Some(right), None).is_ok()
     {
         return 1;
     }
@@ -133,10 +150,10 @@ fn main() -> u8 {
         return 1;
     }
     let verifier: &[u8] = b"dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-    if !redeem(Some(right), Some(verifier), b"com.example.app:/cb", b"com.example.app:/cb")
-        || redeem(Some(right), Some(verifier), b"http://127.0.0.1:1/cb", b"http://127.0.0.1:2/cb")
-        || redeem(Some(right), Some(right), b"com.example.app:/cb", b"com.example.app:/cb")
-        || redeem(None, Some(verifier), b"com.example.app:/cb", b"com.example.app:/cb")
+    if !redeem(Some(right), Some(verifier), b"com.example.app:/cb", Some(b"com.example.app:/cb"), false)
+        || redeem(Some(right), Some(verifier), b"http://127.0.0.1:1/cb", Some(b"http://127.0.0.1:2/cb"), false)
+        || redeem(Some(right), Some(right), b"com.example.app:/cb", Some(b"com.example.app:/cb"), false)
+        || redeem(None, Some(verifier), b"com.example.app:/cb", Some(b"com.example.app:/cb"), false)
         || !round_trip(&[7u8; 32], Policy::Optional)
     {
         return 2;

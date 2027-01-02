@@ -1,0 +1,131 @@
+-- What the other lemmas leave open: which http URLs are on this computer, where a percent sign may stand, and the answer to each request
+-- with its reason. Each lemma holds for every text.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.stack_codeflow.specs.Defs use AtRequest, AtToken, Begins, IsChallenge, IsRedirect, IsVerifier, chars, has, hex, plain
+from Rattle.stack_codeflow.types use
+    Challenge, Downgrade, Loopback, Method, Mismatch, NoChallenge, NoPkce, NotUsed, NoVerifier, OnlyMethod, Optional, Policy, Required,
+    Verified, Verifier
+from Rattle.stack_jws.specs.Defs use encode
+from Rattle.stack_sha256.specs.Defs use sha256
+from Rattle.stack_weburl.specs.Defs use IsUrl
+from Rattle.stack_weburl.specs.Lemmas.Hosts use both, join-both
+from Rattle.stack_weburl.types use WebUrl
+use Rattle.stack_weburl.types as web
+from RattleGenerated.Prelude use Err, Ok
+from RattleOwnership.References use RefValue
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- Loopback
+
+-- An http URL may be registered only if 127.0.0.1, [::1] or localhost stands behind http://, and then a port or none, and then the end, "/"
+-- or "?". There is no fourth host.
+abbrev pub OneOfThree : List ℕ → Type 0
+OneOfThree text = Begins (bytes "http://127.0.0.1") text ⊎ Begins (bytes "http://[::1]") text ⊎ Begins (bytes "http://localhost") text
+
+pub loopback-is :
+  (text : List ℕ) → IsRedirect Loopback text
+  → ((url : WebUrl) × IsUrl url text × (url.scheme ≡ web.Http) × (url.fragment ≡ none)) × OneOfThree text
+loopback-is text is = is
+
+-- And each URL of this form may be registered, with any port, path and query.
+pub loopback-known :
+  (url : WebUrl) (text : List ℕ) → IsUrl url text → url.scheme ≡ web.Http → url.fragment ≡ none → OneOfThree text → IsRedirect Loopback text
+loopback-known url text is scheme fragment front = ((url, is, scheme, fragment), front)
+
+-- ---- Bytes and escapes of a private URI
+
+-- With `plain-table` and `hex-table` these say of every text whether it may stand behind the slash: plain bytes, and percent signs with two
+-- hexadecimal digits, of any length.
+pub chars-none : chars [] ≡ true
+chars-none = refl
+
+pub chars-byte : (c : ℕ) (text : List ℕ) → plain c ≡ true → chars text ≡ true → chars (c ∷ text) ≡ true
+chars-byte c [] here _ = here
+chars-byte c (d ∷ []) here rest = join-both _ _ here rest
+chars-byte c (d ∷ e ∷ text) here rest =
+  let other : eqb c 37 ≡ false = grind only here in
+  ap (λ b. cond b (hex d && hex e && chars text) (plain c && chars (d ∷ e ∷ text))) other ∙ join-both _ _ here rest
+
+pub chars-escape : (d e : ℕ) (text : List ℕ) → hex d ≡ true → hex e ≡ true → chars text ≡ true → chars (37 ∷ d ∷ e ∷ text) ≡ true
+chars-escape d e text one two rest = join-both _ _ (join-both _ _ one two) rest
+
+pub escape-whole :
+  (text : List ℕ) → chars (37 ∷ text) ≡ true
+  → (d e : ℕ) × (rest : List ℕ) × (text ≡ d ∷ e ∷ rest) × (hex d ≡ true) × (hex e ≡ true) × (chars rest ≡ true)
+escape-whole [] bad = absurd (cc only bad)
+escape-whole (d ∷ []) bad = absurd (cc only bad)
+escape-whole (d ∷ e ∷ rest) is =
+  let (two, more) = both (hex d && hex e) (chars rest) is in
+  let (one, other) = both (hex d) (hex e) two in
+  (d, e, rest, refl, one, other, more)
+
+-- What stands in a list is found, wherever it stands: a scheme with a dot has one.
+pub has-known : (mark : ℕ) (before after : List ℕ) → has mark (before ++ (mark ∷ after)) ≡ true
+has-known mark [] after = let here : eqb mark mark ≡ true = grind in ap (λ b. b || has mark after) here
+has-known mark (c ∷ before) after = let rest = has-known mark before after in grind only rest
+
+-- ---- The authorization endpoint
+
+-- With `request-once` these seven say everything: each request has one answer, and it is this one, with this reason.
+pub request-none : AtRequest Optional none none (Ok none)
+request-none = (refl, refl)
+
+pub request-missing : AtRequest Required none none (Err NoChallenge)
+request-missing = (refl, refl)
+
+pub request-only-method : (policy : Policy) (name : RefValue (List ℕ)) → AtRequest policy none (some name) (Err OnlyMethod)
+request-only-method policy name = refl
+
+pub request-no-method : (policy : Policy) (text : RefValue (List ℕ)) → AtRequest policy (some text) none (Err Method)
+request-no-method policy text = refl
+
+pub request-other-method :
+  (policy : Policy) (text name : RefValue (List ℕ)) → name.now ≢ bytes "S256" → AtRequest policy (some text) (some name) (Err Method)
+request-other-method policy text name other = inl (refl, other)
+
+pub request-bad-challenge :
+  (policy : Policy) (text name : RefValue (List ℕ)) → name.now ≡ bytes "S256" → (IsChallenge text.now → ⊥)
+  → AtRequest policy (some text) (some name) (Err Challenge)
+request-bad-challenge policy text name is bad = inr (refl, is, bad)
+
+pub request-right :
+  (policy : Policy) (text name : RefValue (List ℕ)) → name.now ≡ bytes "S256" → IsChallenge text.now
+  → AtRequest policy (some text) (some name) (Ok (some text))
+request-right policy text name is right = (is, right, refl)
+
+-- ---- The token endpoint
+
+-- And with `token-once` these seven.
+pub token-none : AtToken Optional none none (Ok NotUsed)
+token-none = (refl, refl)
+
+pub token-missing : AtToken Required none none (Err NoPkce)
+token-missing = (refl, refl)
+
+pub token-downgrade : (policy : Policy) (text : RefValue (List ℕ)) → AtToken policy none (some text) (Err Downgrade)
+token-downgrade policy text = refl
+
+pub token-no-verifier : (policy : Policy) (challenge : RefValue (List ℕ)) → AtToken policy (some challenge) none (Err NoVerifier)
+token-no-verifier policy challenge = refl
+
+pub token-bad-verifier :
+  (policy : Policy) (challenge text : RefValue (List ℕ)) → (IsVerifier text.now → ⊥)
+  → AtToken policy (some challenge) (some text) (Err Verifier)
+token-bad-verifier policy challenge text bad = inl (refl, bad)
+
+pub token-mismatch :
+  (policy : Policy) (challenge text : RefValue (List ℕ)) → IsVerifier text.now → challenge.now ≢ encode (sha256 text.now)
+  → AtToken policy (some challenge) (some text) (Err Mismatch)
+token-mismatch policy challenge text form other = inr (refl, form, other)
+
+pub token-right :
+  (policy : Policy) (challenge text : RefValue (List ℕ)) → IsVerifier text.now → challenge.now ≡ encode (sha256 text.now)
+  → AtToken policy (some challenge) (some text) (Ok Verified)
+token-right policy challenge text form same = (refl, form, same)
