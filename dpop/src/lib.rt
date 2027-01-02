@@ -67,7 +67,8 @@ pub struct Expected<'a> {
     /// The scheme, host and port of this server as clients write them: `https://server.example.com`. Take it from your configuration and
     /// never from the request.
     pub origin: &'a [u8],
-    /// The path of the request as the client sent it. A query may follow, and it is not looked at.
+    /// The path of the request as the client sent it, before any program has decoded or shortened it. A query may follow, and it is not
+    /// looked at. Nor is anything behind a number sign, which no right request has: refuse such a request yourself.
     pub target: &'a [u8],
     /// The time now, in whole seconds since 1970.
     pub time: u64,
@@ -102,7 +103,7 @@ pub enum Refusal {
     WeakKey,
     /// The signature is wrong, `typ` is not `dpop+jwt`, or something else is wrong with the JSON Web Token.
     Jwt(stack_jwt::Refusal),
-    /// `jti` is missing, or it is not one string.
+    /// `jti` is missing, or it has half of a surrogate pair. A `jti` that is no string, or is there twice, is `Jwt(Claim)`.
     Jti,
     /// `htm` is not the method of the request.
     Method,
@@ -644,7 +645,8 @@ impl Proof {
         self.replay
     }
 
-    /// The last second at which this proof would be accepted again. Keep `replay` until it is over.
+    /// The last second at which this proof can pass again, counted from its `iat`. In this second it still passes. So forget `replay` only
+    /// when the clocks of all your servers show a later one. With a clock ahead it can be `past` and `future` together from now.
     #[total]
     pub fn until(&self) -> u64
         ensures value { result ≡ self.now.until }
@@ -749,7 +751,7 @@ pub fn check(lines: &[&[u8]], expected: Expected<'_>) -> Result<Proof, Refusal>
 #[derive(Clone, Copy, PartialEq)]
 #[total]
 pub enum Binding {
-    /// There is no `cnf`. This is a bearer token.
+    /// There is no `cnf`. This is a bearer token, if it is a good token at all: `{"active":false}` has no `cnf` either.
     NotBound,
     /// The token is tied to the key with this thumbprint. Refuse it if it comes without a right proof, also as `Bearer`.
     ToKey([u8; 43]),
@@ -757,7 +759,8 @@ pub enum Binding {
     Otherwise,
 }
 
-/// Read `cnf` and `jkt` in the claims of an access token, or in the answer to an introspection request. Check the token first.
+/// Read `cnf` and `jkt` in the claims of an access token, or in the answer to an introspection request. Check the token first, and for
+/// introspection that `active` is true. Other members of `cnf`, such as `x5t#S256` for a certificate, are not looked at.
 #[total]
 pub fn binding(claims: &[u8]) -> Binding
     ensures told { specs.IsBinding result claims.now }

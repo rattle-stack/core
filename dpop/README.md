@@ -17,18 +17,23 @@ right, and the reason for a refusal is true and the first that fits. Nothing all
 
 | What you do | Where it is said |
 |---|---|
-| Put `replay` in a store that all your servers share, and keep it until `until` is over. Look and insert in **one atomic step**. The store must not throw entries away early when it is full: refuse the request then | RFC 9449, [11.1](https://www.rfc-editor.org/rfc/rfc9449#section-11.1) |
-| Pass **all** `DPoP` header fields of the request, one entry for each. If your framework joins them with a comma, or keeps only one, find out which. Joined proofs are refused. One that was dropped is not seen | 4.3, 1 |
-| Take `origin` from your configuration, never from `Host` or `X-Forwarded-Host` | [below](#the-url) |
-| Refuse a token that is tied to a key if it comes as `Bearer` | [7.2](https://www.rfc-editor.org/rfc/rfc9449#section-7.2) |
-| Tie the access token that you hand out to the thumbprint that `finish` gives: `"cnf":{"jkt":"..."}`, and `"token_type":"DPoP"` in the answer. For a public client, tie the refresh token too | [5](https://www.rfc-editor.org/rfc/rfc9449#section-5), [6.1](https://www.rfc-editor.org/rfc/rfc9449#section-6.1) |
-| If the authorization request had `dpop_jkt`, store it with the code and pass it as `Purpose::SameKey` | [10](https://www.rfc-editor.org/rfc/rfc9449#section-10) |
-| If you use nonces, always ask for them: a client that leaves the nonce out must be refused | [11.3](https://www.rfc-editor.org/rfc/rfc9449#section-11.3) |
+| Put `replay` in a store that all your servers share. Look and insert in **one atomic step**. Keep the entry **through** the second `until`, [with a margin](#the-store). If the store is full or does not answer, refuse the request | RFC 9449, [11.1](https://www.rfc-editor.org/rfc/rfc9449#section-11.1) |
+| Do nothing for the request before `finish` has given the thumbprint: no change of data, no token, no code used up | [below](#the-store) |
+| Pass **all** `DPoP` header fields of the request, one entry for each. If your framework joins them with a comma, or keeps only one, find out which. Joined proofs are refused. One that was dropped is not seen. In Node, `headers` joins them and keeps only the first `Authorization`: take `headersDistinct` | 4.3, 1 |
+| Refuse a request with two `Authorization` headers, and one that has a token in another place too, with the status 400 and `invalid_request` | [7.2](https://www.rfc-editor.org/rfc/rfc9449#section-7.2), figure 19 |
+| Take `origin` from your configuration, never from `Host` or `X-Forwarded-Host`, and `target` as the client sent it | [below](#the-url) |
+| Refuse a token that is tied to a key if it comes as `Bearer` | 7.2 |
+| If you ask by introspection, look first whether `active` is `true`. The answer for a dead token has no `cnf`, and `binding` calls it `NotBound` | [RFC 7662, 2.2](https://www.rfc-editor.org/rfc/rfc7662#section-2.2) |
+| Tie the access token that you hand out to the thumbprint that `finish` gives: `"cnf":{"jkt":"..."}`, and `"token_type":"DPoP"` in the answer. For a public client, tie the refresh token too: that is a MUST | [5](https://www.rfc-editor.org/rfc/rfc9449#section-5), [6.1](https://www.rfc-editor.org/rfc/rfc9449#section-6.1) |
+| If the authorization request had `dpop_jkt`, store it with the code and pass it as `Purpose::SameKey`. With pushed requests (PAR), do the same for the key of a `DPoP` header there, and refuse the request if it has both and they differ | [10](https://www.rfc-editor.org/rfc/rfc9449#section-10), [10.1](https://www.rfc-editor.org/rfc/rfc9449#section-10.1) |
+| At the token endpoint, **a request without a `DPoP` header is no way around this**. Refuse it if the code or the refresh token is tied to a key, or if the client is registered with `dpop_bound_access_tokens` | 5, [5.2](https://www.rfc-editor.org/rfc/rfc9449#section-5.2), 10 |
+| If you use nonces, always ask for them: a client that leaves the nonce out must be refused. They must be impossible to guess | [11.3](https://www.rfc-editor.org/rfc/rfc9449#section-11.3) |
 | Keep your clock right | 11.1 |
 
 ## Use
 
-At a protected resource, for a request with `Authorization: DPoP ...`. `claims` is the JSON of the access token, which you have checked before:
+At a protected resource, for a request with `Authorization: DPoP ...`. The name of the scheme has no case. `token` is the text behind it, and `claims` is the
+JSON of **this** access token, which you have checked before:
 
 ```rattle
 use stack_dpop::{Allowed, Binding, Bound, Expected, Nonces, Proof, Purpose, Refusal, Replay, binding, check};
@@ -53,7 +58,8 @@ fn protect(lines: &[&[u8]], token: &[u8], claims: &[u8], wanted: Expected<'_>) -
 }
 ```
 
-With `Authorization: Bearer`, only a token that is tied to no key may pass:
+With `Authorization: Bearer`, only a token that is tied to no key may pass. This is no check of the token: it is also true for `{"active":false}`. If all your clients
+have to use DPoP, refuse every `Bearer` instead. An introspection answer with `"token_type":"DPoP"` and no `cnf` is a mistake of the other server: refuse it too.
 
 ```rattle
 fn bearer(claims: &[u8]) -> bool {
@@ -61,7 +67,9 @@ fn bearer(claims: &[u8]) -> bool {
 }
 ```
 
-At the token endpoint. `tied` is the thumbprint of the refresh token, or the `dpop_jkt` of the code:
+At the token endpoint. `tied` is the thumbprint of the refresh token, or the `dpop_jkt` of the code. None is for a request in which nothing is tied to a key, and
+for nothing else: with None, a thief of the refresh token signs with a key of their own and gets a good access token. So if you look the thumbprint up
+and the lookup fails, refuse the request. Refresh tokens of confidential clients are not tied to a key (section 5), since these clients have to log in:
 
 ```rattle
 fn token_request(lines: &[&[u8]], tied: Option<&[u8]>, wanted: Expected<'_>) -> Result<Proof, Answer> {
@@ -78,7 +86,8 @@ fn token_request(lines: &[&[u8]], tied: Option<&[u8]>, wanted: Expected<'_>) -> 
 }
 ```
 
-The last step is the same for both. Insert `proof.replay()` in your store, to be kept until `proof.until()`. `new` is whether it was not there before:
+The last step is the same for both. Insert `proof.replay()` in your store, to be kept [through `proof.until()`](#the-store). `new` is whether it was not there before.
+Serve the request only if a thumbprint comes back:
 
 ```rattle
 fn finish(proof: Proof, new: bool) -> Option<[u8; 43]> {
@@ -92,10 +101,10 @@ What `wanted` holds, for a server that asks for no nonce:
 Expected {
     method: b"POST",
     origin: b"https://server.example.com",   // from your configuration, without a slash at the end
-    target: b"/token",                       // the path that the client asked for
+    target: b"/token",                       // the path, as the client sent it
     time,                                    // now, in seconds since 1970
     past: 300,
-    future: 5,
+    future: 60,                              // how far the clock of a client may be ahead
     allowed: Allowed::Either,
     nonce: Nonces::NotAsked,
     purpose: Purpose::NewKey,
@@ -109,9 +118,9 @@ answer is given, and that it is given in no other case.
 |---|---|
 | `check(lines, expected) -> Result<Proof, Refusal>` | All checks of 4.3, for the values of all `DPoP` header fields |
 | `Proof::replay(&self) -> [u8; 32]` | What to remember: the SHA-256 hash of the thumbprint and `jti` |
-| `Proof::until(&self) -> u64` | The last second at which the proof would still pass |
+| `Proof::until(&self) -> u64` | The last second at which the proof can still pass. In this second it does, if it has no `exp` that ends before |
 | `Proof::finish(self, Replay) -> Option<[u8; 43]>` | The thumbprint of the key. None for `Replay::Seen` |
-| `binding(claims) -> Binding` | The key that an access token is tied to: `NotBound`, `ToKey(jkt)`, or `Otherwise`. Also for the answer to an introspection request |
+| `binding(claims) -> Binding` | The key that an access token is tied to: `NotBound`, `ToKey(jkt)`, or `Otherwise`. Also for the answer to an introspection request, if `active` is true |
 
 None of them has a `requires`.
 
@@ -129,8 +138,8 @@ In this order. The first check that fails is the answer.
 | `Algorithm` | `alg` is not `ES256` or `EdDSA`, or not allowed by you |
 | `NoKey`, `BadKey(why)` | There is not exactly one `jwk`, or it is no public key for this algorithm. `BadKey(Private)`: there is a `d` in it |
 | `WeakKey` | An Ed25519 key of small order, for which everybody can sign |
-| `Jwt(why)` | The signature is wrong, `typ` is not `dpop+jwt`, or the token breaks a rule of [stack_jwt](../jwt/) |
-| `Jti`, `Method`, `Url` | `jti` is missing or no string, `htm` is another method, `htu` is another URL |
+| `Jwt(why)` | The signature is wrong, `typ` is not `dpop+jwt`, or the token breaks a rule of [stack_jwt](../jwt/). `Jwt(Claim)`: `jti`, `iat`, `exp` or `nbf` is of the wrong kind, or there twice |
+| `Jti`, `Method`, `Url` | `jti` is missing or is no readable text, `htm` is another method, `htu` is another URL |
 | `Nonce` | You asked for a nonce, and this is none of yours |
 | `NoTime`, `Old`, `Early` | `iat` is missing, more than `past` seconds ago, or more than `future` seconds ahead |
 | `TokenHash` | `ath` is not the hash of the access token |
@@ -138,9 +147,39 @@ In this order. The first check that fails is the answer.
 
 Inside `BadKey` and `Jwt`, the reason is true, but another one may be true too.
 
-**What to answer.** RFC 9449 has `invalid_dpop_proof` for a wrong proof and `use_dpop_nonce` for `Nonce`. Its example for a key that does not match
-([figure 16](https://www.rfc-editor.org/rfc/rfc9449#figure-16)) has `invalid_token`. At the token endpoint it names no code for that, and we suggest `invalid_grant`. The draft for MCP asks for `invalid_dpop_proof` for every check of 4.3. There, answer that for `OtherKey` too
-if you read it strictly.
+**What to answer.**
+
+| | At a resource | At the token endpoint |
+|---|---|---|
+| Form | 401 with `WWW-Authenticate: DPoP error="...", algs="ES256 EdDSA"` ([7.1](https://www.rfc-editor.org/rfc/rfc9449#section-7.1)) | 400 with `{"error":"..."}` ([RFC 6749, 5.2](https://www.rfc-editor.org/rfc/rfc6749#section-5.2)) |
+| `InvalidProof` | `invalid_dpop_proof` | `invalid_dpop_proof` |
+| `NewNonce` | `use_dpop_nonce`, with one `DPoP-Nonce` header | The same |
+| `InvalidToken` | `invalid_token`, as in [figure 16](https://www.rfc-editor.org/rfc/rfc9449#figure-16) | The RFC names no code. We suggest `invalid_grant` |
+| `finish` gives None | The RFC names no code. We suggest `invalid_dpop_proof` | The same |
+
+A request without any token gets the challenge without `error`. Answers with a `DPoP-Nonce` should not be cached. For clients in a browser, name `WWW-Authenticate`
+and `DPoP-Nonce` in `Access-Control-Expose-Headers`, or they never see them. The draft for MCP asks for `invalid_dpop_proof` for every check of 4.3. There, answer that
+for `OtherKey` too if you read it strictly.
+
+## The store
+
+- **In the second `until` the proof still passes.** So an entry may go only when the time is **greater** than `until`. A lifetime of `until - now` seconds is too short: take
+  `until - now + 1`, and add as many seconds as the clocks of your servers and of the store can differ.
+- `until` is `iat + past`, and a client can have a clock that is ahead. So an entry can have to stay for `past + future` seconds.
+- All servers that share the store need the same `past`. If you make it longer, or set a clock back, entries that are gone may be needed again. For a longer `past`, first keep new
+  entries for the longer time, and change `past` when the old time is over.
+- **Insert only after `check` has passed**, or everybody can fill the store. At the token endpoint anybody can make a key and right proofs, so let the client log in
+  and limit requests first. A store that throws out old entries when it is full is no store for this.
+- **Insert before you do anything.** If the insert fails, or you do not know whether it worked, refuse. The client has to make a new proof for each try
+  ([7.3](https://www.rfc-editor.org/rfc/rfc9449#section-7.3)).
+- At the token endpoint, check the proof before you use up the code or the refresh token. A client that gets `use_dpop_nonce` comes again with the same code.
+- If a gateway and the server behind it both check the proof with one store, the second one sees `Seen`. Let one of them do it.
+- Several resource servers can share one store. An entry has the key and the `jti` in it and not the URL, and a client that uses a new `jti` each time, as 4.2 asks, never notices.
+- A proof that was refused is not used up. If it was `Early`, whoever saw it can send it again when its time has come.
+
+**Without a store**, a proof that somebody saw works again until `until`, for the same method and URL and with any body. **Without nonces**, whoever can use the key for a moment can
+sign proofs for next year: `iat` is what they write. Then give out short-lived access tokens, since `ath` ties a proof to one of them
+([11.2](https://www.rfc-editor.org/rfc/rfc9449#section-11.2)).
 
 ## The URL
 
@@ -166,8 +205,14 @@ same here are the same for the class `URL` of Node too, except that Node takes a
 
 - `origin` is the public name of the server, from your configuration. If you took it from `Host` or `X-Forwarded-Host`, the sender would
   choose it, and a proof that was made for another server would pass here. If you have several names, look the request's name up in your own list, and pass the entry of the list.
-- `target` is the path before the proxy changed it. If the proxy takes `/api` away, put it back. Pass the path as it was sent, with its escapes.
-- A wrong `origin`, such as one with a slash at its end, refuses every proof. It lets nothing through.
+  A name that is not in the list is refused: no default. It has to be the name by which the request was given to its tenant.
+- `target` is the path before the proxy changed it. If the proxy takes `/api` away, put it back. Pass the path as it was sent, with its escapes and all its slashes. With nginx, `proxy_pass`
+  without a path [passes it on unchanged](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_pass), and with one it sends the decoded and merged form.
+- **Your router has to read the same path as the check.** For the check, `/files/a%2Fb` and `/files/a/b` are two URLs, and so are `//a` and `/a`. If your router takes them for one, a
+  proof fits the text that was sent and does not say what you really serve. Refuse paths with `%2F`, `//` or dot segments if you do not need them.
+- Behind a `#` nothing is looked at. No right request has one in its target, but some servers hand it on: the http module of Node does. Refuse it with 400 before the check.
+- A target that is a whole URL, or `*`, is refused. If your server takes the form `GET https://...`, cut the path out yourself.
+- A wrong `origin`, such as one with a slash or a dot at its end, or with a `_` in the name, refuses every proof. It lets nothing through. Try one right proof when your program starts.
 
 `http` is allowed in `origin`, for a server on your own computer. In public, use https.
 
@@ -180,16 +225,37 @@ same here are the same for the class `URL` of Node too, except that Node takes a
   and no more. What gives it a meaning is `OtherKey`. With `Purpose::NewKey` every key is right: use it only if nothing is tied yet.
 - **The window** is closed on both ends: a proof passes if `time <= iat + past` and `iat <= time + future`. The sums cannot overflow. The RFC speaks of "seconds or
   minutes". MCP wants at most 5 minutes in both directions.
-- **`exp` and `nbf`** are not needed. If they are there, they count, with `future` as the leeway. A proof with `aud` is refused, and so are `crit`, an `iat` with a
-  fraction and a name that is there twice.
+- **`exp` and `nbf`** are not needed. If they are there, they count, with `future` as the leeway. A proof with `aud` is refused, and so are `crit` and an `iat` with a
+  fraction. So is a name that is there twice in the header, and in the claims one that is read. Another claim that is there twice changes nothing and passes.
 - **Nonces.** `Nonces::OneOf` takes a list, because the RFC asks servers to accept recent ones. An empty list refuses every proof. A server without a
-  store can use the HMAC of the current time slot under a key of its own, and accept this slot and the one before.
+  store can use the HMAC of the current time slot under a key of its own, and accept this slot and the one before. The nonces of the authorization server and of a resource server
+  are different ones. The nonce is checked before the time, so a client with a nonce that is too old gets a new one and not `Old`.
+- **A certificate in `cnf`** (`x5t#S256`, RFC 8705) is not looked at. With a `jkt` next to it the answer is `ToKey`, and the certificate is yours to check. Alone it is `Otherwise`.
 - **What to remember** is 32 bytes, however long `jti` is. The key is in it, so one client cannot use up the `jti` of another. The URL is not, which is
   stricter than the RFC asks. The same key and `jti` always give the same 32 bytes (`same-replay`). After `until`, the same header is refused, if you have not made `past` longer since (`stale`).
 - **The payload** may have 4096 bytes and the header 1024. The RFC wants servers to refuse a `jti` that is too long.
 - **`htm`** is compared by its bytes. Methods have case.
 - **There is nothing for clients.** The text to sign is two short JSON objects, and [stack_jws](../jws/) signs them. What is hard there is to keep the key, and we cannot
   help with that. A client that makes a mistake is refused at once.
+
+## Honest clients that are refused
+
+A check that people switch off protects nobody. These are the harmless reasons, and what to do:
+
+| Refusal | What it can be | What to do |
+|---|---|---|
+| `Early` | The clock of the client is ahead by more than `future` | Take 60 and not 5. The RFC speaks of "seconds or minutes". The store then has to keep entries longer |
+| `Early`, always | `iat` in milliseconds | A mistake of the client |
+| `Old` | The clock is behind, or the proof was made once and used for many requests | Take 300 for `past`. The client can read your time in the `Date` header of the answer |
+| `Jwt(Claim)` | `iat` with a fraction, such as `1562262616.5` or `.0`, or in quotes | RFC 7519 allows a fraction, and we do not read it. The client has to round |
+| `Algorithm` | The name `Ed25519` of RFC 9864, which for example the JavaScript client [dpop](https://github.com/panva/dpop) sends. Or RS256 or PS256 | Name `ES256` first in the metadata and in `algs`. This client can sign with it too |
+| `Url`, for all | `origin` is wrong, or the proxy changes the path | [Above](#the-url) |
+| `Url`, for some | A slash at the end, `/./` or `/../`, or the name of another entrance | Name one URL in your documents and metadata. A redirect does not help: a proof is for one URL |
+| `Nonce` | The first request, or a nonce that is too old | This is no error: the client comes again |
+| `finish` gives None | The client sent the same proof again after a network error | It needs a new proof for each try |
+| `Jwt(Audience)`, `Jwt(Critical)` | `aud` or `crit` in the proof | The RFC has neither in a proof. The client has to leave them out |
+
+Count the refusals by reason in your logs, without the proofs and tokens.
 
 ## What went wrong elsewhere
 
@@ -208,7 +274,8 @@ Public and fixed errors in other libraries, and what stops them here:
 
 On 2027-01-02, the authorization pages of the specification 2026-07-28 do not mention DPoP. There is an optional [draft of an extension](https://github.com/modelcontextprotocol/ext-auth/blob/main/specification/experimental/dpop.mdx).
 It asks servers for the checks of 4.3, and for at most 300 for `past` and `future`. Most MCP requests are a `POST` to one URL, so `htm` and `htu` tell
-little apart there, and the replay matters more. It can change.
+little apart there, and the replay matters more. It does not
+ask for a store: then whoever sees a request can send it again for up to ten minutes, with another body. It can change.
 
 ## Timing
 
@@ -221,14 +288,16 @@ The comparisons stop at the first difference.
   `stale`, `same-replay` and `replay-apart` are about the store, `after-first`, `after-unchecked` and `after-seen` about `finish`.
 - `Lemmas.Once`: one answer for one request (`accepted-once`), and never an answer and a refusal (`accepted-never`).
 - `Lemmas.Reasons`: two true reasons have the same place in the order (`reason-once`). `nonce-stage` and `other-key-stage`: for these two it is the same reason.
-- `Lemmas.Urls`: the tables of characters, `cut-url`, `units-plain` and `units-apart`, `origin-is` and `is-origin`, and examples.
-- `Lemmas.Bindings`: `tied-to` and `stands`, `free`, and `binding-once`.
+  `stages` and `order-is` write the order out. `why-bad-key` and `why-jwt` say what the inner reasons mean.
+- `Lemmas.Urls`: `url-is` and `is-url` say for a URL in parts when it is the right one, in both directions. Under them are the tables of characters, `cut-url`, `units-plain`, `units-apart`
+  and `units-broken`, `origin-is` and `is-origin`, `host-same`, and examples.
+- `Lemmas.Bindings`: `tied-to`, `stands` and `print-is`, `free` and `is-free`, and `binding-once`.
 - `Lemmas.Steps` is for the code of this crate.
 
 ## Check the examples
 
 From the Core root, run `python3 -B dpop/tests/reference.py`. It needs no Rattle compiler and no network. It has a model of its own, with ES256 and Ed25519 in
-plain Python, and makes the 198 [cases](tests/src/cases.rt), with the three proofs that the RFC prints. If there is a `node`, its crypto module checks 300
+plain Python, and makes the 218 [cases](tests/src/cases.rt), with the three proofs that the RFC prints. If there is a `node`, its crypto module checks 312
 signatures and thumbprints, and its class `URL` 40,000 pairs of URLs. This was run with Python 3.9, 3.10, 3.12, 3.13, 3.14 and 3.15, and with Node 18, 20, 22 and 24.
 [VECTORS.txt](tests/VECTORS.txt) says where the cases come from.
 

@@ -7,14 +7,17 @@ from Rattle.stack_dpop.specs.Defs use
 from Rattle.stack_dpop.specs.Lemmas.Once use
     accepted-never, line-once, named-once, one-line, shaped, signed-same, signer-never, signer-once, token-never, key-faultless
 from Rattle.stack_dpop.types use
-    Alg, Algorithm, Allowed, BadKey, Early, Expected, Header, Jti, Jwt, Malformed, Method, Missing, NoKey, NoTime, Nonce, Old, OtherKey,
+    Alg, Algorithm, Allowed, BadKey, Early, EdDsa, Es256, Expected, Header, Jti, Jwt, Malformed, Method, Missing, NoKey, NoTime, Nonce, Old, OtherKey,
     Proof, PublicKey, Refusal, Repeated, TokenHash, Url, WeakKey
-from Rattle.stack_json.specs.Defs use Picks
-from Rattle.stack_jwt.specs.Defs use Found, HeaderOf, ObjectOf
+from Rattle.stack_json.specs.Defs use Picks, Says
+from Rattle.stack_jwk.specs.Defs use BecauseRead, BecauseReadP256
+from Rattle.stack_jwk.types use Refusal as JwkRefusal
+from Rattle.stack_jwt.specs.Defs use Because as JwtBecause, Found, HeaderOf, ObjectOf
 from Rattle.stack_jwt.specs.Lemmas.Members use found-value, members-once
+from Rattle.stack_jwt.types use Refusal as JwtRefusal
 from RattleGenerated.Prelude use Err, Ok, Result
 from RattleOwnership.References use RefValue
-from std.List use List, [], ◌++◌, ◌∷◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 from text.TextBytes use bytes
@@ -462,3 +465,37 @@ other-key-stage Old is = absurd (omega only is)
 other-key-stage Early is = absurd (omega only is)
 other-key-stage TokenHash is = absurd (omega only is)
 other-key-stage OtherKey is = refl
+
+-- ---- From outside: the order is written out here, and the words of the other libraries.
+
+-- Each reason has its own place.
+pub stages : (key : JwkRefusal) (token : JwtRefusal)
+  → map stage [ Missing, Repeated, Malformed, Header, Algorithm, NoKey, BadKey key, WeakKey, Jwt token, Jti, Method, Url, Nonce, NoTime, Old, Early, TokenHash, OtherKey ]
+    ≡ [ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17 ]
+stages key token = refl
+
+-- Before a check of a claim come the ones that stand before it here, and no others.
+pub order-is : (why : Refusal) → IsClaim why
+  → (rest : List Refusal) × ([ Jti, Method, Url, Nonce, NoTime, Old, Early, TokenHash, OtherKey ] ≡ earlier why ++ (why ∷ rest))
+order-is why claim = (later why, in-order why claim)
+
+-- What `BadKey` says: the header names one of the two algorithms, and stack_jwk has this reason against the value of `jwk`.
+pub why-bad-key : (why : JwkRefusal) (expected : Expected) (lines : List (RefValue (List ℕ))) → Because (BadKey why) expected lines
+  → (token : RefValue (List ℕ)) × (header value : List ℕ) × (members : List (List ℕ)) × (lines ≡ [ token ]) × HeaderOf token.now header
+    × ObjectOf header members × Picks (bytes "jwk") members [ value ]
+    × ((Found (bytes "alg") (λ said. Says said (bytes "ES256")) members × BecauseReadP256 why value)
+      ⊎ (Found (bytes "alg") (λ said. Says said (bytes "EdDSA")) members × BecauseRead why value))
+why-bad-key why expected lines (token, header, (one, head, _), (members, object, (alg, value, (_, named), picks, bad))) =
+  (token, header, value, members, one, head, object, picks, by alg named bad)
+  where
+    by : (alg : Alg) → Found (bytes "alg") (λ said. Says said (name alg)) members → BecauseKey alg why value
+      → (Found (bytes "alg") (λ said. Says said (bytes "ES256")) members × BecauseReadP256 why value)
+        ⊎ (Found (bytes "alg") (λ said. Says said (bytes "EdDSA")) members × BecauseRead why value)
+    by Es256 named bad = inl (named, bad)
+    by EdDsa named bad = inr (named, bad)
+
+-- What `Jwt` says: stack_jwt has this reason against the token, for the key in its header, and for at most 4096 bytes.
+pub why-jwt : (why : JwtRefusal) (expected : Expected) (lines : List (RefValue (List ℕ))) → Because (Jwt why) expected lines
+  → (token : RefValue (List ℕ)) × (key : PublicKey) × (lines ≡ [ token ])
+    × JwtBecause why (SignedBy key token.now) (name (alg_of key)) (policy_of expected) expected.time token.now 4096
+why-jwt why expected lines (token, header, key, (one, _, _), _, bad) = (token, key, one, bad)

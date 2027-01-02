@@ -19,7 +19,7 @@ from std.Bool use cond, false, not, true, ◌&&◌
 from std.List use List, [], map, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use none
-from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 from text.TextBytes use bytes
 
 -- ---- Tables, for all 256 bytes
@@ -103,6 +103,14 @@ units-apart d e rest one two is =
   (λ i. cond (one i && two i) (escaped (hex_value d * 16 + hex_value e) ∷ units rest) (37 ∷ units (d ∷ e ∷ rest)))
     ∙ ap (λ b. cond b (hex_value d * 16 + hex_value e) (256 + (hex_value d * 16 + hex_value e)) ∷ units rest) is
 
+-- A percent sign without two digits behind it is a byte like any other. It is never an error and never another character.
+pub units-broken : (d e : ℕ) (rest : List ℕ) → (is_hex d && is_hex e) ≡ false → units (37 ∷ d ∷ e ∷ rest) ≡ 37 ∷ units (d ∷ e ∷ rest)
+units-broken d e rest not' =
+  ap (λ b. cond b (escaped (hex_value d * 16 + hex_value e) ∷ units rest) (37 ∷ units (d ∷ e ∷ rest))) not'
+
+pub units-short : (d : ℕ) → (units [ 37 ] ≡ [ 37 ]) × (units (37 ∷ d ∷ []) ≡ 37 ∷ d ∷ [])
+units-short d = (refl, refl)
+
 -- No path is /, and every other path is its units.
 pub path-none : path [] ≡ bytes "/"
 path-none = refl
@@ -144,6 +152,51 @@ pub host-address : (one : Host) (address : IpAddress)
   → SameHost one (Address address) → one ≡ Address address
 host-address (Name _) address bad = absurd bad
 host-address (Address same) address is = ap Address is
+
+-- A name is the same as itself, and so is an address, such as 127.0.0.1.
+pub host-same : (host : Host) → SameHost host host
+host-same (Name name) = refl
+host-same (Address address) = refl
+
+-- ---- A URL from its parts. With these two, the lemmas on units and those on origins, no case is left open.
+
+-- Behind the path: nothing, or a question mark or number sign and anything.
+abbrev pub Tail : List ℕ → Type 0
+Tail [] = Unit {0}
+Tail (c ∷ rest) = (c ≡ 63) ⊎ (c ≡ 35)
+
+pub bare-tail : (front tail : List ℕ) → Lacks 63 front → Lacks 35 front → Tail tail → bare (front ++ tail) ≡ front
+bare-tail front (c ∷ rest) free free' is = bare-cut front rest c free free' is
+bare-tail [] [] _ _ _ = refl
+bare-tail (c ∷ front) [] (one, more) (one', more') is = bare-on c (front ++ []) one one' ∙ ap (λ l. c ∷ l) (bare-tail front [] more more' is)
+
+-- https and a colon, //, the host with its port, the path, and the tail.
+abbrev pub url_from : (scheme host path' tail : List ℕ) → List ℕ
+url_from scheme host path' tail = (scheme ++ (47 ∷ 47 ∷ (host ++ path'))) ++ tail
+
+parts-of : (scheme host path' tail : List ℕ) → Lacks 47 scheme → Lacks 47 host → Path path' → Lacks 63 (scheme ++ (47 ∷ 47 ∷ (host ++ path')))
+  → Lacks 35 (scheme ++ (47 ∷ 47 ∷ (host ++ path'))) → Tail tail
+  → (before 2 (bare (url_from scheme host path' tail)) ≡ scheme ++ (47 ∷ 47 ∷ host)) × (behind 2 (bare (url_from scheme host path' tail)) ≡ path')
+parts-of scheme host path' tail a b is c d end =
+  let (front, back) = cut-url scheme host path' a b is in
+  let cut = bare-tail (scheme ++ (47 ∷ 47 ∷ (host ++ path'))) tail c d end in
+  (ap (before 2) cut ∙ front, ap (behind 2) cut ∙ back)
+
+-- If `htu` is the URL of the request, then its origin is right and its path is the one of the target,
+pub url-is : (origin target scheme host path' tail : List ℕ) → Lacks 47 scheme → Lacks 47 host → Path path'
+  → Lacks 63 (scheme ++ (47 ∷ 47 ∷ (host ++ path'))) → Lacks 35 (scheme ++ (47 ∷ 47 ∷ (host ++ path'))) → Tail tail
+  → SameUrl origin target (url_from scheme host path' tail) → SameOrigin (scheme ++ (47 ∷ 47 ∷ host)) origin × (path path' ≡ path (bare target))
+url-is origin target scheme host path' tail a b is c d end (site, same) =
+  let (front, back) = parts-of scheme host path' tail a b is c d end in
+  (subst (λ text. SameOrigin text origin) front site, sym (ap path back) ∙ same)
+
+-- and that is enough.
+pub is-url : (origin target scheme host path' tail : List ℕ) → Lacks 47 scheme → Lacks 47 host → Path path'
+  → Lacks 63 (scheme ++ (47 ∷ 47 ∷ (host ++ path'))) → Lacks 35 (scheme ++ (47 ∷ 47 ∷ (host ++ path'))) → Tail tail
+  → SameOrigin (scheme ++ (47 ∷ 47 ∷ host)) origin → path path' ≡ path (bare target) → SameUrl origin target (url_from scheme host path' tail)
+is-url origin target scheme host path' tail a b is c d end site same =
+  let (front, back) = parts-of scheme host path' tail a b is c d end in
+  (subst (λ text. SameOrigin text origin) (sym front) site, ap path back ∙ same)
 
 -- ---- Examples
 

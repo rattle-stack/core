@@ -1,0 +1,1090 @@
+# Wrong bodies under the real contracts. In each, the name of the function itself calls the real one.
+# @ library | function | name | what it does wrong | the clauses that it breaks
+@ stack_dpop | check | first_line | of two headers the first counts | right
+let [first, ..] = lines else { return Err(Refusal::Missing); };
+check(&[*first], expected)
+@ stack_dpop | check | last_line | of two headers the last counts | right
+let [.., last] = lines else { return Err(Refusal::Missing); };
+check(&[*last], expected)
+@ stack_dpop | check | get_too | a proof for GET is right for each method | right
+match check(lines, expected) {
+    Err(Refusal::Method) => check(lines, Expected { method: b"GET", ..expected }),
+    other => other,
+}
+@ stack_dpop | check | http_too | http is right for an origin with https | right
+match check(lines, expected) {
+    Err(Refusal::Url) => check(lines, Expected { origin: b"http://server.example.com", ..expected }),
+    other => other,
+}
+@ stack_dpop | check | host_forgotten | another origin passes | right
+match check(lines, expected) {
+    Err(Refusal::Url) => check(lines, Expected { origin: b"https://evil.example", ..expected }),
+    other => other,
+}
+@ stack_dpop | check | slash_forgotten | a slash at the end of the path does not count | right
+match check(lines, expected) {
+    Err(Refusal::Url) => {
+        let [front @ .., b'/'] = expected.target else { return Err(Refusal::Url); };
+        check(lines, Expected { target: front, ..expected })
+    }
+    other => other,
+}
+@ stack_dpop | check | never_old | no proof is too old | right
+check(lines, Expected { past: u64::MAX, ..expected })
+@ stack_dpop | check | never_early | no proof is too early | right
+check(lines, Expected { future: u64::MAX, ..expected })
+@ stack_dpop | check | windows_swapped | past and future are exchanged | right
+check(lines, Expected { past: expected.future, future: expected.past, ..expected })
+@ stack_dpop | check | milliseconds | a time in milliseconds passes too | right
+match check(lines, expected) {
+    Err(Refusal::Early) => if expected.time < 1000000000000 { check(lines, Expected { time: expected.time * 1000, ..expected }) } else { Err(Refusal::Early) },
+    other => other,
+}
+@ stack_dpop | check | nonce_optional | a proof without a right nonce passes | right
+match check(lines, expected) {
+    Err(Refusal::Nonce) => check(lines, Expected { nonce: Nonces::NotAsked, ..expected }),
+    other => other,
+}
+@ stack_dpop | check | nonce_empty_list | an empty list of nonces asks for none | right
+match expected.nonce {
+    Nonces::OneOf([]) => check(lines, Expected { nonce: Nonces::NotAsked, ..expected }),
+    _ => check(lines, expected),
+}
+@ stack_dpop | check | nonce_first | only the first nonce of the list counts | told
+match expected.nonce {
+    Nonces::OneOf([first, ..]) => check(lines, Expected { nonce: Nonces::OneOf(&[*first]), ..expected }),
+    _ => check(lines, expected),
+}
+@ stack_dpop | check | token_forgotten | ath is not looked at | right
+match expected.purpose {
+    Purpose::AccessToken(it) => check(lines, Expected { purpose: Purpose::SameKey(it.jkt), ..expected }),
+    _ => check(lines, expected),
+}
+@ stack_dpop | check | key_forgotten | the key of a refresh token is not looked at | right
+match check(lines, expected) {
+    Err(Refusal::OtherKey) => check(lines, Expected { purpose: Purpose::NewKey, ..expected }),
+    other => other,
+}
+@ stack_dpop | check | key_always_new | nothing is ever tied | right
+check(lines, Expected { purpose: Purpose::NewKey, ..expected })
+@ stack_dpop | check | key_empty | an empty thumbprint is none | right
+match expected.purpose {
+    Purpose::SameKey([]) => check(lines, Expected { purpose: Purpose::NewKey, ..expected }),
+    _ => check(lines, expected),
+}
+@ stack_dpop | check | allowed_forgotten | both algorithms are always allowed | right
+check(lines, Expected { allowed: Allowed::Either, ..expected })
+@ stack_dpop | check | until_now | until is the time now | right
+match check(lines, expected) {
+    Ok(proof) => {
+        let Proof { jkt, replay, until } = proof;
+        let _ = (jkt, replay, until);
+        Ok(Proof { jkt: jkt, replay: replay, until: expected.time })
+    }
+    Err(why) => Err(why),
+}
+@ stack_dpop | check | until_from_now | until is counted from now, so a proof from the future is forgotten too early | right
+match check(lines, expected) {
+    Ok(proof) => {
+        let Proof { jkt, replay, until } = proof;
+        let _ = (jkt, replay, until);
+        Ok(Proof { jkt: jkt, replay: replay, until: if expected.time <= u64::MAX - expected.past { expected.time + expected.past } else { u64::MAX } })
+    }
+    Err(why) => Err(why),
+}
+@ stack_dpop | check | until_short | until is one second early | right
+match check(lines, expected) {
+    Ok(proof) => {
+        let Proof { jkt, replay, until } = proof;
+        let _ = (jkt, replay, until);
+        Ok(Proof { jkt: jkt, replay: replay, until: if until == 0 { 0 } else { until - 1 } })
+    }
+    Err(why) => Err(why),
+}
+@ stack_dpop | check | until_long | until is the last number, so the store forgets nothing | right
+match check(lines, expected) {
+    Ok(proof) => {
+        let Proof { jkt, replay, until } = proof;
+        let _ = (jkt, replay, until);
+        Ok(Proof { jkt: jkt, replay: replay, until: u64::MAX })
+    }
+    Err(why) => Err(why),
+}
+@ stack_dpop | check | replay_zero | what to remember is the same for each proof | right
+match check(lines, expected) {
+    Ok(proof) => {
+        let Proof { jkt, replay, until } = proof;
+        let _ = (jkt, replay, until);
+        Ok(Proof { jkt: jkt, replay: [0; 32], until: until })
+    }
+    Err(why) => Err(why),
+}
+@ stack_dpop | check | replay_key | what to remember is the hash of the thumbprint alone | right
+match check(lines, expected) {
+    Ok(proof) => {
+        let Proof { jkt, replay, until } = proof;
+        let _ = (jkt, replay, until);
+        Ok(Proof { jkt: jkt, replay: sha256(&jkt), until: until })
+    }
+    Err(why) => Err(why),
+}
+@ stack_dpop | check | replay_line | what to remember is the hash of the whole header. ES256 has two right signatures for each text | right
+let [line] = lines else { return check(lines, expected); };
+match check(lines, expected) {
+    Ok(proof) => {
+        let Proof { jkt, replay, until } = proof;
+        let _ = (jkt, replay, until);
+        Ok(Proof { jkt: jkt, replay: sha256(*line), until: until })
+    }
+    Err(why) => Err(why),
+}
+@ stack_dpop | check | jkt_claimed | the thumbprint is the one that was expected, and for a new key an empty one | right
+match check(lines, expected) {
+    Ok(proof) => {
+        let Proof { jkt: _, replay, until } = proof;
+        Ok(Proof { jkt: [b'A'; 43], replay, until })
+    }
+    Err(why) => Err(why),
+}
+@ stack_dpop | check | never | no proof is right | wrong
+Err(Refusal::Missing)
+@ stack_dpop | check | open_end | the last second is outside | wrong told
+if expected.past == 0 {
+    return check(lines, expected);
+}
+check(lines, Expected { past: expected.past - 1, ..expected })
+@ stack_dpop | check | window_limit | a window of more than 300 seconds is refused | wrong
+if expected.past > 300 {
+    return Err(Refusal::Old);
+}
+check(lines, expected)
+@ stack_dpop | check | nonce_unasked | a proof with a nonce that nobody asked for is refused | wrong
+match expected.nonce {
+    Nonces::NotAsked => match check(lines, Expected { nonce: Nonces::OneOf(&[b"n"]), ..expected }) {
+        Ok(proof) => {
+            let _ = proof.finish(Replay::Seen);
+            Err(Refusal::Nonce)
+        }
+        Err(_) => check(lines, expected),
+    },
+    _ => check(lines, expected),
+}
+@ stack_dpop | check | old_for_early | a proof that is too early is said to be too old | wrong told
+match check(lines, expected) {
+    Err(Refusal::Early) => Err(Refusal::Old),
+    other => other,
+}
+@ stack_dpop | check | nonce_for_old | an old proof is answered with a new nonce | wrong told
+match check(lines, expected) {
+    Err(Refusal::Old) => Err(Refusal::Nonce),
+    other => other,
+}
+@ stack_dpop | check | nonce_as_proof | a missing nonce is said to be a missing jti | wrong told
+match check(lines, expected) {
+    Err(Refusal::Nonce) => Err(Refusal::Jti),
+    other => other,
+}
+@ stack_dpop | check | hash_for_key | another key is said to be another token | wrong told
+match check(lines, expected) {
+    Err(Refusal::OtherKey) => Err(Refusal::TokenHash),
+    other => other,
+}
+@ stack_dpop | check | private_always | each wrong key is said to be private | wrong
+match check(lines, expected) {
+    Err(Refusal::BadKey(_)) => Err(Refusal::BadKey(stack_jwk::Refusal::Private)),
+    other => other,
+}
+@ stack_dpop | check | signature_always | each wrong token is said to have a wrong signature | wrong
+match check(lines, expected) {
+    Err(Refusal::Jwt(_)) => Err(Refusal::Jwt(stack_jwt::Refusal::Signature)),
+    other => other,
+}
+@ stack_dpop | binding | other_free | a cnf that cannot be read is none, so the token passes as Bearer | told only
+match binding(claims) {
+    Binding::Otherwise => Binding::NotBound,
+    other => other,
+}
+@ stack_dpop | binding | free_always | no token is tied | told only
+Binding::NotBound
+@ stack_dpop | binding | free_other | a token without cnf is refused | told only
+match binding(claims) {
+    Binding::NotBound => Binding::Otherwise,
+    other => other,
+}
+@ stack_dpop | binding | tied_other | a token with a key is refused | told only
+match binding(claims) {
+    Binding::ToKey(_) => Binding::Otherwise,
+    other => other,
+}
+@ stack_dpop | binding | tied_free | a token with a key is a bearer token | told only
+match binding(claims) {
+    Binding::ToKey(_) => Binding::NotBound,
+    other => other,
+}
+@ stack_dpop | binding | no_json_free | a text that is no JSON is a bearer token | told only
+if claims.len() == 0 {
+    return Binding::NotBound;
+}
+binding(claims)
+@ stack_dpop | binding | jkt_wrong | another thumbprint | told only
+match binding(claims) {
+    Binding::ToKey(_) => Binding::ToKey([b'A'; 43]),
+    other => other,
+}
+@ stack_dpop | finish | seen_passes | a replay gives the thumbprint | value
+let _ = replay;
+let Proof { jkt, replay: _, until: _ } = self;
+Some(jkt)
+@ stack_dpop | finish | turned | First and Seen are exchanged | value
+let Proof { jkt, replay: _, until: _ } = self;
+match replay {
+    Replay::First => None,
+    _ => Some(jkt),
+}
+@ stack_dpop | finish | unchecked_none | NotChecked gives nothing | value
+let Proof { jkt, replay: _, until: _ } = self;
+match replay {
+    Replay::First => Some(jkt),
+    _ => None,
+}
+@ stack_dpop | finish | finish_never | nothing ever comes back | value
+let _ = replay;
+let Proof { jkt: _, replay: _, until: _ } = self;
+None
+@ stack_dpop | finish | finish_other | another thumbprint | value
+let Proof { jkt: _, replay: _, until: _ } = self;
+match replay {
+    Replay::Seen => None,
+    _ => Some([b'A'; 43]),
+}
+@ stack_dpop | protect of the README | free_too | a bearer token passes with each proof | served
+match binding(claims) {
+    Binding::NotBound => match check(lines, Expected { purpose: Purpose::NewKey, ..wanted }) {
+        Ok(proof) => Ok(proof),
+        Err(_) => Err(Answer::InvalidProof),
+    },
+    _ => protect(lines, token, claims, wanted),
+}
+@ stack_dpop | protect of the README | other_too | a token with a cnf that cannot be read passes with each proof | served
+match binding(claims) {
+    Binding::Otherwise => match check(lines, Expected { purpose: Purpose::NewKey, ..wanted }) {
+        Ok(proof) => Ok(proof),
+        Err(_) => Err(Answer::InvalidProof),
+    },
+    _ => protect(lines, token, claims, wanted),
+}
+@ stack_dpop | protect of the README | key_forgotten | the key of the token is not looked at, so a thief makes a proof of their own | served
+let Binding::ToKey(_) = binding(claims) else { return Err(Answer::InvalidToken); };
+match check(lines, Expected { purpose: Purpose::NewKey, ..wanted }) {
+    Ok(proof) => Ok(proof),
+    Err(Refusal::OtherKey) => Err(Answer::InvalidToken),
+    Err(Refusal::Nonce) => Err(Answer::NewNonce),
+    Err(_) => Err(Answer::InvalidProof),
+}
+@ stack_dpop | protect of the README | token_forgotten | ath is not looked at | served
+let Binding::ToKey(jkt) = binding(claims) else { return Err(Answer::InvalidToken); };
+match check(lines, Expected { purpose: Purpose::SameKey(&jkt), ..wanted }) {
+    Ok(proof) => Ok(proof),
+    Err(Refusal::OtherKey) => Err(Answer::InvalidToken),
+    Err(Refusal::Nonce) => Err(Answer::NewNonce),
+    Err(_) => Err(Answer::InvalidProof),
+}
+@ stack_dpop | protect of the README | no_token | the hash of an empty text is asked for | served
+let Binding::ToKey(jkt) = binding(claims) else { return Err(Answer::InvalidToken); };
+match check(lines, Expected { purpose: Purpose::AccessToken(Bound { token: b"", jkt: &jkt }), ..wanted }) {
+    Ok(proof) => Ok(proof),
+    Err(Refusal::OtherKey) => Err(Answer::InvalidToken),
+    Err(Refusal::Nonce) => Err(Answer::NewNonce),
+    Err(_) => Err(Answer::InvalidProof),
+}
+@ stack_dpop | protect of the README | wanted_kept | the purpose that stands in wanted is used | served
+let Binding::ToKey(_) = binding(claims) else { return Err(Answer::InvalidToken); };
+match check(lines, Expected { purpose: wanted.purpose, ..wanted }) {
+    Ok(proof) => Ok(proof),
+    Err(Refusal::OtherKey) => Err(Answer::InvalidToken),
+    Err(Refusal::Nonce) => Err(Answer::NewNonce),
+    Err(_) => Err(Answer::InvalidProof),
+}
+@ stack_dpop | protect of the README | nonce_later | a proof without the nonce is tried again without the question | served
+let Binding::ToKey(jkt) = binding(claims) else { return Err(Answer::InvalidToken); };
+match protect(lines, token, claims, wanted) {
+    Err(Answer::NewNonce) => match check(lines, Expected { purpose: Purpose::AccessToken(Bound { token, jkt: &jkt }), nonce: Nonces::NotAsked, ..wanted }) {
+        Ok(proof) => Ok(proof),
+        Err(_) => Err(Answer::NewNonce),
+    },
+    other => other,
+}
+@ stack_dpop | protect of the README | old_later | an old proof passes | served
+let Binding::ToKey(jkt) = binding(claims) else { return Err(Answer::InvalidToken); };
+match protect(lines, token, claims, wanted) {
+    Err(Answer::InvalidProof) => match check(lines, Expected { purpose: Purpose::AccessToken(Bound { token, jkt: &jkt }), past: u64::MAX, ..wanted }) {
+        Ok(proof) => Ok(proof),
+        Err(_) => Err(Answer::InvalidProof),
+    },
+    other => other,
+}
+@ stack_dpop | protect of the README | first_line | of two headers the first counts | served
+let [first, ..] = lines else { return protect(lines, token, claims, wanted); };
+protect(&[*first], token, claims, wanted)
+@ stack_dpop | protect of the README | never | no request is served | always
+match protect(lines, token, claims, wanted) {
+    Ok(proof) => {
+        proof.finish(Replay::Seen);
+        Err(Answer::InvalidProof)
+    }
+    other => other,
+}
+@ stack_dpop | protect of the README | key_as_proof | another key is called a wrong proof, as the draft for MCP wants it | other_key
+let Binding::ToKey(jkt) = binding(claims) else { return Err(Answer::InvalidToken); };
+match check(lines, Expected { purpose: Purpose::AccessToken(Bound { token, jkt: &jkt }), ..wanted }) {
+    Ok(proof) => Ok(proof),
+    Err(Refusal::OtherKey) => Err(Answer::InvalidProof),
+    Err(Refusal::Nonce) => Err(Answer::NewNonce),
+    Err(_) => Err(Answer::InvalidProof),
+}
+@ stack_dpop | protect of the README | nonce_as_proof | the client is not told that a nonce is needed | nonce_needed
+let Binding::ToKey(jkt) = binding(claims) else { return Err(Answer::InvalidToken); };
+match check(lines, Expected { purpose: Purpose::AccessToken(Bound { token, jkt: &jkt }), ..wanted }) {
+    Ok(proof) => Ok(proof),
+    Err(Refusal::OtherKey) => Err(Answer::InvalidToken),
+    Err(Refusal::Nonce) => Err(Answer::InvalidProof),
+    Err(_) => Err(Answer::InvalidProof),
+}
+@ stack_dpop | protect of the README | nonce_always | each wrong proof is answered with a new nonce | new_nonce
+match protect(lines, token, claims, wanted) {
+    Err(Answer::InvalidProof) => Err(Answer::NewNonce),
+    other => other,
+}
+@ stack_dpop | protect of the README | token_always | each wrong proof is called a wrong token, so the client throws a good one away | invalid_token
+match protect(lines, token, claims, wanted) {
+    Err(Answer::InvalidProof) => Err(Answer::InvalidToken),
+    other => other,
+}
+@ stack_dpop | protect of the README | proof_first | a wrong proof is reported before a token without a key | not_bound
+if let [] = lines {
+    return Err(Answer::InvalidProof);
+}
+protect(lines, token, claims, wanted)
+@ stack_dpop | bearer of the README | always | a token that is tied to a key passes as Bearer | only
+let _ = claims;
+true
+@ stack_dpop | bearer of the README | never | no bearer token passes | always
+let _ = claims;
+false
+@ stack_dpop | bearer of the README | other_passes | a cnf that cannot be read passes | only
+match binding(claims) {
+    Binding::ToKey(_) => false,
+    _ => true,
+}
+@ stack_dpop | bearer of the README | tied_passes | only a cnf that cannot be read is refused | only
+binding(claims) != Binding::Otherwise
+@ stack_dpop | bearer of the README | turned | only tied tokens pass | only always
+binding(claims) != Binding::NotBound
+@ stack_dpop | token_request of the README | tied_forgotten | a stolen refresh token passes with each key | served
+let _ = tied;
+match check(lines, Expected { purpose: Purpose::NewKey, ..wanted }) {
+    Ok(proof) => Ok(proof),
+    Err(Refusal::OtherKey) => Err(Answer::InvalidToken),
+    Err(Refusal::Nonce) => Err(Answer::NewNonce),
+    Err(_) => Err(Answer::InvalidProof),
+}
+@ stack_dpop | token_request of the README | empty_is_none | an empty thumbprint is none, as from a field of a database that is not set | served
+match tied {
+    Some([]) => token_request(lines, None, wanted),
+    _ => token_request(lines, tied, wanted),
+}
+@ stack_dpop | token_request of the README | second_try | another key is tried again as a new one | served
+match token_request(lines, tied, wanted) {
+    Err(Answer::InvalidToken) => token_request(lines, None, wanted),
+    other => other,
+}
+@ stack_dpop | token_request of the README | wanted_kept | without a tie the purpose in wanted is used | always
+let purpose = match tied {
+    Some(jkt) => Purpose::SameKey(jkt),
+    None => wanted.purpose,
+};
+match check(lines, Expected { purpose: purpose, ..wanted }) {
+    Ok(proof) => Ok(proof),
+    Err(Refusal::OtherKey) => Err(Answer::InvalidToken),
+    Err(Refusal::Nonce) => Err(Answer::NewNonce),
+    Err(_) => Err(Answer::InvalidProof),
+}
+@ stack_dpop | token_request of the README | new_refused | a first token is never given out | always
+match tied {
+    Some(_) => token_request(lines, tied, wanted),
+    None => Err(Answer::InvalidToken),
+}
+@ stack_dpop | token_request of the README | nonce_later | a proof without the nonce is tried again without the question | served
+match token_request(lines, tied, wanted) {
+    Err(Answer::NewNonce) => token_request(lines, tied, Expected { nonce: Nonces::NotAsked, ..wanted }),
+    other => other,
+}
+@ stack_dpop | token_request of the README | nonce_as_proof | the client is not told that a nonce is needed | nonce_needed
+let purpose = match tied {
+    Some(jkt) => Purpose::SameKey(jkt),
+    None => Purpose::NewKey,
+};
+match check(lines, Expected { purpose: purpose, ..wanted }) {
+    Ok(proof) => Ok(proof),
+    Err(Refusal::OtherKey) => Err(Answer::InvalidToken),
+    Err(Refusal::Nonce) => Err(Answer::InvalidProof),
+    Err(_) => Err(Answer::InvalidProof),
+}
+@ stack_dpop | token_request of the README | key_as_proof | another key is called a wrong proof | other_key
+let purpose = match tied {
+    Some(jkt) => Purpose::SameKey(jkt),
+    None => Purpose::NewKey,
+};
+match check(lines, Expected { purpose: purpose, ..wanted }) {
+    Ok(proof) => Ok(proof),
+    Err(Refusal::OtherKey) => Err(Answer::InvalidProof),
+    Err(Refusal::Nonce) => Err(Answer::NewNonce),
+    Err(_) => Err(Answer::InvalidProof),
+}
+@ stack_dpop | token_request of the README | token_always | each wrong proof is called a wrong token | invalid_token
+match token_request(lines, tied, wanted) {
+    Err(Answer::InvalidProof) => Err(Answer::InvalidToken),
+    other => other,
+}
+@ stack_dpop | finish of the README | always_first | a replay gives the thumbprint | value
+let _ = new;
+proof.finish(Replay::First)
+@ stack_dpop | finish of the README | turned | only a replay gives the thumbprint | value
+proof.finish(if new { Replay::Seen } else { Replay::First })
+@ stack_dpop | finish of the README | not_checked | a replay is called NotChecked | value
+proof.finish(if new { Replay::First } else { Replay::NotChecked })
+@ stack_dpop | finish of the README | never | nothing ever comes back | value
+let _ = new;
+proof.finish(Replay::Seen)
+@ stack_dpop | finish of the README | first_as_unchecked | a first use is called NotChecked | none
+proof.finish(if new { Replay::NotChecked } else { Replay::Seen })
+@ stack_dpop | replay | replay_zeros | always the same 32 bytes | value
+[0; 32]
+@ stack_dpop | replay | replay_of_key | the hash of the thumbprint | value
+sha256(&self.jkt)
+@ stack_dpop | replay | replay_twice | the hash of the hash | value
+sha256(&self.replay)
+@ stack_dpop | until | until_zero | 0 | value
+0
+@ stack_dpop | until | until_next | one second more | value
+if self.until == u64::MAX { self.until } else { self.until + 1 }
+@ stack_dpop | until | until_ever | the last number | value
+u64::MAX
+
+# Definitions and code changed together: file, old text, new text. Behind MORE are the other proofs that the lemmas needed.
+@ stack_dpop | definitions and code | addresses | two IP addresses are never the same, so http://127.0.0.1:8080 refuses every proof
+--- specs/Defs.antt
+SameHost (Address a) (Address b) = a ≡ b
++++
+SameHost (Address a) (Address b) = ⊥
+--- src/lib.rt
+(Host::Address(a), Host::Address(b)) => a == b,
++++
+(Host::Address(_), Host::Address(_)) => false,
+--- lemmas/Urls.antt
+host-address (Address same) address is = ap Address is
++++
+host-address (Address same) address is = absurd is
+@ stack_dpop | definitions and code | percent_slash | a percent sign without two digits behind it counts as a slash
+--- specs/Defs.antt
+(escaped (hex_value d * 16 + hex_value e) ∷ units rest) (c ∷ units (d ∷ e ∷ rest))
++++
+(escaped (hex_value d * 16 + hex_value e) ∷ units rest) (cond (eqb c 37) 47 c ∷ units (d ∷ e ∷ rest))
+--- src/lib.rt
+    Some((*c as u16, rest))
+
++++
+    Some((if *c == b'%' && rest.len() >= 2 { 47 } else { *c as u16 }, rest))
+
+--- lemmas/Urls.antt
+  ap (λ b. cond (b && is_hex d && is_hex e) (escaped (hex_value d * 16 + hex_value e) ∷ units rest) (c ∷ units (d ∷ e ∷ rest))) other
++++
+  ap (λ b. cond (b && is_hex d && is_hex e) (escaped (hex_value d * 16 + hex_value e) ∷ units rest) (cond b 47 c ∷ units (d ∷ e ∷ rest))) other
+MORE
+--- lemmas/Urls.antt
+(37 ∷ units (d ∷ e ∷ rest)))
+    ∙
++++
+(47 ∷ units (d ∷ e ∷ rest)))
+    ∙
+@ stack_dpop | definitions and code | target_star | for the target * each path is right
+--- specs/Defs.antt
+(path (behind 2 (bare said)) ≡ path (bare target))
++++
+((path (behind 2 (bare said)) ≡ path (bare target)) ⊎ (bare target ≡ [ 42 ]))
+--- src/lib.rt
+    if !same_units(or_slash(path), or_slash(bare(target))) {
++++
+    if bare(target) != b"*" && !same_units(or_slash(path), or_slash(bare(target))) {
+MORE
+--- lemmas/Urls.antt
+refl, refl, refl)), refl)
+
+pub rfc-url-written
++++
+refl, refl, refl)), inl refl)
+
+pub rfc-url-written
+--- lemmas/Urls.antt
+refl, refl, refl)), refl)
+
+host-free
++++
+refl, refl, refl)), inl refl)
+
+host-free
+--- lemmas/Urls.antt
+other-path-not (_, is) = absurd (cc only is)
++++
+other-path-not (_, inl is) = absurd (cc only is)
+other-path-not (_, inr is) = absurd (cc only is)
+@ stack_dpop | definitions and code | no_origin | an htu without anything in front of the path passes at each server if the target is /
+--- specs/Defs.antt
+  SameOrigin (before 2 (bare said)) origin × 
++++
+  (SameOrigin (before 2 (bare said)) origin ⊎ (before 2 (bare said) ≡ [])) × 
+--- src/lib.rt
+    same_origin(front, origin)
+
++++
+    if front.len() == 0 {
+        return true;
+    }
+    same_origin(front, origin)
+
+@ stack_dpop | definitions and code | url_length | an htu of more than 2048 bytes is refused
+--- specs/Defs.antt
+  SameOrigin (before 2 (bare said)) origin × 
++++
+  (length said ≤ 2048) × SameOrigin (before 2 (bare said)) origin × 
+--- src/lib.rt
+    let (front, path) = cut(bare(said));
+
++++
+    if said.len() > 2048 {
+        return false;
+    }
+    let (front, path) = cut(bare(said));
+
+--- lemmas/Urls.antt
+pub rfc-url : 
++++
+pub rfc-url : 
+--- lemmas/Urls.antt
+rfc-url = ((
++++
+rfc-url = (omega, (
+--- lemmas/Urls.antt
+rfc-url-written = ((
++++
+rfc-url-written = (omega, (
+MORE
+--- lemmas/Urls.antt
+slash-not target said ((_, _, (a, b, _, (is, path', query, fragment), _, _, _)), _) =
++++
+slash-not target said (_, (_, _, (a, b, _, (is, path', query, fragment), _, _, _)), _) =
+--- lemmas/Urls.antt
+other-path-not (_, is) =
++++
+other-path-not (_, _, is) =
+@ stack_dpop | definitions and code | long_origin | an origin has at most 200 bytes
+--- specs/Defs.antt
+(length one ≤ 267) × (length other ≤ 267)
++++
+(length one ≤ 200) × (length other ≤ 200)
+--- src/lib.rt
+267
++++
+200
+MORE
+--- proofs/Lib.antt
+267
++++
+200
+@ stack_dpop | definitions and code | hex_small | small letters are no digits in an escape
+--- specs/Defs.antt
+ || (leb 97 c && leb c 102)
++++
+
+--- src/lib.rt
+ || b'a' <= c && c <= b'f'
+
++++
+
+
+@ stack_dpop | definitions and code | slash_path | an empty path is /a
+--- specs/Defs.antt
+path [] = [ 47 ]
++++
+path [] = [ 47, 97 ]
+--- src/lib.rt
+if path.len() == 0 { b"/" }
++++
+if path.len() == 0 { b"/a" }
+@ stack_dpop | definitions and code | open_end | the last second is outside
+--- specs/Defs.antt
+OldRight expected (some issued) = expected.time ≤ issued + expected.past
++++
+OldRight expected (some issued) = expected.time < issued + expected.past
+--- specs/Defs.antt
+◌*◌, ◌+◌, ◌-◌, ◌≤◌
++++
+◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+--- src/lib.rt
+specs.Tells result (expected.time ≤ issued + expected.past)
++++
+specs.Tells result (expected.time < issued + expected.past)
+--- src/lib.rt
+expected.time <= issued || expected.time - issued <= expected.past
++++
+expected.time < issued || expected.time - issued < expected.past
+@ stack_dpop | definitions and code | one_window | the window to come is as long as the one behind
+--- specs/Defs.antt
+issued ≤ expected.time + expected.future
++++
+issued ≤ expected.time + expected.past
+--- src/lib.rt
+specs.Tells result (issued ≤ expected.time + expected.future)
++++
+specs.Tells result (issued ≤ expected.time + expected.past)
+--- src/lib.rt
+issued - expected.time <= expected.future
++++
+issued - expected.time <= expected.past
+@ stack_dpop | definitions and code | until_future | until has future in the place of past
+--- specs/Defs.antt
+proof.until ≡ min (time + expected.past)
++++
+proof.until ≡ min (time + expected.future)
+--- src/lib.rt
+until: last_second(time, expected.past)
++++
+until: last_second(time, expected.future)
+MORE
+--- lemmas/Once.antt
+min (t + expected.past)
++++
+min (t + expected.future)
+@ stack_dpop | definitions and code | leeway_past | exp and nbf get past as the leeway
+--- specs/Defs.antt
+policy_of expected = policy_with expected.future
++++
+policy_of expected = policy_with expected.past
+--- src/lib.rt
+&policy(expected.future)
++++
+&policy(expected.past)
+@ stack_dpop | definitions and code | exp_needed | exp has to be there
+--- specs/Defs.antt
+expiry_required = false
++++
+expiry_required = true
+--- src/lib.rt
+expiry_required: false
++++
+expiry_required: true
+@ stack_dpop | definitions and code | key_before_hash | the key is looked at before ath, so a proof for another token says invalid_token
+--- lemmas/Reasons.antt
+later Jti = [ Method, Url, Nonce, NoTime, Old, Early, TokenHash, OtherKey ]
+
++++
+later Jti = [ Method, Url, Nonce, NoTime, Old, Early, OtherKey, TokenHash ]
+
+--- lemmas/Reasons.antt
+later Method = [ Url, Nonce, NoTime, Old, Early, TokenHash, OtherKey ]
+
++++
+later Method = [ Url, Nonce, NoTime, Old, Early, OtherKey, TokenHash ]
+
+--- lemmas/Reasons.antt
+later Url = [ Nonce, NoTime, Old, Early, TokenHash, OtherKey ]
+
++++
+later Url = [ Nonce, NoTime, Old, Early, OtherKey, TokenHash ]
+
+--- lemmas/Reasons.antt
+later Nonce = [ NoTime, Old, Early, TokenHash, OtherKey ]
+
++++
+later Nonce = [ NoTime, Old, Early, OtherKey, TokenHash ]
+
+--- lemmas/Reasons.antt
+later NoTime = [ Old, Early, TokenHash, OtherKey ]
+
++++
+later NoTime = [ Old, Early, OtherKey, TokenHash ]
+
+--- lemmas/Reasons.antt
+later Old = [ Early, TokenHash, OtherKey ]
+
++++
+later Old = [ Early, OtherKey, TokenHash ]
+
+--- lemmas/Reasons.antt
+later Early = [ TokenHash, OtherKey ]
+
++++
+later Early = [ OtherKey, TokenHash ]
+
+--- specs/Defs.antt
+earlier TokenHash = [ Jti, Method, Url, Nonce, NoTime, Old, Early ]
+
++++
+earlier TokenHash = [ Jti, Method, Url, Nonce, NoTime, Old, Early, OtherKey ]
+
+--- lemmas/Reasons.antt
+later TokenHash = [ OtherKey ]
+
++++
+later TokenHash = []
+
+--- specs/Defs.antt
+earlier OtherKey = [ Jti, Method, Url, Nonce, NoTime, Old, Early, TokenHash ]
+
++++
+earlier OtherKey = [ Jti, Method, Url, Nonce, NoTime, Old, Early ]
+
+--- lemmas/Reasons.antt
+order = [ Jti, Method, Url, Nonce, NoTime, Old, Early, TokenHash, OtherKey ]
++++
+order = [ Jti, Method, Url, Nonce, NoTime, Old, Early, OtherKey, TokenHash ]
+--- src/lib.rt
+    if !hash_right(object, expected.purpose) {
+        return Err(Refusal::TokenHash);
+    }
+    let digest = print(key);
+    let jkt = text_of(&digest);
+    if !key_right(expected.purpose, &jkt) {
+        return Err(Refusal::OtherKey);
+    }
+
++++
+    let digest = print(key);
+    let jkt = text_of(&digest);
+    if !key_right(expected.purpose, &jkt) {
+        return Err(Refusal::OtherKey);
+    }
+    if !hash_right(object, expected.purpose) {
+        return Err(Refusal::TokenHash);
+    }
+
+--- proofs/Lib.antt
+pub claims_right-returns-then-not-hash_right-clause-wrong {𝓁} : claims_right-returns-then-not-hash_right-clause-wrong-goal {𝓁}
+claims_right-returns-then-not-hash_right-clause-wrong known why is =
+  let text : List ℕ = known.args.payload.now in
+  let expected = known.args.expected in
+  let key = known.args.key in
+  let issued = known.args.issued in
+  let it = known.in-Some.field-0 in
+  let (members, whole) = known.requires.object in
+  let object = object-same text it.text.now members (known.parse-object.ensures.parsed it known.in-Some.is) whole in
+  let size : ℕ = known.in-Some-said.field-0 in
+  let jti : Check Jti expected key issued members =
+    (take size known.borrow-said.new, (known.said-size.ensures.found size known.in-Some-said.is).1 members object) in
+  let method : Check Method expected key issued members =
+    so known.says.result (Check Method expected key issued members) known.if-not-says.is (known.says.ensures.value members object) in
+  let url : Check Url expected key issued members =
+    so known.url_right.result (Check Url expected key issued members) known.if-not-url_right.is (known.url_right.ensures.value members object) in
+  let nonce : Check Nonce expected key issued members =
+    so known.nonce_right.result (Check Nonce expected key issued members) known.if-not-nonce_right.is (known.nonce_right.ensures.value members object) in
+  let time : Check NoTime expected key issued members = (known.in-Some-issued.field-0, known.in-Some-issued.is) in
+  let old : Check Old expected key issued members =
+    subst (OldRight expected) (sym known.in-Some-issued.is) (so known.not_old.result (OldRight expected (some known.in-Some-issued.field-0)) known.if-not-not_old.is known.not_old.ensures.value) in
+  let early : Check Early expected key issued members =
+    subst (EarlyRight expected) (sym known.in-Some-issued.is) (so known.not_early.result (EarlyRight expected (some known.in-Some-issued.field-0)) known.if-not-not_early.is known.not_early.ensures.value) in
+  turn (Wrong text issued key expected) TokenHash why (cc only is)
+    (tt, (members, whole, (jti, (method, (url, (nonce, (time, (old, (early, tt))))))),
+      not-so known.hash_right.result (Check TokenHash expected key issued members) known.if-not-hash_right.is (known.hash_right.ensures.value members object)))
++++
+pub claims_right-returns-then-not-hash_right-clause-wrong {𝓁} : claims_right-returns-then-not-hash_right-clause-wrong-goal {𝓁}
+claims_right-returns-then-not-hash_right-clause-wrong known why is =
+  let text : List ℕ = known.args.payload.now in
+  let expected = known.args.expected in
+  let key = known.args.key in
+  let issued = known.args.issued in
+  let it = known.in-Some.field-0 in
+  let (members, whole) = known.requires.object in
+  let object = object-same text it.text.now members (known.parse-object.ensures.parsed it known.in-Some.is) whole in
+  let size : ℕ = known.in-Some-said.field-0 in
+  let jti : Check Jti expected key issued members =
+    (take size known.borrow-said.new, (known.said-size.ensures.found size known.in-Some-said.is).1 members object) in
+  let method : Check Method expected key issued members =
+    so known.says.result (Check Method expected key issued members) known.if-not-says.is (known.says.ensures.value members object) in
+  let url : Check Url expected key issued members =
+    so known.url_right.result (Check Url expected key issued members) known.if-not-url_right.is (known.url_right.ensures.value members object) in
+  let nonce : Check Nonce expected key issued members =
+    so known.nonce_right.result (Check Nonce expected key issued members) known.if-not-nonce_right.is (known.nonce_right.ensures.value members object) in
+  let time : Check NoTime expected key issued members = (known.in-Some-issued.field-0, known.in-Some-issued.is) in
+  let old : Check Old expected key issued members =
+    subst (OldRight expected) (sym known.in-Some-issued.is) (so known.not_old.result (OldRight expected (some known.in-Some-issued.field-0)) known.if-not-not_old.is known.not_old.ensures.value) in
+  let early : Check Early expected key issued members =
+    subst (EarlyRight expected) (sym known.in-Some-issued.is) (so known.not_early.result (EarlyRight expected (some known.in-Some-issued.field-0)) known.if-not-not_early.is known.not_early.ensures.value) in
+  let same : Check OtherKey expected key issued members =
+    so known.key_right.result (KeyRight expected.purpose key) known.if-not-key_right.is (known.key_right.ensures.value key (known.text_of-jkt.ensures.value ∙ ap encode known.print-digest.ensures.value)) in
+  turn (Wrong text issued key expected) TokenHash why (cc only is)
+    (tt, (members, whole, (jti, (method, (url, (nonce, (time, (old, (early, (same, tt)))))))),
+      not-so known.hash_right.result (Check TokenHash expected key issued members) known.if-not-hash_right.is (known.hash_right.ensures.value members object)))
+--- proofs/Lib.antt
+pub claims_right-returns-then-not-key_right-clause-wrong {𝓁} : claims_right-returns-then-not-key_right-clause-wrong-goal {𝓁}
+claims_right-returns-then-not-key_right-clause-wrong known why is =
+  let text : List ℕ = known.args.payload.now in
+  let expected = known.args.expected in
+  let key = known.args.key in
+  let issued = known.args.issued in
+  let it = known.in-Some.field-0 in
+  let (members, whole) = known.requires.object in
+  let object = object-same text it.text.now members (known.parse-object.ensures.parsed it known.in-Some.is) whole in
+  let size : ℕ = known.in-Some-said.field-0 in
+  let jti : Check Jti expected key issued members =
+    (take size known.borrow-said.new, (known.said-size.ensures.found size known.in-Some-said.is).1 members object) in
+  let method : Check Method expected key issued members =
+    so known.says.result (Check Method expected key issued members) known.if-not-says.is (known.says.ensures.value members object) in
+  let url : Check Url expected key issued members =
+    so known.url_right.result (Check Url expected key issued members) known.if-not-url_right.is (known.url_right.ensures.value members object) in
+  let nonce : Check Nonce expected key issued members =
+    so known.nonce_right.result (Check Nonce expected key issued members) known.if-not-nonce_right.is (known.nonce_right.ensures.value members object) in
+  let time : Check NoTime expected key issued members = (known.in-Some-issued.field-0, known.in-Some-issued.is) in
+  let old : Check Old expected key issued members =
+    subst (OldRight expected) (sym known.in-Some-issued.is) (so known.not_old.result (OldRight expected (some known.in-Some-issued.field-0)) known.if-not-not_old.is known.not_old.ensures.value) in
+  let early : Check Early expected key issued members =
+    subst (EarlyRight expected) (sym known.in-Some-issued.is) (so known.not_early.result (EarlyRight expected (some known.in-Some-issued.field-0)) known.if-not-not_early.is known.not_early.ensures.value) in
+  let hash : Check TokenHash expected key issued members =
+    so known.hash_right.result (Check TokenHash expected key issued members) known.if-not-hash_right.is (known.hash_right.ensures.value members object) in
+  turn (Wrong text issued key expected) OtherKey why (cc only is)
+    (tt, (members, whole, (jti, (method, (url, (nonce, (time, (old, (early, (hash, tt)))))))),
+      not-so known.key_right.result (KeyRight expected.purpose key) known.if-not-key_right.is (known.key_right.ensures.value key (known.text_of-jkt.ensures.value ∙ ap encode known.print-digest.ensures.value))))
++++
+pub claims_right-returns-then-not-key_right-clause-wrong {𝓁} : claims_right-returns-then-not-key_right-clause-wrong-goal {𝓁}
+claims_right-returns-then-not-key_right-clause-wrong known why is =
+  let text : List ℕ = known.args.payload.now in
+  let expected = known.args.expected in
+  let key = known.args.key in
+  let issued = known.args.issued in
+  let it = known.in-Some.field-0 in
+  let (members, whole) = known.requires.object in
+  let object = object-same text it.text.now members (known.parse-object.ensures.parsed it known.in-Some.is) whole in
+  let size : ℕ = known.in-Some-said.field-0 in
+  let jti : Check Jti expected key issued members =
+    (take size known.borrow-said.new, (known.said-size.ensures.found size known.in-Some-said.is).1 members object) in
+  let method : Check Method expected key issued members =
+    so known.says.result (Check Method expected key issued members) known.if-not-says.is (known.says.ensures.value members object) in
+  let url : Check Url expected key issued members =
+    so known.url_right.result (Check Url expected key issued members) known.if-not-url_right.is (known.url_right.ensures.value members object) in
+  let nonce : Check Nonce expected key issued members =
+    so known.nonce_right.result (Check Nonce expected key issued members) known.if-not-nonce_right.is (known.nonce_right.ensures.value members object) in
+  let time : Check NoTime expected key issued members = (known.in-Some-issued.field-0, known.in-Some-issued.is) in
+  let old : Check Old expected key issued members =
+    subst (OldRight expected) (sym known.in-Some-issued.is) (so known.not_old.result (OldRight expected (some known.in-Some-issued.field-0)) known.if-not-not_old.is known.not_old.ensures.value) in
+  let early : Check Early expected key issued members =
+    subst (EarlyRight expected) (sym known.in-Some-issued.is) (so known.not_early.result (EarlyRight expected (some known.in-Some-issued.field-0)) known.if-not-not_early.is known.not_early.ensures.value) in
+  turn (Wrong text issued key expected) OtherKey why (cc only is)
+    (tt, (members, whole, (jti, (method, (url, (nonce, (time, (old, (early, tt))))))),
+      not-so known.key_right.result (KeyRight expected.purpose key) known.if-not-key_right.is (known.key_right.ensures.value key (known.text_of-jkt.ensures.value ∙ ap encode known.print-digest.ensures.value))))
+MORE
+--- lemmas/Reasons.antt
+later _ = []
++++
+later OtherKey = [ TokenHash ]
+later _ = []
+@ stack_dpop | definitions and code | stage_merged | Old and Early have one place, so told does not tell them apart
+--- specs/Defs.antt
+stage Early = 15
++++
+stage Early = 14
+@ stack_dpop | definitions and code | stage_far | TokenHash has the place of Url
+--- specs/Defs.antt
+stage TokenHash = 16
++++
+stage TokenHash = 11
+@ stack_dpop | definitions and code | key_lie | BadKey says only that the key is wrong, and the code always says Private
+--- specs/Defs.antt
+BecauseKey Es256 why value = BecauseReadP256 why value
+BecauseKey EdDsa why value = BecauseRead why value
++++
+BecauseKey alg why value = (key : PublicKey) → alg_of key ≡ alg → Reads key value → ⊥
+--- specs/Defs.antt
+BecauseRead, BecauseReadP256, 
++++
+
+--- src/lib.rt
+            Err(why) => Err(why),
+        },
+        Alg::EdDsa
++++
+            Err(_) => Err(stack_jwk::Refusal::Private),
+        },
+        Alg::EdDsa
+--- src/lib.rt
+            Err(why) => Err(why),
+        },
+    }
+}
+
+#[total]
+fn strong
++++
+            Err(_) => Err(stack_jwk::Refusal::Private),
+        },
+    }
+}
+
+#[total]
+fn strong
+--- lemmas/Once.antt
+key-faultless (P256Key key) why value = reads-faultless-P256 why value key
+key-faultless (Ed25519Key key) why value = reads-faultless why value key
++++
+key-faultless key why value is bad = bad key refl is
+MORE
+--- proofs/Lib.antt
+    print_text-returns-then-count-ne32-clause-refused-goal,
++++
+    read_key-returns-clause-wrong-goal, print_text-returns-then-count-ne32-clause-refused-goal,
+--- proofs/Lib.antt
+from Rattle.stack_dpop.types use
+
++++
+from Rattle.stack_dpop.types use
+    Ed25519Key, P256Key,
+
+--- proofs/Lib.antt
+pub signer-returns-clause-wrong {𝓁}
++++
+pub read_key-returns-clause-wrong {𝓁} : read_key-returns-clause-wrong-goal {𝓁}
+read_key-returns-clause-wrong known why is (P256Key key) algs reads = elim known.match-alg.branch
+  [ inl es ↦ elim es.match-read_p256.branch
+      [ inl ok ↦ absurd (cc only (is, es.value-is, ok.value-is))
+      | inr err ↦ absurd (cc only (es.read_p256.ensures.complete key reads, err.in-Err.is)) ]
+  | inr ed ↦ absurd (cc only (algs, ed.in-EdDsa.is)) ]
+read_key-returns-clause-wrong known why is (Ed25519Key key) algs reads = elim known.match-alg.branch
+  [ inl es ↦ absurd (cc only (algs, es.in-Es256.is))
+  | inr ed ↦ elim ed.match-read_ed25519.branch
+      [ inl ok ↦ absurd (cc only (is, ed.value-is, ok.value-is))
+      | inr err ↦ absurd (cc only (ed.read_ed25519.ensures.complete key reads, err.in-Err-read_ed25519.is)) ] ]
+
+pub signer-returns-clause-wrong {𝓁}
+@ stack_dpop | definitions and code | nokey_loose | NoKey does not say that the algorithm is right
+--- specs/Defs.antt
+    ((alg : Alg) × Named allowed alg members) × ((value : List ℕ) → Picks
++++
+    ((value : List ℕ) → Picks
+@ stack_dpop | definitions and code | key_method | the 32 bytes to remember are the hash of jti and then the thumbprint
+--- specs/Defs.antt
+(proof.replay ≡ sha256 (print key ++ jti))
++++
+(proof.replay ≡ sha256 (jti ++ print key))
+--- src/lib.rt
+    hasher.update(digest);
+    hasher.update(jti);
+
++++
+    hasher.update(jti);
+    hasher.update(digest);
+
+--- src/lib.rt
+result ≡ hash (digest.now ++ jti.now)
++++
+result ≡ hash (jti.now ++ digest.now)
+MORE
+--- lemmas/Once.antt
+sha256 (print key ++ t)
++++
+sha256 (t ++ print key)
+@ stack_dpop | definitions and code | unchecked_none | NotChecked gives no thumbprint
+--- specs/Defs.antt
+after NotChecked jkt = some jkt
++++
+after NotChecked jkt = none
+--- src/lib.rt
+Replay::NotChecked => Some(jkt),
++++
+Replay::NotChecked => None,
+@ stack_dpop | definitions and code | either_es | Either is ES256 alone
+--- specs/Defs.antt
+allows Either _ = true
++++
+allows Either Es256 = true
+allows Either EdDsa = false
+--- src/lib.rt
+if allowed != Allowed::OnlyEs256 && says
++++
+if allowed == Allowed::OnlyEdDsa && says
+@ stack_dpop | definitions and code | hash_hex | the key of a refresh token is not looked at if it is empty
+--- specs/Defs.antt
+KeyRight (SameKey jkt) key = jkt.now ≡ jkt_of key
++++
+KeyRight (SameKey jkt) key = (jkt.now ≡ jkt_of key) ⊎ (jkt.now ≡ [])
+--- src/lib.rt
+Purpose::SameKey(wanted) => wanted == jkt,
++++
+Purpose::SameKey(wanted) => wanted == jkt || wanted.len() == 0,
+@ stack_dpop | definitions and code | header_half | a header has at most 512 bytes
+--- specs/Defs.antt
+(length header ≤ 1024)
++++
+(length header ≤ 512)
+--- src/lib.rt
+let mut buffer = [0u8; 1024];
++++
+let mut buffer = [0u8; 512];
+--- proofs/Lib.antt
+1024
++++
+512
+@ stack_dpop | definitions and code | free_short | a bearer token with more than 4096 bytes of claims is refused
+--- specs/Defs.antt
+Unbound claims = (members : List (List ℕ)) × ObjectOf claims members × Absent
++++
+Unbound claims = (length claims ≤ 4096) × (members : List (List ℕ)) × ObjectOf claims members × Absent
+--- src/lib.rt
+Lookup::Missing => Binding::NotBound,
++++
+Lookup::Missing => if claims.len() <= 4096 { Binding::NotBound } else { Binding::Otherwise },
+MORE
+--- lemmas/Bindings.antt
+not-both-ways claims jkt (members, object, none')
++++
+not-both-ways claims jkt (_, members, object, none')
+--- lemmas/Bindings.antt
+free claims members (members', object', none')
++++
+free claims members (_, members', object', none')
+--- proofs/Lib.antt
+        subst (λ b. IsBinding b text) (sym way.value-is)
+          (members, (it.text.now, json, object), known.get.ensures.missing way.in-Missing.is members object)
+
++++
+        elim way.if-len-le4096.branch
+          [ inl good ↦
+              subst (λ b. IsBinding b text) (sym (way.value-is ∙ good.value-is))
+                (omega only (good.if-len-le4096.is, way.len.ensures.value), members, (it.text.now, json, object), known.get.ensures.missing way.in-Missing.is members object)
+          | inr bad ↦
+              subst (λ b. IsBinding b text) (sym (way.value-is ∙ bad.value-is))
+                ((λ (short, _, _, _). absurd (omega only (bad.if-len-le4096.is, way.len.ensures.value, short))),
+                  (λ jkt (members, inner, whole, at, _).
+                    not-both name members (ObjectText 127 inner) (subst (Answers name members) way.in-Missing.is (found members whole)) at)) ]
+
+--- proofs/Lib.antt
+((λ (members, whole, _). never members whole), 
++++
+((λ (_, members, whole, _). never members whole), 
+--- proofs/Lib.antt
+((λ (members, whole, none').
+
++++
+((λ (_, members, whole, none').
+
+--- proofs/Lib.antt
+((λ (members, whole, none'). repeated-absent
++++
+((λ (_, members, whole, none'). repeated-absent
+@ stack_dpop | definitions and code | print_any | a jkt is any text of 43 characters
+--- specs/Defs.antt
+IsPrint jkt value = ((digest : List ℕ) × SomeBytes 32 digest × (jkt ≡ encode digest)) × Says value jkt
++++
+IsPrint jkt value = (length jkt ≡ 43) × Says value jkt
+@ stack_dpop | definitions and code | tied_loose | Otherwise says nothing
+--- specs/Defs.antt
+IsBinding Otherwise claims = (Unbound claims → ⊥) × ((jkt : List ℕ) → BoundTo claims jkt → ⊥)
++++
+IsBinding Otherwise claims = Unit {0}
