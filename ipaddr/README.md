@@ -12,17 +12,30 @@ nothing can panic.
 - **Check the address, and then connect to that address.** If you check what a name stands for and then connect to the name, the
   name is looked up again, and the second answer can be another address. This is called DNS rebinding. This library knows nothing
   about names. Look the name up once, check every address that you may use, and give the checked address to the function that
-  connects. Do it again for each redirect.
+  connects. Do it again for each redirect. A proxy between you and the server looks the name up again too.
 - **The library is not audited. No independent review.**
 - **The tables are those of IANA on 2027-01-02.** The registries change. Nothing here looks for a new version: see
   [below](#when-a-registry-changes).
-- **`is_global` is not a firewall.** It says what the registries say about a block. Your own servers may have addresses that are
-  globally reachable, and some services trust every client from there. If you can list what is allowed, do that instead.
+- **`is_global` does not know your network.** It says what the registries say about a block, and nothing about who uses an address. It is
+  true for these, and they can lead inside:
+  - your own public addresses, also those of the server itself. With IPv6, servers inside often have an address in `2000::/3`;
+  - public addresses that a cloud uses inside: [`168.63.129.16`](https://learn.microsoft.com/en-us/azure/virtual-network/what-is-ip-address-168-63-129-16)
+    at Azure, and at Google Cloud [`199.36.153.4/30` and `199.36.153.8/30`](https://docs.cloud.google.com/vpc/docs/configure-private-google-access)
+    with their IPv6 ranges. This list is not complete. The metadata addresses `169.254.169.254` and `fd00:ec2::254` are refused;
+  - prefixes that a network has chosen for itself and that have an IPv4 address inside, see below.
+
+  Block these yourself with `contains`, or let the program connect from a place that cannot reach them. If you can list what is
+  allowed, do that instead.
 - **An IPv4 address can be written inside an IPv6 address.** `::ffff:10.0.0.1` is not in `10.0.0.0/8`, because `contains` never mixes the
-  two kinds. Call `unmapped` first. Without it a list of blocked IPv4 networks lets the mapped form through.
+  two kinds. Call `unmapped` first. Without it a list of blocked IPv4 networks lets the mapped form through. The same holds if you compare two
+  addresses with `==`.
 - **Other forms with an IPv4 address inside are not taken apart by `contains` or `unmapped`**: NAT64 (`64:ff9b::/96`), 6to4, Teredo and
   `::10.0.0.1`. `is_global` has an answer for each of them, in the [table](#decisions). It cannot know the prefix that a network
-  has chosen for its own NAT64 (RFC 6052 section 2.2). If yours has one, block it yourself.
+  has chosen for its own NAT64 (RFC 6052 section 2.2), for 6rd (RFC 5969) or for ISATAP (RFC 5214). If your network or your provider
+  has one, block it yourself.
+- **If you block IPv4 networks of your own, block them in `64:ff9b::/96` too.** `is_global` is true for `64:ff9b::168.63.129.16`, and
+  `unmapped` does not open it. For the network a.b.c.d/n that is the network 64:ff9b::a.b.c.d/(96 + n). If your network has no NAT64,
+  block all of `64:ff9b::/96`.
 - **That a text is refused here does not show that other programs refuse it.** Use the address that you get, not the text. Then
   it does not matter that somebody else reads `010.8.8.8` as 8.8.8.8.
 - Zone ids such as `fe80::1%eth0`, ports, brackets and names are refused.
@@ -91,13 +104,14 @@ None of them has a `requires`. `Address` is `V4(u32)` or `V6(u128)`. The first b
 | What is written with dots | IPv4 addresses and `::ffff:0:0/96`. RFC 5952 section 5 recommends dots also for other known prefixes. `64:ff9b::` is written without them |
 | `10.0.0.1/8` | Refused. The address has bits behind the prefix, and it is not clear what was meant |
 | `10.0.0.0/08`, `10.0.0.0`, `10.0.0.0/255.0.0.0` | Refused. Write the length, without a zero in front |
-| An address in no row of its registry | IPv4: reachable. IPv6: only in `2000::/3`, the only part that IANA has given out for such use. RFC 3587 says that this may change, and that programs should not take 2000::/3 as special. For a check that keeps things out, no is the safer answer |
-| Multicast, `224.0.0.0/4` and `ff00::/8` | Not reachable. The registries do not list it, and no connection can be made to it |
+| An address in no row of its registry | IPv4: reachable. IPv6: only in `2000::/3`, the only part that IANA has given out for such use. RFC 3587 section 2 says that this may change, and that programs should not take 2000::/3 as special. For a check that keeps things out, no is the safer answer |
+| Multicast, `224.0.0.0/4` and `ff00::/8` | Not reachable. The registries do not list it. There is no TCP connection to it, and a UDP datagram would be for every listener |
+| Anycast services such as `192.0.0.9`, `192.0.0.10`, `2001:1::1` to `2001:1::3`, AMT and AS112 | Reachable, as the registry says. The nearest server answers, and that can be a router or a server of your own network. To keep them out, block `192.0.0.0/24`, `192.31.196.0/24`, `192.52.193.0/24`, `192.175.48.0/24`, `2001::/23` and `2620:4f:8000::/48` |
 | An empty column or "N/A" | Not reachable. This is so for `192.88.99.0/24`, `2001:10::/28`, Teredo (`2001::/32`) and 6to4 (`2002::/16`). The last two hold an IPv4 address that is not looked at |
 | `::ffff:0:0/96`, IPv4-mapped | Not reachable, as the registry says, whatever the IPv4 address is. So if you forget `unmapped`, `is_global` says no too often and not too seldom |
 | `64:ff9b::/96`, NAT64 | As the IPv4 address in it. The registry says reachable. But a translator could take a packet for 64:ff9b::7f00:1 to 127.0.0.1, and RFC 6052 section 3.1 says: "The Well-Known Prefix MUST NOT be used to represent non-global IPv4 addresses" |
 | `64:ff9b:1::/48`, NAT64 in a local network | Not reachable, as the registry says |
-| `::/96`, the old IPv4-compatible addresses, and `fec0::/10`, site-local | Not reachable. They are in no row and not in 2000::/3 |
+| `::/96`, the old IPv4-compatible addresses, and `fec0::/10`, site-local | Not reachable. But for `::1` and `::`, which have rows of their own, they are in no row, and they are not in 2000::/3 |
 
 ## When a registry changes
 
@@ -118,10 +132,13 @@ The first compares every row and both dates with the pages. The second makes the
   written with one to three digits and no zero in front. `dotted-four` and `four-dotted`: an IPv4 address is four of them. `address-one`:
   a text stands for one address only. `contains-bits` and `bits-contains`: an address is in a network exactly if each of the first bits is
   the same. `decide-decided`: the longest block with the address in it gives the answer, and without one it is the default.
-  `unmapped-is` and `mapped-is` say which addresses `unmapped` changes.
+  `unmapped-is` and `mapped-is` say which addresses become an IPv4 address.
 - `Lemmas.Examples` has texts that are right and texts that are wrong, from the RFCs and from the CVEs above, and networks with
   addresses inside and outside. `first-run` and `not-second-run` are an example of RFC 5952 for writing.
-- `Lemmas.Borders` has `is_global` at the first and last address of each block, and at the addresses before and behind.
+- `Lemmas.Edges`: `four-decided`, `multicast-four`, `nat64-four` and `six-decided` say for every address what decides whether it is
+  reachable. `unmapped-other`: nothing but an IPv4-mapped address changes. `network-bits` and `bits-network`: a network is a start whose
+  bits behind the prefix are 0.
+- `Lemmas.Borders` has `global4` and `global6`, which `is_global` uses, at the first and last address of each block, and at the addresses before and behind.
 - `Lemmas.Written`: `written-reads` is the round trip, and `canonical-one` says that RFC 5952 gives one text.
 - `target` and `there_and_back` in the [tests](tests/src/main.rt) prove, from the contracts alone, that what the example above lets in is
   reachable, and that an address which is written and read again is the same.

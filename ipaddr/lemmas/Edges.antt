@@ -1,0 +1,212 @@
+-- More that the definitions have to say. It refuses definitions that the other lemmas let through when the code agrees with them: see
+-- docs/contract-attacks.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_ipaddr.specs.Canonical use IsWritten, run
+from Rattle.stack_ipaddr.specs.Defs use IsIpv6, groups
+from Rattle.stack_ipaddr.specs.Lemmas.Closing use Decided, bit, decide-decided
+from Rattle.stack_ipaddr.specs.Lemmas.Ipv6 use ipv6-sound
+from Rattle.stack_ipaddr.specs.Lemmas.Networks use no-slash, parts-of
+from Rattle.stack_ipaddr.specs.Lemmas.Written use canonical-one
+from Rattle.stack_ipaddr.specs.Networks use Contains, IsNetwork, IsNetworkText, SameKind, global, unmapped, value, width
+from Rattle.stack_ipaddr.specs.Registry use decide, global4, ip, ip6, registry4, registry6, within
+from Rattle.stack_ipaddr.types use Address, V4, V6
+from native.Bits use eq_of_test_bit-eq_of_lt, test_bit, test_bit-mod-two-pow, two-pow-pos, zero-test_bit
+from native.Bool use eqb, ltb
+from native.Nat use mod-lt
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- Which addresses are reachable
+
+to-false : (b : Bool) → (b ≡ true → ⊥) → b ≡ false
+to-false false _ = refl
+to-false true bad = absurd (bad refl)
+
+-- 224.0.0.0/4 is not, and for every other IPv4 address the longest row of the registry decides, or the answer is yes.
+pub multicast-four : (a : ℕ) → a / 2 ^ 28 ≡ 14 → global (V4 a) ≡ false
+multicast-four a is = ap (λ n. cond (eqb n 14) false (decide 32 registry4 0 true a)) is
+
+pub four-decided : (a : ℕ) → a / 2 ^ 28 ≢ 14 → Decided 32 registry4 true a (global (V4 a))
+four-decided a other =
+  let no-way : eqb (a / 2 ^ 28) 14 ≡ false = to-false _ (λ is. other (grind only is)) in
+  subst (Decided 32 registry4 true a) (sym (ap (λ b. cond b false (decide 32 registry4 0 true a)) no-way))
+    (decide-decided 32 registry4 true a)
+
+-- The first 96 bits of 64:ff9b::/96.
+abbrev pub nat64 : ℕ
+nat64 = 0x64ff9b * 2 ^ 64
+
+-- An address in it has the answer of the IPv4 address in its last 32 bits.
+pub nat64-four : (a : ℕ) → a < 2 ^ 32 → global (V6 (nat64 * 2 ^ 32 + a)) ≡ global (V4 a)
+nat64-four a small =
+  let high : (nat64 * 2 ^ 32 + a) / 2 ^ 32 ≡ nat64 = omega only small in
+  let low : (nat64 * 2 ^ 32 + a) % 2 ^ 32 ≡ a = omega only small in
+  let n = nat64 * 2 ^ 32 + a in
+  ap (λ m. cond (eqb m nat64) (global4 (n % 2 ^ 32)) (decide 128 registry6 0 (within 128 (ip6 [ 0x2000 ]) 3 n) n)) high ∙ ap global4 low
+
+-- For every other IPv6 address the longest row decides, or the answer is yes for 2000::/3 and otherwise no.
+pub six-decided :
+  (a : ℕ) → a / 2 ^ 32 ≢ nat64 → Decided 128 registry6 (eqb (a / 2 ^ 125) 1) a (global (V6 a))
+six-decided a other =
+  let no-way : eqb (a / 2 ^ 32) nat64 ≡ false = to-false _ (λ is. other (grind only is)) in
+  let otherwise = eqb (a / 2 ^ 125) 1 in
+  subst (Decided 128 registry6 otherwise a) (sym (ap (λ b. cond b (global4 (a % 2 ^ 32)) (decide 128 registry6 0 otherwise a)) no-way))
+    (decide-decided 128 registry6 otherwise a)
+
+-- ---- `unmapped` changes nothing else
+
+pub unmapped-four : (a : ℕ) → unmapped (V4 a) ≡ V4 a
+unmapped-four a = refl
+
+pub unmapped-other : (a : ℕ) → a / 2 ^ 32 ≢ 0xffff → unmapped (V6 a) ≡ V6 a
+unmapped-other a other =
+  let no-way : eqb (a / 2 ^ 32) 0xffff ≡ false = to-false _ (λ is. other (grind only is)) in
+  ap (λ b. cond b (V4 (a % 2 ^ 32)) (V6 a)) no-way
+
+-- ---- What a network is, bit by bit
+
+-- The length is at most that of an address, and each bit behind the prefix is 0.
+pub network-bits :
+  (start : Address) (length : ℕ) → IsNetwork start length
+  → (length ≤ width start) × ((i : ℕ) → length ≤ i → i < width start → bit start i ≡ false)
+network-bits start length (short, clear) = (short, λ i from less. behind (width start) length (value start) i clear from less)
+  where
+    behind : (w n a i : ℕ) → a % 2 ^ (w - n) ≡ 0 → n ≤ i → i < w → test_bit a (w - 1 - i) ≡ false
+    behind w n a i clear from less =
+      let inside : ltb (w - 1 - i) (w - n) ≡ true = (let lower : w - 1 - i < w - n = omega only (from, less) in grind only lower) in
+      sym (ap (λ b. b && test_bit a (w - 1 - i)) inside) ∙ sym (test_bit-mod-two-pow (w - n) a (w - 1 - i))
+        ∙ ap (λ m. test_bit m (w - 1 - i)) clear ∙ zero-test_bit (w - 1 - i)
+
+pub bits-network :
+  (start : Address) (length : ℕ) → length ≤ width start
+  → ((i : ℕ) → length ≤ i → i < width start → bit start i ≡ false) → IsNetwork start length
+bits-network start length short none = (short, clear (width start) length (value start) short none)
+  where
+    clear : (w n a : ℕ) → n ≤ w → ((i : ℕ) → n ≤ i → i < w → test_bit a (w - 1 - i) ≡ false) → a % 2 ^ (w - n) ≡ 0
+    clear w n a short none =
+      eq_of_test_bit-eq_of_lt (w - n) (a % 2 ^ (w - n)) 0 (mod-lt a (two-pow-pos (w - n))) (two-pow-pos (w - n))
+        (λ j less.
+          let place : w - 1 - (w - 1 - j) ≡ j = omega only less in
+          let inside : ltb j (w - n) ≡ true = grind only less in
+          test_bit-mod-two-pow (w - n) a j ∙ ap (λ b. b && test_bit a j) inside ∙ ap (test_bit a) (sym place)
+            ∙ none (w - 1 - j) (omega only (less, short)) (omega only less) ∙ sym (zero-test_bit j))
+
+-- A network has only addresses of its own kind, also if its length is 0.
+pub contains-kind : (start : Address) (length : ℕ) (address : Address) → Contains start length address → SameKind start address
+contains-kind start length address (kind, _) = kind
+
+pub all-four-not-six : (a : ℕ) → Contains (V4 0) 0 (V6 a) → ⊥
+all-four-not-six a (never, _) = never
+
+-- ---- Texts of networks
+
+pub all-four : IsNetworkText (V4 0) 0 (bytes "0.0.0.0/0")
+all-four = (bytes "0.0.0.0", refl, refl, (omega, refl))
+
+pub one-four : IsNetworkText (V4 (ip 192 0 2 1)) 32 (bytes "192.0.2.1/32")
+one-four = (bytes "192.0.2.1", refl, refl, (omega, refl))
+
+pub all-six : IsNetworkText (V6 0) 0 (bytes "::/0")
+all-six = (bytes "::", refl, ipv6-sound _ _ refl, (omega, refl))
+
+pub one-six : IsNetworkText (V6 1) 128 (bytes "::1/128")
+one-six = (bytes "::1", refl, ipv6-sound _ _ refl, (omega, refl))
+
+abbrev pub NoNetwork : List ℕ → Type 0
+NoNetwork text = (start : Address) (length : ℕ) → IsNetworkText start length text → ⊥
+
+-- There is no slash, or behind the last one is not a length as it is written here.
+pub no-length : NoNetwork (bytes "10.0.0.0")
+no-length start length is = no-slash start length _ is grind
+
+pub zero-in-front : NoNetwork (bytes "10.0.0.0/08")
+zero-in-front start length is =
+  let (_, _, _, found) = parts-of start length _ (bytes "10.0.0.0") (bytes "08") is refl grind in absurd (cc only found)
+
+pub empty-length : NoNetwork (bytes "10.0.0.0/")
+empty-length start length is =
+  let (_, _, _, found) = parts-of start length _ (bytes "10.0.0.0") [] is refl grind in absurd (cc only found)
+
+pub mask-behind : NoNetwork (bytes "10.0.0.0/255.0.0.0")
+mask-behind start length is =
+  let (_, _, _, found) = parts-of start length _ (bytes "10.0.0.0") (bytes "255.0.0.0") is refl grind in absurd (cc only found)
+
+-- ---- IPv4 at the end of addresses with any prefix
+
+-- RFC 6052, section 2.4.
+pub nat64-form : IsIpv6 (ip6 [ 0x64, 0xff9b, 0, 0, 0, 0, 0xc000, 0x221 ]) (bytes "64:ff9b::192.0.2.33")
+nat64-form = ipv6-sound _ _ refl
+
+pub own-prefix-form : IsIpv6 (ip6 [ 0x2001, 0xdb8, 0x122, 0x344, 0, 0, 0xc000, 0x221 ]) (bytes "2001:db8:122:344::192.0.2.33")
+own-prefix-form = ipv6-sound _ _ refl
+
+-- ---- Writing
+
+-- Only one text is written for an address.
+pub written-one : (address : Address) (s t : List ℕ) → IsWritten address s → IsWritten address t → s ≡ t
+written-one (V4 a) s t one two = one ∙ sym two
+written-one (V6 a) s t (inl (_, one)) (inl (_, two)) = one ∙ sym two
+written-one (V6 a) s t (inl (is, _)) (inr (not, _)) = absurd (not is)
+written-one (V6 a) s t (inr (not, _)) (inl (is, _)) = absurd (not is)
+written-one (V6 a) s t (inr (_, one)) (inr (_, two)) = canonical-one (groups a) s t one two
+
+no-more : (n : ℕ) → run [] n ≡ 0
+no-more zero = refl
+no-more (suc n) = refl
+
+-- RFC 5952, section 4.2.2: "the representation 2001:db8:0:1:1:1:1:1 is correct, but 2001:db8::1:1:1:1:1 is not correct."
+abbrev one-zero : List ℕ
+one-zero = [ 0x2001, 0xdb8, 0, 1, 1, 1, 1, 1 ]
+
+at-most-one : (j : ℕ) → run one-zero j ≤ 1
+at-most-one zero = omega
+at-most-one (suc zero) = omega
+at-most-one (suc (suc zero)) = omega
+at-most-one (suc (suc (suc zero))) = omega
+at-most-one (suc (suc (suc (suc zero)))) = omega
+at-most-one (suc (suc (suc (suc (suc zero))))) = omega
+at-most-one (suc (suc (suc (suc (suc (suc zero)))))) = omega
+at-most-one (suc (suc (suc (suc (suc (suc (suc zero))))))) = omega
+at-most-one (suc (suc (suc (suc (suc (suc (suc (suc n)))))))) = omega only (no-more n)
+
+pub single-zero : IsWritten (V6 (ip6 [ 0x2001, 0xdb8, 0, 1, 1, 1, 1, 1 ])) (bytes "2001:db8:0:1:1:1:1:1")
+single-zero = inr (omega, inl (at-most-one, refl))
+
+pub single-not-shortened : IsWritten (V6 (ip6 [ 0x2001, 0xdb8, 0, 1, 1, 1, 1, 1 ])) (bytes "2001:db8::1:1:1:1:1") → ⊥
+single-not-shortened other =
+  let same : bytes "2001:db8::1:1:1:1:1" ≡ bytes "2001:db8:0:1:1:1:1:1" = written-one (V6 (ip6 one-zero)) _ _ other single-zero in
+  absurd (cc only same)
+
+-- Section 4.2.3: "the sequence with three consecutive zero fields is shortened in 2001:0:0:1:0:0:0:1".
+abbrev two-and-three : List ℕ
+two-and-three = [ 0x2001, 0, 0, 1, 0, 0, 0, 1 ]
+
+at-most-three : (j : ℕ) → run two-and-three j ≤ 3
+at-most-three zero = omega
+at-most-three (suc zero) = omega
+at-most-three (suc (suc zero)) = omega
+at-most-three (suc (suc (suc zero))) = omega
+at-most-three (suc (suc (suc (suc zero)))) = omega
+at-most-three (suc (suc (suc (suc (suc zero))))) = omega
+at-most-three (suc (suc (suc (suc (suc (suc zero)))))) = omega
+at-most-three (suc (suc (suc (suc (suc (suc (suc zero))))))) = omega
+at-most-three (suc (suc (suc (suc (suc (suc (suc (suc n)))))))) = omega only (no-more n)
+
+less-before : (j : ℕ) → j < 4 → run two-and-three j < 3
+less-before zero _ = omega
+less-before (suc zero) _ = omega
+less-before (suc (suc zero)) _ = omega
+less-before (suc (suc (suc zero))) _ = omega
+less-before (suc (suc (suc (suc j)))) less = absurd (omega only less)
+
+pub longer-run : IsWritten (V6 (ip6 [ 0x2001, 0, 0, 1, 0, 0, 0, 1 ])) (bytes "2001:0:0:1::1")
+longer-run = inr (omega, inr (4, (omega, at-most-three, less-before), refl))
+
+pub not-shorter-run : IsWritten (V6 (ip6 [ 0x2001, 0, 0, 1, 0, 0, 0, 1 ])) (bytes "2001::1:0:0:0:1") → ⊥
+not-shorter-run other =
+  let same : bytes "2001::1:0:0:0:1" ≡ bytes "2001:0:0:1::1" = written-one (V6 (ip6 two-and-three)) _ _ other longer-run in
+  absurd (cc only same)

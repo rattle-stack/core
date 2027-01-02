@@ -13,7 +13,8 @@ libraries that were not released yet, a [fourth](round-4.md) on HTTP signatures,
 a [seventh](round-7.md) on the signer for P-256,
 an [eighth](round-8.md) on Web Push, a [ninth](round-9.md) on key agreement with P-256,
 a [tenth](round-10.md) on HPKE with P-256 and the ES256 signers, an [eleventh](round-11.md) on CBOR Web Tokens,
-and a [twelfth](round-12.md) on making those tokens and on passkeys with self attestation.
+a [twelfth](round-12.md) on making those tokens and on passkeys with self attestation,
+and a [thirteenth](round-13.md) on IP addresses.
 
 None of the 13 is a bug in the released code. Three showed a contract that said too little and four a
 limit that did not need to exist. Those seven are fixed. The other six change something that a contract
