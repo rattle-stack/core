@@ -1,0 +1,515 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from Rattle.stack_attest.crate.needs use
+    append-loop-i-init-goal, append-loop-i-preserved-goal, append-returns-goal, certified-returns-clause-yes-goal,
+    common-returns-clause-right-goal, common-returns-clause-wrong-goal, is_integer-returns-clause-yes-goal,
+    judge-returns-in-Err-2-clause-refused-goal, judge-returns-then-len-gt2048-clause-refused-goal,
+    judge-returns-then-len-lt55-clause-refused-goal, judge-returns-then-not-integer_is-clause-refused-goal,
+    judge-returns-then-not-signed-clause-refused-goal, next_value-returns-clause-missing-goal,
+    object_parts-returns-clause-found-goal, object_parts-returns-clause-missing-goal,
+    object_parts-returns-else-next_value-2-clause-missing-goal,
+    object_parts-returns-else-next_value-3-clause-missing-goal,
+    object_parts-returns-else-next_value-clause-missing-goal, object_parts-returns-then-not-same-clause-missing-goal,
+    parts-returns-clause-found-goal, parts-returns-else-as_bytes-2-clause-missing-goal,
+    parts-returns-else-as_bytes-clause-missing-goal, parts-returns-else-statement_parts-clause-missing-goal,
+    parts-returns-then-not-is_integer-clause-missing-goal, read_object-returns-clause-refused-goal,
+    read_object-returns-else-parse-clause-refused-goal, signed_by-returns-goal, statement_parts-returns-clause-found-goal,
+    statement_parts-returns-clause-missing-goal, statement_parts-returns-else-next_value-2-clause-missing-goal,
+    statement_parts-returns-else-next_value-clause-missing-goal, verify-returns-clause-complete-goal
+from Rattle.stack_attest.specs.Defs use Because, ObjectFault, Packed, PackedObject, StepFault, alg_of, object_pairs, statement_pairs
+from Rattle.stack_attest.specs.Lemmas.Objects use value_at
+from Rattle.stack_attest.specs.Lemmas.Rules use answer-right, step-because
+from Rattle.stack_attest.specs.Lemmas.Steps use next-known, no-members
+from Rattle.stack_attest.types use
+    AttestationObject, Common, DataTooLong, OtherAlgorithm, Parts, Signature
+from Rattle.stack_cbor.specs.Defs use Has, IsBytes, IsInteger, IsMap, text_item
+from Rattle.stack_cbor.specs.Lemmas.Building use map-item
+from Rattle.stack_cbor.specs.Lemmas.Encoding use map-same
+from Rattle.stack_ed25519.specs.Defs use verify as ed25519_verify
+from Rattle.stack_enroll.specs.Defs use AuthenticatorRight, ClientRight, DataFault, ObjectRight, none_head, size_head
+from Rattle.stack_enroll.specs.Lemmas.Parts use object-once
+from Rattle.stack_enroll.types use AuthenticatorData
+from Rattle.stack_json.specs.Lemmas.Sayings use appended
+from Rattle.stack_jws.specs.Defs use encode
+from Rattle.stack_jwt.specs.Defs use Tells
+from Rattle.stack_jwt.specs.Lemmas.Members use not-so, so
+from Rattle.stack_p256.specs.Defs use der
+from Rattle.stack_p256.specs.Defs use verify as p256_verify
+from Rattle.stack_passkey.specs.Defs use Signed, SignedBy
+from Rattle.stack_passkey.specs.Lemmas.Bytes use der-once
+from Rattle.stack_passkey.types use Ed25519, P256
+from RattleGenerated.Prelude use ℤ
+from native.List use drop, length, length-set, take, take_of_length-le
+from std.Bool use Bool, false, true
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+pub ruleset default_tactic = (with_elements)
+
+some-is : {A : Type 0} {a b : A} → some a ≡ some b → a ≡ b
+some-is is = cc only is
+
+-- What `is_some` tells of an option.
+abbrev full : {A : Type 0} → Option A → Bool
+full (some _) = true
+full none = false
+
+some-there : {A : Type 0} (found : Option A) → full found ≡ true → (it : A) × (found ≡ some it)
+some-there (some it) _ = (it, refl)
+some-there none is = absurd (cc only is)
+
+-- ---- The pairs of a map
+
+pub next_value-returns-clause-missing {𝓁} : next_value-returns-clause-missing-goal {𝓁}
+next_value-returns-clause-missing known is value more left =
+  elim known.if-same.branch
+    [ inl way ↦ absurd (cc only (is, way.value-is))
+    | inr way ↦
+        let (name, _, _) =
+          next-known _ _ _ _ known.args.key.now value more
+            (known.next-name.ensures.found known.in-Some.field-0.0 known.in-Some.field-0.1 known.in-Some.is) left in
+        not-so known.same.result _ way.if-same.is known.same.ensures.value (known.encoded.ensures.value ∙ sym name) ]
+
+-- The pairs that are left after the first one, and so on.
+abbrev last : (inner : List ℕ) → List (List ℕ × List ℕ)
+last inner = (text_item (bytes "authData"), inner) ∷ []
+
+abbrev later : (statement inner : List ℕ) → List (List ℕ × List ℕ)
+later statement inner = (text_item (bytes "attStmt"), statement) ∷ last inner
+
+abbrev after-alg : (sig : List ℕ) → List (List ℕ × List ℕ)
+after-alg sig = (text_item (bytes "sig"), sig) ∷ []
+
+pub object_parts-returns-else-next_value-clause-missing {𝓁} : object_parts-returns-else-next_value-clause-missing-goal {𝓁}
+object_parts-returns-else-next_value-clause-missing known _ statement inner is =
+  known.next_value-format.ensures.missing known.in-None-next_value.is (text_item (bytes "packed")) (later statement inner)
+    (known.members-start.ensures.all known.in-Some.field-0 known.in-Some.is (object_pairs statement inner) is)
+
+pub object_parts-returns-then-not-same-clause-missing {𝓁} : object_parts-returns-then-not-same-clause-missing-goal {𝓁}
+object_parts-returns-then-not-same-clause-missing known _ statement inner is =
+  let left = known.members-start.ensures.all known.in-Some.field-0 known.in-Some.is (object_pairs statement inner) is in
+  let (_, format, _) =
+    next-known _ _ _ _ (text_item (bytes "fmt")) (text_item (bytes "packed")) (later statement inner)
+      (known.next_value-format.ensures.found known.in-Some-next_value.field-0 known.in-Some-next_value.is) left in
+  not-so known.same.result _ known.if-not-same.is known.same.ensures.value (known.encoded.ensures.value ∙ sym format)
+
+pub object_parts-returns-else-next_value-2-clause-missing {𝓁} : object_parts-returns-else-next_value-2-clause-missing-goal {𝓁}
+object_parts-returns-else-next_value-2-clause-missing known _ statement inner is =
+  let left = known.members-start.ensures.all known.in-Some.field-0 known.in-Some.is (object_pairs statement inner) is in
+  let (_, _, one) =
+    next-known _ _ _ _ (text_item (bytes "fmt")) (text_item (bytes "packed")) (later statement inner)
+      (known.next_value-format.ensures.found known.in-Some-next_value.field-0 known.in-Some-next_value.is) left in
+  known.next_value-statement.ensures.missing known.in-None-next_value-2.is statement (last inner) one
+
+pub object_parts-returns-else-next_value-3-clause-missing {𝓁} : object_parts-returns-else-next_value-3-clause-missing-goal {𝓁}
+object_parts-returns-else-next_value-3-clause-missing known _ statement inner is =
+  let left = known.members-start.ensures.all known.in-Some.field-0 known.in-Some.is (object_pairs statement inner) is in
+  let (_, _, one) =
+    next-known _ _ _ _ (text_item (bytes "fmt")) (text_item (bytes "packed")) (later statement inner)
+      (known.next_value-format.ensures.found known.in-Some-next_value.field-0 known.in-Some-next_value.is) left in
+  let (_, _, two) =
+    next-known _ _ _ _ (text_item (bytes "attStmt")) statement (last inner)
+      (known.next_value-statement.ensures.found known.in-Some-next_value-2.field-0 known.in-Some-next_value-2.is) one in
+  known.next_value-inner.ensures.missing known.in-None-next_value-3.is inner [] two
+
+pub object_parts-returns-clause-missing {𝓁} : object_parts-returns-clause-missing-goal {𝓁}
+object_parts-returns-clause-missing known none' statement inner is =
+  let left = known.members-start.ensures.all known.in-Some.field-0 known.in-Some.is (object_pairs statement inner) is in
+  let (_, _, one) =
+    next-known _ _ _ _ (text_item (bytes "fmt")) (text_item (bytes "packed")) (later statement inner)
+      (known.next_value-format.ensures.found known.in-Some-next_value.field-0 known.in-Some-next_value.is) left in
+  let (_, _, two) =
+    next-known _ _ _ _ (text_item (bytes "attStmt")) statement (last inner)
+      (known.next_value-statement.ensures.found known.in-Some-next_value-2.field-0 known.in-Some-next_value-2.is) one in
+  let (_, _, three) =
+    next-known _ _ _ _ (text_item (bytes "authData")) inner []
+      (known.next_value-inner.ensures.found known.in-Some-next_value-3.field-0 known.in-Some-next_value-3.is) two in
+  elim known.if-ends.branch
+    [ inl way ↦ absurd (cc only (none', way.value-is)) | inr way ↦ known.ends.ensures.no way.if-ends.is three ]
+
+pub object_parts-returns-clause-found {𝓁} : object_parts-returns-clause-found-goal {𝓁}
+object_parts-returns-clause-found known statement inner is =
+  let text : List ℕ = known.args.map.text.now in
+  let (pairs, map, left) = known.members-start.ensures.found known.in-Some.field-0 known.in-Some.is in
+  let (pairs1, is1, one) =
+    known.next_value-format.ensures.found known.in-Some-next_value.field-0 known.in-Some-next_value.is pairs left in
+  let (pairs2, is2, two) =
+    known.next_value-statement.ensures.found known.in-Some-next_value-2.field-0 known.in-Some-next_value-2.is pairs1 one in
+  let (pairs3, is3, three) =
+    known.next_value-inner.ensures.found known.in-Some-next_value-3.field-0 known.in-Some-next_value-3.is pairs2 two in
+  let format : known.in-Some-next_value.field-0.text.now ≡ text_item (bytes "packed") =
+    sym known.encoded.ensures.value ∙ so known.same.result _ known.if-not-same.is known.same.ensures.value in
+  elim known.if-ends.branch
+    [ inl way ↦
+        let none-left : pairs3 ≡ [] = no-members pairs3 _ three (known.ends.ensures.yes way.if-ends.is) in
+        let all : pairs
+            ≡ object_pairs known.in-Some-next_value-2.field-0.text.now known.in-Some-next_value-3.field-0.text.now =
+          is1 ∙ (λ i. (text_item (bytes "fmt"), format i)
+            ∷ (is2 ∙ ap (λ l. (text_item (bytes "attStmt"), known.in-Some-next_value-2.field-0.text.now) ∷ l)
+                (is3 ∙ ap (λ l. (text_item (bytes "authData"), known.in-Some-next_value-3.field-0.text.now) ∷ l) none-left)) i) in
+        subst (λ t. IsMap (object_pairs t.0.text.now t.1.text.now) text) (some-is (sym way.value-is ∙ is))
+          (subst (λ l. IsMap l text) all map)
+    | inr way ↦ absurd (cc only (is, way.value-is)) ]
+
+pub statement_parts-returns-else-next_value-clause-missing {𝓁} :
+  statement_parts-returns-else-next_value-clause-missing-goal {𝓁}
+statement_parts-returns-else-next_value-clause-missing known _ alg sig is =
+  known.next_value-alg.ensures.missing known.in-None-next_value.is alg (after-alg sig)
+    (known.members-start.ensures.all known.in-Some.field-0 known.in-Some.is (statement_pairs alg sig) is)
+
+pub statement_parts-returns-else-next_value-2-clause-missing {𝓁} :
+  statement_parts-returns-else-next_value-2-clause-missing-goal {𝓁}
+statement_parts-returns-else-next_value-2-clause-missing known _ alg sig is =
+  let left = known.members-start.ensures.all known.in-Some.field-0 known.in-Some.is (statement_pairs alg sig) is in
+  let (_, _, one) =
+    next-known _ _ _ _ (text_item (bytes "alg")) alg (after-alg sig)
+      (known.next_value-alg.ensures.found known.in-Some-next_value.field-0 known.in-Some-next_value.is) left in
+  known.next_value-sig.ensures.missing known.in-None-next_value-2.is sig [] one
+
+pub statement_parts-returns-clause-missing {𝓁} : statement_parts-returns-clause-missing-goal {𝓁}
+statement_parts-returns-clause-missing known none' alg sig is =
+  let left = known.members-start.ensures.all known.in-Some.field-0 known.in-Some.is (statement_pairs alg sig) is in
+  let (_, _, one) =
+    next-known _ _ _ _ (text_item (bytes "alg")) alg (after-alg sig)
+      (known.next_value-alg.ensures.found known.in-Some-next_value.field-0 known.in-Some-next_value.is) left in
+  let (_, _, two) =
+    next-known _ _ _ _ (text_item (bytes "sig")) sig []
+      (known.next_value-sig.ensures.found known.in-Some-next_value-2.field-0 known.in-Some-next_value-2.is) one in
+  elim known.if-ends.branch
+    [ inl way ↦ absurd (cc only (none', way.value-is)) | inr way ↦ known.ends.ensures.no way.if-ends.is two ]
+
+pub statement_parts-returns-clause-found {𝓁} : statement_parts-returns-clause-found-goal {𝓁}
+statement_parts-returns-clause-found known alg sig is =
+  let text : List ℕ = known.args.map.text.now in
+  let (pairs, map, left) = known.members-start.ensures.found known.in-Some.field-0 known.in-Some.is in
+  let (pairs1, is1, one) =
+    known.next_value-alg.ensures.found known.in-Some-next_value.field-0 known.in-Some-next_value.is pairs left in
+  let (pairs2, is2, two) =
+    known.next_value-sig.ensures.found known.in-Some-next_value-2.field-0 known.in-Some-next_value-2.is pairs1 one in
+  elim known.if-ends.branch
+    [ inl way ↦
+        let last : pairs2 ≡ [] = no-members pairs2 _ two (known.ends.ensures.yes way.if-ends.is) in
+        let all : pairs
+            ≡ statement_pairs known.in-Some-next_value.field-0.text.now known.in-Some-next_value-2.field-0.text.now =
+          is1 ∙ ap (λ l. (text_item (bytes "alg"), known.in-Some-next_value.field-0.text.now) ∷ l)
+            (is2 ∙ ap (λ l. (text_item (bytes "sig"), known.in-Some-next_value-2.field-0.text.now) ∷ l) last) in
+        subst (λ t. IsMap (statement_pairs t.0.text.now t.1.text.now) text) (some-is (sym way.value-is ∙ is))
+          (subst (λ l. IsMap l text) all map)
+    | inr way ↦ absurd (cc only (is, way.value-is)) ]
+
+-- ---- The attestation object
+
+pub is_integer-returns-clause-yes {𝓁} : is_integer-returns-clause-yes-goal {𝓁}
+is_integer-returns-clause-yes known is =
+  let text : List ℕ = known.args.item.text.now in
+  elim known.after-if-is_some.branch
+    [ inl way ↦ elim way.after-if-is_some-2.branch
+        [ inl one ↦
+            let (n, found) = some-there known.as_u64.result (sym known.is_some.ensures.value ∙ one.if-is_some.is) in
+            (_, inl (n, refl, known.as_u64.ensures.found n found))
+        | inr one ↦
+            let (n, found) =
+              some-there one.as_negative.result (sym one.is_some-else-is_some.ensures.value ∙ one.if-is_some-else-is_some.is) in
+            (_, inr (n, refl, one.as_negative.ensures.found n found)) ]
+    | inr way ↦ absurd (cc only (is, way.value-is)) ]
+
+-- The items in a right object are those that the code has read.
+same-statement :
+  (alg signature auth_data object statement inner : List ℕ) (is : Packed alg signature auth_data object)
+  → IsMap (object_pairs statement inner) object → (is.statement ≡ statement) × (is.inner ≡ inner)
+same-statement alg signature auth_data object statement inner is map =
+  let pairs =
+    map-same 127 (object_pairs is.statement is.inner) (object_pairs statement inner) object is.object_map map in
+  (ap (value_at 1) pairs, ap (value_at 2) pairs)
+
+same-members :
+  (alg signature auth_data object statement inner alg' sig' : List ℕ) (is : Packed alg signature auth_data object)
+  → IsMap (object_pairs statement inner) object → IsMap (statement_pairs alg' sig') statement → (alg ≡ alg') × (is.sig ≡ sig')
+same-members alg signature auth_data object statement inner alg' sig' is map map' =
+  let same = same-statement alg signature auth_data object statement inner is map in
+  let pairs =
+    map-same 127 (statement_pairs alg is.sig) (statement_pairs alg' sig') statement
+      (subst (IsMap (statement_pairs alg is.sig)) same.0 is.statement_map) map' in
+  (ap (value_at 0) pairs, ap (value_at 1) pairs)
+
+pub parts-returns-else-statement_parts-clause-missing {𝓁} : parts-returns-else-statement_parts-clause-missing-goal {𝓁}
+parts-returns-else-statement_parts-clause-missing known _ number signature auth_data (alg, _, is) =
+  let map = known.object_parts-statement.ensures.found known.in-Some.field-0.0 known.in-Some.field-0.1 known.in-Some.is in
+  let same = same-statement alg signature auth_data known.args.object.text.now _ _ is map in
+  known.statement_parts-alg.ensures.missing known.in-None-statement_parts.is alg is.sig
+    (subst (IsMap (statement_pairs alg is.sig)) same.0 is.statement_map)
+
+pub parts-returns-then-not-is_integer-clause-missing {𝓁} : parts-returns-then-not-is_integer-clause-missing-goal {𝓁}
+parts-returns-then-not-is_integer-clause-missing known _ number signature auth_data (alg, is_alg, is) =
+  let map = known.object_parts-statement.ensures.found known.in-Some.field-0.0 known.in-Some.field-0.1 known.in-Some.is in
+  let map' =
+    known.statement_parts-alg.ensures.found known.in-Some-statement_parts.field-0.0 known.in-Some-statement_parts.field-0.1
+      known.in-Some-statement_parts.is in
+  let same = same-members alg signature auth_data known.args.object.text.now _ _ _ _ is map map' in
+  known.is_integer.ensures.no known.if-not-is_integer.is number (subst (IsInteger number) same.0 is_alg)
+
+pub parts-returns-else-as_bytes-clause-missing {𝓁} : parts-returns-else-as_bytes-clause-missing-goal {𝓁}
+parts-returns-else-as_bytes-clause-missing known _ number signature auth_data (alg, _, is) =
+  let map = known.object_parts-statement.ensures.found known.in-Some.field-0.0 known.in-Some.field-0.1 known.in-Some.is in
+  let map' =
+    known.statement_parts-alg.ensures.found known.in-Some-statement_parts.field-0.0 known.in-Some-statement_parts.field-0.1
+      known.in-Some-statement_parts.is in
+  let same = same-members alg signature auth_data known.args.object.text.now _ _ _ _ is map map' in
+  known.as_bytes-signature.ensures.refused known.in-None-as_bytes.is signature
+    (subst (IsBytes signature) same.1 is.is_signature)
+
+pub parts-returns-else-as_bytes-2-clause-missing {𝓁} : parts-returns-else-as_bytes-2-clause-missing-goal {𝓁}
+parts-returns-else-as_bytes-2-clause-missing known _ number signature auth_data (alg, _, is) =
+  let map = known.object_parts-statement.ensures.found known.in-Some.field-0.0 known.in-Some.field-0.1 known.in-Some.is in
+  let same = same-statement alg signature auth_data known.args.object.text.now _ _ is map in
+  known.as_bytes-auth_data.ensures.refused known.in-None-as_bytes-2.is auth_data
+    (subst (IsBytes auth_data) same.1 is.is_data)
+
+pub parts-returns-clause-found {𝓁} : parts-returns-clause-found-goal {𝓁}
+parts-returns-clause-found known it is =
+  let object : List ℕ = known.args.object.text.now in
+  subst (λ (p : Parts). ((number : ℤ) × IsInteger number p.alg.text.now) × Packed p.alg.text.now p.signature.now p.auth_data.now object)
+    (some-is is)
+    (known.is_integer.ensures.yes known.if-not-is_integer.is,
+      record {
+        statement = known.in-Some.field-0.0.text.now;
+        sig = known.in-Some-statement_parts.field-0.1.text.now;
+        inner = known.in-Some.field-0.1.text.now;
+        object_map = known.object_parts-statement.ensures.found known.in-Some.field-0.0 known.in-Some.field-0.1 known.in-Some.is;
+        statement_map =
+          known.statement_parts-alg.ensures.found known.in-Some-statement_parts.field-0.0
+            known.in-Some-statement_parts.field-0.1 known.in-Some-statement_parts.is;
+        is_signature = known.as_bytes-signature.ensures.found known.in-Some-as_bytes.field-0 known.in-Some-as_bytes.is;
+        is_data = known.as_bytes-auth_data.ensures.found known.in-Some-as_bytes-2.field-0 known.in-Some-as_bytes-2.is
+      })
+
+pub certified-returns-clause-yes {𝓁} : certified-returns-clause-yes-goal {𝓁}
+certified-returns-clause-yes known is =
+  let format = known.in-Some.field-0 in
+  let statement = known.in-Some-get_text.field-0 in
+  let (pairs, map) = known.get_text-format.ensures.map format known.in-Some.is in
+  let packed : format.text.now ≡ text_item (bytes "packed") =
+    sym known.encoded.ensures.value ∙ so known.same.result _ known.if-not-same.is known.same.ensures.value in
+  elim known.match-get_text-3.branch
+    [ inl way ↦
+        let chain = way.in-Some-get_text-2.field-0 in
+        let (members, map') = known.get_text.ensures.map chain way.in-Some-get_text-2.is in
+        (pairs, statement.text.now, members, chain.text.now, map,
+          subst (λ v. Has (text_item (bytes "fmt")) v pairs) packed
+            (known.get_text-format.ensures.found format known.in-Some.is pairs map),
+          known.get_text-statement.ensures.found statement known.in-Some-get_text.is pairs map, map',
+          known.get_text.ensures.found chain way.in-Some-get_text-2.is members map')
+    | inr way ↦ absurd (cc only (is, way.value-is)) ]
+
+pub read_object-returns-else-parse-clause-refused {𝓁} : read_object-returns-else-parse-clause-refused-goal {𝓁}
+read_object-returns-else-parse-clause-refused known why is =
+  let object : List ℕ = known.args.object.now in
+  let same : AttestationObject ≡ why = cc only is in
+  subst (λ w. ObjectFault w object) same
+    (λ number signature auth_data (_, _, packed).
+      known.parse-whole.ensures.refused known.in-None.is
+        (map-item (object_pairs packed.statement packed.inner) object packed.object_map))
+
+pub read_object-returns-clause-refused {𝓁} : read_object-returns-clause-refused-goal {𝓁}
+read_object-returns-clause-refused known why is =
+  let object : List ℕ = known.args.object.now in
+  let (text, _) = known.parse-whole.ensures.parsed known.in-Some.field-0 known.in-Some.is in
+  elim known.match-parts.branch
+    [ inl way ↦ absurd (cc only (is, way.value-is))
+    | inr way ↦
+        let same : AttestationObject ≡ why = cc only (is, way.value-is) in
+        subst (λ w. ObjectFault w object) same
+          (subst (ObjectFault AttestationObject) text (known.parts.ensures.missing way.in-None-parts.is)) ]
+
+-- ---- The steps that do not depend on the format
+
+pub append-loop-i-init {𝓁} : append-loop-i-init-goal {𝓁}
+append-loop-i-init known =
+  let at = known.args.at in
+  let old = known.args.buffer.old in
+  let place : at + 0 ≡ at = omega in
+  (omega, refl, ap (λ n. take n old) place ∙ sym (append-nil (take at old)))
+
+pub append-loop-i-preserved {𝓁} : append-loop-i-preserved-goal {𝓁}
+append-loop-i-preserved known =
+  let i = known.loop-i.i in
+  let list = known.args.list.now in
+  let at = known.args.at in
+  let inside : i < length list = omega only (known.loop-i-test.is, known.len.ensures.value) in
+  let fits : at + i < length known.loop-i.buffer =
+    omega only (inside, known.requires, known.loop-i.invariant.1) in
+  (omega only (inside, known.i.is),
+    length-set known.loop-i.buffer (at + i) known.element-list.value ∙ known.loop-i.invariant.1,
+    appended known.loop-i.buffer (take at known.args.buffer.old) list at i known.i.result
+      known.element-list.value fits known.i.is known.element-list.is known.loop-i.invariant.2)
+
+pub append-returns {𝓁} : append-returns-goal {𝓁}
+append-returns known =
+  let i = known.loop-i.i in
+  let list = known.args.list.now in
+  let at = known.args.at in
+  let all : i ≡ length list =
+    omega only (known.loop-i-test.is, known.len.ensures.value, known.loop-i.invariant.0) in
+  let full' : length list ≤ i = omega only all in
+  ap (take (at + length list)) known.end-buffer
+    ∙ ap (λ n. take (at + n) known.loop-i.buffer) (sym all) ∙ known.loop-i.invariant.2
+    ∙ ap (λ l. take at known.args.buffer.old ++ l) (take_of_length-le list full')
+
+-- The object that was written is the right one of the format "none" for this authenticator data.
+none-right :
+  (object auth_data : List ℕ) → 24 ≤ length auth_data → length auth_data ≤ 2048
+  → object ≡ none_head ++ (size_head (length auth_data) ++ auth_data) → ObjectRight object auth_data
+none-right object auth_data low high is = (low, omega only high, is)
+
+pub common-returns-clause-right {𝓁} : common-returns-clause-right-goal {𝓁}
+common-returns-clause-right known found is =
+  let policy = known.args.policy.now in
+  let algorithms = known.args.algorithms in
+  let auth_data : List ℕ = known.args.auth_data.now in
+  let object : List ℕ = known.split_at.result.0.now in
+  let right : ObjectRight object auth_data =
+    none-right object auth_data known.requires.low known.requires.high
+      (known.split_at.ensures.front ∙ known.write_none-end.ensures.value) in
+  elim known.match-verify.branch
+    [ inl way ↦
+        let it = known.verify.ensures.accepted way.in-Ok.field-0 way.in-Ok.is in
+        let same : way.in-Ok.field-0 ≡ found = sym way.moved.ensures.value ∙ cc only (is, way.value-is) in
+        (it.fits, it.client,
+          subst (AuthenticatorRight policy algorithms auth_data) same
+            (subst (λ d. AuthenticatorRight policy algorithms d way.in-Ok.field-0)
+              (object-once object it.auth_data auth_data it.attestation right) it.authenticator))
+    | inr way ↦ absurd (cc only (is, way.value-is)) ]
+
+pub common-returns-clause-wrong {𝓁} : common-returns-clause-wrong-goal {𝓁}
+common-returns-clause-wrong known why is =
+  let auth_data : List ℕ = known.args.auth_data.now in
+  let object : List ℕ = known.split_at.result.0.now in
+  elim known.match-verify.branch
+    [ inl way ↦ absurd (cc only (is, way.value-is))
+    | inr way ↦
+        step-because why known.args.policy.now known.args.algorithms known.args.challenge.now known.args.client_data.now object
+          auth_data
+          (none-right object auth_data known.requires.low known.requires.high
+            (known.split_at.ensures.front ∙ known.write_none-end.ensures.value))
+          (known.verify.ensures.refused why (way.in-Err.is ∙ cc only (is, way.value-is))) ]
+
+-- ---- The signature. This part is the same as in stack_passkey, where it is private.
+
+-- One pair has this DER form, so the check of that pair decides.
+der-told :
+  (key message signature pair : List ℕ) (answer : Bool) → length pair ≡ 64 → signature ≡ der pair
+  → answer ≡ p256_verify key message pair → Tells answer (SignedBy (P256 key) message signature)
+der-told key message signature pair true size is good = (pair, size, is, sym good)
+der-told key message signature pair false size is bad = λ (pair', size', is', good).
+  absurd (cc only (bad, good, ap (p256_verify key message) (der-once pair pair' size size' (sym is ∙ is'))))
+
+array-told :
+  (key message signature pair : List ℕ) (answer : Bool) → length pair ≡ 64 → pair ≡ signature
+  → answer ≡ ed25519_verify key message pair → Tells answer (SignedBy (Ed25519 key) message signature)
+array-told key message signature pair true size is good =
+  (ap length (sym is) ∙ size, ap (ed25519_verify key message) (sym is) ∙ sym good)
+array-told key message signature pair false size is bad = λ (_, good).
+  absurd (cc only (bad, good, ap (ed25519_verify key message) is))
+
+pub signed_by-returns {𝓁} : signed_by-returns-goal {𝓁}
+signed_by-returns known =
+  let message : List ℕ = known.args.message.now in
+  let signature : List ℕ = known.args.signature.now in
+  elim known.match-key.branch
+    [ inl way ↦
+        subst (λ k. Tells known.match-key.value (SignedBy k message signature)) (sym way.in-P256.is)
+          (der-told way.in-P256.field-0 message signature way.in-Some.field-0 known.match-key.value
+            way.ranges-value-field-0.pair-length (way.decode_der-pair.ensures.some way.in-Some.field-0 way.in-Some.is)
+            (way.value-is ∙ way.verify.ensures.value))
+    | inr way ↦
+        subst (λ k. Tells known.match-key.value (SignedBy k message signature)) (sym way.in-Ed25519.is)
+          (array-told way.in-Ed25519.field-0 message signature way.in-Some-as_array.field-0.now known.match-key.value
+            way.ranges-pair.pair-length (grind only (way.as_array-pair.ensures.value, way.in-Some-as_array.is))
+            (way.value-is ∙ way.verify-in-Ed25519.ensures.value)) ]
+
+-- ---- The whole registration
+
+-- What was read, with the number of its algorithm.
+packed-of :
+  (alg signature auth_data object : List ℕ)
+  → ((number : ℤ) × IsInteger number alg) × Packed alg signature auth_data object
+  → (number : ℤ) × IsInteger number alg × PackedObject number signature auth_data object
+packed-of alg signature auth_data object ((number, is_alg), packed) = (number, is_alg, (alg, is_alg, packed))
+
+pub judge-returns-then-len-gt2048-clause-refused {𝓁} : judge-returns-then-len-gt2048-clause-refused-goal {𝓁}
+judge-returns-then-len-gt2048-clause-refused known why is =
+  let it = known.in-Ok.field-0 in
+  let object : List ℕ = known.args.attestation_object.now in
+  let (number, _, packed) =
+    packed-of it.alg.text.now it.signature.now it.auth_data.now object (known.read_object.ensures.found it known.in-Ok.is) in
+  let same : DataTooLong ≡ why = cc only is in
+  subst (λ w. Because w known.args.policy.now known.args.algorithms known.args.challenge.now known.args.client_data.now object) same
+    (number, it.signature.now, it.auth_data.now, packed,
+      λ small. absurd (omega only (small, known.if-len-gt2048.is, known.len.ensures.value)))
+
+pub judge-returns-then-len-lt55-clause-refused {𝓁} : judge-returns-then-len-lt55-clause-refused-goal {𝓁}
+judge-returns-then-len-lt55-clause-refused known why is =
+  let it = known.in-Ok.field-0 in
+  let policy = known.args.policy.now in
+  let algorithms = known.args.algorithms in
+  let challenge : List ℕ = known.args.challenge.now in
+  let client_data : List ℕ = known.args.client_data.now in
+  let object : List ℕ = known.args.attestation_object.now in
+  let (number, _, packed) =
+    packed-of it.alg.text.now it.signature.now it.auth_data.now object (known.read_object.ensures.found it known.in-Ok.is) in
+  let same : Common AuthenticatorData ≡ why = cc only is in
+  let short : DataFault AuthenticatorData policy algorithms it.auth_data.now =
+    λ (long, _, _). absurd (omega only (long, known.if-len-lt55.is, known.len-2.ensures.value)) in
+  subst (λ w. Because w policy algorithms challenge client_data object) same
+    (number, it.signature.now, it.auth_data.now, packed, inr (inr short))
+
+pub judge-returns-in-Err-2-clause-refused {𝓁} : judge-returns-in-Err-2-clause-refused-goal {𝓁}
+judge-returns-in-Err-2-clause-refused known why is =
+  let it = known.in-Ok.field-0 in
+  let step = known.in-Err-common.field-0 in
+  let object : List ℕ = known.args.attestation_object.now in
+  let (number, _, packed) =
+    packed-of it.alg.text.now it.signature.now it.auth_data.now object (known.read_object.ensures.found it known.in-Ok.is) in
+  let same : Common step ≡ why = cc only is in
+  subst (λ w. Because w known.args.policy.now known.args.algorithms known.args.challenge.now known.args.client_data.now object) same
+    (number, it.signature.now, it.auth_data.now, packed, known.common.ensures.wrong step known.in-Err-common.is)
+
+pub judge-returns-then-not-integer_is-clause-refused {𝓁} : judge-returns-then-not-integer_is-clause-refused-goal {𝓁}
+judge-returns-then-not-integer_is-clause-refused known why is =
+  let it = known.in-Ok.field-0 in
+  let found = known.in-Ok-common.field-0 in
+  let object : List ℕ = known.args.attestation_object.now in
+  let (number, is_alg, packed) =
+    packed-of it.alg.text.now it.signature.now it.auth_data.now object (known.read_object.ensures.found it known.in-Ok.is) in
+  let (_, _, right) = known.common.ensures.right found known.in-Ok-common.is in
+  let same : OtherAlgorithm ≡ why = cc only is in
+  subst (λ w. Because w known.args.policy.now known.args.algorithms known.args.challenge.now known.args.client_data.now object) same
+    (number, it.signature.now, it.auth_data.now, packed,
+      (found.key, right.rest, right.key,
+        λ equal. not-so known.integer_is.result _ known.if-not-integer_is.is known.integer_is.ensures.value
+          (subst (λ n. IsInteger n it.alg.text.now) (equal ∙ sym known.alg_of.ensures.value) is_alg)))
+
+pub judge-returns-then-not-signed-clause-refused {𝓁} : judge-returns-then-not-signed-clause-refused-goal {𝓁}
+judge-returns-then-not-signed-clause-refused known why is =
+  let it = known.in-Ok.field-0 in
+  let found = known.in-Ok-common.field-0 in
+  let object : List ℕ = known.args.attestation_object.now in
+  let (number, _, packed) =
+    packed-of it.alg.text.now it.signature.now it.auth_data.now object (known.read_object.ensures.found it known.in-Ok.is) in
+  let (_, _, right) = known.common.ensures.right found known.in-Ok-common.is in
+  let same : Signature ≡ why = cc only is in
+  subst (λ w. Because w known.args.policy.now known.args.algorithms known.args.challenge.now known.args.client_data.now object) same
+    (number, it.signature.now, it.auth_data.now, packed,
+      (found.key, right.rest, right.key,
+        not-so known.signed.result _ known.if-not-signed.is known.signed.ensures.value))
+
+pub verify-returns-clause-complete {𝓁} : verify-returns-clause-complete-goal {𝓁}
+verify-returns-clause-complete known =
+  answer-right known.args.policy.now known.args.algorithms known.args.challenge.now known.args.client_data.now
+    known.args.attestation_object.now known.judge.result known.judge.ensures.accepted known.judge.ensures.refused

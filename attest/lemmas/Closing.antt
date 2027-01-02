@@ -1,0 +1,400 @@
+-- What the definitions say, written out with the bytes and numbers of the standard and without the words of Defs: the
+-- whole attestation object, what an accepted registration is, in both directions, and each reason. A definition that is
+-- too wide, too narrow or has another reason does not pass here.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from Rattle.stack_attest.specs.Defs use
+    Accepted, Because, Certified, OtherFormat, Packed, PackedObject, StepFault, alg_of, object_pairs, statement_pairs
+from Rattle.stack_attest.specs.Lemmas.Objects use object-once
+from Rattle.stack_attest.types use
+    AttestationObject, Certificates, Common, DataTooLong, Format, OtherAlgorithm, Refusal, Signature
+from Rattle.stack_cbor.specs.Defs use ArrayOf, IsInteger, IsMap, Item, Leaf, MapOf, head, paired, text_item
+from Rattle.stack_cbor.specs.Lemmas.Items use item-deeper
+from Rattle.stack_ed25519.specs.Defs use verify as ed25519_verify
+from Rattle.stack_enroll.specs.Defs use AuthenticatorRight, ClientRight, KeyRead, ObjectRight, none_head, size_head
+from Rattle.stack_enroll.types use Algorithms, Registration
+from Rattle.stack_enroll.types use AttestationObject as StepObject
+from Rattle.stack_enroll.types use Format as StepFormat
+from Rattle.stack_jws.specs.Defs use encode
+from Rattle.stack_p256.specs.Defs use der
+from Rattle.stack_p256.specs.Defs use verify as p256_verify
+from Rattle.stack_passkey.specs.Defs use Signed
+from Rattle.stack_passkey.types use Ed25519, P256, Policy
+from Rattle.stack_passkey.types use PublicKey as Key
+from Rattle.stack_sha256.specs.Defs use sha256
+from RattleGenerated.Prelude use pos, ℤ, ◌-ℤ◌
+from native.List use get_or, length
+from std.Bool use true
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- The words of this file
+
+-- A3 63 "fmt" 66 "packed" 67 "attStmt"
+abbrev pub start : List ℕ
+start =
+  163 ∷ 99 ∷ 102 ∷ 109 ∷ 116 ∷ 102 ∷ 112 ∷ 97 ∷ 99 ∷ 107 ∷ 101 ∷ 100
+    ∷ 103 ∷ 97 ∷ 116 ∷ 116 ∷ 83 ∷ 116 ∷ 109 ∷ 116 ∷ []
+
+-- 63 "sig"
+abbrev pub sig-name : List ℕ
+sig-name = 99 ∷ 115 ∷ 105 ∷ 103 ∷ []
+
+-- 68 "authData"
+abbrev pub data-name : List ℕ
+data-name = 104 ∷ 97 ∷ 117 ∷ 116 ∷ 104 ∷ 68 ∷ 97 ∷ 116 ∷ 97 ∷ []
+
+-- The head of a byte string of this size, and then its bytes.
+abbrev pub string-of : List ℕ → List ℕ
+string-of content = head 2 (length content) ++ content
+
+-- The statement: A2 63 "alg", the algorithm, and the signature with its name.
+abbrev pub statement-of : (alg signature : List ℕ) → List ℕ
+statement-of alg signature = 162 ∷ 99 ∷ 97 ∷ 108 ∷ 103 ∷ (alg ++ (sig-name ++ string-of signature))
+
+-- The whole object.
+abbrev pub written : (alg signature auth_data : List ℕ) → List ℕ
+written alg signature auth_data = start ++ (statement-of alg signature ++ (data-name ++ string-of auth_data))
+
+-- CBOR has no longer byte strings.
+abbrev pub Short : List ℕ → Type 0
+Short content = length content < 18446744073709551616
+
+-- The object for an algorithm that is one byte of CBOR.
+abbrev pub Spelled : (alg : ℕ) (signature auth_data object : List ℕ) → Type 0
+Spelled alg signature auth_data object =
+  Short signature × Short auth_data × (object ≡ written (alg ∷ []) signature auth_data)
+
+-- -7 is 26 and -8 is 27, in hexadecimal.
+abbrev pub alg-byte : Key → ℕ
+alg-byte (P256 _) = 38
+alg-byte (Ed25519 _) = 39
+
+-- The signature over the authenticator data and the hash of the client data.
+abbrev pub Holds : Key → (auth_data client_data signature : List ℕ) → Type 0
+Holds (P256 key) auth_data client_data signature =
+  (pair : List ℕ) × (length pair ≡ 64) × (signature ≡ der pair)
+    × (p256_verify key (auth_data ++ sha256 client_data) pair ≡ true)
+Holds (Ed25519 key) auth_data client_data signature =
+  (length signature ≡ 64) × (ed25519_verify key (auth_data ++ sha256 client_data) signature ≡ true)
+
+-- ---- The object, in both directions
+
+-- A right object has these bytes and no others, whatever its algorithm is.
+pub packed-written :
+  (number : ℤ) (signature auth_data object : List ℕ) → PackedObject number signature auth_data object
+  → (alg : List ℕ) × IsInteger number alg × Short signature × Short auth_data × (object ≡ written alg signature auth_data)
+packed-written number signature auth_data object (alg, is_alg, is) =
+  let (short, sig) = is.is_signature in
+  let (short', inner) = is.is_data in
+  let (_, _, _, members) = is.statement_map in
+  let (_, _, _, whole) = is.object_map in
+  let statement : is.statement ≡ statement-of alg signature =
+    members ∙ ap (λ l. 162 ∷ 99 ∷ 97 ∷ 108 ∷ 103 ∷ (alg ++ (sig-name ++ l))) (append-nil is.sig ∙ sig) in
+  (alg, is_alg, short, short',
+    whole ∙ ap (λ l. start ++ (l ++ (data-name ++ (is.inner ++ [])))) statement
+      ∙ ap (λ l. start ++ (statement-of alg signature ++ (data-name ++ l))) (append-nil is.inner ∙ inner))
+
+integer-leaf : (number : ℤ) (text : List ℕ) → IsInteger number text → Leaf text
+integer-leaf number text (inl (n, _, is)) = inl (n, is)
+integer-leaf number text (inr (n, _, is)) = inr (inl (n, is))
+
+text-leaf : (content : List ℕ) → length content < 24 → IsUtf8 content → Leaf (text_item content)
+text-leaf content few good = inr (inr (inr (inl (content, (omega only few, good, refl)))))
+
+bytes-leaf : (content : List ℕ) → Short content → Leaf (string-of content)
+bytes-leaf content short = inr (inr (inl (content, (short, refl))))
+
+alg-good : IsUtf8 (bytes "alg")
+alg-good = (bytes "alg", (inl omega, (inl omega, (inl omega, tt))), refl)
+
+sig-good : IsUtf8 (bytes "sig")
+sig-good = (bytes "sig", (inl omega, (inl omega, (inl omega, tt))), refl)
+
+x5c-good : IsUtf8 (bytes "x5c")
+x5c-good = (bytes "x5c", (inl omega, (inl omega, (inl omega, tt))), refl)
+
+fmt-good : IsUtf8 (bytes "fmt")
+fmt-good = (bytes "fmt", (inl omega, (inl omega, (inl omega, tt))), refl)
+
+none-good : IsUtf8 (bytes "none")
+none-good = (bytes "none", (inl omega, (inl omega, (inl omega, (inl omega, tt)))), refl)
+
+packed-good : IsUtf8 (bytes "packed")
+packed-good = (bytes "packed", (inl omega, (inl omega, (inl omega, (inl omega, (inl omega, (inl omega, tt)))))), refl)
+
+statement-good : IsUtf8 (bytes "attStmt")
+statement-good =
+  (bytes "attStmt", (inl omega, (inl omega, (inl omega, (inl omega, (inl omega, (inl omega, (inl omega, tt))))))), refl)
+
+data-good : IsUtf8 (bytes "authData")
+data-good =
+  (bytes "authData",
+    (inl omega, (inl omega, (inl omega, (inl omega, (inl omega, (inl omega, (inl omega, (inl omega, tt)))))))), refl)
+
+-- The pairs of an object, for any format and any statement.
+abbrev three : (format statement inner : List ℕ) → List (List ℕ × List ℕ)
+three format statement inner =
+  (text_item (bytes "fmt"), format) ∷ (text_item (bytes "attStmt"), statement) ∷ (text_item (bytes "authData"), inner) ∷ []
+
+object-map :
+  (format statement inner : List ℕ) → Item 127 format → Item 127 statement → Item 127 inner
+  → IsMap (three format statement inner) (163 ∷ paired (three format statement inner))
+object-map format statement inner one two last =
+  (omega,
+    (inl (text-leaf (bytes "fmt") omega fmt-good), one,
+      (inl (text-leaf (bytes "attStmt") omega statement-good), two,
+        (inl (text-leaf (bytes "authData") omega data-good), last, tt))),
+    (refl, (refl, (refl, tt))), refl)
+
+-- And an object with these bytes is right.
+pub written-packed :
+  (number : ℤ) (alg signature auth_data object : List ℕ) → IsInteger number alg → Short signature → Short auth_data
+  → object ≡ written alg signature auth_data → PackedObject number signature auth_data object
+written-packed number alg signature auth_data object is_alg short short' is =
+  let sig : List ℕ = string-of signature in
+  let inner : List ℕ = string-of auth_data in
+  let statement : List ℕ = statement-of alg signature in
+  let members : statement ≡ 162 ∷ paired (statement_pairs alg sig) =
+    ap (λ l. 162 ∷ 99 ∷ 97 ∷ 108 ∷ 103 ∷ (alg ++ (sig-name ++ l))) (sym (append-nil sig)) in
+  let whole : object ≡ 163 ∷ paired (object_pairs statement inner) =
+    is ∙ ap (λ l. start ++ (statement ++ (data-name ++ l))) (sym (append-nil inner)) in
+  let item : Item 127 statement =
+    inr (inr (inl (statement_pairs alg sig,
+      (omega,
+        (inl (text-leaf (bytes "alg") omega alg-good), inl (integer-leaf number alg is_alg),
+          (inl (text-leaf (bytes "sig") omega sig-good), inl (bytes-leaf signature short), tt)),
+        (refl, (refl, tt)), members)))) in
+  (alg, is_alg, record {
+    statement = statement; sig = sig; inner = inner;
+    object_map =
+      subst (IsMap (object_pairs statement inner)) (sym whole)
+        (object-map (text_item (bytes "packed")) statement inner (inl (text-leaf (bytes "packed") omega packed-good)) item
+          (inl (bytes-leaf auth_data short')));
+    statement_map =
+      (omega,
+        (inl (text-leaf (bytes "alg") omega alg-good), inl (integer-leaf number alg is_alg),
+          (inl (text-leaf (bytes "sig") omega sig-good), inl (bytes-leaf signature short), tt)),
+        (refl, (refl, tt)), members);
+    is_signature = (short, refl); is_data = (short', refl)
+  })
+
+-- ---- The algorithm, in both directions
+
+pub byte-alg : (key : Key) → IsInteger (alg_of key) (alg-byte key ∷ [])
+byte-alg (P256 _) = inr (6, refl, (omega, refl))
+byte-alg (Ed25519 _) = inr (7, refl, (omega, refl))
+
+not-above : (a n : ℕ) → pos 0 -ℤ pos (a + 1) ≡ pos n → ⊥
+not-above a n same = grind only same
+
+same-below : (a n : ℕ) → pos 0 -ℤ pos (a + 1) ≡ pos 0 -ℤ pos (n + 1) → n ≡ a
+same-below a n same = grind only same
+
+pub alg-one-byte : (key : Key) (alg : List ℕ) → IsInteger (alg_of key) alg → alg ≡ alg-byte key ∷ []
+alg-one-byte (P256 _) alg (inl (n, same, _)) = absurd (not-above 6 n same)
+alg-one-byte (P256 _) alg (inr (n, same, (_, is))) = is ∙ ap (head 1) (same-below 6 n same)
+alg-one-byte (Ed25519 _) alg (inl (n, same, _)) = absurd (not-above 7 n same)
+alg-one-byte (Ed25519 _) alg (inr (n, same, (_, is))) = is ∙ ap (head 1) (same-below 7 n same)
+
+pub packed-spelled :
+  (key : Key) (signature auth_data object : List ℕ) → PackedObject (alg_of key) signature auth_data object
+  → Spelled (alg-byte key) signature auth_data object
+packed-spelled key signature auth_data object is =
+  let (alg, is_alg, short, short', whole) = packed-written (alg_of key) signature auth_data object is in
+  (short, short', whole ∙ ap (λ l. written l signature auth_data) (alg-one-byte key alg is_alg))
+
+pub spelled-packed :
+  (key : Key) (signature auth_data object : List ℕ) → Spelled (alg-byte key) signature auth_data object
+  → PackedObject (alg_of key) signature auth_data object
+spelled-packed key signature auth_data object (short, short', whole) =
+  written-packed (alg_of key) (alg-byte key ∷ []) signature auth_data object (byte-alg key) short short' whole
+
+-- ---- The signature, in both directions
+
+pub signed-holds :
+  (key : Key) (auth_data client_data signature : List ℕ) → Signed key auth_data client_data signature
+  → Holds key auth_data client_data signature
+signed-holds (P256 key) auth_data client_data signature is = is
+signed-holds (Ed25519 key) auth_data client_data signature is = is
+
+pub holds-signed :
+  (key : Key) (auth_data client_data signature : List ℕ) → Holds key auth_data client_data signature
+  → Signed key auth_data client_data signature
+holds-signed (P256 key) auth_data client_data signature is = is
+holds-signed (Ed25519 key) auth_data client_data signature is = is
+
+-- ---- An accepted registration, in both directions
+
+-- This is all that a registration needs. The two rules of stack_enroll speak of the client data and of the
+-- authenticator data alone, and say nothing about a format.
+pub record Enough (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ)
+    (registration : Registration) : Type 0 where
+  pub challenge_size : length challenge < 769
+  pub client : ClientRight policy (encode challenge) client_data
+  pub signature : List ℕ
+  pub auth_data : List ℕ
+  pub object_is : Spelled (alg-byte registration.key) signature auth_data object
+  pub data_size : length auth_data < 2049
+  pub authenticator : AuthenticatorRight policy algorithms auth_data registration
+  pub holds : Holds registration.key auth_data client_data signature
+
+pub accepted-enough :
+  (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ) (found : Registration)
+  → Accepted policy algorithms challenge client_data object found → Enough policy algorithms challenge client_data object found
+accepted-enough policy algorithms challenge client_data object found is = record {
+  challenge_size = omega only is.fits; client = is.client; signature = is.signature; auth_data = is.auth_data;
+  object_is = packed-spelled found.key is.signature is.auth_data object is.attestation;
+  data_size = omega only is.small; authenticator = is.authenticator;
+  holds = signed-holds found.key is.auth_data client_data is.signature is.signed
+}
+
+pub enough-accepted :
+  (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ) (found : Registration)
+  → Enough policy algorithms challenge client_data object found → Accepted policy algorithms challenge client_data object found
+enough-accepted policy algorithms challenge client_data object found is = record {
+  fits = omega only is.challenge_size; client = is.client; signature = is.signature; auth_data = is.auth_data;
+  attestation = spelled-packed found.key is.signature is.auth_data object is.object_is;
+  small = omega only is.data_size; authenticator = is.authenticator;
+  signed = holds-signed found.key is.auth_data client_data is.signature is.holds
+}
+
+-- ---- The reasons
+
+-- Every object that stack_enroll could accept has another format here.
+pub none-other : (object auth_data : List ℕ) → ObjectRight object auth_data → OtherFormat object
+none-other object auth_data (low, high, is) =
+  let inner : List ℕ = string-of auth_data in
+  let size : size_head (length auth_data) ≡ head 2 (length auth_data) = grind only (low, high) in
+  let whole : object ≡ 163 ∷ paired (three (text_item (bytes "none")) (160 ∷ []) inner) =
+    is ∙ ap (λ l. none_head ++ (l ++ auth_data)) size ∙ ap (λ l. none_head ++ l) (sym (append-nil inner)) in
+  (three (text_item (bytes "none")) (160 ∷ []) inner, text_item (bytes "none"), bytes "none",
+    subst (IsMap (three (text_item (bytes "none")) (160 ∷ []) inner)) (sym whole)
+      (object-map (text_item (bytes "none")) (160 ∷ []) inner (inl (text-leaf (bytes "none") omega none-good))
+        (inr (inr (inl ([], (omega, tt, tt, refl))))) (inl (bytes-leaf auth_data (omega only high)))),
+    inl (refl, refl), (omega, none-good, refl),
+    λ same. let clash : 110 ≡ 112 = ap (λ l. get_or l 0 0) same in absurd (omega only clash))
+
+-- The first form of packedStmtFormat in section 8.2 has x5c after the other two: 63 "x5c" and an array.
+abbrev pub with-chain : (alg signature chain : List ℕ) → List ℕ
+with-chain alg signature chain =
+  163 ∷ 99 ∷ 97 ∷ 108 ∷ 103 ∷ (alg ++ (sig-name ++ (string-of signature ++ (99 ∷ 120 ∷ 53 ∷ 99 ∷ chain))))
+
+-- Each object with a statement of that form is refused for its certificates.
+pub chain-certified :
+  (number : ℤ) (alg signature auth_data object : List ℕ) (certificates : List (List ℕ)) (chain : List ℕ)
+  → IsInteger number alg → Short signature → Short auth_data → ArrayOf (Item 125) certificates chain
+  → object ≡ start ++ (with-chain alg signature chain ++ (data-name ++ string-of auth_data)) → Certified object
+chain-certified number alg signature auth_data object certificates chain is_alg short short' list is =
+  let sig : List ℕ = string-of signature in
+  let inner : List ℕ = string-of auth_data in
+  let statement : List ℕ = with-chain alg signature chain in
+  let members : List (List ℕ × List ℕ) =
+    (text_item (bytes "alg"), alg) ∷ (text_item (bytes "sig"), sig) ∷ (text_item (bytes "x5c"), chain) ∷ [] in
+  let pairs : List (List ℕ × List ℕ) = three (text_item (bytes "packed")) statement inner in
+  let same : statement ≡ 163 ∷ paired members =
+    ap (λ l. 163 ∷ 99 ∷ 97 ∷ 108 ∷ 103 ∷ (alg ++ (sig-name ++ (sig ++ (99 ∷ 120 ∷ 53 ∷ 99 ∷ l))))) (sym (append-nil chain)) in
+  let whole : object ≡ 163 ∷ paired pairs =
+    is ∙ ap (λ l. start ++ (statement ++ (data-name ++ l))) (sym (append-nil inner)) in
+  let low : Item 126 chain = inr (inl (certificates, list)) in
+  let inside : MapOf (Item 126) members statement =
+    (omega,
+      (inl (text-leaf (bytes "alg") omega alg-good), inl (integer-leaf number alg is_alg),
+        (inl (text-leaf (bytes "sig") omega sig-good), inl (bytes-leaf signature short),
+          (inl (text-leaf (bytes "x5c") omega x5c-good), low, tt))),
+      (refl, (refl, (refl, tt))), same) in
+  let map : IsMap pairs object =
+    subst (IsMap pairs) (sym whole)
+      (object-map (text_item (bytes "packed")) statement inner (inl (text-leaf (bytes "packed") omega packed-good))
+        (inr (inr (inl (members, inside)))) (inl (bytes-leaf auth_data short'))) in
+  (pairs, statement, members, chain, map, inl (refl, refl), inr (inl (refl, refl)),
+    (omega,
+      (inl (text-leaf (bytes "alg") omega alg-good), inl (integer-leaf number alg is_alg),
+        (inl (text-leaf (bytes "sig") omega sig-good), inl (bytes-leaf signature short),
+          (inl (text-leaf (bytes "x5c") omega x5c-good), item-deeper 126 chain low, tt))),
+      (refl, (refl, (refl, tt))), same),
+    inr (inr (inl (refl, refl))))
+
+-- This library gives no reason of stack_enroll that is about the format "none".
+pub never-format :
+  (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ)
+  → Because (Common StepFormat) policy algorithms challenge client_data object → ⊥
+never-format policy algorithms challenge client_data object (_, _, _, _, inl (same, _)) = cc only same
+never-format policy algorithms challenge client_data object (_, _, _, _, inr (inl fault)) = fault
+never-format policy algorithms challenge client_data object (_, _, _, _, inr (inr fault)) = fault
+
+pub never-object :
+  (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ)
+  → Because (Common StepObject) policy algorithms challenge client_data object → ⊥
+never-object policy algorithms challenge client_data object (_, _, _, _, inl (same, _)) = cc only same
+never-object policy algorithms challenge client_data object (_, _, _, _, inr (inl fault)) = fault
+never-object policy algorithms challenge client_data object (_, _, _, _, inr (inr fault)) = fault
+
+-- AttestationObject: no algorithm, signature and authenticator data have these bytes.
+abbrev pub Unwritten : (object : List ℕ) → Type 0
+Unwritten object =
+  (number : ℤ) (alg signature auth_data : List ℕ) → IsInteger number alg → Short signature → Short auth_data
+  → object ≡ written alg signature auth_data → ⊥
+
+pub because-unwritten :
+  (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ)
+  → Because AttestationObject policy algorithms challenge client_data object → Unwritten object
+because-unwritten policy algorithms challenge client_data object because number alg signature auth_data is_alg short short' is =
+  because number signature auth_data (written-packed number alg signature auth_data object is_alg short short' is)
+
+pub unwritten-because :
+  (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ)
+  → Unwritten object → Because AttestationObject policy algorithms challenge client_data object
+unwritten-because policy algorithms challenge client_data object not number signature auth_data is =
+  let (alg, is_alg, short, short', whole) = packed-written number signature auth_data object is in
+  not number alg signature auth_data is_alg short short' whole
+
+-- OtherAlgorithm: the key in the authenticator data has another algorithm, so its byte would give another object.
+abbrev pub Mismatched : (object : List ℕ) → Type 0
+Mismatched object =
+  (number : ℤ) × (signature : List ℕ) × (auth_data : List ℕ) × PackedObject number signature auth_data object
+  × ((key : Key) × (rest : List ℕ) × KeyRead auth_data key rest
+    × (object ≡ written (alg-byte key ∷ []) signature auth_data → ⊥))
+
+pub because-mismatched :
+  (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ)
+  → Because OtherAlgorithm policy algorithms challenge client_data object → Mismatched object
+because-mismatched policy algorithms challenge client_data object (number, signature, auth_data, is, (key, rest, read, other)) =
+  (number, signature, auth_data, is, (key, rest, read,
+    λ same.
+      let (_, _, short, short', _) = packed-written number signature auth_data object is in
+      let (equal, _, _) =
+        object-once number (alg_of key) signature signature auth_data auth_data object is
+          (spelled-packed key signature auth_data object (short, short', same)) in
+      other equal))
+
+pub mismatched-because :
+  (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ)
+  → Mismatched object → Because OtherAlgorithm policy algorithms challenge client_data object
+mismatched-because policy algorithms challenge client_data object (number, signature, auth_data, is, (key, rest, read, other)) =
+  (number, signature, auth_data, is, (key, rest, read,
+    λ equal.
+      let (_, _, same) =
+        packed-spelled key signature auth_data object (subst (λ n. PackedObject n signature auth_data object) equal is) in
+      other same))
+
+-- DataTooLong and Signature: a right object, and then a text of 2049 bytes or more, or a signature that does not hold.
+pub because-long :
+  (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ)
+  → Because DataTooLong policy algorithms challenge client_data object
+  → (number : ℤ) × (signature : List ℕ) × (auth_data : List ℕ) × PackedObject number signature auth_data object
+    × (2048 < length auth_data)
+because-long policy algorithms challenge client_data object (number, signature, auth_data, is, long) =
+  (number, signature, auth_data, is, omega only long)
+
+pub because-unsigned :
+  (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ)
+  → Because Signature policy algorithms challenge client_data object
+  → (number : ℤ) × (signature : List ℕ) × (auth_data : List ℕ) × PackedObject number signature auth_data object
+    × ((key : Key) × (rest : List ℕ) × KeyRead auth_data key rest × (Holds key auth_data client_data signature → ⊥))
+because-unsigned policy algorithms challenge client_data object (number, signature, auth_data, is, (key, rest, read, not)) =
+  (number, signature, auth_data, is, (key, rest, read,
+    λ holds. not (holds-signed key auth_data client_data signature holds)))

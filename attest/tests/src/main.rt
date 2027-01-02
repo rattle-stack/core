@@ -1,0 +1,96 @@
+//! Use stack_attest from another crate. The exit code is the number of the first failing case, and zero when
+//! every case passes.
+#![total]
+
+mod cases;
+
+use stack_attest::{Refusal, verify};
+use stack_enroll::{Algorithms, Registration};
+use stack_passkey::{Policy, PublicKey};
+
+ghost { use Rattle.stack_enroll.types as enroll };
+ghost { from Rattle.stack_enroll.specs.Defs use AuthenticatorRight };
+ghost { from Rattle.stack_passkey.specs.Defs use KeyRight, Signed };
+
+/// Check a registration with the strict policy and both algorithms. What comes back was accepted, so the key is one
+/// that the check of a login can use, and it has signed the authenticator data that it is in, with this client data.
+/// Proved from the contract of `verify`.
+fn enroll<'a>(
+    rp_id: &[u8], origin: &[u8], challenge: &[u8], client_data: &[u8], attestation_object: &'a [u8],
+) -> Option<Registration<'a>>
+    ensures key { (found : enroll.Registration) → result ≡ Some found → KeyRight found.key }
+    ensures short { (found : enroll.Registration) → result ≡ Some found → length found.credential_id.now ≤ 1023 }
+    ensures signed {
+        (found : enroll.Registration) → result ≡ Some found
+            → (auth_data : List ℕ) × (signature : List ℕ) × Signed found.key auth_data client_data.now signature
+    }
+{
+    let policy = Policy::new(rp_id, origin);
+    match verify(&policy, Algorithms::all(), challenge, client_data, attestation_object) {
+        Ok(found) => Some(found),
+        Err(_) => None,
+    }
+}
+
+/// A policy from plain values. An empty top origin stands for none.
+fn policy<'a>(rp_id: &'a [u8], origin: &'a [u8], user_verification: bool, top: &'a [u8]) -> Policy<'a> {
+    Policy { rp_id, origin, user_verification, top_origin: if top.len() == 0 { None } else { Some(top) } }
+}
+
+fn registration<'a>(
+    key: PublicKey, credential_id: &'a [u8], aaguid: &[u8; 16], sign_count: u32, user_verified: bool,
+    backup_eligible: bool, backed_up: bool,
+) -> Registration<'a> {
+    Registration { key, credential_id, aaguid: *aaguid, sign_count, user_verified, backup_eligible, backed_up }
+}
+
+fn same(one: &[u8], other: &[u8]) -> bool {
+    one == other
+}
+
+fn same_key(one: &PublicKey, other: &PublicKey) -> bool {
+    match (one, other) {
+        (PublicKey::P256(one), PublicKey::P256(other)) => same(one, other),
+        (PublicKey::Ed25519(one), PublicKey::Ed25519(other)) => same(one, other),
+        _ => false,
+    }
+}
+
+fn same_registration(one: &Registration<'_>, other: &Registration<'_>) -> bool {
+    same_key(&one.key, &other.key) && same(one.credential_id, other.credential_id) && same(&one.aaguid, &other.aaguid)
+        && one.sign_count == other.sign_count && one.user_verified == other.user_verified
+        && one.backup_eligible == other.backup_eligible && one.backed_up == other.backed_up
+}
+
+/// Whether `verify` gives the expected answer.
+fn answers(
+    policy: &Policy<'_>, algorithms: Algorithms, challenge: &[u8], client_data: &[u8], attestation_object: &[u8],
+    expected: Result<Registration<'_>, Refusal>,
+) -> bool {
+    match (verify(policy, algorithms, challenge, client_data, attestation_object), expected) {
+        (Ok(one), Ok(other)) => same_registration(&one, &other),
+        (Err(one), Err(other)) => one == other,
+        _ => false,
+    }
+}
+
+/// Whether a registration is right, and then a login with the key and the sign count that it gave.
+fn registers_and_logs_in(
+    challenge: &[u8], client_data: &[u8], attestation_object: &[u8], login_challenge: &[u8],
+    authenticator_data: &[u8], login_client_data: &[u8], signature: &[u8],
+) -> bool {
+    let policy = policy(b"example.org", b"https://example.org", false, b"");
+    let Ok(found) = verify(&policy, Algorithms::all(), challenge, client_data, attestation_object) else {
+        return false;
+    };
+    stack_passkey::verify(
+        &found.key, &policy, login_challenge, found.sign_count, authenticator_data, login_client_data, signature,
+    ).is_ok()
+}
+
+fn main() -> u8 {
+    if enroll(b"example.org", b"https://example.org", b"", b"", b"").is_some() {
+        return 255;
+    }
+    cases::run()
+}

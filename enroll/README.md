@@ -102,7 +102,7 @@ for arbitrary CBOR, to find where it ends.
 If the server asks for the attestation `none`, the browser replaces the statement with an empty one and the
 format with `none`. There is **one exception** in the standard: an authenticator with self attestation, which is the
 format `packed` without certificates (`x5c`), and with an AAGUID of zeros. The browser passes that on as it is, and
-it is refused here.
+it is refused here with `Format`. [`stack_attest`](../attest) checks that one: ask it after this library.
 
 ### Extensions
 

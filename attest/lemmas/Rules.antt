@@ -1,0 +1,188 @@
+-- No reason for a refusal fits a right registration, and a right registration has one reading.
+
+from Prim.Native.Nat use ℕ, ◌≤◌
+from Rattle.stack_attest.specs.Defs use Accepted, Because, ObjectFault, PackedObject, StepFault, alg_of
+from Rattle.stack_attest.specs.Lemmas.Objects use not-certified, not-other, object-once
+from Rattle.stack_attest.types use
+    AttestationObject, Certificates, Common, DataTooLong, Format, OtherAlgorithm, Refusal, Signature
+from Rattle.stack_enroll.specs.Defs use AuthenticatorRight, DataFault, KeyRead, ObjectRight, id_size, key_part
+from Rattle.stack_enroll.specs.Defs use Because as StepBecause
+from Rattle.stack_enroll.specs.Lemmas.Parts use key-once
+from Rattle.stack_enroll.specs.Lemmas.Parts use not-other as enroll-not-other
+from Rattle.stack_enroll.specs.Lemmas.Parts use object-once as none-once
+from Rattle.stack_enroll.specs.Lemmas.Rules use client-faultless, data-faultless, says-once
+from Rattle.stack_enroll.types use
+    Algorithm, Algorithms, AuthenticatorData, BackupState, Challenge, ClientData, CredentialId, CrossOrigin, Extensions,
+    NotPresent, NotVerified, Origin, PublicKey, Registration, RpId, TooLong, TopOrigin, WrongType
+from Rattle.stack_enroll.types use AttestationObject as StepObject
+from Rattle.stack_enroll.types use Format as StepFormat
+from Rattle.stack_enroll.types use Refusal as StepRefusal
+from Rattle.stack_jws.specs.Defs use encode
+from Rattle.stack_passkey.specs.Defs use KeyRight, Signed
+from Rattle.stack_passkey.types use Policy
+from Rattle.stack_passkey.types use PublicKey as Key
+from RattleGenerated.Prelude use Err, Ok, Result, ℤ
+from native.List use drop, length, length-take, take
+from std.List use List
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- One reading
+
+pub accepted-once :
+  (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ) (one other : Registration)
+  → Accepted policy algorithms challenge client_data object one
+  → Accepted policy algorithms challenge client_data object other → one ≡ other
+accepted-once policy algorithms challenge client_data object one other is is' =
+  let (_, _, same) =
+    object-once (alg_of one.key) (alg_of other.key) is.signature is'.signature is.auth_data is'.auth_data object
+      is.attestation is'.attestation in
+  says-once policy algorithms is'.auth_data one other
+    (subst (λ d. AuthenticatorRight policy algorithms d one) same is.authenticator) is'.authenticator
+
+-- The key of a right registration is one that the check of a login in stack_passkey can use.
+pub accepted-key :
+  (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ) (found : Registration)
+  → Accepted policy algorithms challenge client_data object found → KeyRight found.key
+accepted-key policy algorithms challenge client_data object found is = is.authenticator.key.1
+
+-- And its credential id has at most 1023 bytes.
+pub accepted-id :
+  (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ) (found : Registration)
+  → Accepted policy algorithms challenge client_data object found → length found.credential_id.now ≤ 1023
+accepted-id policy algorithms challenge client_data object found is =
+  let size : ℕ = id_size is.auth_data in
+  let rest : List ℕ = drop 55 is.auth_data in
+  let same : length found.credential_id.now ≡ length (take size rest) =
+    ap (λ r. length r.credential_id.now) is.authenticator.says in
+  omega only (same, length-take size rest, is.authenticator.id)
+
+-- And its key has signed the authenticator data and the hash of the client data.
+pub accepted-signed :
+  (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ) (found : Registration)
+  → Accepted policy algorithms challenge client_data object found
+  → (auth_data : List ℕ) × (signature : List ℕ) × AuthenticatorRight policy algorithms auth_data found
+    × Signed found.key auth_data client_data signature
+accepted-signed policy algorithms challenge client_data object found is =
+  (is.auth_data, is.signature, is.authenticator, is.signed)
+
+-- ---- No false reasons
+
+pub step-faultless :
+  (why : StepRefusal) (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ)
+  (found : Registration) (is : Accepted policy algorithms challenge client_data object found)
+  → StepFault why policy algorithms challenge client_data is.auth_data → ⊥
+step-faultless why policy algorithms challenge client_data object found is (inl (_, long)) = long is.fits
+step-faultless why policy algorithms challenge client_data object found is (inr (inl fault)) =
+  client-faultless why policy (encode challenge) client_data is.client fault
+step-faultless why policy algorithms challenge client_data object found is (inr (inr fault)) =
+  data-faultless why policy algorithms is.auth_data found is.authenticator fault
+
+-- A refusal is never for a right registration.
+pub accepted-faultless :
+  (why : Refusal) (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ)
+  (found : Registration) → Accepted policy algorithms challenge client_data object found
+  → Because why policy algorithms challenge client_data object → ⊥
+accepted-faultless Format policy algorithms challenge client_data object found is because =
+  let (alg, _, packed) = is.attestation in not-other alg is.signature is.auth_data object packed because
+accepted-faultless Certificates policy algorithms challenge client_data object found is because =
+  let (alg, _, packed) = is.attestation in not-certified alg is.signature is.auth_data object packed because
+accepted-faultless AttestationObject policy algorithms challenge client_data object found is because =
+  because (alg_of found.key) is.signature is.auth_data is.attestation
+accepted-faultless DataTooLong policy algorithms challenge client_data object found is (number, signature, auth_data, packed, long) =
+  let (_, _, same) =
+    object-once number (alg_of found.key) signature is.signature auth_data is.auth_data object packed is.attestation in
+  long (subst (λ d. length d ≤ 2048) (sym same) is.small)
+accepted-faultless (Common why) policy algorithms challenge client_data object found is (number, signature, auth_data, packed, fault) =
+  let (_, _, same) =
+    object-once number (alg_of found.key) signature is.signature auth_data is.auth_data object packed is.attestation in
+  step-faultless why policy algorithms challenge client_data object found is
+    (subst (StepFault why policy algorithms challenge client_data) same fault)
+accepted-faultless OtherAlgorithm policy algorithms challenge client_data object found is
+    (number, signature, auth_data, packed, (key, rest, read, other)) =
+  let (numbers, _, same) =
+    object-once number (alg_of found.key) signature is.signature auth_data is.auth_data object packed is.attestation in
+  let here : KeyRead is.auth_data key rest = subst (λ d. KeyRead d key rest) same read in
+  let (keys, _) =
+    key-once (key_part is.auth_data) is.authenticator.rest rest found.key key is.authenticator.key.1 here.1
+      is.authenticator.key.0 here.0 in
+  other (numbers ∙ ap alg_of keys)
+accepted-faultless Signature policy algorithms challenge client_data object found is
+    (number, signature, auth_data, packed, (key, rest, read, bad)) =
+  let (_, signatures, same) =
+    object-once number (alg_of found.key) signature is.signature auth_data is.auth_data object packed is.attestation in
+  let here : KeyRead is.auth_data key rest = subst (λ d. KeyRead d key rest) same read in
+  let (keys, _) =
+    key-once (key_part is.auth_data) is.authenticator.rest rest found.key key is.authenticator.key.1 here.1
+      is.authenticator.key.0 here.0 in
+  bad (subst (λ k. Signed k auth_data client_data signature) keys
+    (subst (λ s. Signed found.key auth_data client_data s) (sym signatures)
+      (subst (λ d. Signed found.key d client_data is.signature) (sym same) is.signed)))
+
+-- ---- From the parts to the whole
+
+-- A fault of the attestation object is a reason for a refusal.
+pub object-because :
+  (why : Refusal) (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ)
+  → ObjectFault why object → Because why policy algorithms challenge client_data object
+object-because Format policy algorithms challenge client_data object fault = fault
+object-because Certificates policy algorithms challenge client_data object fault = fault
+object-because AttestationObject policy algorithms challenge client_data object fault = fault
+object-because DataTooLong policy algorithms challenge client_data object fault = absurd fault
+object-because (Common why) policy algorithms challenge client_data object fault = absurd fault
+object-because OtherAlgorithm policy algorithms challenge client_data object fault = absurd fault
+object-because Signature policy algorithms challenge client_data object fault = absurd fault
+
+-- If every `Ok` is right and every refusal has a true reason, then a right registration gets its `Ok`.
+pub answer-right :
+  (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ)
+  (result : Result Registration Refusal)
+  → ((found : Registration) → result ≡ Ok found → Accepted policy algorithms challenge client_data object found)
+  → ((why : Refusal) → result ≡ Err why → Because why policy algorithms challenge client_data object)
+  → (found : Registration) → Accepted policy algorithms challenge client_data object found → result ≡ Ok found
+answer-right policy algorithms challenge client_data object (Ok other) good bad found is =
+  ap Ok (accepted-once policy algorithms challenge client_data object other found (good other refl) is)
+answer-right policy algorithms challenge client_data object (Err why) good bad found is =
+  absurd (accepted-faultless why policy algorithms challenge client_data object found is (bad why refl))
+
+-- ---- From stack_enroll
+
+data-at :
+  (why : StepRefusal) (policy : Policy) (algorithms : Algorithms) (object auth_data : List ℕ) → ObjectRight object auth_data
+  → ((inner : List ℕ) × ObjectRight object inner × DataFault why policy algorithms inner)
+  → DataFault why policy algorithms auth_data
+data-at why policy algorithms object auth_data right (inner, right', fault) =
+  subst (DataFault why policy algorithms) (none-once object inner auth_data right' right) fault
+
+-- What stack_enroll says of the object of the format "none" with some authenticator data, said of this data.
+pub step-because :
+  (why : StepRefusal) (policy : Policy) (algorithms : Algorithms) (challenge client_data object auth_data : List ℕ)
+  → ObjectRight object auth_data → StepBecause why policy algorithms challenge client_data object
+  → StepFault why policy algorithms challenge client_data auth_data
+step-because TooLong policy algorithms challenge client_data object auth_data right because = inl (refl, because)
+step-because ClientData policy algorithms challenge client_data object auth_data right because = inr (inl because)
+step-because WrongType policy algorithms challenge client_data object auth_data right because = inr (inl because)
+step-because Challenge policy algorithms challenge client_data object auth_data right because = inr (inl because)
+step-because Origin policy algorithms challenge client_data object auth_data right because = inr (inl because)
+step-because CrossOrigin policy algorithms challenge client_data object auth_data right because = inr (inl because)
+step-because TopOrigin policy algorithms challenge client_data object auth_data right because = inr (inl because)
+step-because StepFormat policy algorithms challenge client_data object auth_data right because = absurd (enroll-not-other object auth_data right because)
+step-because StepObject policy algorithms challenge client_data object auth_data right because = absurd (because auth_data right)
+step-because AuthenticatorData policy algorithms challenge client_data object auth_data right because =
+  inr (inr (data-at AuthenticatorData policy algorithms object auth_data right because))
+step-because CredentialId policy algorithms challenge client_data object auth_data right because =
+  inr (inr (data-at CredentialId policy algorithms object auth_data right because))
+step-because PublicKey policy algorithms challenge client_data object auth_data right because =
+  inr (inr (data-at PublicKey policy algorithms object auth_data right because))
+step-because Extensions policy algorithms challenge client_data object auth_data right because =
+  inr (inr (data-at Extensions policy algorithms object auth_data right because))
+step-because Algorithm policy algorithms challenge client_data object auth_data right because =
+  inr (inr (data-at Algorithm policy algorithms object auth_data right because))
+step-because RpId policy algorithms challenge client_data object auth_data right because =
+  inr (inr (data-at RpId policy algorithms object auth_data right because))
+step-because NotPresent policy algorithms challenge client_data object auth_data right because =
+  inr (inr (data-at NotPresent policy algorithms object auth_data right because))
+step-because NotVerified policy algorithms challenge client_data object auth_data right because =
+  inr (inr (data-at NotVerified policy algorithms object auth_data right because))
+step-because BackupState policy algorithms challenge client_data object auth_data right because =
+  inr (inr (data-at BackupState policy algorithms object auth_data right because))

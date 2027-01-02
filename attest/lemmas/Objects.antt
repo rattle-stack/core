@@ -1,0 +1,93 @@
+-- An attestation object with self attestation, cut into its parts. Each text has only one reading.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.stack_attest.specs.Defs use Certified, OtherFormat, Packed, PackedObject, object_pairs, statement_pairs
+from Rattle.stack_cbor.specs.Defs use Has, IsBytes, IsInteger, IsMap, IsText, text_item
+from Rattle.stack_cbor.specs.Lemmas.Building use integer-same
+from Rattle.stack_cbor.specs.Lemmas.Encoding use bytes-same, map-same, text-same
+from RattleGenerated.Prelude use ℤ
+from native.List use get_or
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- The value of the first pair, of the second, and so on.
+abbrev pub value_at : ℕ → List (List ℕ × List ℕ) → List ℕ
+value_at n [] = []
+value_at zero (one ∷ more) = one.1
+value_at (suc n) (one ∷ more) = value_at n more
+
+pub packed-once :
+  (alg alg' signature signature' auth_data auth_data' object : List ℕ) → Packed alg signature auth_data object
+  → Packed alg' signature' auth_data' object
+  → (alg ≡ alg') × (signature ≡ signature') × (auth_data ≡ auth_data')
+packed-once alg alg' signature signature' auth_data auth_data' object is is' =
+  let pairs : object_pairs is.statement is.inner ≡ object_pairs is'.statement is'.inner =
+    map-same 127 _ _ object is.object_map is'.object_map in
+  let statement : is.statement ≡ is'.statement = ap (value_at 1) pairs in
+  let inner : is.inner ≡ is'.inner = ap (value_at 2) pairs in
+  let members : statement_pairs alg is.sig ≡ statement_pairs alg' is'.sig =
+    map-same 127 _ _ is'.statement (subst (IsMap (statement_pairs alg is.sig)) statement is.statement_map)
+      is'.statement_map in
+  let sig : is.sig ≡ is'.sig = ap (value_at 1) members in
+  (ap (value_at 0) members,
+    bytes-same signature signature' is'.sig (subst (IsBytes signature) sig is.is_signature) is'.is_signature,
+    bytes-same auth_data auth_data' is'.inner (subst (IsBytes auth_data) inner is.is_data) is'.is_data)
+
+-- An object says one algorithm, one signature and one text of authenticator data.
+pub object-once :
+  (number number' : ℤ) (signature signature' auth_data auth_data' object : List ℕ)
+  → PackedObject number signature auth_data object → PackedObject number' signature' auth_data' object
+  → (number ≡ number') × (signature ≡ signature') × (auth_data ≡ auth_data')
+object-once number number' signature signature' auth_data auth_data' object (alg, is_alg, is) (alg', is_alg', is') =
+  let (same, signatures, inner) = packed-once alg alg' signature signature' auth_data auth_data' object is is' in
+  (integer-same number number' alg' (subst (IsInteger number) same is_alg) is_alg', signatures, inner)
+
+packed-text : IsText (bytes "packed") (text_item (bytes "packed"))
+packed-text =
+  (omega, (bytes "packed", (inl omega, (inl omega, (inl omega, (inl omega, (inl omega, (inl omega, tt)))))), refl), refl)
+
+-- Each of the three names has one value.
+format-value :
+  (statement inner value : List ℕ) → Has (text_item (bytes "fmt")) value (object_pairs statement inner)
+  → value ≡ text_item (bytes "packed")
+format-value statement inner value (inl (_, is)) = is
+format-value statement inner value (inr (inl (same, _))) =
+  let clash : 99 ≡ 103 = ap (λ l. get_or l 0 0) same in absurd (omega only clash)
+format-value statement inner value (inr (inr (inl (same, _)))) =
+  let clash : 99 ≡ 104 = ap (λ l. get_or l 0 0) same in absurd (omega only clash)
+format-value statement inner value (inr (inr (inr nowhere))) = absurd nowhere
+
+statement-value :
+  (statement inner value : List ℕ) → Has (text_item (bytes "attStmt")) value (object_pairs statement inner) → value ≡ statement
+statement-value statement inner value (inl (same, _)) =
+  let clash : 103 ≡ 99 = ap (λ l. get_or l 0 0) same in absurd (omega only clash)
+statement-value statement inner value (inr (inl (_, is))) = is
+statement-value statement inner value (inr (inr (inl (same, _)))) =
+  let clash : 103 ≡ 104 = ap (λ l. get_or l 0 0) same in absurd (omega only clash)
+statement-value statement inner value (inr (inr (inr nowhere))) = absurd nowhere
+
+no-chain : (alg sig value : List ℕ) → Has (text_item (bytes "x5c")) value (statement_pairs alg sig) → ⊥
+no-chain alg sig value (inl (same, _)) =
+  let clash : 120 ≡ 97 = ap (λ l. get_or l 1 0) same in absurd (omega only clash)
+no-chain alg sig value (inr (inl (same, _))) =
+  let clash : 120 ≡ 115 = ap (λ l. get_or l 1 0) same in absurd (omega only clash)
+no-chain alg sig value (inr (inr nowhere)) = absurd nowhere
+
+-- A right object has the format "packed", and no certificates.
+pub not-other : (alg signature auth_data object : List ℕ) → Packed alg signature auth_data object → OtherFormat object → ⊥
+not-other alg signature auth_data object is (pairs, value, name, map, has, text, other) =
+  let same : pairs ≡ object_pairs is.statement is.inner = map-same 127 _ _ object map is.object_map in
+  let packed : value ≡ text_item (bytes "packed") =
+    format-value is.statement is.inner value (subst (Has (text_item (bytes "fmt")) value) same has) in
+  other (text-same name (bytes "packed") (text_item (bytes "packed")) (subst (IsText name) packed text) packed-text)
+
+pub not-certified : (alg signature auth_data object : List ℕ) → Packed alg signature auth_data object → Certified object → ⊥
+not-certified alg signature auth_data object is (pairs, statement, members, chain, map, _, has, inner, there) =
+  let same : pairs ≡ object_pairs is.statement is.inner = map-same 127 _ _ object map is.object_map in
+  let here : statement ≡ is.statement =
+    statement-value is.statement is.inner statement (subst (Has (text_item (bytes "attStmt")) statement) same has) in
+  let one : members ≡ statement_pairs alg is.sig =
+    map-same 127 _ _ is.statement (subst (IsMap members) here inner) is.statement_map in
+  no-chain alg is.sig chain (subst (Has (text_item (bytes "x5c")) chain) one there)

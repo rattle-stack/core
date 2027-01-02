@@ -1,0 +1,145 @@
+-- What a right registration of a passkey with self attestation is: "Registering a New Credential", section 7.1 of Web
+-- Authentication Level 3, W3C Recommendation of 25 August 2026 (https://www.w3.org/TR/webauthn-3/), with the
+-- attestation statement format "packed" of section 8.2, in the case where x5c is not present. Step numbers and
+-- section numbers are those of that document. A byte is a natural number below 256, and a text is the list of its
+-- bytes.
+--
+-- The steps that do not depend on the format are those of stack_enroll: `ClientRight` has steps 5 to 11, and
+-- `AuthenticatorRight` has steps 14 to 17, 20 and 25. What a signature is comes from stack_passkey, and CBOR from
+-- stack_cbor.
+
+from Prim.Native.Nat use ℕ, ◌≤◌
+from Rattle.stack_attest.types use
+    AttestationObject, Certificates, Common, DataTooLong, Format, OtherAlgorithm, Refusal, Signature
+from Rattle.stack_cbor.specs.Defs use Has, IsBytes, IsInteger, IsMap, IsText, text_item
+from Rattle.stack_enroll.specs.Defs use AuthenticatorRight, ClientFault, ClientRight, DataFault, KeyRead
+from Rattle.stack_enroll.types use Algorithms, Registration, TooLong
+from Rattle.stack_enroll.types use Refusal as StepRefusal
+from Rattle.stack_jws.specs.Defs use encode
+from Rattle.stack_passkey.specs.Defs use Signed
+from Rattle.stack_passkey.types use Ed25519, P256, Policy
+from Rattle.stack_passkey.types use PublicKey as Key
+from RattleGenerated.Prelude use pos, ℤ, ◌-ℤ◌
+from native.List use length
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- The attestation object, steps 13 and 21
+
+-- Section 6.5.4 makes it a CBOR map of `fmt`, `attStmt` and `authData`, and section 2.4 asks for "the CTAP2 canonical
+-- CBOR encoding form". That form sorts the names by their length and then by their bytes. stack_cbor sorts the
+-- encoded names by their bytes (RFC 8949, section 4.2.1). The first byte of an encoded name of fewer than 24 bytes
+-- has its length, so both give this order:
+--   63 66 6D 74                    "fmt"
+--   67 61 74 74 53 74 6D 74        "attStmt"
+--   68 61 75 74 68 44 61 74 61     "authData"
+-- `statement` and `inner` are the items of the two other values.
+abbrev pub object_pairs : (statement inner : List ℕ) → List (List ℕ × List ℕ)
+object_pairs statement inner =
+  (text_item (bytes "fmt"), text_item (bytes "packed"))
+    ∷ (text_item (bytes "attStmt"), statement)
+    ∷ (text_item (bytes "authData"), inner) ∷ []
+
+-- Section 8.2, the second form of packedStmtFormat: "{ alg: COSEAlgorithmIdentifier, sig: bytes }". The names have the
+-- same length, so their bytes give the order:
+--   63 61 6C 67    "alg"
+--   63 73 69 67    "sig"
+abbrev pub statement_pairs : (alg sig : List ℕ) → List (List ℕ × List ℕ)
+statement_pairs alg sig = (text_item (bytes "alg"), alg) ∷ (text_item (bytes "sig"), sig) ∷ []
+
+-- The object has the format "packed", a statement with these two members and no other, and this authenticator data.
+-- `alg` is the item of the algorithm.
+pub record Packed (alg signature auth_data object : List ℕ) : Type 0 where
+  pub statement : List ℕ
+  pub sig : List ℕ
+  pub inner : List ℕ
+  pub object_map : IsMap (object_pairs statement inner) object
+  pub statement_map : IsMap (statement_pairs alg sig) statement
+  pub is_signature : IsBytes signature sig
+  pub is_data : IsBytes auth_data inner
+
+-- The same, with the algorithm as the number that it is.
+abbrev pub PackedObject : (number : ℤ) (signature auth_data object : List ℕ) → Type 0
+PackedObject number signature auth_data object =
+  (alg : List ℕ) × IsInteger number alg × Packed alg signature auth_data object
+
+-- ---- The statement, step 22
+
+-- The algorithm of a key, as in its COSE_Key: ES256 is -7 and EdDSA is -8 (RFC 9053, sections 2.1 and 2.2).
+abbrev pub alg_of : Key → ℤ
+alg_of (P256 _) = pos 0 -ℤ pos 7
+alg_of (Ed25519 _) = pos 0 -ℤ pos 8
+
+-- ---- The whole registration
+
+-- The registration is right, and this is what it says. The limits of 768 bytes of challenge and 2048 bytes of
+-- authenticator data are those of these libraries.
+pub record Accepted (policy : Policy) (algorithms : Algorithms) (challenge client_data object : List ℕ)
+    (registration : Registration) : Type 0 where
+  pub fits : length challenge ≤ 768
+  -- Steps 5 to 11.
+  pub client : ClientRight policy (encode challenge) client_data
+  pub signature : List ℕ
+  pub auth_data : List ℕ
+  -- Steps 13 and 21, and "If x5c is not present, self attestation is in use. Validate that alg matches the algorithm of
+  -- the credentialPublicKey in authenticatorData."
+  pub attestation : PackedObject (alg_of registration.key) signature auth_data object
+  pub small : length auth_data ≤ 2048
+  -- Steps 14 to 17, 20 and 25. The key is the one in the authenticator data.
+  pub authenticator : AuthenticatorRight policy algorithms auth_data registration
+  -- Steps 12 and 22: "Verify that sig is a valid signature over the concatenation of authenticatorData and
+  -- clientDataHash using the credential public key with alg."
+  pub signed : Signed registration.key auth_data client_data signature
+
+-- ---- Why a registration is refused
+
+-- The object is a map whose `fmt` is another text than "packed".
+abbrev pub OtherFormat : (object : List ℕ) → Type 0
+OtherFormat object =
+  (pairs : List (List ℕ × List ℕ)) × (value : List ℕ) × (name : List ℕ)
+  × IsMap pairs object × Has (text_item (bytes "fmt")) value pairs × IsText name value × (name ≡ bytes "packed" → ⊥)
+
+-- The format is "packed", and the statement is a map with the member x5c, whatever its value is.
+abbrev pub Certified : (object : List ℕ) → Type 0
+Certified object =
+  (pairs : List (List ℕ × List ℕ)) × (statement : List ℕ) × (members : List (List ℕ × List ℕ)) × (chain : List ℕ)
+  × IsMap pairs object × Has (text_item (bytes "fmt")) (text_item (bytes "packed")) pairs
+  × Has (text_item (bytes "attStmt")) statement pairs × IsMap members statement
+  × Has (text_item (bytes "x5c")) chain members
+
+-- What is wrong with the attestation object.
+abbrev pub ObjectFault : Refusal → (object : List ℕ) → Type 0
+ObjectFault Format object = OtherFormat object
+ObjectFault Certificates object = Certified object
+ObjectFault AttestationObject object =
+  (number : ℤ) (signature auth_data : List ℕ) → PackedObject number signature auth_data object → ⊥
+ObjectFault _ object = ⊥
+
+-- What is wrong with a step that does not depend on the format, in the words of stack_enroll. There are no faults for its
+-- reasons `Format` and `AttestationObject`, which are about the format "none".
+abbrev pub StepFault :
+  StepRefusal → Policy → Algorithms → (challenge client_data auth_data : List ℕ) → Type 0
+StepFault why policy algorithms challenge client_data auth_data =
+  ((why ≡ TooLong) × (length challenge ≤ 768 → ⊥))
+  ⊎ (ClientFault why policy (encode challenge) client_data ⊎ DataFault why policy algorithms auth_data)
+
+-- What each refusal says. After the first three, there is a right attestation object, and what is in it is not right.
+abbrev pub Because : Refusal → Policy → Algorithms → (challenge client_data object : List ℕ) → Type 0
+Because Format policy algorithms challenge client_data object = ObjectFault Format object
+Because Certificates policy algorithms challenge client_data object = ObjectFault Certificates object
+Because AttestationObject policy algorithms challenge client_data object = ObjectFault AttestationObject object
+Because DataTooLong policy algorithms challenge client_data object =
+  (number : ℤ) × (signature : List ℕ) × (auth_data : List ℕ) × PackedObject number signature auth_data object
+  × (length auth_data ≤ 2048 → ⊥)
+Because (Common why) policy algorithms challenge client_data object =
+  (number : ℤ) × (signature : List ℕ) × (auth_data : List ℕ) × PackedObject number signature auth_data object
+  × StepFault why policy algorithms challenge client_data auth_data
+Because OtherAlgorithm policy algorithms challenge client_data object =
+  (number : ℤ) × (signature : List ℕ) × (auth_data : List ℕ) × PackedObject number signature auth_data object
+  × ((key : Key) × (rest : List ℕ) × KeyRead auth_data key rest × (number ≡ alg_of key → ⊥))
+Because Signature policy algorithms challenge client_data object =
+  (number : ℤ) × (signature : List ℕ) × (auth_data : List ℕ) × PackedObject number signature auth_data object
+  × ((key : Key) × (rest : List ℕ) × KeyRead auth_data key rest
+    × (Signed key auth_data client_data signature → ⊥))

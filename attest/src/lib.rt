@@ -1,0 +1,425 @@
+//! Checks the registration of a passkey with self attestation on the server: "Registering a New Credential", section
+//! 7.1 of Web Authentication Level 3, with the attestation statement format `packed` of section 8.2 where `x5c` is
+//! not present. Keys are on P-256 (ES256) and Ed25519 (EdDSA). The definitions are in `specs/Defs.antt`, with the
+//! numbers of the steps.
+//!
+//! `stack_enroll` checks the steps that do not depend on the format. It takes an attestation object of the format
+//! `none`, so this library gives it one with the same authenticator data.
+
+use stack_cbor::{Members, Value, parse};
+use stack_enroll::{Algorithms, Registration};
+use stack_p256::decode_der;
+use stack_passkey::{Policy, PublicKey};
+use stack_sha256::sha256;
+
+ghost { use Rattle.stack_cbor.types as cbor };
+ghost { use Rattle.stack_enroll.types as enroll };
+ghost { from native.List use drop, take };
+ghost { from Rattle.stack_cbor.specs.Defs use IsInteger, IsMap, MembersLeft };
+ghost { from Rattle.stack_enroll.specs.Defs use AuthenticatorRight, ClientRight, none_head, size_head };
+ghost { from Rattle.stack_jws.specs.Defs use encode };
+ghost { from Rattle.stack_jwt.specs.Defs use Tells };
+ghost { from Rattle.stack_passkey.specs.Defs use Signed, SignedBy };
+
+/// The most bytes of authenticator data that are accepted. The longest credential id, a key on P-256 and no extensions
+/// take 1155.
+pub const MAX_AUTHENTICATOR_DATA: usize = 2048;
+
+/// Why a registration is refused. `specs.Because` says what each of them means.
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub enum Refusal {
+    /// The attestation object has another format than `packed`. `stack_enroll` checks the format `none`.
+    Format,
+    /// The format is `packed`, and the statement has `x5c`, a chain of certificates. This library cannot check one.
+    Certificates,
+    /// The attestation object is not the canonical form of one with the format `packed` and self attestation: `alg`,
+    /// which is an integer, `sig`, which is a byte string, and nothing else in the statement.
+    AttestationObject,
+    /// The authenticator data has more than 2048 bytes.
+    DataTooLong,
+    /// A step that does not depend on the format is not right. The reason is that of `stack_enroll`. It is never its
+    /// `Format` or `AttestationObject`.
+    Common(stack_enroll::Refusal),
+    /// `alg` in the statement is not the algorithm of the key.
+    OtherAlgorithm,
+    /// The signature in the statement is not right for the key in the authenticator data and these bytes, or it is
+    /// malformed.
+    Signature,
+}
+
+/// Whether two lists of public bytes are equal.
+#[total]
+fn same(one: &[u8], other: &[u8]) -> bool
+    ensures value { Tells result (one.now ≡ other.now) }
+{
+    one == other
+}
+
+// ---- The attestation object
+
+/// The value of the next pair of a map, if that pair has this key, which is given as an encoded item.
+#[total]
+fn next_value<'a>(members: &mut Members<'a>, key: &[u8]) -> Option<Value<'a>>
+    ensures found {
+        (it : cbor.Value) → result ≡ Some it → (pairs : List (List ℕ × List ℕ))
+            → MembersLeft pairs members.old.rest.now
+            → (more : List (List ℕ × List ℕ)) × (pairs ≡ (key.now, it.text.now) ∷ more)
+                × MembersLeft more members.new.rest.now
+    }
+    ensures missing {
+        result ≡ None → (value : List ℕ) (more : List (List ℕ × List ℕ))
+            → MembersLeft ((key.now, value) ∷ more) members.old.rest.now → ⊥
+    }
+{
+    let Some((name, value)) = members.next() else { return None; };
+    if same(name.encoded(), key) { Some(value) } else { None }
+}
+
+/// Whether a map has no more pairs.
+#[total]
+fn ends(members: Members<'_>) -> bool
+    ensures yes { result ≡ true → MembersLeft [] members.rest.now }
+    ensures no { result ≡ false → MembersLeft [] members.rest.now → ⊥ }
+{
+    let mut left = members;
+    match left.next() {
+        Some(_) => false,
+        None => true,
+    }
+}
+
+/// The statement and the authenticator data, as items, in an attestation object of the format `packed`.
+#[total]
+fn object_parts(map: Value<'_>) -> Option<(Value<'_>, Value<'_>)>
+    ensures found {
+        (statement inner : cbor.Value) → result ≡ Some (statement, inner)
+            → IsMap (specs.object_pairs statement.text.now inner.text.now) map.text.now
+    }
+    ensures missing {
+        result ≡ None → (statement inner : List ℕ) → IsMap (specs.object_pairs statement inner) map.text.now → ⊥
+    }
+{
+    let Some(start) = map.members() else { return None; };
+    let mut members = start;
+    let Some(format) = next_value(&mut members, b"\x63fmt") else { return None; };
+    if !same(format.encoded(), b"\x66packed") {
+        return None;
+    }
+    let Some(statement) = next_value(&mut members, b"\x67attStmt") else { return None; };
+    let Some(inner) = next_value(&mut members, b"\x68authData") else { return None; };
+    if ends(members) { Some((statement, inner)) } else { None }
+}
+
+/// The algorithm and the signature, as items, in a statement that has nothing else.
+#[total]
+fn statement_parts(map: Value<'_>) -> Option<(Value<'_>, Value<'_>)>
+    ensures found {
+        (alg sig : cbor.Value) → result ≡ Some (alg, sig)
+            → IsMap (specs.statement_pairs alg.text.now sig.text.now) map.text.now
+    }
+    ensures missing {
+        result ≡ None → (alg sig : List ℕ) → IsMap (specs.statement_pairs alg sig) map.text.now → ⊥
+    }
+{
+    let Some(start) = map.members() else { return None; };
+    let mut members = start;
+    let Some(alg) = next_value(&mut members, b"\x63alg") else { return None; };
+    let Some(sig) = next_value(&mut members, b"\x63sig") else { return None; };
+    if ends(members) { Some((alg, sig)) } else { None }
+}
+
+/// What is in an attestation object with self attestation.
+#[derive(Clone, Copy)]
+struct Parts<'a> {
+    /// The algorithm, as an item.
+    alg: Value<'a>,
+    signature: &'a [u8],
+    auth_data: &'a [u8],
+}
+
+/// Whether an item is an integer.
+#[total]
+fn is_integer(item: Value<'_>) -> bool
+    ensures yes { result ≡ true → (number : ℤ) × IsInteger number item.text.now }
+    ensures no { result ≡ false → (number : ℤ) → IsInteger number item.text.now → ⊥ }
+{
+    item.as_u64().is_some() || item.as_negative().is_some()
+}
+
+/// Whether an item is this integer.
+#[total]
+fn integer_is(item: Value<'_>, number: i64) -> bool
+    ensures value { Tells result (IsInteger number item.text.now) }
+{
+    match item.as_i64() {
+        Some(found) => found == number,
+        None => false,
+    }
+}
+
+/// What is in an attestation object, if it is right.
+#[total]
+fn parts(object: Value<'_>) -> Option<Parts<'_>>
+    ensures found {
+        (it : types.Parts) → result ≡ Some it
+            → ((number : ℤ) × IsInteger number it.alg.text.now)
+                × specs.Packed it.alg.text.now it.signature.now it.auth_data.now object.text.now
+    }
+    ensures missing {
+        result ≡ None → (number : ℤ) (signature auth_data : List ℕ)
+            → specs.PackedObject number signature auth_data object.text.now → ⊥
+    }
+{
+    let Some((statement, inner)) = object_parts(object) else { return None; };
+    let Some((alg, sig)) = statement_parts(statement) else { return None; };
+    if !is_integer(alg) {
+        return None;
+    }
+    let Some(signature) = sig.as_bytes() else { return None; };
+    let Some(auth_data) = inner.as_bytes() else { return None; };
+    Some(Parts { alg, signature, auth_data })
+}
+
+/// Whether an object names another format than `packed`.
+#[total]
+fn other_format(object: Value<'_>) -> bool
+    ensures yes { result ≡ true → specs.OtherFormat object.text.now }
+{
+    let Some(value) = object.get_text("fmt") else { return false; };
+    let Some(name) = value.as_text() else { return false; };
+    !same(name.as_bytes(), b"packed")
+}
+
+/// Whether an object has the format `packed` and a statement with `x5c`.
+#[total]
+fn certified(object: Value<'_>) -> bool
+    ensures yes { result ≡ true → specs.Certified object.text.now }
+{
+    let Some(format) = object.get_text("fmt") else { return false; };
+    if !same(format.encoded(), b"\x66packed") {
+        return false;
+    }
+    let Some(statement) = object.get_text("attStmt") else { return false; };
+    match statement.get_text("x5c") {
+        Some(_) => true,
+        None => false,
+    }
+}
+
+/// What is in an attestation object, or what is wrong with it.
+#[total]
+fn read_object(object: &[u8]) -> Result<Parts<'_>, Refusal>
+    ensures found {
+        (it : types.Parts) → result ≡ Ok it
+            → ((number : ℤ) × IsInteger number it.alg.text.now)
+                × specs.Packed it.alg.text.now it.signature.now it.auth_data.now object.now
+    }
+    ensures refused { (why : types.Refusal) → result ≡ Err why → specs.ObjectFault why object.now }
+{
+    let Some(whole) = parse(object) else { return Err(Refusal::AttestationObject); };
+    if other_format(whole) {
+        return Err(Refusal::Format);
+    }
+    if certified(whole) {
+        return Err(Refusal::Certificates);
+    }
+    match parts(whole) {
+        Some(it) => Ok(it),
+        None => Err(Refusal::AttestationObject),
+    }
+}
+
+// ---- The steps that do not depend on the format
+
+/// Write a list into the buffer at `at`. What is before it stays.
+#[total]
+fn append(buffer: &mut [u8], at: usize, list: &[u8])
+    requires { at + length list.now ≤ length buffer.old }
+    ensures size { length buffer.new ≡ length buffer.old }
+    ensures value { take (at + length list.now) buffer.new ≡ take at buffer.old ++ list.now }
+{
+    let mut i: usize = 0;
+    while i < list.len() {
+        buffer[at + i] = list[i];
+        i += 1;
+    }
+}
+
+/// Write the attestation object of the format `none` with this authenticator data, and return where it ends.
+#[total]
+fn write_none(buffer: &mut [u8], auth_data: &[u8]) -> usize
+    requires low { 24 ≤ length auth_data.now }
+    requires high { length auth_data.now ≤ 2048 }
+    requires room { length buffer.old ≡ 2079 }
+    ensures room { (length buffer.new ≡ 2079) × (result ≤ 2079) }
+    ensures value { take result buffer.new ≡ none_head ++ (size_head (length auth_data.now) ++ auth_data.now) }
+{
+    let size = auth_data.len();
+    append(buffer, 0, b"\xa3\x63fmt\x64none\x67attStmt\xa0\x68authData");
+    if size < 256 {
+        append(buffer, 28, &[0x58, size as u8]);
+        append(buffer, 30, auth_data);
+        return 30 + size;
+    }
+    append(buffer, 28, &[0x59, (size / 256) as u8, (size % 256) as u8]);
+    append(buffer, 31, auth_data);
+    31 + size
+}
+
+/// The same registration, with its credential id as a part of this authenticator data.
+#[total]
+fn moved<'a>(found: Registration<'_>, auth_data: &'a [u8]) -> Registration<'a>
+    requires room { 55 + length found.credential_id.now ≤ length auth_data.now }
+    requires there { found.credential_id.now ≡ take (length found.credential_id.now) (drop 55 auth_data.now) }
+    ensures value { result ≡ found }
+{
+    Registration {
+        key: found.key,
+        credential_id: auth_data.split_at(55).1.split_at(found.credential_id.len()).0,
+        aaguid: found.aaguid,
+        sign_count: found.sign_count,
+        user_verified: found.user_verified,
+        backup_eligible: found.backup_eligible,
+        backed_up: found.backed_up,
+    }
+}
+
+/// Check every step but the attestation statement.
+#[total]
+fn common<'a>(
+    policy: &Policy<'_>, algorithms: Algorithms, challenge: &[u8], client_data: &[u8], auth_data: &'a [u8],
+) -> Result<Registration<'a>, stack_enroll::Refusal>
+    requires low { 24 ≤ length auth_data.now }
+    requires high { length auth_data.now ≤ 2048 }
+    ensures right {
+        (found : enroll.Registration) → result ≡ Ok found
+            → (length challenge.now ≤ 768) × ClientRight policy.now (encode challenge.now) client_data.now
+                × AuthenticatorRight policy.now algorithms auth_data.now found
+    }
+    ensures wrong {
+        (why : enroll.Refusal) → result ≡ Err why
+            → specs.StepFault why policy.now algorithms challenge.now client_data.now auth_data.now
+    }
+{
+    let mut buffer = [0u8; 2079];
+    let end = write_none(&mut buffer, auth_data);
+    match stack_enroll::verify(policy, algorithms, challenge, client_data, buffer.split_at(end).0) {
+        Ok(found) => Ok(moved(found, auth_data)),
+        Err(why) => Err(why),
+    }
+}
+
+// ---- The signature. These functions are the same as in stack_passkey, where they are private.
+
+/// Whether the signature of a message is right.
+#[total]
+fn signed_by(key: &PublicKey, message: &[u8], signature: &[u8]) -> bool
+    ensures value { Tells result (SignedBy key.now message.now signature.now) }
+{
+    match key {
+        PublicKey::P256(key) => {
+            let Some(pair) = decode_der(signature) else { return false; };
+            stack_p256::verify(key, message, &pair)
+        }
+        PublicKey::Ed25519(key) => {
+            let Some(pair) = signature.as_array::<64>() else { return false; };
+            stack_ed25519::verify(key, message, pair)
+        }
+    }
+}
+
+/// Whether the signature over the authenticator data and the hash of the client data is right.
+#[total]
+fn signed(key: &PublicKey, auth_data: &[u8], client_data: &[u8], signature: &[u8]) -> bool
+    requires { length auth_data.now ≤ 2048 }
+    ensures value { Tells result (Signed key.now auth_data.now client_data.now signature.now) }
+{
+    let hash = sha256(client_data);
+    let mut buffer = [0u8; 2080];
+    append(&mut buffer, 0, auth_data);
+    append(&mut buffer, auth_data.len(), &hash);
+    signed_by(key, buffer.split_at(auth_data.len() + 32).0, signature)
+}
+
+/// The number of the algorithm of a key.
+#[total]
+fn alg_of(key: &PublicKey) -> i64
+    ensures value { result ≡ specs.alg_of key.now }
+{
+    match key {
+        PublicKey::P256(_) => -7,
+        PublicKey::Ed25519(_) => -8,
+    }
+}
+
+// ---- The whole registration
+
+/// The code of `verify`, which adds the clause `complete`.
+#[total]
+fn judge<'a>(
+    policy: &Policy<'_>, algorithms: Algorithms, challenge: &[u8], client_data: &[u8], attestation_object: &'a [u8],
+) -> Result<Registration<'a>, Refusal>
+    ensures accepted {
+        (found : enroll.Registration) → result ≡ Ok found
+            → specs.Accepted policy.now algorithms challenge.now client_data.now attestation_object.now found
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → specs.Because why policy.now algorithms challenge.now client_data.now attestation_object.now
+    }
+{
+    let it = match read_object(attestation_object) {
+        Ok(it) => it,
+        Err(why) => return Err(why),
+    };
+    if it.auth_data.len() > MAX_AUTHENTICATOR_DATA {
+        return Err(Refusal::DataTooLong);
+    }
+    if it.auth_data.len() < 55 {
+        return Err(Refusal::Common(stack_enroll::Refusal::AuthenticatorData));
+    }
+    let found = match common(policy, algorithms, challenge, client_data, it.auth_data) {
+        Ok(found) => found,
+        Err(step) => return Err(Refusal::Common(step)),
+    };
+    if !integer_is(it.alg, alg_of(&found.key)) {
+        return Err(Refusal::OtherAlgorithm);
+    }
+    if !signed(&found.key, it.auth_data, client_data, it.signature) {
+        return Err(Refusal::Signature);
+    }
+    Ok(found)
+}
+
+/// Check the registration of a new passkey that attests for itself, which the standard calls self attestation.
+///
+/// - `policy` is the one that `stack_passkey::verify` takes for the logins.
+/// - `algorithms` are those that the server offered.
+/// - `challenge` is what this server sent for this registration: random bytes, used once. They come before
+///   base64url.
+/// - The other two are `clientDataJSON` and `attestationObject` of the response, as bytes.
+///
+/// After `Ok` the sender has shown that it can sign with the private key of the credential. Nothing is known about the
+/// device. The server has to see that no user has this credential id yet, and then store the registration.
+#[total]
+pub fn verify<'a>(
+    policy: &Policy<'_>, algorithms: Algorithms, challenge: &[u8], client_data: &[u8], attestation_object: &'a [u8],
+) -> Result<Registration<'a>, Refusal>
+    ensures accepted {
+        (found : enroll.Registration) → result ≡ Ok found
+            → specs.Accepted policy.now algorithms challenge.now client_data.now attestation_object.now found
+    }
+    ensures complete {
+        (found : enroll.Registration)
+            → specs.Accepted policy.now algorithms challenge.now client_data.now attestation_object.now found
+            → result ≡ Ok found
+    }
+    ensures refused {
+        (why : types.Refusal) → result ≡ Err why
+            → specs.Because why policy.now algorithms challenge.now client_data.now attestation_object.now
+    }
+    ensures limits { types.MAX_AUTHENTICATOR_DATA ≡ 2048 }
+{
+    judge(policy, algorithms, challenge, client_data, attestation_object)
+}
