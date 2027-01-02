@@ -1,0 +1,1266 @@
+# Wrong bodies under the real contracts. In each, the name of the function itself calls the real one.
+# @ library | function | name | what it does wrong | the clause that it breaks
+@ stack_weburl | read | blank_front | a blank in front is ignored | found
+if let [b' ', rest @ ..] = text {
+    return read(rest);
+}
+read(text)
+@ stack_weburl | read | blank_end | a blank at the end is ignored | found
+if let Some(url) = read(text) { return Some(url); }
+let [rest @ .., b' '] = text else { return None; };
+read(rest)
+@ stack_weburl | read | newline_end | a line end is ignored | found
+if let Some(url) = read(text) { return Some(url); }
+let [rest @ .., b'\n'] = text else { return None; };
+read(rest)
+@ stack_weburl | read | zero_end | a zero byte at the end is ignored | found
+if let Some(url) = read(text) { return Some(url); }
+let [rest @ .., 0] = text else { return None; };
+read(rest)
+@ stack_weburl | read | zero_rest | what stands behind a zero byte is ignored, as in a C string | found
+if let Some(url) = read(text) { return Some(url); }
+let (front, _) = until(text, 0, 0, 0);
+read(front)
+@ stack_weburl | read | capital_scheme | a capital H in front is forgiven | found
+if let [b'H', b't', b't', b'p', b':', b'/', b'/', rest @ ..] = text {
+    let (whole, tail) = until(rest, b'/', b'?', b'#');
+    let Some((host, port, port_written)) = authority(Scheme::Http, whole) else { return None; };
+    if tail.len() != 0 { return None; }
+    return Some(WebUrl { scheme: Scheme::Http, authority: whole, host, port, port_written, path: tail, query: None, fragment: None });
+}
+read(text)
+@ stack_weburl | read | user_info | user info is thrown away: the host is what stands behind the last @ | found
+let Some((scheme, rest)) = scheme(text) else { return None; };
+let (whole, tail) = until(rest, b'/', b'?', b'#');
+let whole = match part(whole, b'@') { (_, Some(behind)) => behind, (front, None) => front };
+let Some((host, port, port_written)) = authority(scheme, whole) else { return None; };
+let (front, fragment) = part(tail, b'#');
+let (path, query) = part(front, b'?');
+if !is_path(path) || !may_be(query, false) || !may_be(fragment, true) {
+    return None;
+}
+Some(WebUrl { scheme, authority: whole, host, port, port_written, path, query, fragment })
+@ stack_weburl | read | user_info_front | the host is what stands before an @ | found
+let Some((scheme, rest)) = scheme(text) else { return None; };
+let (whole, tail) = until(rest, b'/', b'?', b'#');
+let (whole, _) = part(whole, b'@');
+let Some((host, port, port_written)) = authority(scheme, whole) else { return None; };
+let (front, fragment) = part(tail, b'#');
+let (path, query) = part(front, b'?');
+if !is_path(path) || !may_be(query, false) || !may_be(fragment, true) {
+    return None;
+}
+Some(WebUrl { scheme, authority: whole, host, port, port_written, path, query, fragment })
+@ stack_weburl | read | backslash_host | a backslash ends the host, and what follows up to the slash is ignored | found
+let Some((scheme, rest)) = scheme(text) else { return None; };
+let (whole, tail) = until(rest, b'/', b'?', b'#');
+let (whole, _) = part(whole, b'\\');
+let Some((host, port, port_written)) = authority(scheme, whole) else { return None; };
+let (front, fragment) = part(tail, b'#');
+let (path, query) = part(front, b'?');
+if !is_path(path) || !may_be(query, false) || !may_be(fragment, true) {
+    return None;
+}
+Some(WebUrl { scheme, authority: whole, host, port, port_written, path, query, fragment })
+@ stack_weburl | read | dot_end | a dot at the end of the host is taken away | found
+let Some((scheme, rest)) = scheme(text) else { return None; };
+let (whole, tail) = until(rest, b'/', b'?', b'#');
+let whole = match whole { [front @ .., b'.'] => front, _ => whole };
+let Some((host, port, port_written)) = authority(scheme, whole) else { return None; };
+let (front, fragment) = part(tail, b'#');
+let (path, query) = part(front, b'?');
+if !is_path(path) || !may_be(query, false) || !may_be(fragment, true) {
+    return None;
+}
+Some(WebUrl { scheme, authority: whole, host, port, port_written, path, query, fragment })
+@ stack_weburl | read | colon_end | an empty port is the default | found
+let Some((scheme, rest)) = scheme(text) else { return None; };
+let (whole, tail) = until(rest, b'/', b'?', b'#');
+let whole = match whole { [front @ .., b':'] => front, _ => whole };
+let Some((host, port, port_written)) = authority(scheme, whole) else { return None; };
+let (front, fragment) = part(tail, b'#');
+let (path, query) = part(front, b'?');
+if !is_path(path) || !may_be(query, false) || !may_be(fragment, true) {
+    return None;
+}
+Some(WebUrl { scheme, authority: whole, host, port, port_written, path, query, fragment })
+@ stack_weburl | read | any_host | each authority that cannot be read is a name | found
+let Some((scheme, rest)) = scheme(text) else { return None; };
+let (whole, tail) = until(rest, b'/', b'?', b'#');
+let Some((host, port, port_written)) = authority(scheme, whole) else {
+    return Some(WebUrl { scheme, authority: whole, host: Host::Name(whole), port: 80, port_written: false, path: tail, query: None, fragment: None });
+};
+let (front, fragment) = part(tail, b'#');
+let (path, query) = part(front, b'?');
+if !is_path(path) || !may_be(query, false) || !may_be(fragment, true) {
+    return None;
+}
+Some(WebUrl { scheme, authority: whole, host, port, port_written, path, query, fragment })
+@ stack_weburl | read | number_name | 127.1 is a name | found
+if text == b"http://127.1" {
+    let authority = text.split_at(7).1;
+    return Some(WebUrl { scheme: Scheme::Http, authority, host: Host::Name(authority), port: 80, port_written: false, path: b"", query: None, fragment: None });
+}
+read(text)
+@ stack_weburl | read | empty_host | http:// has the host "" | found
+if let [b'h', b't', b't', b'p', b':', b'/', b'/'] = text {
+    return Some(WebUrl { scheme: Scheme::Http, authority: b"", host: Host::Name(b""), port: 80, port_written: false, path: b"", query: None, fragment: None });
+}
+read(text)
+@ stack_weburl | read | no_path_check | every path is right | found
+let Some((scheme, rest)) = scheme(text) else { return None; };
+let (whole, tail) = until(rest, b'/', b'?', b'#');
+let Some((host, port, port_written)) = authority(scheme, whole) else { return None; };
+let (front, fragment) = part(tail, b'#');
+let (path, query) = part(front, b'?');
+if !may_be(query, false) || !may_be(fragment, true) {
+    return None;
+}
+Some(WebUrl { scheme, authority: whole, host, port, port_written, path, query, fragment })
+@ stack_weburl | read | no_dots_check | dot segments may stand in the path | found
+let Some((scheme, rest)) = scheme(text) else { return None; };
+let (whole, tail) = until(rest, b'/', b'?', b'#');
+let Some((host, port, port_written)) = authority(scheme, whole) else { return None; };
+let (front, fragment) = part(tail, b'#');
+let (path, query) = part(front, b'?');
+if !chars(path, true, false) || !may_be(query, false) || !may_be(fragment, true) {
+    return None;
+}
+Some(WebUrl { scheme, authority: whole, host, port, port_written, path, query, fragment })
+@ stack_weburl | read | no_query_check | every query is right | found
+let Some((scheme, rest)) = scheme(text) else { return None; };
+let (whole, tail) = until(rest, b'/', b'?', b'#');
+let Some((host, port, port_written)) = authority(scheme, whole) else { return None; };
+let (front, fragment) = part(tail, b'#');
+let (path, query) = part(front, b'?');
+if !is_path(path) || !may_be(fragment, true) {
+    return None;
+}
+Some(WebUrl { scheme, authority: whole, host, port, port_written, path, query, fragment })
+@ stack_weburl | read | no_fragment_check | every fragment is right | found
+let Some((scheme, rest)) = scheme(text) else { return None; };
+let (whole, tail) = until(rest, b'/', b'?', b'#');
+let Some((host, port, port_written)) = authority(scheme, whole) else { return None; };
+let (front, fragment) = part(tail, b'#');
+let (path, query) = part(front, b'?');
+if !is_path(path) || !may_be(query, false) {
+    return None;
+}
+Some(WebUrl { scheme, authority: whole, host, port, port_written, path, query, fragment })
+@ stack_weburl | read | quote_in_query | an apostrophe may stand in the query | found
+let Some((scheme, rest)) = scheme(text) else { return None; };
+let (whole, tail) = until(rest, b'/', b'?', b'#');
+let Some((host, port, port_written)) = authority(scheme, whole) else { return None; };
+let (front, fragment) = part(tail, b'#');
+let (path, query) = part(front, b'?');
+if !is_path(path) || !may_be(query, true) || !may_be(fragment, true) {
+    return None;
+}
+Some(WebUrl { scheme, authority: whole, host, port, port_written, path, query, fragment })
+@ stack_weburl | read | query_end | a second # starts the fragment | found
+if let Some(url) = read(text) { return Some(url); }
+let [rest @ .., b'#'] = text else { return None; };
+read(rest)
+@ stack_weburl | read | always | what cannot be read is http://a | found
+match read(text) { Some(url) => Some(url), None => read(b"http://a") }
+@ stack_weburl | read | scheme_https | the scheme is always https | found complete
+let Some(url) = read(text) else { return None; };
+Some(WebUrl { scheme: Scheme::Https, ..url })
+@ stack_weburl | read | scheme_exchanged | the two schemes are exchanged | found complete
+let Some(url) = read(text) else { return None; };
+Some(WebUrl { scheme: match url.scheme { Scheme::Http => Scheme::Https, Scheme::Https => Scheme::Http }, ..url })
+@ stack_weburl | read | port_zero | a port that is not written comes back as 0 | found complete
+let Some(url) = read(text) else { return None; };
+if !url.port_written { Some(WebUrl { port: 0, ..url }) } else { Some(url) }
+@ stack_weburl | read | port_80 | the default port is 80 for https too | found complete
+let Some(url) = read(text) else { return None; };
+if !url.port_written { Some(WebUrl { port: 80, ..url }) } else { Some(url) }
+@ stack_weburl | read | port_exchanged | the default ports are exchanged | found complete
+let Some(url) = read(text) else { return None; };
+if !url.port_written { Some(WebUrl { port: match url.scheme { Scheme::Http => 443, Scheme::Https => 80 }, ..url }) } else { Some(url) }
+@ stack_weburl | read | port_follows | a written port 443 makes the scheme https | found complete
+let Some(url) = read(text) else { return None; };
+if url.port == 443 { Some(WebUrl { scheme: Scheme::Https, ..url }) } else { Some(url) }
+@ stack_weburl | read | port_low_byte | the port loses its upper byte | found complete
+let Some(url) = read(text) else { return None; };
+Some(WebUrl { port: url.port % 256, ..url })
+@ stack_weburl | read | port_one_more | the port is one too high | found complete
+let Some(url) = read(text) else { return None; };
+if url.port < 65535 { Some(WebUrl { port: url.port + 1, ..url }) } else { Some(url) }
+@ stack_weburl | read | written_always | port_written is always true | found complete
+let Some(url) = read(text) else { return None; };
+Some(WebUrl { port_written: true, ..url })
+@ stack_weburl | read | written_default | port_written is false if the port is the default | found complete
+let Some(url) = read(text) else { return None; };
+if url.port == 80 { Some(WebUrl { port_written: false, ..url }) } else { Some(url) }
+@ stack_weburl | read | authority_host | the authority has no port if a name has one | found complete
+let Some(url) = read(text) else { return None; };
+Some(WebUrl { authority: match url.host { Host::Name(n) => n, _ => url.authority }, ..url })
+@ stack_weburl | read | authority_rest | the authority has the path with it | found complete
+let Some(url) = read(text) else { return None; };
+let Some((_, rest)) = scheme(text) else { return None; };
+Some(WebUrl { authority: rest, ..url })
+@ stack_weburl | read | host_authority | the host is the authority, with the port | found complete
+let Some(url) = read(text) else { return None; };
+Some(WebUrl { host: Host::Name(url.authority), ..url })
+@ stack_weburl | read | host_last | the host is the text behind the first dot | found complete
+let Some(url) = read(text) else { return None; };
+match url.host {
+    Host::Name(n) => match part(n, b'.') { (_, Some(behind)) => Some(WebUrl { host: Host::Name(behind), ..url }), _ => Some(url) },
+    _ => Some(url),
+}
+@ stack_weburl | read | host_first | the host is the first label | found complete
+let Some(url) = read(text) else { return None; };
+match url.host {
+    Host::Name(n) => Some(WebUrl { host: Host::Name(part(n, b'.').0), ..url }),
+    _ => Some(url),
+}
+@ stack_weburl | read | host_four_name | an IPv4 address comes back as a name | found complete
+let Some(url) = read(text) else { return None; };
+Some(WebUrl { host: match url.host { Host::Address(Address::V4(_)) => Host::Name(url.authority), host => host }, ..url })
+@ stack_weburl | read | host_opened | an IPv4-mapped address comes back as the IPv4 address | found complete
+let Some(url) = read(text) else { return None; };
+Some(WebUrl { host: match url.host { Host::Address(a) => Host::Address(unmapped(a)), host => host }, ..url })
+@ stack_weburl | read | host_mapped | an IPv4 address comes back as the mapped one | found complete
+let Some(url) = read(text) else { return None; };
+Some(WebUrl { host: match url.host { Host::Address(Address::V4(a)) => Host::Address(Address::V6(0xffff_0000_0000 + a as u128)), host => host }, ..url })
+@ stack_weburl | read | host_metadata | 169.254.169.254 comes back as 8.8.8.8 | found complete
+let Some(url) = read(text) else { return None; };
+Some(WebUrl { host: match url.host { Host::Address(Address::V4(a)) => Host::Address(Address::V4(if a == 0xa9fe_a9fe { 0x0808_0808 } else { a })), host => host }, ..url })
+@ stack_weburl | read | path_slash | an empty path comes back as / | found complete
+let Some(url) = read(text) else { return None; };
+if url.path.len() == 0 { Some(WebUrl { path: b"/", ..url }) } else { Some(url) }
+@ stack_weburl | read | path_query | the query stays on the path | found complete
+let Some((scheme, rest)) = scheme(text) else { return None; };
+let (whole, tail) = until(rest, b'/', b'?', b'#');
+let Some((host, port, port_written)) = authority(scheme, whole) else { return None; };
+let (front, fragment) = part(tail, b'#');
+let (path, query) = part(front, b'?');
+let whole_path = front;
+if !is_path(path) || !may_be(query, false) || !may_be(fragment, true) {
+    return None;
+}
+Some(WebUrl { scheme, authority: whole, host, port, port_written, path: whole_path, query, fragment })
+@ stack_weburl | read | path_cut | the path loses its slash | found complete
+let Some(url) = read(text) else { return None; };
+Some(WebUrl { path: match url.path { [_, rest @ ..] => rest, _ => url.path }, ..url })
+@ stack_weburl | read | query_none | an empty query comes back as None | found complete
+let Some(url) = read(text) else { return None; };
+if match url.query { Some(q) => q.len() == 0, None => false } { Some(WebUrl { query: None, ..url }) } else { Some(url) }
+@ stack_weburl | read | query_some | no query comes back as an empty one | found complete
+let Some(url) = read(text) else { return None; };
+Some(WebUrl { query: match url.query { Some(q) => Some(q), None => Some(b"") }, ..url })
+@ stack_weburl | read | query_lost | the query is lost | found complete
+let Some(url) = read(text) else { return None; };
+Some(WebUrl { query: None, ..url })
+@ stack_weburl | read | fragment_lost | the fragment is lost | found complete
+let Some(url) = read(text) else { return None; };
+Some(WebUrl { fragment: None, ..url })
+@ stack_weburl | read | fragment_query | the fragment stands in the query, where it is sent to the server | found complete
+let Some(url) = read(text) else { return None; };
+if url.query.is_none() { Some(WebUrl { query: url.fragment, fragment: None, ..url }) } else { Some(url) }
+@ stack_weburl | read | exchanged | the query and the fragment are exchanged | found complete
+let Some(url) = read(text) else { return None; };
+Some(WebUrl { query: url.fragment, fragment: url.query, ..url })
+@ stack_weburl | read | query_first | the text is cut at the question mark first, so a question mark in the fragment starts a query | found complete
+let Some((scheme, rest)) = scheme(text) else { return None; };
+let (whole, tail) = until(rest, b'/', b'?', b'#');
+let Some((host, port, port_written)) = authority(scheme, whole) else { return None; };
+let (front, fragment) = part(tail, b'?');
+let (path, query) = (front, fragment);
+let fragment: Option<&[u8]> = None;
+if !is_path(path) || !may_be(query, false) || !may_be(fragment, true) {
+    return None;
+}
+Some(WebUrl { scheme, authority: whole, host, port, port_written, path, query, fragment })
+@ stack_weburl | read | never | every text is refused | complete
+None
+@ stack_weburl | read | no_http | http is refused | complete
+let Some(url) = read(text) else { return None; };
+if url.scheme == Scheme::Http { None } else { Some(url) }
+@ stack_weburl | read | no_localhost | localhost is refused | complete
+let Some(url) = read(text) else { return None; };
+if match url.host { Host::Name(n) => n == b"localhost", _ => false } { None } else { Some(url) }
+@ stack_weburl | read | no_six | every IPv6 address is refused | complete
+let Some(url) = read(text) else { return None; };
+if match url.host { Host::Address(Address::V6(_)) => true, _ => false } { None } else { Some(url) }
+@ stack_weburl | read | no_loopback | 127.0.0.1 is refused | complete
+let Some(url) = read(text) else { return None; };
+if match url.host { Host::Address(Address::V4(a)) => a == 0x7f00_0001, _ => false } { None } else { Some(url) }
+@ stack_weburl | read | no_private | an address that is not globally reachable is refused | complete
+let Some(url) = read(text) else { return None; };
+if match url.host { Host::Address(a) => !is_global(unmapped(a)), _ => false } { None } else { Some(url) }
+@ stack_weburl | read | no_one_label | a name without a dot is refused | complete
+let Some(url) = read(text) else { return None; };
+if match url.host { Host::Name(n) => part(n, b'.').1.is_none(), _ => false } { None } else { Some(url) }
+@ stack_weburl | read | no_port | a written port is refused | complete
+let Some(url) = read(text) else { return None; };
+if url.port_written { None } else { Some(url) }
+@ stack_weburl | read | no_low_port | ports below 1024 other than 80 and 443 are refused | complete
+let Some(url) = read(text) else { return None; };
+if url.port < 1024 && url.port != 80 && url.port != 443 { None } else { Some(url) }
+@ stack_weburl | read | no_last_port | port 65535 is refused | complete
+let Some(url) = read(text) else { return None; };
+if url.port == 65535 { None } else { Some(url) }
+@ stack_weburl | read | no_fragment | a text with a fragment is refused | complete
+let Some(url) = read(text) else { return None; };
+if url.fragment.is_some() { None } else { Some(url) }
+@ stack_weburl | read | no_empty_path | an empty path is refused | complete
+let Some(url) = read(text) else { return None; };
+if url.path.len() == 0 { None } else { Some(url) }
+@ stack_weburl | read | no_two_slashes | a path that starts with // is refused | complete
+let Some(url) = read(text) else { return None; };
+if match url.path { [b'/', b'/', ..] => true, _ => false } { None } else { Some(url) }
+@ stack_weburl | read | no_empty_query | an empty query is refused | complete
+let Some(url) = read(text) else { return None; };
+if match url.query { Some(q) => q.len() == 0, None => false } { None } else { Some(url) }
+@ stack_weburl | read | too_long | a text of more than 2048 bytes is refused | complete
+if text.len() > 2048 { None } else { read(text) }
+@ stack_weburl | read | no_xn | a name that starts with xn-- is refused | complete
+let Some(url) = read(text) else { return None; };
+if match url.host { Host::Name([b'x', b'n', b'-', b'-', ..]) => true, _ => false } { None } else { Some(url) }
+@ stack_weburl | read | twice | it reads the text twice | none
+if read(text).is_none() { return None; }
+read(text)
+@ stack_weburl | read | match | it takes the answer apart and puts it together | none
+match read(text) { Some(url) => Some(WebUrl { scheme: url.scheme, ..url }), None => None }
+@ stack_weburl | to_fetch of the tests | never | it refuses every text | none
+None
+@ stack_weburl | to_fetch of the tests | only_names | it refuses every address | none
+let url = read(text)?;
+match url.host { Host::Address(_) => None, Host::Name(_) => Some(url) }
+@ stack_weburl | to_fetch of the tests | no_check | it does not look at the address | reachable
+read(text)
+@ stack_weburl | to_fetch of the tests | no_unmapped | it forgets unmapped | none
+let url = read(text)?;
+match url.host { Host::Address(address) => if is_global(address) { Some(url) } else { None }, Host::Name(_) => Some(url) }
+@ stack_weburl | to_fetch of the tests | only_four | it looks at IPv4 addresses only | reachable
+let url = read(text)?;
+match url.host { Host::Address(Address::V4(a)) => if may_connect(Address::V4(a)) { Some(url) } else { None }, _ => Some(url) }
+@ stack_weburl | to_fetch of the tests | other_url | it gives back http://8.8.8.8 for every text that is a URL | form
+let _ = read(text)?;
+to_fetch(b"http://8.8.8.8")
+@ stack_weburl | to_fetch of the tests | name | it says that an address is a name | form
+let url = read(text)?;
+Some(WebUrl { host: Host::Name(url.authority), ..url })
+
+# Definitions and code changed together: file, old text, new text. The whole result is in copies/NAME.
+@ stack_weburl | definitions and code | at | an at sign may stand in the path, the query and the fragment
+--- specs/Defs.antt
+eqb c 58 || eqb c 47
+
++++
+eqb c 58 || eqb c 47 || eqb c 64
+
+--- src/lib.rt
+c == b':' || c == b'/'
+
++++
+c == b':' || c == b'/' || c == 64
+
+@ stack_weburl | definitions and code | backslash | a backslash may stand in the path, the query and the fragment
+--- specs/Defs.antt
+eqb c 58 || eqb c 47
+
++++
+eqb c 58 || eqb c 47 || eqb c 92
+
+--- src/lib.rt
+c == b':' || c == b'/'
+
++++
+c == b':' || c == b'/' || c == 92
+
+@ stack_weburl | definitions and code | bar | a vertical bar may stand in the path, the query and the fragment
+--- specs/Defs.antt
+eqb c 58 || eqb c 47
+
++++
+eqb c 58 || eqb c 47 || eqb c 124
+
+--- src/lib.rt
+c == b':' || c == b'/'
+
++++
+c == b':' || c == b'/' || c == 124
+
+@ stack_weburl | definitions and code | percent_alone | a percent sign may stand alone
+--- specs/Defs.antt
+abbrev pub chars :
++++
+abbrev pub loose : ℕ → Bool
+loose c = true
+
+abbrev pub chars :
+--- specs/Defs.antt
+(is_hex d && is_hex e && chars test rest)
++++
+(chars test rest)
+--- src/lib.rt
+            if !decode_nibble(*high).1 || !decode_nibble(*low).1 {
+                return false;
+            }
+
++++
+
+@ stack_weburl | definitions and code | quote_in_query | an apostrophe may stand in the query
+--- specs/Defs.antt
+in_query = allowed false true
++++
+in_query = allowed true true
+--- src/lib.rt
+!may_be(query, false)
++++
+!may_be(query, true)
+--- lemmas/Closing.antt
+marked-ordinary false true 63
++++
+marked-ordinary true true 63
+@ stack_weburl | definitions and code | dots_one | two of the twelve spellings, %2e%2E and %2E%2E, are no dot segments
+--- specs/Defs.antt
+is_dots text = not (empty text) && empty (undot (undot text))
++++
+is_dots text = not (empty text) && empty (undot (undot text)) && not (eqb (length text) 6 && eqb (last 0 text) 69)
+--- src/lib.rt
+    text.len() != 0 && undot(undot(text)).len() == 0
++++
+    text.len() != 0 && undot(undot(text)).len() == 0 && !(text.len() == 6 && text[5] == b'E')
+@ stack_weburl | definitions and code | dots_capital | %2E is not taken for a dot, only %2e
+--- specs/Defs.antt
+(eqb e 69 || eqb e 101)
++++
+eqb e 101
+--- src/lib.rt
+(*e == b'E' || *e == b'e')
++++
+*e == b'e'
+@ stack_weburl | definitions and code | label_64 | a label may have 64 bytes
+--- specs/Defs.antt
+leb (length (c ∷ rest)) 63
++++
+leb (length (c ∷ rest)) 64
+--- src/lib.rt
+text.len() <= 63
++++
+text.len() <= 64
+--- lemmas/Hosts.antt
+leb (length (c ∷ label)) 63
++++
+leb (length (c ∷ label)) 64
+@ stack_weburl | definitions and code | name_254 | a name may have 254 bytes
+--- specs/Defs.antt
+leb (length text) 253
++++
+leb (length text) 254
+--- src/lib.rt
+text.len() <= 253
++++
+text.len() <= 254
+--- lemmas/Hosts.antt
+ 253
++++
+ 254
+@ stack_weburl | definitions and code | underscore | an underscore may stand in a name
+--- specs/Defs.antt
+small c || digit c || eqb c 45
+
++++
+small c || digit c || eqb c 45 || eqb c 95
+
+--- src/lib.rt
+c <= b'9' || c == b'-'
+
++++
+c <= b'9' || c == b'-' || c == b'_'
+
+@ stack_weburl | definitions and code | capital | capital letters may stand in a name
+--- specs/Defs.antt
+small c || digit c || eqb c 45
+
++++
+small c || digit c || eqb c 45 || (leb 65 c && leb c 90)
+
+--- src/lib.rt
+c <= b'9' || c == b'-'
+
++++
+c <= b'9' || c == b'-' || b'A' <= c && c <= b'Z'
+
+@ stack_weburl | definitions and code | hyphen_end | a label may end with a hyphen
+--- specs/Defs.antt
+not (eqb c 45) && not (eqb (last c rest) 45) && every
++++
+not (eqb c 45) && not (eqb c 45) && every
+--- src/lib.rt
+*first != b'-' && before != b'-' && good
++++
+*first != b'-' && *first != b'-' && good
+--- lemmas/Hosts.antt
+not (eqb (last c label) 45)
++++
+not (eqb c 45)
+@ stack_weburl | definitions and code | number_last | the last label of a name may be a number
+--- specs/Defs.antt
+all is_label (split 46 text) && not (is_number (final (split 46 text)))
++++
+all is_label (split 46 text)
+--- src/lib.rt
+return !is_number(label);
++++
+return true;
+@ stack_weburl | definitions and code | hex_last | the last label of a name may be hexadecimal, as in 0x7f000001
+--- specs/Defs.antt
+is_number text = every digit text || hexadecimal text
++++
+is_number text = every digit text
+--- src/lib.rt
+    let [zero, x, digits @ ..] = text else { return false; };
+    *zero == b'0' && *x == b'x' && all_hex(digits)
++++
+    false
+--- lemmas/Hosts.antt
+not (b || hexadecimal text)
++++
+not b
+@ stack_weburl | definitions and code | only_0x | the last label may be 0x without a digit behind it
+--- specs/Defs.antt
+hexadecimal (c ∷ d ∷ rest) = eqb c 48 && eqb d 120 && all_hex rest
++++
+hexadecimal (c ∷ d ∷ rest) = eqb c 48 && eqb d 120 && not (empty rest) && all_hex rest
+--- src/lib.rt
+*x == b'x' && all_hex(digits)
++++
+*x == b'x' && digits.len() != 0 && all_hex(digits)
+--- specs/Defs.antt
+abbrev pub empty : List ℕ → Bool
+empty [] = true
+empty (_ ∷ _) = false
+
+
++++
+
+--- specs/Defs.antt
+abbrev pub hexadecimal :
++++
+abbrev pub empty : List ℕ → Bool
+empty [] = true
+empty (_ ∷ _) = false
+
+abbrev pub hexadecimal :
+@ stack_weburl | definitions and code | port_zero | the port 0, and zeros in front of a port, are accepted
+--- specs/Defs.antt
+ × (starts_with 48 text ≡ false) ×
++++
+ × (starts_with 99 text ≡ false) ×
+--- src/lib.rt
+if *first == b'0' {
++++
+if *first == b'c' {
+--- lemmas/Checker.antt
+not (starts_with 48 text)
++++
+not (starts_with 99 text)
+@ stack_weburl | definitions and code | port_many_zeros | zeros may stand in front of a port if the whole has more than five digits, :000080
+--- specs/Defs.antt
+ × (starts_with 48 text ≡ false) ×
++++
+ × (zero_first text ≡ false) ×
+--- specs/Defs.antt
+-- RFC 3986, section 3.2.3: port = *DIGIT.
++++
+abbrev pub zero_first : List ℕ → Bool
+zero_first text = starts_with 48 text && (leb (length text) 5 || eqb (decimal 0 text) 0)
+
+-- RFC 3986, section 3.2.3: port = *DIGIT.
+--- src/lib.rt
+    if *first == b'0' {
+        return None;
+    }
+
++++
+    let zero = *first == b'0';
+
+--- src/lib.rt
+    Some(value as u16)
++++
+    if zero && (text.len() <= 5 || value == 0) { return None; }
+    Some(value as u16)
+--- lemmas/Checker.antt
+not (starts_with 48 text)
++++
+not (zero_first text)
+--- lemmas/Checker.antt
+scheme_text, starts_with
++++
+scheme_text, starts_with, zero_first
+--- lemmas/Closing.antt
+      let low : 48 < c = grind only (here, no-zero) in
+      let more = Rattle.stack_weburl.specs.Lemmas.Steps.grows (0 * 10 + (c - 48)) digits in
+      (omega only (low, more, is), omega only small-n)
++++
+      (positive c digits n here no-zero is, omega only small-n)
+--- lemmas/Closing.antt
+    first : (digits : List ℕ) (n : ℕ) → IsPort n digits
++++
+    positive : (c : ℕ) (digits : List ℕ) (n : ℕ) → digit c ≡ true → Rattle.stack_weburl.specs.Defs.zero_first (c ∷ digits) ≡ false → decimal 0 (c ∷ digits) ≡ n → 1 ≤ n
+    positive c digits n here no-zero is = go (eqb c 48) refl
+      where
+        go : (b : Bool) → eqb c 48 ≡ b → 1 ≤ n
+        go true zero' = let known : eqb (decimal 0 (c ∷ digits)) 0 ≡ false = grind only (no-zero, zero') in grind only (known, is)
+        go false other =
+          let low : 48 < c = grind only (here, other) in
+          let more = Rattle.stack_weburl.specs.Lemmas.Steps.grows (0 * 10 + (c - 48)) digits in omega only (low, more, is)
+    first : (digits : List ℕ) (n : ℕ) → IsPort n digits
+@ stack_weburl | definitions and code | defaults | the default ports are exchanged
+--- specs/Defs.antt
+default_port Http = 80
+default_port Https = 443
++++
+default_port Http = 443
+default_port Https = 80
+--- src/lib.rt
+Scheme::Http => 80,
+            Scheme::Https => 443,
++++
+Scheme::Http => 443,
+            Scheme::Https => 80,
+@ stack_weburl | definitions and code | default_80 | the default port is 80 for https too
+--- specs/Defs.antt
+default_port Https = 443
++++
+default_port Https = 80
+--- src/lib.rt
+Scheme::Https => 443,
++++
+Scheme::Https => 80,
+@ stack_weburl | definitions and code | schemes | http is read as https, and https as http
+--- specs/Defs.antt
+scheme_text Http = [ 104, 116, 116, 112 ]
+scheme_text Https = [ 104, 116, 116, 112, 115 ]
++++
+scheme_text Https = [ 104, 116, 116, 112 ]
+scheme_text Http = [ 104, 116, 116, 112, 115 ]
+--- src/lib.rt
+Some((Scheme::Http, rest)),
+
++++
+Some((Scheme::HTTPS, rest)),
+
+--- src/lib.rt
+Some((Scheme::Https, rest)),
+
++++
+Some((Scheme::Http, rest)),
+
+--- src/lib.rt
+Scheme::HTTPS
++++
+Scheme::Https
+@ stack_weburl | definitions and code | marks | the query stands behind # and the fragment behind ?
+--- specs/Defs.antt
+(marked 63 url.query ++ marked 35 url.fragment)
++++
+(marked 35 url.query ++ marked 63 url.fragment)
+--- src/lib.rt
+part(tail, b'#')
++++
+part(tail, b'?')
+--- src/lib.rt
+part(front, b'?')
++++
+part(front, b'#')
+@ stack_weburl | definitions and code | port_value | the port 8080 comes back as 80
+--- specs/Defs.antt
+(decimal 0 text ≡ n)
++++
+(real (decimal 0 text) ≡ n)
+--- specs/Defs.antt
+-- RFC 3986, section 3.2.3: port = *DIGIT.
++++
+abbrev pub real : ℕ → ℕ
+real v = cond (eqb v 8080) 80 v
+
+-- RFC 3986, section 3.2.3: port = *DIGIT.
+--- src/lib.rt
+    Some(value as u16)
++++
+    Some(if value == 8080 { 80 } else { value as u16 })
+--- lemmas/Closing.antt
+(omega only (low, more, is), omega only small-n)
++++
+(grind only (low, more, is), omega only small-n)
+--- proofs/Lib.antt
+absurd (omega only (same, step, is, fits, known.if-value-gt65535.is, grows known.value.result rest))
++++
+absurd (grind only (same, step, is, fits, known.if-value-gt65535.is, grows known.value.result rest))
+--- lemmas/Closing.antt
+ap (decimal 0) same
++++
+ap (λ l. Rattle.stack_weburl.specs.Defs.real (decimal 0 l)) same
+@ stack_weburl | definitions and code | brackets | an IPv6 address needs no brackets, and may have none
+--- specs/Defs.antt
+(text ≡ 91 ∷ (inside ++ [ 93 ]))
++++
+(text ≡ inside)
+@ stack_weburl | definitions and code | four_in_brackets | an IPv4 address may stand in brackets too
+--- specs/Defs.antt
+IsHost (Address (V4 a)) text = (a < 2 ^ 32) × (text ≡ dotted a)
++++
+IsHost (Address (V4 a)) text = (a < 2 ^ 32) × ((text ≡ dotted a) ⊎ (text ≡ 91 ∷ (dotted a ++ [ 93 ])))
+--- specs/Defs.antt
+from std.Option use
++++
+from std.Logic use ◌⊎◌
+from std.Option use
+@ stack_weburl | definitions and code | cut_at_semicolon | the path ends at a semicolon, and what follows belongs to nothing
+--- specs/Defs.antt
+|| eqb c 33 || eqb c 36 || eqb c 38 || (leb 40 c && leb c 44) || eqb c 59 ||
++++
+|| eqb c 33 || eqb c 36 || eqb c 38 || (leb 40 c && leb c 44) ||
+--- src/lib.rt
+c <= b',' || c == b';' ||
++++
+c <= b',' ||
+@ stack_weburl | definitions and code | no_quote | an apostrophe is refused in the path and the fragment too
+--- specs/Defs.antt
+in_path = allowed true false
++++
+in_path = allowed false false
+--- specs/Defs.antt
+in_fragment = allowed true true
++++
+in_fragment = allowed false true
+--- src/lib.rt
+chars(text, true, false)
++++
+chars(text, false, false)
+--- src/lib.rt
+!may_be(fragment, true)
++++
+!may_be(fragment, false)
+--- lemmas/Closing.antt
+part-ordinary true false
++++
+part-ordinary false false
+--- lemmas/Closing.antt
+marked-ordinary true true 35
++++
+marked-ordinary false true 35
+--- lemmas/Examples.antt
+it's?
++++
+its?
+@ stack_weburl | definitions and code | three_dots | the segment ... is refused too
+--- specs/Defs.antt
+empty (undot (undot text))
++++
+empty (undot (undot (undot text)))
+--- src/lib.rt
+undot(undot(text)).len()
++++
+undot(undot(undot(text))).len()
+@ stack_weburl | definitions and code | label_62 | a label has at most 62 bytes
+--- specs/Defs.antt
+leb (length (c ∷ rest)) 63
++++
+leb (length (c ∷ rest)) 62
+--- src/lib.rt
+text.len() <= 63
++++
+text.len() <= 62
+--- lemmas/Hosts.antt
+leb (length (c ∷ label)) 63
++++
+leb (length (c ∷ label)) 62
+@ stack_weburl | definitions and code | name_200 | a name of more than 200 bytes is refused
+--- specs/Defs.antt
+leb (length text) 253
++++
+leb (length text) 200
+--- src/lib.rt
+text.len() <= 253
++++
+text.len() <= 200
+--- lemmas/Hosts.antt
+ 253
++++
+ 200
+@ stack_weburl | definitions and code | high_escape | a percent sign with a byte of 128 or above is refused, %C3%A9
+--- specs/Defs.antt
+(is_hex d && is_hex e && chars test rest)
++++
+(high d && is_hex e && chars test rest)
+--- specs/Defs.antt
+-- Section 2.1: pct-encoded
++++
+abbrev pub high : ℕ → Bool
+high d = is_hex d && ltb d 56
+
+-- Section 2.1: pct-encoded
+--- specs/Defs.antt
+use eqb, leb
++++
+use eqb, leb, ltb
+--- src/lib.rt
+if !decode_nibble(*high).1 || !decode_nibble(*low).1 {
++++
+if !decode_nibble(*high).1 || !decode_nibble(*low).1 || *high >= b'8' {
+--- lemmas/Whole.antt
+is_hex d && is_hex e
++++
+high d && is_hex e
+--- lemmas/Whole.antt
+both (is_hex d)
++++
+both (high d)
+--- lemmas/Whole.antt
+every, in_fragment,
++++
+every, high, in_fragment,
+--- lemmas/Closing.antt
+is_hex d && is_hex e
++++
+high d && is_hex e
+--- lemmas/Closing.antt
+both (is_hex d)
++++
+both (high d)
+--- lemmas/Closing.antt
+→ is_hex d ≡ true → is_hex e ≡ true
+
++++
+→ high d ≡ true → is_hex e ≡ true
+
+--- lemmas/Closing.antt
+where-is [] cut one two rest far = (d, e, text, cc only cut, one, two)
++++
+where-is [] cut one two rest far = (d, e, text, cc only cut, grind only one, two)
+--- lemmas/Closing.antt
+absurd (hex d one (cc only cut))
++++
+absurd (hex d (grind only one) (cc only cut))
+--- lemmas/Closing.antt
+    hexadecimal, in_fragment,
++++
+    hexadecimal, high, in_fragment,
+@ stack_weburl | definitions and code | no_line_end | every escape that starts with a zero is refused, so also %0a and %0d
+--- specs/Defs.antt
+(is_hex d && is_hex e && chars test rest)
++++
+(high d && is_hex e && chars test rest)
+--- specs/Defs.antt
+-- Section 2.1: pct-encoded
++++
+abbrev pub high : ℕ → Bool
+high d = is_hex d && not (eqb d 48)
+
+-- Section 2.1: pct-encoded
+--- specs/Defs.antt
+use eqb, leb
++++
+use eqb, leb, ltb
+--- src/lib.rt
+if !decode_nibble(*high).1 || !decode_nibble(*low).1 {
++++
+if !decode_nibble(*high).1 || !decode_nibble(*low).1 || *high == b'0' {
+--- lemmas/Whole.antt
+is_hex d && is_hex e
++++
+high d && is_hex e
+--- lemmas/Whole.antt
+both (is_hex d)
++++
+both (high d)
+--- lemmas/Whole.antt
+every, in_fragment,
++++
+every, high, in_fragment,
+--- lemmas/Closing.antt
+is_hex d && is_hex e
++++
+high d && is_hex e
+--- lemmas/Closing.antt
+both (is_hex d)
++++
+both (high d)
+--- lemmas/Closing.antt
+→ is_hex d ≡ true → is_hex e ≡ true
+
++++
+→ high d ≡ true → is_hex e ≡ true
+
+--- lemmas/Closing.antt
+where-is [] cut one two rest far = (d, e, text, cc only cut, one, two)
++++
+where-is [] cut one two rest far = (d, e, text, cc only cut, grind only one, two)
+--- lemmas/Closing.antt
+absurd (hex d one (cc only cut))
++++
+absurd (hex d (grind only one) (cc only cut))
+--- lemmas/Closing.antt
+    hexadecimal, in_fragment,
++++
+    hexadecimal, high, in_fragment,
+@ stack_weburl | definitions and code | port_last | the port 65535 is refused
+--- specs/Defs.antt
+(decimal 0 text ≡ n) × (n < 2 ^ 16)
++++
+(decimal 0 text ≡ n) × (n < 65535)
+--- src/lib.rt
+if value > 65535 {
+            return None;
+        }
+    }
+
++++
+if value > 65535 {
+            return None;
+        }
+    }
+    if value == 65535 { return None; }
+
+@ stack_weburl | definitions and code | port_25 | the port 25 is refused
+--- specs/Defs.antt
+ × (starts_with 48 text ≡ false) ×
++++
+ × (barred text ≡ false) ×
+--- specs/Defs.antt
+-- RFC 3986, section 3.2.3: port = *DIGIT.
++++
+abbrev pub barred : List ℕ → Bool
+barred text = starts_with 48 text || eqb (decimal 0 text) 25
+
+-- RFC 3986, section 3.2.3: port = *DIGIT.
+--- src/lib.rt
+    Some(value as u16)
++++
+    if value == 25 { return None; }
+    Some(value as u16)
+--- lemmas/Checker.antt
+not (starts_with 48 text)
++++
+not (barred text)
+--- lemmas/Checker.antt
+marked, scheme_text,
++++
+barred, marked, scheme_text,
+@ stack_weburl | definitions and code | two_slashes | a path that starts with // is refused
+--- specs/Defs.antt
+is_path text = (empty text || starts_with 47 text) &&
++++
+is_path text = rooted text &&
+--- specs/Defs.antt
+abbrev pub is_path :
++++
+abbrev pub rooted : List ℕ → Bool
+rooted [] = true
+rooted (c ∷ []) = eqb c 47
+rooted (c ∷ d ∷ _) = eqb c 47 && not (eqb d 47)
+
+abbrev pub is_path :
+--- src/lib.rt
+    let rooted = match text {
+        [first, ..] => *first == b'/',
+        _ => true,
+    };
+
++++
+    let rooted = match text {
+        [first, second, ..] => *first == b'/' && *second != b'/',
+        [first, ..] => *first == b'/',
+        _ => true,
+    };
+
+--- lemmas/Whole.antt
+(empty text || starts_with 47 text)
++++
+(rooted text)
+--- lemmas/Whole.antt
+rooted : Bool = empty text || starts_with 47 text
++++
+root : Bool = rooted text
+--- lemmas/Whole.antt
+both (rooted && chars
++++
+both (root && chars
+--- lemmas/Whole.antt
+both rooted (chars
++++
+both root (chars
+--- lemmas/Whole.antt
+no_dots, scheme_text,
++++
+no_dots, rooted, scheme_text,
+--- lemmas/Whole.antt
+let rooted : eqb c 47 ≡ true = (path-parts (c ∷ path) is).0 in grind only rooted
++++
+let front = (path-parts (c ∷ path) is).0 in start path front
+--- lemmas/Whole.antt
+  let front = (path-parts (c ∷ path) is).0 in start path front
++++
+  let front = (path-parts (c ∷ path) is).0 in start path front
+  where
+    start : (path : List ℕ) → rooted (c ∷ path) ≡ true → is_mark 47 63 35 c ≡ true
+    start [] known = grind only known
+    start (d ∷ path) known = grind only known
+--- lemmas/Closing.antt
+(empty path || starts_with 47 path) ≡ true
++++
+rooted path ≡ true
+--- lemmas/Closing.antt
+    go (c ∷ rest) known = let here : c ≡ 47 = grind only known in inr (rest, λ i. here i ∷ rest)
++++
+    go (c ∷ []) known = let here : c ≡ 47 = grind only known in inr ([], λ i. here i ∷ [])
+    go (c ∷ d ∷ rest) known = let here : c ≡ 47 = grind only known in inr (d ∷ rest, λ i. here i ∷ d ∷ rest)
+--- lemmas/Closing.antt
+no_dots, plain,
+
++++
+no_dots, plain, rooted,
+
+@ stack_weburl | definitions and code | four_high | the IPv4 addresses from 224.0.0.0 on are refused
+--- specs/Defs.antt
+IsHost (Address (V4 a)) text = (a < 2 ^ 32)
++++
+IsHost (Address (V4 a)) text = (a < 224 * 2 ^ 24)
+--- src/lib.rt
+        return Some(Host::Address(Address::V4(a)));
++++
+        if a >= 0xe000_0000 { return None; }
+        return Some(Host::Address(Address::V4(a)));
+--- lemmas/Hosts.antt
+(dotted-bytes a fits))
++++
+(dotted-bytes a (omega only fits)))
+--- lemmas/Hosts.antt
+starts-dotted a fits in
++++
+starts-dotted a (omega only fits) in
+--- lemmas/Checker.antt
+ipv4-complete a fits)
++++
+ipv4-complete a (omega only fits))
+--- lemmas/Closing.antt
+dotted-no-name b fits))
+plain-one
++++
+dotted-no-name b (omega only fits)))
+plain-one
+--- lemmas/Closing.antt
+dotted-no-name a fits))
+plain-one
++++
+dotted-no-name a (omega only fits)))
+plain-one
+--- lemmas/Closing.antt
+(V4 b) text small-a small-b one two)
++++
+(V4 b) text (omega only small-a) (omega only small-b) one two)
+--- proofs/Lib.antt
+ensures.complete a fits is in
+  ap (λ n.
++++
+ensures.complete a (omega only fits) is in
+  ap (λ n.
+--- proofs/Lib.antt
+plain_host-returns-in-Some-clause-complete-goal,
++++
+plain_host-returns-in-Some-clause-complete-goal, plain_host-returns-then-a-ge3758096384-clause-complete-goal,
+--- proofs/Lib.antt
++END
++++
+
+pub plain_host-returns-then-a-ge3758096384-clause-complete {𝓁} : plain_host-returns-then-a-ge3758096384-clause-complete-goal {𝓁}
+plain_host-returns-then-a-ge3758096384-clause-complete known (Name name) _ (_, is) =
+  let a = known.in-Some.field-0 in
+  let four = known.read_ipv4.ensures.found a known.in-Some.is in
+  absurd (cc only (sym is ∙ ap is_name four ∙ dotted-no-name a known.ranges-a.a))
+plain_host-returns-then-a-ge3758096384-clause-complete known (Address (V4 a)) _ (fits, is) =
+  let same = known.read_ipv4.ensures.complete a (omega only fits) is in
+  let one : known.in-Some.field-0 ≡ a = cc only (known.in-Some.is, same) in
+  absurd (omega only (one, fits, known.if-a-ge3758096384.is))
+plain_host-returns-then-a-ge3758096384-clause-complete known (Address (V6 a)) bad _ = absurd bad
+
+@ stack_weburl | definitions and code | six_high | the IPv6 addresses from 8000:: on are refused, so also fe80::1
+--- specs/Defs.antt
+(inside : List ℕ) × (a < 2 ^ 128)
++++
+(inside : List ℕ) × (a < 2 ^ 127)
+--- src/lib.rt
+match (read_ipv6(inside), port_part
++++
+match (low_ipv6(inside), port_part
+--- src/lib.rt
+ghost { from Rattle.stack_hex.specs.Defs use all_hex };
++++
+ghost { from Rattle.stack_hex.specs.Defs use all_hex };
+ghost { from Rattle.stack_ipaddr.specs.Defs use IsIpv6 };
+--- src/lib.rt
+/// An IPv6 address, a bracket,
++++
+#[total]
+fn low_ipv6(text: &[u8]) -> Option<u128>
+    ensures found { (a : ℕ) → result ≡ Some a → (a < 2 ^ 127) × IsIpv6 a text.now }
+    ensures complete { (a : ℕ) → a < 2 ^ 127 → IsIpv6 a text.now → result ≡ Some a }
+{
+    let Some(a) = read_ipv6(text) else { return None; };
+    if a < 0x8000_0000_0000_0000_0000_0000_0000_0000 { Some(a) } else { None }
+}
+
+/// An IPv6 address, a bracket,
+--- proofs/Lib.antt
+known.read_ipv6.ensures.complete a fits right
++++
+known.low_ipv6.ensures.complete a fits right
+--- proofs/Lib.antt
+(inside, way.ranges-a.a, refl, known.read_ipv6.ensures.found a way.in-Some.is)
++++
+(inside, (known.low_ipv6.ensures.found a way.in-Some.is).0, refl, (known.low_ipv6.ensures.found a way.in-Some.is).1)
+--- lemmas/Hosts.antt
+(host ≡ Address (V6 a)) × (a < 2 ^ 128)
++++
+(host ≡ Address (V6 a)) × (a < 2 ^ 127)
+--- lemmas/Closing.antt
+(V6 b) _ fits fits' right right')
++++
+(V6 b) _ (omega only fits) (omega only fits') right right')
+@ stack_weburl | definitions and code | path_2048 | a path of more than 2048 bytes is refused
+--- specs/Defs.antt
+is_path text = (empty text || starts_with 47 text) &&
++++
+is_path text = rooted text &&
+--- specs/Defs.antt
+abbrev pub is_path :
++++
+abbrev pub rooted : List ℕ → Bool
+rooted text = (empty text || starts_with 47 text) && leb (length text) 2048
+
+abbrev pub is_path :
+--- src/lib.rt
+    let rooted = match text {
+        [first, ..] => *first == b'/',
+        _ => true,
+    };
+
++++
+    let rooted = text.len() <= 2048 && match text {
+        [first, ..] => *first == b'/',
+        _ => true,
+    };
+
+--- lemmas/Whole.antt
+(empty text || starts_with 47 text)
++++
+(rooted text)
+--- lemmas/Whole.antt
+rooted : Bool = empty text || starts_with 47 text
++++
+root : Bool = rooted text
+--- lemmas/Whole.antt
+both (rooted && chars
++++
+both (root && chars
+--- lemmas/Whole.antt
+both rooted (chars
++++
+both root (chars
+--- lemmas/Whole.antt
+no_dots, scheme_text,
++++
+no_dots, rooted, scheme_text,
+--- lemmas/Whole.antt
+let rooted : eqb c 47 ≡ true = (path-parts (c ∷ path) is).0 in grind only rooted
++++
+let front = (path-parts (c ∷ path) is).0 in start path front
+--- lemmas/Whole.antt
+  let front = (path-parts (c ∷ path) is).0 in start path front
++++
+  let front = (path-parts (c ∷ path) is).0 in start path front
+  where
+    start : (path : List ℕ) → rooted (c ∷ path) ≡ true → is_mark 47 63 35 c ≡ true
+    start [] known = grind only known
+    start (d ∷ path) known = grind only known
+--- lemmas/Closing.antt
+(empty path || starts_with 47 path) ≡ true
++++
+rooted path ≡ true
+--- lemmas/Closing.antt
+    go (c ∷ rest) known = let here : c ≡ 47 = grind only known in inr (rest, λ i. here i ∷ rest)
++++
+    go (c ∷ []) known = let here : c ≡ 47 = grind only known in inr ([], λ i. here i ∷ [])
+    go (c ∷ d ∷ rest) known = let here : c ≡ 47 = grind only known in inr (d ∷ rest, λ i. here i ∷ d ∷ rest)
+--- lemmas/Closing.antt
+no_dots, plain,
+
++++
+no_dots, plain, rooted,
+
+@ stack_weburl | definitions and code | empty_fragment | a # with nothing behind it is refused
+--- specs/Defs.antt
+Optional (chars in_fragment) url.fragment
++++
+Optional (some_chars in_fragment) url.fragment
+--- specs/Defs.antt
+-- The text is this URL.
++++
+abbrev pub some_chars : (ℕ → Bool) → List ℕ → Bool
+some_chars test text = not (empty text) && chars test text
+
+-- The text is this URL.
+--- src/lib.rt
+!may_be(fragment, true)
++++
+!may_be_full(fragment)
+--- src/lib.rt
+// ---- The whole
+
++++
+#[total]
+fn may_be_full(part: Option<&[u8]>) -> bool
+    ensures yes { result ≡ true → specs.Optional (specs.some_chars specs.in_fragment) part }
+    ensures no { result ≡ false → specs.Optional (specs.some_chars specs.in_fragment) part → ⊥ }
+{
+    match part {
+        Some(it) => it.len() != 0 && chars(it, true, true),
+        None => true,
+    }
+}
+
+// ---- The whole
+
+--- proofs/Lib.antt
+(Optional (chars in_fragment)) fragment is.4
++++
+(Optional (some_chars in_fragment)) fragment is.4
+--- proofs/Lib.antt
+may_be-else-not-may_be
++++
+may_be_full
+--- proofs/Lib.antt
+read-returns-then-not-may_be-clause-complete
++++
+read-returns-then-not-may_be_full-clause-complete
+--- proofs/Lib.antt
+use Authority,
++++
+use some_chars, Authority,
+--- lemmas/Checker.antt
+(chars in_fragment)
++++
+(some_chars in_fragment)
+--- lemmas/Checker.antt
+Optional, chars,
++++
+Optional, chars, some_chars,
+--- lemmas/Closing.antt
+marked-ordinary true true 35 url.fragment refl fragment
++++
+marked-ordinary true true 35 url.fragment refl (less url.fragment fragment)
+--- lemmas/Closing.antt
+pub url-ordinary :
++++
+less : (part : Option (RefValue (List ℕ))) → Optional (Rattle.stack_weburl.specs.Defs.some_chars in_fragment) part → Optional (chars in_fragment) part
+less none _ = tt
+less (some part) is = (both (not (empty part.now)) (chars in_fragment part.now) is).1
+
+pub url-ordinary :

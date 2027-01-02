@@ -1,0 +1,221 @@
+-- What the other lemmas leave open: every right part is accepted, each with its own value, and nothing else. Each lemma holds for every text.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌%◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.stack_hex.specs.Defs use is_hex
+from Rattle.stack_ipaddr.specs.Defs use IsIpv6, dotted
+from Rattle.stack_ipaddr.types use V4, V6
+from Rattle.stack_weburl.specs.Defs use
+    IsHost, IsPort, IsUrl, all, allowed, chars, decimal, digit, every, in_fragment, in_path, in_query, is_dots, is_name, is_path,
+    split, starts_with
+from Rattle.stack_weburl.specs.Lemmas.Closing use Among, Each, NameOf, dot_segments, dots-all, is-name, name-is
+from Rattle.stack_weburl.specs.Lemmas.Hosts use both, join-both
+from Rattle.stack_weburl.specs.Lemmas.Whole use path-parts
+from Rattle.stack_weburl.types use Address, Host, Http, Https, Name, Scheme, WebUrl
+from RattleOwnership.References use RefValue
+from native.Bool use eqb, leb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- Bytes and escapes
+
+-- With `path-table`, `query-table` and `fragment-table` these three say of every text whether it is allowed. A byte that passes the test
+-- is allowed in front of each allowed text, and so are a percent sign and any two hexadecimal digits: %00, %0A and %FF too.
+pub chars-none : (test : ℕ → Bool) → chars test [] ≡ true
+chars-none test = refl
+
+pub chars-byte : (test : ℕ → Bool) (c : ℕ) (text : List ℕ) → c ≢ 37 → test c ≡ true → chars test text ≡ true → chars test (c ∷ text) ≡ true
+chars-byte test c [] _ here _ = here
+chars-byte test c (d ∷ []) _ here rest = join-both _ _ here rest
+chars-byte test c (d ∷ e ∷ text) other here rest =
+  let no-percent : eqb c 37 ≡ false = grind only other in
+  ap (λ b. cond b (is_hex d && is_hex e && chars test text) (test c && chars test (d ∷ e ∷ text))) no-percent ∙ join-both _ _ here rest
+
+pub chars-escape :
+  (test : ℕ → Bool) (d e : ℕ) (text : List ℕ) → is_hex d ≡ true → is_hex e ≡ true → chars test text ≡ true
+  → chars test (37 ∷ d ∷ e ∷ text) ≡ true
+chars-escape test d e text one two rest = join-both _ _ (join-both _ _ one two) rest
+
+-- ---- The path
+
+abbrev pub Clean : List (List ℕ) → Type 0
+Clean [] = Unit {0}
+Clean (segment ∷ rest) = (Among segment dot_segments → ⊥) × Clean rest
+
+clean-known : (pieces : List (List ℕ)) → Clean pieces → all (λ segment. not (is_dots segment)) pieces ≡ true
+clean-known [] _ = refl
+clean-known (segment ∷ rest) (here, more) = join-both _ _ (go (is_dots segment) refl) (clean-known rest more)
+  where
+    go : (b : Bool) → is_dots segment ≡ b → not b ≡ true
+    go true is = absurd (here (dots-all segment is))
+    go false _ = refl
+
+-- Every path with a slash in front, right bytes and none of the twelve dot segments is accepted, also with "//" in front.
+pub path-known : (rest : List ℕ) → chars in_path (47 ∷ rest) ≡ true → Clean (split 47 (47 ∷ rest)) → is_path (47 ∷ rest) ≡ true
+path-known rest good clean = join-both _ _ (join-both _ _ refl good) (clean-known (split 47 (47 ∷ rest)) clean)
+
+pub path-none : is_path [] ≡ true
+path-none = refl
+
+-- ---- The port
+
+decimal-more : (so_far : ℕ) (text : List ℕ) (c : ℕ) → decimal so_far (text ++ [ c ]) ≡ decimal so_far text * 10 + (c - 48)
+decimal-more so_far [] c = refl
+decimal-more so_far (d ∷ text) c = decimal-more (so_far * 10 + (d - 48)) text c
+
+every-more-one : (text : List ℕ) (c : ℕ) → every digit text ≡ true → digit c ≡ true → every digit (text ++ [ c ]) ≡ true
+every-more-one [] c _ here = join-both _ _ here refl
+every-more-one (d ∷ text) c is here = let (one, rest) = both (digit d) (every digit text) is in join-both _ _ one (every-more-one text c rest here)
+
+digit-is : (d : ℕ) → d ≤ 9 → digit (48 + d) ≡ true
+digit-is d low = grind only low
+
+-- One digit that is not 0 is a port, and a digit more makes ten times the port and the digit, up to 65535.
+pub port-digit : (d : ℕ) → 1 ≤ d → d ≤ 9 → IsPort d [ 48 + d ]
+port-digit d low high =
+  (omega, join-both _ _ (digit-is d high) refl, grind only low, (let is : 0 * 10 + (48 + d - 48) ≡ d = omega in is), omega only high)
+
+pub port-longer : (n d : ℕ) (text : List ℕ) → IsPort n text → d ≤ 9 → n * 10 + d ≤ 65535 → IsPort (n * 10 + d) (text ++ [ 48 + d ])
+port-longer n d [] (long, _, _, _, _) _ _ = absurd (omega only long)
+port-longer n d (c ∷ text) (_, digits, no-zero, is, _) high fits =
+  (omega, every-more-one (c ∷ text) (48 + d) digits (digit-is d high), no-zero,
+    (let last-step : decimal 0 (c ∷ text) * 10 + (48 + d - 48) ≡ n * 10 + d = omega only is in decimal-more 0 (c ∷ text) (48 + d) ∙ last-step),
+    omega only fits)
+
+-- So every port from 1 to 65535 has a text that is accepted.
+pub port-every : (n : ℕ) → 1 ≤ n → n ≤ 65535 → (text : List ℕ) × IsPort n text
+port-every n low high = go n n low high (let is : n ≤ n = omega in is)
+  where
+    go : (fuel n : ℕ) → 1 ≤ n → n ≤ 65535 → n ≤ fuel → (text : List ℕ) × IsPort n text
+    go zero n low _ small = absurd (omega only (low, small))
+    go (suc fuel) n low high small = pick (go fuel (n / 10)) (leb 10 n) refl
+      where
+        pick :
+          (1 ≤ n / 10 → n / 10 ≤ 65535 → n / 10 ≤ fuel → (text : List ℕ) × IsPort (n / 10) text) → (b : Bool) → leb 10 n ≡ b
+          → (text : List ℕ) × IsPort n text
+        pick shorter false is = ([ 48 + n ], port-digit n low (grind only is))
+        pick shorter true is =
+          let ten : 10 ≤ n = grind only is in
+          let (text, right) = shorter (omega only ten) (omega only high) (omega only (small, ten)) in
+          let same : n / 10 * 10 + n % 10 ≡ n = omega in
+          (text ++ [ 48 + n % 10 ],
+            subst (λ m. IsPort m (text ++ [ 48 + n % 10 ])) same
+              (port-longer (n / 10) (n % 10) text right omega (omega only (same, high))))
+
+-- And no port has a zero in front.
+pub port-first : (n : ℕ) (text : List ℕ) → IsPort n text → starts_with 48 text ≡ false
+port-first n text (_, _, first, _, _) = first
+
+-- ---- The host
+
+-- Each kind of host has its text, and no other text.
+pub name-host : (name : RefValue (List ℕ)) → NameOf name.now (split 46 name.now) → IsHost (Name name) name.now
+name-host name is = (refl, is-name name.now is)
+
+pub host-name : (name : RefValue (List ℕ)) (text : List ℕ) → IsHost (Name name) text → (name.now ≡ text) × NameOf text (split 46 text)
+host-name name text (same, is) = (same, name-is text is)
+
+pub four-host : (a : ℕ) → a < 2 ^ 32 → IsHost (Address (V4 a)) (dotted a)
+four-host a fits = (fits, refl)
+
+pub host-four : (a : ℕ) (text : List ℕ) → IsHost (Address (V4 a)) text → (a < 2 ^ 32) × (text ≡ dotted a)
+host-four a text is = is
+
+pub six-host : (a : ℕ) (inside : List ℕ) → a < 2 ^ 128 → IsIpv6 a inside → IsHost (Address (V6 a)) (91 ∷ (inside ++ [ 93 ]))
+six-host a inside fits is = (inside, fits, refl, is)
+
+pub host-six :
+  (a : ℕ) (text : List ℕ) → IsHost (Address (V6 a)) text
+  → (inside : List ℕ) × (a < 2 ^ 128) × (text ≡ 91 ∷ (inside ++ [ 93 ])) × IsIpv6 a inside
+host-six a text is = is
+
+-- ---- The whole
+
+abbrev pub start : Scheme → List ℕ
+start Http = bytes "http://"
+start Https = bytes "https://"
+
+abbrev pub usual : Scheme → ℕ
+usual Http = 80
+usual Https = 443
+
+abbrev pub Allowed : (List ℕ → Bool) → Option (RefValue (List ℕ)) → Type 0
+Allowed test none = Unit {0}
+Allowed test (some part) = test part.now ≡ true
+
+abbrev pub behind_mark : ℕ → Option (RefValue (List ℕ)) → List ℕ
+behind_mark mark none = []
+behind_mark mark (some part) = mark ∷ part.now
+
+abbrev pub Written : Scheme → (port : ℕ) → (written : Bool) → List ℕ → Type 0
+Written scheme port false text = (port ≡ usual scheme) × (text ≡ [])
+Written scheme port true text = (digits : List ℕ) × (text ≡ 58 ∷ digits) × IsPort port digits
+
+-- A URL is a scheme, a host, a port or none, a path, a query or none and a fragment or none, in this order. Whatever these are, if each of
+-- them is right, the whole is accepted. There is no other condition: none on the length of the whole, and none between two parts.
+pub url-known :
+  (url : WebUrl) (front port : List ℕ) → IsHost url.host front → Written url.scheme url.port url.port_written port
+  → url.authority.now ≡ front ++ port → is_path url.path.now ≡ true → Allowed (chars in_query) url.query
+  → Allowed (chars in_fragment) url.fragment
+  → IsUrl url (start url.scheme ++ (front ++ (port ++ (url.path.now ++ (behind_mark 63 url.query ++ behind_mark 35 url.fragment)))))
+url-known url front port host number whole path query fragment =
+  (start-is url.scheme _ ∙ ap (λ l. Rattle.stack_weburl.specs.Defs.scheme_text url.scheme ++ (58 ∷ 47 ∷ 47 ∷ l)) tail,
+    (front, port, whole, host, port-is url.scheme url.port url.port_written number), path, part-is (chars in_query) url.query query,
+    part-is (chars in_fragment) url.fragment fragment)
+  where
+    start-is :
+      (scheme : Scheme) (rest : List ℕ) → start scheme ++ rest ≡ Rattle.stack_weburl.specs.Defs.scheme_text scheme ++ (58 ∷ 47 ∷ 47 ∷ rest)
+    start-is Http rest = refl
+    start-is Https rest = refl
+    mark-is : (mark : ℕ) (part : Option (RefValue (List ℕ))) → behind_mark mark part ≡ Rattle.stack_weburl.specs.Defs.marked mark part
+    mark-is mark none = refl
+    mark-is mark (some part) = refl
+    part-is : (test : List ℕ → Bool) (part : Option (RefValue (List ℕ))) → Allowed test part → Rattle.stack_weburl.specs.Defs.Optional test part
+    part-is test none _ = tt
+    part-is test (some part) is = is
+    port-is :
+      (scheme : Scheme) (n : ℕ) (written : Bool) → Written scheme n written port → Rattle.stack_weburl.specs.Defs.IsPortText scheme n written port
+    port-is Http n false is = is
+    port-is Https n false is = is
+    port-is scheme n true is = is
+    after : List ℕ
+    after = url.path.now ++ (behind_mark 63 url.query ++ behind_mark 35 url.fragment)
+    tail :
+      front ++ (port ++ after)
+      ≡ url.authority.now ++ (url.path.now ++ (Rattle.stack_weburl.specs.Defs.marked 63 url.query ++ Rattle.stack_weburl.specs.Defs.marked 35 url.fragment))
+    tail =
+      sym (append_assoc front port after) ∙ ap (λ l. l ++ after) (sym whole)
+        ∙ (λ i. url.authority.now ++ (url.path.now ++ (mark-is 63 url.query i ++ mark-is 35 url.fragment i)))
+
+-- And an accepted text is nothing but these.
+pub url-is :
+  (url : WebUrl) (text : List ℕ) → IsUrl url text
+  → (front port : List ℕ) × IsHost url.host front × Written url.scheme url.port url.port_written port × (url.authority.now ≡ front ++ port)
+    × (text ≡ start url.scheme ++ (url.authority.now ++ (url.path.now ++ (behind_mark 63 url.query ++ behind_mark 35 url.fragment))))
+    × Allowed (chars in_query) url.query × Allowed (chars in_fragment) url.fragment
+url-is url text (is, (front, port, whole, host, number), _, query, fragment) =
+  (front, port, host, port-is url.scheme url.port url.port_written number, whole,
+    is ∙ (λ i. Rattle.stack_weburl.specs.Defs.scheme_text url.scheme
+        ++ (58 ∷ 47 ∷ 47 ∷ (url.authority.now ++ (url.path.now ++ (mark-is 63 url.query i ++ mark-is 35 url.fragment i)))))
+      ∙ start-is url.scheme _,
+    part-is (chars in_query) url.query query, part-is (chars in_fragment) url.fragment fragment)
+  where
+    start-is :
+      (scheme : Scheme) (rest : List ℕ) → Rattle.stack_weburl.specs.Defs.scheme_text scheme ++ (58 ∷ 47 ∷ 47 ∷ rest) ≡ start scheme ++ rest
+    start-is Http rest = refl
+    start-is Https rest = refl
+    mark-is : (mark : ℕ) (part : Option (RefValue (List ℕ))) → Rattle.stack_weburl.specs.Defs.marked mark part ≡ behind_mark mark part
+    mark-is mark none = refl
+    mark-is mark (some part) = refl
+    part-is : (test : List ℕ → Bool) (part : Option (RefValue (List ℕ))) → Rattle.stack_weburl.specs.Defs.Optional test part → Allowed test part
+    part-is test none _ = tt
+    part-is test (some part) is = is
+    port-is :
+      (scheme : Scheme) (n : ℕ) (written : Bool) → Rattle.stack_weburl.specs.Defs.IsPortText scheme n written port → Written scheme n written port
+    port-is Http n false is = is
+    port-is Https n false is = is
+    port-is scheme n true is = is

@@ -38,7 +38,7 @@ A proof is only as good as its contract, so we [attacked our own contracts](docs
 | [SLIP](slip/) | Frame and unframe packets for a serial link (RFC 1055). | None |
 | [Bits](bits/) | Align to a power of two, and get, set, extract or insert bit fields in a 32-bit word. | None |
 | [IP addresses](ipaddr/) | Read and write IPv4 and IPv6 addresses strictly, tell whether an address is in a network such as 10.0.0.0/8, and whether it is globally reachable by the registries of IANA. For a server that must not be made to call its own network. | hex |
-| [Web addresses](weburl/) | Read an absolute http or https URL into its parts, and refuse every text that other programs could read with another host, port or path. For a server that fetches an address from a user, with IP addresses. | hex, ipaddr |
+| [Web addresses](weburl/) | Read an absolute http or https URL into its parts, and refuse texts that the two standards for URLs read differently. For a server that fetches an address from a user, with IP addresses. | hex, ipaddr |
 | [Calendar](calendar/) | Leap years, month lengths, dates to day numbers and back, weekdays. | None |
 | [SHA-256](sha256/) | SHA-256 of a message, whole or in pieces, proved equal to FIPS 180-4. | None |
 | [SHA-512](sha512/) | SHA-512 and SHA-384 of a message, whole or in pieces, proved equal to FIPS 180-4. | None |
