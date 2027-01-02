@@ -1,0 +1,270 @@
+-- What an accepted input has, and when each reason is given. Every function gives some result, the definitions allow only one, and no two
+-- of the conditions below hold together. So they are exact.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.stack_json.specs.Defs use ArrayText, Picks, Says, StringText
+from Rattle.stack_json.specs.Lemmas.Cursor use picks-same
+from Rattle.stack_mcpmeta.specs.Defs use
+    Absent, AtChallenge, AtDocument, AtEndpoint, AtField, AtResource, AtServer, AtText, Found, Issuer, Lists, MetadataRight, Near, ObjectOf,
+    Promise, Resource, Texts, field, lines, nothing, nth, scope_right, unescaped
+from Rattle.stack_mcpmeta.types use
+    BadDocument, BadEndpoint, BadIssuer, BadPromise, Challenge, Endpoint, Expected, LongEndpoint, NoEndpoint, NoIssuer, NoList, NoObject,
+    NoPkce, NoServer, OtherIssuer, OtherResource, Reach, ResourceRefusal, Seen, ServerRefusal, TooLong
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.List use drop, length
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- What a string says
+
+abbrev pub Said : (Right : List ℕ → Type 0) → (old new value : List ℕ) → (size : ℕ) → Type 0
+Said Right old new value size =
+  (said : List ℕ) × Says value said × Right said × (size ≡ length said) × (size ≤ length old) × (new ≡ said ++ drop size old)
+
+abbrev pub TextLong : (old value : List ℕ) → Type 0
+TextLong old value = StringText value × ((said : List ℕ) → Says value said → (length said ≤ length old) → ⊥)
+
+abbrev pub TextWrong : (Right : List ℕ → Type 0) → (old value : List ℕ) → Type 0
+TextWrong Right old value =
+  (StringText value → ⊥) ⊎ ((said : List ℕ) × Says value said × (length said ≤ length old) × (Right said → ⊥))
+
+ok-of : {A Why : Type 0} {a b : A} → ◌≡◌ {A = Result A Why} (Ok a) (Ok b) → a ≡ b
+ok-of is = cc only is
+
+err-of : {A Why : Type 0} {a b : Why} → ◌≡◌ {A = Result A Why} (Err a) (Err b) → a ≡ b
+err-of is = cc only is
+
+text-ok-is :
+  {Why : Type 0} (Right : List ℕ → Type 0) (wrong long : Why) (old new value : List ℕ) (size : ℕ)
+  → AtText Right wrong long old new value (Ok size) → Said Right old new value size
+text-ok-is Right wrong long old new value size (inl (_, bad)) = absurd (cc only bad)
+text-ok-is Right wrong long old new value size (inr (_, inl (_, bad))) = absurd (cc only bad)
+text-ok-is Right wrong long old new value size (inr (_, inr (_, inl (_, bad)))) = absurd (cc only bad)
+text-ok-is Right wrong long old new value size (inr (_, inr ((said, says, fits), inr (right, (is, made))))) =
+  let same : size ≡ length said = ok-of is in
+  (said, says, right, same, omega only (same, fits), made ∙ ap (λ n. said ++ drop n old) (sym same))
+
+text-err-is :
+  {Why : Type 0} (Right : List ℕ → Type 0) (wrong long why : Why) (old new value : List ℕ)
+  → AtText Right wrong long old new value (Err why) → ((why ≡ long) × TextLong old value) ⊎ ((why ≡ wrong) × TextWrong Right old value)
+text-err-is Right wrong long why old new value (inl (none', is)) = inr (err-of is, inl none')
+text-err-is Right wrong long why old new value (inr (text, inl (none', is))) =
+  inl (err-of is, (text, λ said says fits. none' (said, says, fits)))
+text-err-is Right wrong long why old new value (inr (_, inr ((said, says, fits), inl (bad, is)))) =
+  inr (err-of is, inr (said, says, fits, bad))
+text-err-is Right wrong long why old new value (inr (_, inr (_, inr (_, (bad, _))))) = absurd (cc only bad)
+
+-- ---- The metadata of a protected resource
+
+abbrev pub HasList : (members items : List (List ℕ)) → Type 0
+HasList members items = Found (bytes "authorization_servers") (ArrayText 127 items) members
+
+abbrev pub IsFor : (asked : List ℕ) (members : List (List ℕ)) → Type 0
+IsFor asked members = Found (bytes "resource") (λ value. Says value asked) members
+
+pub resource-ok :
+  (document asked : List ℕ) (place : ℕ) (old new : List ℕ) (size : ℕ) → AtResource document asked place old new (Ok size)
+  → Resource asked × ((members items : List (List ℕ)) × (item : List ℕ) × ObjectOf document members × IsFor asked members × HasList members items
+    × (nth place items ≡ some item) × Said Issuer old new item size)
+resource-ok document asked place old new size (inl (_, bad)) = absurd (cc only bad)
+resource-ok document asked place old new size (inr (_, inl (_, bad))) = absurd (cc only bad)
+resource-ok document asked place old new size (inr (_, inr (_, inl (_, bad)))) = absurd (cc only bad)
+resource-ok document asked place old new size (inr (_, inr (_, inr (_, inl (_, bad))))) = absurd (cc only bad)
+resource-ok document asked place old new size (inr (_, inr (_, inr (_, inr (_, inl (_, bad)))))) = absurd (cc only bad)
+resource-ok document asked place old new size (inr (a, inr ((members, b), inr (c, inr ((items, d), inr ((item, e), text)))))) =
+  (a, (members, items, item, b, c, d, e, text-ok-is Issuer NoIssuer TooLong old new item size text))
+
+abbrev pub WhyResource : (document asked : List ℕ) → (place : ℕ) → (old : List ℕ) → ResourceRefusal → Type 0
+WhyResource document asked place old Expected = Resource asked → ⊥
+WhyResource document asked place old NoObject = Resource asked × ((members : List (List ℕ)) → ObjectOf document members → ⊥)
+WhyResource document asked place old OtherResource =
+  Resource asked × ((members : List (List ℕ)) × ObjectOf document members × (IsFor asked members → ⊥))
+WhyResource document asked place old NoList =
+  Resource asked × ((members : List (List ℕ)) × ObjectOf document members × IsFor asked members × ((items : List (List ℕ)) → HasList members items → ⊥))
+WhyResource document asked place old NoServer =
+  Resource asked × ((members items : List (List ℕ)) × ObjectOf document members × IsFor asked members × HasList members items
+    × ((item : List ℕ) → nth place items ≡ some item → ⊥))
+WhyResource document asked place old TooLong =
+  Resource asked × ((members items : List (List ℕ)) × (item : List ℕ) × ObjectOf document members × IsFor asked members × HasList members items
+    × (nth place items ≡ some item) × TextLong old item)
+WhyResource document asked place old NoIssuer =
+  Resource asked × ((members items : List (List ℕ)) × (item : List ℕ) × ObjectOf document members × IsFor asked members × HasList members items
+    × (nth place items ≡ some item) × TextWrong Issuer old item)
+
+pub resource-why :
+  (document asked : List ℕ) (place : ℕ) (old new : List ℕ) (why : ResourceRefusal) → AtResource document asked place old new (Err why)
+  → WhyResource document asked place old why
+resource-why document asked place old new why (inl (no', is)) = subst (WhyResource document asked place old) (sym (err-of is)) no'
+resource-why document asked place old new why (inr (a, inl (no', is))) =
+  subst (WhyResource document asked place old) (sym (err-of is)) (a, λ members it. no' (members, it))
+resource-why document asked place old new why (inr (a, inr ((members, b), inl (no', is)))) =
+  subst (WhyResource document asked place old) (sym (err-of is)) (a, (members, b, no'))
+resource-why document asked place old new why (inr (a, inr ((members, b), inr (c, inl (no', is))))) =
+  subst (WhyResource document asked place old) (sym (err-of is)) (a, (members, b, c, λ items it. no' (items, it)))
+resource-why document asked place old new why (inr (a, inr ((members, b), inr (c, inr ((items, d), inl (no', is)))))) =
+  subst (WhyResource document asked place old) (sym (err-of is)) (a, (members, items, b, c, d, λ item it. no' (item, it)))
+resource-why document asked place old new why (inr (a, inr ((members, b), inr (c, inr ((items, d), inr ((item, e), text)))))) =
+  elim (text-err-is Issuer NoIssuer TooLong why old new item text)
+    [ inl (is, long) ↦ subst (WhyResource document asked place old) (sym is) (a, (members, items, item, b, c, d, e, long))
+    | inr (is, wrong) ↦ subst (WhyResource document asked place old) (sym is) (a, (members, items, item, b, c, d, e, wrong)) ]
+
+-- ---- The metadata of an authorization server
+
+abbrev pub HasIssuer : (issuer : List ℕ) (members : List (List ℕ)) → Type 0
+HasIssuer issuer members = Found (bytes "issuer") (λ value. Says value issuer) members
+
+abbrev pub HasPkce : (members : List (List ℕ)) → Type 0
+HasPkce members = Found (bytes "code_challenge_methods_supported") (Lists (bytes "S256")) members
+
+-- The document is the metadata of this issuer, with PKCE, and this is its promise.
+abbrev pub IsMetadata : (document issuer : List ℕ) → List (List ℕ) → Bool → Type 0
+IsMetadata document issuer members promised =
+  Issuer issuer × ObjectOf document members × HasIssuer issuer members × HasPkce members × Promise members promised
+
+pub document-is :
+  {A : Type 0} (document issuer : List ℕ) (Rest : List (List ℕ) → Bool → Result A ServerRefusal → Type 0) (it : A)
+  → AtDocument document issuer Rest (Ok it)
+  → (members : List (List ℕ)) × (promised : Bool) × IsMetadata document issuer members promised × Rest members promised (Ok it)
+document-is document issuer Rest it (inl (_, bad)) = absurd (cc only bad)
+document-is document issuer Rest it (inr (_, inl (_, bad))) = absurd (cc only bad)
+document-is document issuer Rest it (inr (_, inr (_, inl (_, bad)))) = absurd (cc only bad)
+document-is document issuer Rest it (inr (_, inr (_, inr (_, inl (_, bad))))) = absurd (cc only bad)
+document-is document issuer Rest it (inr (_, inr (_, inr (_, inr (_, inl (_, bad)))))) = absurd (cc only bad)
+document-is document issuer Rest it (inr (a, inr ((members, b), inr (c, inr (d, inr ((promised, e), rest)))))) =
+  (members, promised, (a, b, c, d, e), rest)
+
+pub server-ok :
+  (document issuer : List ℕ) (promised : Bool) → AtServer document issuer (Ok promised)
+  → (members : List (List ℕ)) × IsMetadata document issuer members promised
+server-ok document issuer promised at =
+  let (members, promised', is, same) = document-is document issuer (λ _ promised result. result ≡ Ok promised) promised at in
+  (members, subst (IsMetadata document issuer members) (sym (ok-of same)) is)
+
+pub endpoint-ok :
+  (document issuer : List ℕ) (endpoint : Endpoint) (old new : List ℕ) (size : ℕ) → AtEndpoint document issuer endpoint old new (Ok size)
+  → (members : List (List ℕ)) × (promised : Bool) × (value : List ℕ) × IsMetadata document issuer members promised
+    × Picks (field endpoint) members [ value ] × Said Resource old new value size
+endpoint-ok document issuer endpoint old new size at =
+  go (document-is document issuer (λ members _. AtField endpoint old new members) size at)
+  where
+    go : (members : List (List ℕ)) × (promised : Bool) × IsMetadata document issuer members promised
+        × AtField endpoint old new members (Ok size)
+      → (members : List (List ℕ)) × (promised : Bool) × (value : List ℕ) × IsMetadata document issuer members promised
+        × Picks (field endpoint) members [ value ] × Said Resource old new value size
+    go (_, _, _, inl (_, bad)) = absurd (cc only bad)
+    go (_, _, _, inr (_, inl (_, bad))) = absurd (cc only bad)
+    go (members, promised, is, inr (_, inr ((value, picks), text))) =
+      (members, promised, value, is, picks, text-ok-is Resource BadEndpoint LongEndpoint old new value size text)
+
+-- The reasons that `check_server` has. It never gives one of the other three.
+abbrev pub WhyServer : (document issuer : List ℕ) → ServerRefusal → Type 0
+WhyServer document issuer BadIssuer = Issuer issuer → ⊥
+WhyServer document issuer BadDocument = Issuer issuer × ((members : List (List ℕ)) → ObjectOf document members → ⊥)
+WhyServer document issuer OtherIssuer =
+  Issuer issuer × ((members : List (List ℕ)) × ObjectOf document members × (HasIssuer issuer members → ⊥))
+WhyServer document issuer NoPkce =
+  Issuer issuer × ((members : List (List ℕ)) × ObjectOf document members × HasIssuer issuer members × (HasPkce members → ⊥))
+WhyServer document issuer BadPromise =
+  Issuer issuer × ((members : List (List ℕ)) × ObjectOf document members × HasIssuer issuer members × HasPkce members
+    × ((promised : Bool) → Promise members promised → ⊥))
+WhyServer document issuer NoEndpoint = ⊥
+WhyServer document issuer LongEndpoint = ⊥
+WhyServer document issuer BadEndpoint = ⊥
+
+pub document-why :
+  {A : Type 0} (document issuer : List ℕ) (Rest : List (List ℕ) → Bool → Result A ServerRefusal → Type 0) (why : ServerRefusal)
+  → AtDocument document issuer Rest (Err why)
+  → WhyServer document issuer why
+    ⊎ ((members : List (List ℕ)) × (promised : Bool) × IsMetadata document issuer members promised × Rest members promised (Err why))
+document-why document issuer Rest why (inl (no', is)) = inl (subst (WhyServer document issuer) (sym (err-of is)) no')
+document-why document issuer Rest why (inr (a, inl (no', is))) =
+  inl (subst (WhyServer document issuer) (sym (err-of is)) (a, λ members it. no' (members, it)))
+document-why document issuer Rest why (inr (a, inr ((members, b), inl (no', is)))) =
+  inl (subst (WhyServer document issuer) (sym (err-of is)) (a, (members, b, no')))
+document-why document issuer Rest why (inr (a, inr ((members, b), inr (c, inl (no', is))))) =
+  inl (subst (WhyServer document issuer) (sym (err-of is)) (a, (members, b, c, no')))
+document-why document issuer Rest why (inr (a, inr ((members, b), inr (c, inr (d, inl (no', is)))))) =
+  inl (subst (WhyServer document issuer) (sym (err-of is)) (a, (members, b, c, d, λ promised it. no' (promised, it))))
+document-why document issuer Rest why (inr (a, inr ((members, b), inr (c, inr (d, inr ((promised, e), rest)))))) =
+  inr (members, promised, (a, b, c, d, e), rest)
+
+pub server-why :
+  (document issuer : List ℕ) (why : ServerRefusal) → AtServer document issuer (Err why) → WhyServer document issuer why
+server-why document issuer why at =
+  elim (document-why document issuer (λ _ promised result. result ≡ Ok promised) why at)
+    [ inl it ↦ it | inr (_, _, _, bad) ↦ absurd (cc only bad) ]
+
+-- The reasons that belong to the endpoint.
+abbrev pub WhyField : Endpoint → (old : List ℕ) → List (List ℕ) → ServerRefusal → Type 0
+WhyField endpoint old members NoEndpoint = (values : List (List ℕ)) → Picks (field endpoint) members values → values ≡ []
+WhyField endpoint old members LongEndpoint = (value : List ℕ) × Picks (field endpoint) members [ value ] × TextLong old value
+WhyField endpoint old members BadEndpoint =
+  (Absent (field endpoint) members → ⊥)
+  × (((value : List ℕ) → Picks (field endpoint) members [ value ] → ⊥)
+    ⊎ ((value : List ℕ) × Picks (field endpoint) members [ value ] × TextWrong Resource old value))
+WhyField endpoint old members _ = ⊥
+
+field-none :
+  (endpoint : Endpoint) (members : List (List ℕ)) → ((Absent (field endpoint) members → ⊥) → ⊥) → (values : List (List ℕ))
+  → Picks (field endpoint) members values → values ≡ []
+field-none endpoint members none' [] _ = refl
+field-none endpoint members none' (value ∷ values) picks =
+  absurd (none' (λ absent. cc only (picks-same (field endpoint) members [] (value ∷ values) absent picks)))
+
+pub field-why :
+  (endpoint : Endpoint) (old new : List ℕ) (members : List (List ℕ)) (why : ServerRefusal) → AtField endpoint old new members (Err why)
+  → WhyField endpoint old members why
+field-why endpoint old new members why (inl (no', is)) =
+  subst (WhyField endpoint old members) (sym (err-of is)) (field-none endpoint members no')
+field-why endpoint old new members why (inr (there, inl (no', is))) =
+  subst (WhyField endpoint old members) (sym (err-of is)) (there, inl (λ value picks. no' (value, picks)))
+field-why endpoint old new members why (inr (there, inr ((value, picks), text))) =
+  elim (text-err-is Resource BadEndpoint LongEndpoint why old new value text)
+    [ inl (is, long) ↦ subst (WhyField endpoint old members) (sym is) (value, picks, long)
+    | inr (is, wrong) ↦ subst (WhyField endpoint old members) (sym is) (there, inr (value, picks, wrong)) ]
+
+pub endpoint-why :
+  (document issuer : List ℕ) (endpoint : Endpoint) (old new : List ℕ) (why : ServerRefusal) → AtEndpoint document issuer endpoint old new (Err why)
+  → WhyServer document issuer why
+    ⊎ ((members : List (List ℕ)) × (promised : Bool) × IsMetadata document issuer members promised × WhyField endpoint old members why)
+endpoint-why document issuer endpoint old new why at =
+  elim (document-why document issuer (λ members _. AtField endpoint old new members) why at)
+    [ inl it ↦ inl it
+    | inr (members, promised, is, field') ↦ inr (members, promised, is, field-why endpoint old new members why field') ]
+
+-- ---- The challenge
+
+-- The header is a list of challenges with one of the scheme Bearer, and what it says can be used.
+abbrev pub Usable : (header : Texts) → (asked : List ℕ) → Reach → Seen → Type 0
+Usable header asked reach seen =
+  Resource asked × (lines nothing header ≡ some seen) × (seen.some ≡ true) × (seen.many ≡ false) × (seen.twice ≡ false)
+  × ((unescaped seen.metadata && unescaped seen.scope) ≡ true) × (scope_right seen.scope ≡ true) × MetadataRight seen.metadata
+  × Near reach asked seen.metadata
+
+pub challenge-ok :
+  (header : Texts) (asked : List ℕ) (reach : Reach) (it : Challenge) → AtChallenge header asked reach (Ok it)
+  → (seen : Seen) × Usable header asked reach seen × (it.resource_metadata ≡ seen.metadata) × (it.scope ≡ seen.scope)
+challenge-ok header asked reach it (inl (_, bad)) = absurd (cc only bad)
+challenge-ok header asked reach it (inr (_, inl (_, bad))) = absurd (cc only bad)
+challenge-ok header asked reach it (inr (_, inr (_, inl (_, bad)))) = absurd (cc only bad)
+challenge-ok header asked reach it (inr (_, inr (_, inr (_, inl (_, bad))))) = absurd (cc only bad)
+challenge-ok header asked reach it (inr (_, inr (_, inr (_, inr (_, inl (_, bad)))))) = absurd (cc only bad)
+challenge-ok header asked reach it (inr (_, inr (_, inr (_, inr (_, inr (_, inl (_, bad))))))) = absurd (cc only bad)
+challenge-ok header asked reach it (inr (_, inr (_, inr (_, inr (_, inr (_, inr (_, inl (_, bad)))))))) = absurd (cc only bad)
+challenge-ok header asked reach it (inr (_, inr (_, inr (_, inr (_, inr (_, inr (_, inr (_, inl (_, bad))))))))) = absurd (cc only bad)
+challenge-ok header asked reach it (inr (_, inr (_, inr (_, inr (_, inr (_, inr (_, inr (_, inr (_, inl (_, bad)))))))))) = absurd (cc only bad)
+challenge-ok header asked reach it
+  (inr (a, inr ((seen, b), inr (c, inr (d, inr (e, inr (f, inr (g, inr (h, inr (i, is)))))))))) =
+  let same = ok-of is in
+  (seen, (a, b, c, d, e, f, g, h, i), ap (λ (x : Challenge). x.resource_metadata) same, ap (λ (x : Challenge). x.scope) same)
+
+-- The other direction, and so a usable header is never refused.
+pub challenge-is :
+  (header : Texts) (asked : List ℕ) (reach : Reach) (seen : Seen) → Usable header asked reach seen
+  → AtChallenge header asked reach (Ok (record { resource_metadata = seen.metadata; scope = seen.scope; }))
+challenge-is header asked reach seen (a, b, c, d, e, f, g, h, i) =
+  inr (a, inr ((seen, b), inr (c, inr (d, inr (e, inr (f, inr (g, inr (h, inr (i, refl)))))))))

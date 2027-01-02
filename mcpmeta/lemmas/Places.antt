@@ -1,0 +1,221 @@
+-- The URLs that are made: each of them is again an https URL without a fragment, with the host and port of the text that it was made from.
+
+from Prim.Native.Nat use ℕ, ◌-◌
+from Rattle.stack_hex.specs.Defs use is_hex
+from Rattle.stack_mcpmeta.specs.Defs use IsIssuer, IsResource, ResourceUrl, ServerUrl, bare, origin_of, places, same, server_url, unslashed
+from Rattle.stack_mcpmeta.specs.Lemmas.Closing use unslashed-slash
+from Rattle.stack_mcpmeta.types use Discovery, OAuth, OpenIdAppended, OpenIdInserted
+from Rattle.stack_weburl.specs.Defs use
+    ahead, all, chars, empty, in_path, is_dots, is_path, last, marked, no_dots, scheme_text, split, starts_with, together
+from Rattle.stack_weburl.specs.Lemmas.Cutting use split-some
+from Rattle.stack_weburl.specs.Lemmas.Edges use chars-byte
+from Rattle.stack_weburl.specs.Lemmas.Hosts use both, join-both
+from Rattle.stack_weburl.specs.Lemmas.Whole use path-parts
+from Rattle.stack_weburl.types use Https, WebUrl
+from RattleOwnership.References use RefValue
+from native.Bool use eqb
+from native.List use length, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+abbrev pub part : List ℕ → RefValue (List ℕ)
+part text = record { now = text }
+
+-- ---- One path behind another
+
+ahead-append : (c : ℕ) (one two : List (List ℕ)) → (piece : List ℕ) × (rest : List (List ℕ)) × (one ≡ piece ∷ rest)
+  → ahead c (one ++ two) ≡ ahead c one ++ two
+ahead-append c one two (piece, rest, is) = ap (λ l. ahead c (l ++ two)) is ∙ sym (ap (λ l. ahead c l ++ two) is)
+
+split-slash : (a b : List ℕ) → split 47 (a ++ (47 ∷ b)) ≡ split 47 a ++ split 47 b
+split-slash [] b = refl
+split-slash (c ∷ a) b = go (split-slash a b) (eqb c 47)
+  where
+    go : split 47 (a ++ (47 ∷ b)) ≡ split 47 a ++ split 47 b → (x : Bool)
+      → cond x ([] ∷ split 47 (a ++ (47 ∷ b))) (ahead c (split 47 (a ++ (47 ∷ b)))) ≡ cond x ([] ∷ split 47 a) (ahead c (split 47 a)) ++ split 47 b
+    go more true = ap (λ l. [] ∷ l) more
+    go more false = ap (ahead c) more ∙ ahead-append c (split 47 a) (split 47 b) (split-some 47 a)
+
+all-append : (test : List ℕ → Bool) (one two : List (List ℕ)) → all test one ≡ true → all test two ≡ true → all test (one ++ two) ≡ true
+all-append test [] two _ b = b
+all-append test (piece ∷ one) two a b =
+  let (here, more) = both (test piece) (all test one) a in join-both _ _ here (all-append test one two more b)
+
+all-front : (test : List ℕ → Bool) (one two : List (List ℕ)) → all test (one ++ two) ≡ true → all test one ≡ true
+all-front test [] two _ = refl
+all-front test (piece ∷ one) two a =
+  let (here, more) = both (test piece) (all test (one ++ two)) a in join-both _ _ here (all-front test one two more)
+
+percent : (c : ℕ) (test : ℕ → Bool) → test 37 ≡ false → test c ≡ true → c ≢ 37
+percent c test no' here same = cc only (no', here, ap test same)
+
+chars-one : (test : ℕ → Bool) (c : ℕ) (b : List ℕ) → test 37 ≡ false → test c ≡ true → chars test b ≡ true → chars test (c ∷ b) ≡ true
+chars-one test c b no' here = chars-byte test c b (percent c test no' here) here
+
+chars-append : (test : ℕ → Bool) (a b : List ℕ) → (test 37 ≡ false) → chars test a ≡ true → chars test b ≡ true → chars test (a ++ b) ≡ true
+chars-append test [] b _ _ two = two
+chars-append test (c ∷ []) b no' one two = chars-one test c b no' one two
+chars-append test (c ∷ d ∷ []) b no' one two =
+  let (here, more) = both (test c) (test d) one in chars-one test c (d ∷ b) no' here (chars-one test d b no' more two)
+chars-append test (c ∷ d ∷ e ∷ a) b no' one two =
+  go (chars-append test a b no') (chars-append test (d ∷ e ∷ a) b no') (eqb c 37) one
+  where
+    go : (chars test a ≡ true → chars test b ≡ true → chars test (a ++ b) ≡ true)
+      → (chars test (d ∷ e ∷ a) ≡ true → chars test b ≡ true → chars test (d ∷ e ∷ (a ++ b)) ≡ true) → (x : Bool)
+      → cond x (is_hex d && is_hex e && chars test a) (test c && chars test (d ∷ e ∷ a)) ≡ true
+      → cond x (is_hex d && is_hex e && chars test (a ++ b)) (test c && chars test (d ∷ e ∷ (a ++ b))) ≡ true
+    go far near true is = let (hex, more) = both (is_hex d && is_hex e) (chars test a) is in join-both _ _ hex (far more two)
+    go far near false is = let (here, more) = both (test c) (chars test (d ∷ e ∷ a)) is in join-both _ _ here (near more two)
+
+-- Without the slash at the end.
+chars-cut : (test : ℕ → Bool) (a : List ℕ) → chars test (a ++ [ 47 ]) ≡ true → chars test a ≡ true
+chars-cut test [] _ = refl
+chars-cut test (c ∷ []) is = (both (test c) (test 47) is).0
+chars-cut test (c ∷ d ∷ []) is = go (eqb c 37) is
+  where
+    go : (x : Bool) → cond x ((is_hex d && is_hex 47) && true) (test c && (test d && test 47)) ≡ true → (test c && test d) ≡ true
+    go true bad = absurd (cc only (sym (both (is_hex d) false (both (is_hex d && false) true bad).0).1))
+    go false good =
+      let (here, more) = both (test c) (test d && test 47) good in join-both _ _ here (both (test d) (test 47) more).0
+chars-cut test (c ∷ d ∷ e ∷ a) is = go (chars-cut test a) (chars-cut test (d ∷ e ∷ a)) (eqb c 37) is
+  where
+    go : (chars test (a ++ [ 47 ]) ≡ true → chars test a ≡ true)
+      → (chars test (d ∷ e ∷ (a ++ [ 47 ])) ≡ true → chars test (d ∷ e ∷ a) ≡ true) → (x : Bool)
+      → cond x (is_hex d && is_hex e && chars test (a ++ [ 47 ])) (test c && chars test (d ∷ e ∷ (a ++ [ 47 ]))) ≡ true
+      → cond x (is_hex d && is_hex e && chars test a) (test c && chars test (d ∷ e ∷ a)) ≡ true
+    go far near true good =
+      let (hex, more) = both (is_hex d && is_hex e) (chars test (a ++ [ 47 ])) good in join-both _ _ hex (far more)
+    go far near false good =
+      let (here, more) = both (test c) (chars test (d ∷ e ∷ (a ++ [ 47 ]))) good in join-both _ _ here (near more)
+
+path-cut : (a : List ℕ) → is_path (a ++ [ 47 ]) ≡ true → is_path a ≡ true
+path-cut a is =
+  let (rooted, good, dots) = path-parts (a ++ [ 47 ]) is in
+  let pieces = all-front (λ segment. not (is_dots segment)) (split 47 a) [ [] ]
+    (sym (ap (all (λ segment. not (is_dots segment))) (split-slash a [])) ∙ dots) in
+  join-both _ _ (join-both _ _ (go a rooted) (chars-cut in_path a good)) pieces
+  where
+    go : (a : List ℕ) → (empty (a ++ [ 47 ]) || starts_with 47 (a ++ [ 47 ])) ≡ true → (empty a || starts_with 47 a) ≡ true
+    go [] _ = refl
+    go (_ ∷ _) same = same
+
+path-two : (a b : List ℕ) → is_path a ≡ true → is_path b ≡ true → is_path (a ++ b) ≡ true
+path-two a [] one _ = ap is_path (append-nil a) ∙ one
+path-two a (c ∷ b) one two =
+  let (rooted, good, dots) = path-parts (c ∷ b) two in
+  let slash : 47 ≡ c = grind only rooted in
+  let here : is_path (47 ∷ b) ≡ true = ap (λ x. is_path (x ∷ b)) slash ∙ two in
+  subst (λ x. is_path (a ++ (x ∷ b)) ≡ true) slash (go (path-parts (47 ∷ b) here))
+  where
+    go : ((empty (47 ∷ b) || starts_with 47 (47 ∷ b)) ≡ true) × (chars in_path (47 ∷ b) ≡ true) × (no_dots (47 ∷ b) ≡ true) → is_path (a ++ (47 ∷ b)) ≡ true
+    go (_, good, dots) =
+      let (rooted', good', dots') = path-parts a one in
+      let pieces = all-append (λ segment. not (is_dots segment)) (split 47 a) (split 47 b) dots' dots in
+      join-both _ _ (join-both _ _ (first a rooted') (chars-append in_path a (47 ∷ b) refl good' good))
+        (ap (all (λ segment. not (is_dots segment))) (split-slash a b) ∙ pieces)
+      where
+        first : (a : List ℕ) → (empty a || starts_with 47 a) ≡ true → (empty (a ++ (47 ∷ b)) || starts_with 47 (a ++ (47 ∷ b))) ≡ true
+        first [] _ = refl
+        first (_ ∷ _) same = same
+
+-- ---- The path that stays
+
+cut-last : (c : ℕ) (path : List ℕ) → last c path ≡ 47 → (path ≡ []) ⊎ ((front : List ℕ) × (path ≡ front ++ [ 47 ]))
+cut-last c [] _ = inl refl
+cut-last c (d ∷ path) is =
+  elim (cut-last d path is)
+    [ inl none' ↦ inr ([], ap (λ l. d ∷ l) none' ∙ ap (λ x. [ x ]) (ap (last d) (sym none') ∙ is))
+    | inr (front, same) ↦ inr (d ∷ front, ap (λ l. d ∷ l) same) ]
+
+pub unslashed-path : (path : List ℕ) → is_path path ≡ true → is_path (unslashed path) ≡ true
+unslashed-path path is = go (eqb (last 0 path) 47) refl
+  where
+    go : (b : Bool) → eqb (last 0 path) 47 ≡ b → is_path (unslashed path) ≡ true
+    go false other = ap (λ b. is_path (cond b (take (length path - 1) path) path)) other ∙ is
+    go true slash =
+      elim (cut-last 0 path (grind only slash))
+        [ inl none' ↦ ap (λ l. is_path (unslashed l)) none'
+        | inr (front, same) ↦
+            ap (λ l. is_path (unslashed l)) same ∙ ap is_path (unslashed-slash front) ∙ path-cut front (sym (ap is_path same) ∙ is) ]
+
+pub bare-path : (path : List ℕ) → is_path path ≡ true → is_path (bare path) ≡ true
+bare-path path is = go (same path [ 47 ]) refl
+  where
+    go : (b : Bool) → same path [ 47 ] ≡ b → is_path (bare path) ≡ true
+    go true slash = ap (λ b. is_path (cond b [] path)) slash
+    go false other = ap (λ b. is_path (cond b [] path)) other ∙ is
+
+-- ---- The URLs
+
+-- The URL with the same host and port, and another path.
+abbrev pub with_path : WebUrl → (path : List ℕ) → Option (RefValue (List ℕ)) → WebUrl
+with_path url path query =
+  record {
+    scheme = url.scheme; authority = url.authority; host = url.host; port = url.port; port_written = url.port_written; path = part path;
+    query = query; fragment = none;
+  }
+
+with-path : (url : WebUrl) (text path : List ℕ) → IsResource url text → is_path path ≡ true
+  → IsResource (with_path url path url.query) (origin_of url ++ (path ++ marked 63 url.query))
+with-path url text path (is, https, _) good =
+  let mark : List ℕ = marked 63 url.query in
+  let first : scheme_text Https ≡ scheme_text url.scheme = ap scheme_text (sym https) in
+  let whole : origin_of url ++ (path ++ mark) ≡ together (with_path url path url.query) =
+    append_assoc (bytes "https://") url.authority.now (path ++ mark)
+      ∙ ap (λ l. bytes "https://" ++ (url.authority.now ++ (path ++ l))) (sym (append-nil mark))
+      ∙ ap (λ l. l ++ (58 ∷ 47 ∷ 47 ∷ (url.authority.now ++ (path ++ (mark ++ []))))) first in
+  ((whole, is.1, good, is.3, tt), https, refl)
+
+pub resource-url-good :
+  (resource made : List ℕ) → ResourceUrl resource made
+  → (url other : WebUrl) × IsResource url resource × IsResource other made × (other.authority ≡ url.authority) × (other.query ≡ url.query)
+resource-url-good resource made (url, is, same) =
+  let name : List ℕ = bytes "/.well-known/oauth-protected-resource" in
+  let path : List ℕ = name ++ bare url.path.now in
+  let good : is_path path ≡ true = path-two name (bare url.path.now) refl (bare-path url.path.now is.0.2) in
+  (url, with_path url path url.query, is,
+    subst (IsResource (with_path url path url.query))
+      (sym (same ∙ ap (λ l. origin_of url ++ l) (sym (append_assoc name (bare url.path.now) (marked 63 url.query)))))
+      (with-path url resource path is good),
+    refl, refl)
+
+pub server-url-good :
+  (place : Discovery) (issuer made : List ℕ) → ServerUrl place issuer made
+  → (url other : WebUrl) × IsIssuer url issuer × IsIssuer other made × (other.authority ≡ url.authority)
+server-url-good place issuer made (url, (is, no-query), same) =
+  let (path, good, whole) = go place url.path.now is.0.2 in
+  let here : origin_of url ++ path ≡ made = whole ∙ sym same in
+  let there : IsResource (with_path url path url.query) (origin_of url ++ path) =
+    subst (λ l. IsResource (with_path url path url.query) (origin_of url ++ l))
+      (ap (λ q. path ++ marked 63 q) no-query ∙ append-nil path) (with-path url issuer path is good) in
+  (url, with_path url path url.query, (is, no-query), (subst (IsResource (with_path url path url.query)) here there, no-query), refl)
+  where
+    go : (place : Discovery) (old : List ℕ) → is_path url.path.now ≡ true
+      → (path : List ℕ) × (is_path path ≡ true) × (origin_of url ++ path ≡ server_url place url)
+    go OAuth old good =
+      let name : List ℕ = bytes "/.well-known/oauth-authorization-server" in
+      (name ++ unslashed url.path.now, path-two name (unslashed url.path.now) refl (unslashed-path url.path.now good), refl)
+    go OpenIdInserted old good =
+      let name : List ℕ = bytes "/.well-known/openid-configuration" in
+      (name ++ unslashed url.path.now, path-two name (unslashed url.path.now) refl (unslashed-path url.path.now good), refl)
+    go OpenIdAppended old good =
+      let name : List ℕ = bytes "/.well-known/openid-configuration" in
+      (unslashed url.path.now ++ name, path-two (unslashed url.path.now) name (unslashed-path url.path.now good) refl, refl)
+
+-- ---- The list of places
+
+pub places-none : places [] ≡ OAuth ∷ [ OpenIdInserted ]
+places-none = refl
+
+pub places-some : (c : ℕ) (path : List ℕ) → places (c ∷ path) ≡ OAuth ∷ OpenIdInserted ∷ [ OpenIdAppended ]
+places-some c path = refl
+
+-- Without a path the last two are one URL, so nothing is left out.
+pub places-same : (url : WebUrl) → unslashed url.path.now ≡ [] → server_url OpenIdAppended url ≡ server_url OpenIdInserted url
+places-same url none' =
+  ap (λ l. origin_of url ++ (l ++ bytes "/.well-known/openid-configuration")) none'
+    ∙ sym (ap (λ l. origin_of url ++ (bytes "/.well-known/openid-configuration" ++ l)) none')

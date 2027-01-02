@@ -1,0 +1,277 @@
+-- Two documents, from their bytes to the results.
+
+from Prim.Native.Nat use ℕ
+from Rattle.stack_json.specs.Defs use ArrayText, Member, ObjectText, Picks, Says, StringText, Value
+from Rattle.stack_json.specs.Lemmas.Cursor use picks-same
+from Rattle.stack_json.specs.Lemmas.Pieces use string-sound
+from Rattle.stack_json.specs.Lemmas.Sayings use content-says, says-content
+from Rattle.stack_json.specs.Lemmas.Values use value-sound
+use Rattle.stack_json.specs.Scan as scan
+from Rattle.stack_mcpmeta.specs.Defs use AtEndpoint, AtResource, AtServer, Found, Lists, ObjectOf, Resource
+from Rattle.stack_mcpmeta.specs.Lemmas.Examples use
+    auth, auth-is, evil, evil-is, mcp, mcp-is, plain-issuer, plain-issuer-is, tenant, tenant-is, token, token-is
+from Rattle.stack_mcpmeta.specs.Lemmas.Members use not-both
+from Rattle.stack_mcpmeta.types use
+    NoEndpoint, NoPkce, NoServer, OtherIssuer, OtherResource, Registration, ResourceRefusal, ServerRefusal, TokenEndpoint, TooLong
+from RattleGenerated.Prelude use Err, Ok
+from native.Bool use eqb
+from native.List use replicate
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- Objects of which all is known
+
+same-list : List ℕ → List ℕ → Bool
+same-list [] [] = true
+same-list [] (_ ∷ _) = false
+same-list (_ ∷ _) [] = false
+same-list (a ∷ one) (b ∷ other) = eqb a b && same-list one other
+
+same-is : (one other : List ℕ) → same-list one other ≡ true → one ≡ other
+unfolding same-list
+same-is [] [] _ = refl
+same-is [] (_ ∷ _) is = absurd (cc only is)
+same-is (_ ∷ _) [] is = absurd (cc only is)
+same-is (a ∷ one) (b ∷ other) is =
+  let first : a ≡ b = grind only is in
+  let rest : one ≡ other = same-is one other (grind only is) in
+  λ i. first i ∷ rest i
+
+same-itself : (one : List ℕ) → same-list one one ≡ true
+unfolding same-list
+same-itself [] = refl
+same-itself (a ∷ one) = grind only (same-itself one)
+
+-- The text of a name, the text of its value, and what the name says.
+record Row : Type 0 where
+  key : List ℕ
+  value : List ℕ
+  name : List ℕ
+
+abbrev text-of : Row → List ℕ
+text-of row = row.key ++ (58 ∷ row.value)
+
+abbrev texts : List Row → List (List ℕ)
+texts [] = []
+texts (row ∷ rows) = text-of row ∷ texts rows
+
+abbrev Reads : List Row → Type 0
+Reads [] = Unit {0}
+Reads (row ∷ rows) =
+  ((scan.string row.key ≡ some []) × (scan.value 127 row.value ≡ some []) × (scan.content row.key ≡ some row.name))
+  × Reads rows
+
+-- The values whose names say `name`.
+abbrev named : (name : List ℕ) → List Row → List (List ℕ)
+named name [] = []
+named name (row ∷ rows) = cond (same-list row.name name) (row.value ∷ named name rows) (named name rows)
+
+string-is : (text : List ℕ) → scan.string text ≡ some [] → StringText text
+string-is text is =
+  let (piece, cut, good) = string-sound text [] is in
+  subst StringText (sym (cut ∙ append-nil piece)) good
+
+value-is : (text : List ℕ) → scan.value 127 text ≡ some [] → Value 127 text
+value-is text is =
+  let (piece, cut, good) = value-sound 127 text [] is in
+  subst (Value 127) (sym (cut ∙ append-nil piece)) good
+
+member-is : (row : Row) → scan.string row.key ≡ some [] → scan.value 127 row.value ≡ some []
+  → Member (Value 127) row.key row.value (text-of row)
+member-is row key value = ([], [], refl, string-is row.key key, tt, tt, value-is row.value value)
+
+picks-named : (name : List ℕ) (rows : List Row) → Reads rows → Picks name (texts rows) (named name rows)
+picks-named name [] _ = refl
+picks-named name (row ∷ rows) ((key, value, said), more) = go (same-list row.name name) refl (picks-named name rows more)
+  where
+    go : (same : Bool) → same-list row.name name ≡ same → Picks name (texts rows) (named name rows)
+      → Picks name (text-of row ∷ texts rows) (cond same (row.value ∷ named name rows) (named name rows))
+    go true is later =
+      (row.key, row.value, member-is row key value,
+        inl (named name rows,
+          content-says row.key name (string-is row.key key) (said ∙ ap some (same-is row.name name is)),
+          refl, later))
+    go false is later =
+      (row.key, row.value, member-is row key value,
+        inr ((λ says.
+          let same : row.name ≡ name = cc only (sym said ∙ says-content row.key name says) in
+          absurd (cc only (sym is ∙ ap (same-list row.name) (sym same) ∙ same-itself row.name))),
+          later))
+
+picked : (name : List ℕ) (rows : List Row) → Reads rows → {values : List (List ℕ)} → named name rows ≡ values
+  → Picks name (texts rows) values
+picked name rows reads same = subst (Picks name (texts rows)) same (picks-named name rows reads)
+
+is-member : (row : Row) → scan.string row.key ≡ some [] → scan.value 127 row.value ≡ some []
+  → (name : List ℕ) × (value : List ℕ) × Member (Value 127) name value (text-of row)
+is-member row key value = (row.key, row.value, member-is row key value)
+
+says-is : (text said : List ℕ) → scan.string text ≡ some [] → scan.content text ≡ some said → Says text said
+says-is text said string content = content-says text said (string-is text string) content
+
+-- ---- The metadata of a protected resource
+
+abbrev resource-row : Row
+resource-row = record { key = bytes "\"resource\""; value = bytes "\"https://mcp.example.com/mcp\""; name = bytes "resource" }
+
+abbrev servers-row : Row
+servers-row = record { key = bytes "\"authorization_servers\""; value = bytes "[\"https://auth.example.com/tenant1\",\"https://example.com\"]"; name = bytes "authorization_servers" }
+
+abbrev pub prm-text : List ℕ
+prm-text = bytes "{\"resource\":\"https://mcp.example.com/mcp\",\"authorization_servers\":[\"https://auth.example.com/tenant1\",\"https://example.com\"]}"
+
+abbrev prm-rows : List Row
+prm-rows = resource-row ∷ servers-row ∷ []
+
+prm-read : Reads prm-rows
+prm-read = ((refl, refl, refl), ((refl, refl, refl), tt))
+
+prm-object : ObjectOf prm-text (texts prm-rows)
+prm-object = (prm-text, ([], [], refl, tt, inr (inr (texts prm-rows, object)), tt), object)
+  where
+    object : ObjectText 127 (texts prm-rows) prm-text
+    object =
+      ([], _, refl, tt,
+        ([], [], text-of servers-row ++ [ 125 ], refl, is-member resource-row refl refl, tt, tt,
+        ([], refl, is-member servers-row refl refl, tt)))
+
+abbrev server-texts : List (List ℕ)
+server-texts = bytes "\"https://auth.example.com/tenant1\"" ∷ [ bytes "\"https://example.com\"" ]
+
+servers-array : ArrayText 127 server-texts (bytes "[\"https://auth.example.com/tenant1\",\"https://example.com\"]")
+servers-array =
+  ([], _, refl, tt,
+    ([], [], bytes "\"https://example.com\"]", refl, value-is (bytes "\"https://auth.example.com/tenant1\"") refl, tt, tt,
+      ([], refl, value-is (bytes "\"https://example.com\"") refl, tt)))
+
+for-mcp : Found (bytes "resource") (λ value. Says value (bytes "https://mcp.example.com/mcp")) (texts prm-rows)
+unfolding same-list
+for-mcp = (bytes "\"https://mcp.example.com/mcp\"", picked (bytes "resource") prm-rows prm-read refl, says-is _ _ refl refl)
+
+has-servers : Found (bytes "authorization_servers") (ArrayText 127 server-texts) (texts prm-rows)
+unfolding same-list
+has-servers = (_, picked (bytes "authorization_servers") prm-rows prm-read refl, servers-array)
+
+-- A buffer of 40 zeros.
+abbrev room : List ℕ
+room = replicate 40 0
+
+pub first-server :
+  AtResource prm-text (bytes "https://mcp.example.com/mcp") 0 room (bytes "https://auth.example.com/tenant1" ++ replicate 8 0) (Ok 32)
+unfolding replicate
+first-server =
+  inr ((mcp, mcp-is), inr ((texts prm-rows, prm-object), inr (for-mcp, inr ((server-texts, has-servers), inr ((_, refl),
+    inr (string-is _ refl, inr ((bytes "https://auth.example.com/tenant1", says-is _ _ refl refl, omega),
+      inr ((tenant, (tenant-is, refl)), (refl, refl)))))))))
+
+pub second-server :
+  AtResource prm-text (bytes "https://mcp.example.com/mcp") 1 room (bytes "https://example.com" ++ replicate 21 0) (Ok 19)
+unfolding replicate
+second-server =
+  inr ((mcp, mcp-is), inr ((texts prm-rows, prm-object), inr (for-mcp, inr ((server-texts, has-servers), inr ((_, refl),
+    inr (string-is _ refl, inr ((bytes "https://example.com", says-is _ _ refl refl, omega), inr ((plain-issuer, (plain-issuer-is, refl)), (refl, refl)))))))))
+
+pub no-third : (old new : List ℕ) → AtResource prm-text (bytes "https://mcp.example.com/mcp") 2 old new (Err NoServer)
+no-third old new =
+  inr ((mcp, mcp-is), inr ((texts prm-rows, prm-object), inr (for-mcp, inr ((server-texts, has-servers), inl ((λ (_, is). cc only is), refl)))))
+
+-- The attack: another resource answers with the metadata of this one. The token would be for this one, and the other would get it.
+pub other-resource : (place : ℕ) (old new : List ℕ) → AtResource prm-text (bytes "https://evil.example/m") place old new (Err OtherResource)
+unfolding same-list for-mcp
+other-resource place old new =
+  inr ((evil, evil-is), inr ((texts prm-rows, prm-object), inl (bad, refl)))
+  where
+    bad : Found (bytes "resource") (λ value. Says value (bytes "https://evil.example/m")) (texts prm-rows) → ⊥
+    bad (value, picks, says) =
+      let same : value ≡ bytes "\"https://mcp.example.com/mcp\"" =
+        cc only (picks-same (bytes "resource") (texts prm-rows) [ value ] [ bytes "\"https://mcp.example.com/mcp\"" ] picks
+          for-mcp.1) in
+      let said = says-content _ _ (subst (λ v. Says v (bytes "https://evil.example/m")) same says) in
+      absurd (cc only said)
+
+-- ---- The metadata of an authorization server
+
+abbrev issuer-row : Row
+issuer-row = record { key = bytes "\"issuer\""; value = bytes "\"https://auth.example.com/tenant1\""; name = bytes "issuer" }
+
+abbrev token-row : Row
+token-row = record { key = bytes "\"token_endpoint\""; value = bytes "\"https:\\/\\/auth.example.com/token\""; name = bytes "token_endpoint" }
+
+abbrev methods-row : Row
+methods-row = record { key = bytes "\"code_challenge_methods_supported\""; value = bytes "[\"plain\",\"S256\"]"; name = bytes "code_challenge_methods_supported" }
+
+abbrev promise-row : Row
+promise-row = record { key = bytes "\"authorization_response_iss_parameter_supported\""; value = bytes "true"; name = bytes "authorization_response_iss_parameter_supported" }
+
+abbrev pub server-text : List ℕ
+server-text = bytes "{\"issuer\":\"https://auth.example.com/tenant1\",\"token_endpoint\":\"https:\\/\\/auth.example.com/token\",\"code_challenge_methods_supported\":[\"plain\",\"S256\"],\"authorization_response_iss_parameter_supported\":true}"
+
+abbrev server-rows : List Row
+server-rows = issuer-row ∷ token-row ∷ methods-row ∷ promise-row ∷ []
+
+server-read : Reads server-rows
+server-read = ((refl, refl, refl), ((refl, refl, refl), ((refl, refl, refl), ((refl, refl, refl), tt))))
+
+server-object : ObjectOf server-text (texts server-rows)
+server-object = (server-text, ([], [], refl, tt, inr (inr (texts server-rows, object)), tt), object)
+  where
+    object : ObjectText 127 (texts server-rows) server-text
+    object =
+      ([], _, refl, tt,
+        ([], [], text-of token-row ++ (44 ∷ (text-of methods-row ++ (44 ∷ (text-of promise-row ++ [ 125 ])))), refl, is-member issuer-row refl refl, tt, tt,
+        ([], [], text-of methods-row ++ (44 ∷ (text-of promise-row ++ [ 125 ])), refl, is-member token-row refl refl, tt, tt,
+        ([], [], text-of promise-row ++ [ 125 ], refl, is-member methods-row refl refl, tt, tt,
+        ([], refl, is-member promise-row refl refl, tt)))))
+
+has-issuer : Found (bytes "issuer") (λ value. Says value (bytes "https://auth.example.com/tenant1")) (texts server-rows)
+unfolding same-list
+has-issuer = (_, picked (bytes "issuer") server-rows server-read refl, says-is (bytes "\"https://auth.example.com/tenant1\"") _ refl refl)
+
+has-methods : Found (bytes "code_challenge_methods_supported") (Lists (bytes "S256")) (texts server-rows)
+unfolding same-list
+has-methods =
+  (_, picked (bytes "code_challenge_methods_supported") server-rows server-read refl,
+    (bytes "\"plain\"" ∷ [ bytes "\"S256\"" ],
+      ([], _, refl, tt, ([], [], bytes "\"S256\"]", refl, value-is (bytes "\"plain\"") refl, tt, tt, ([], refl, value-is (bytes "\"S256\"") refl, tt))),
+      inr (inl (says-is (bytes "\"S256\"") (bytes "S256") refl refl))))
+
+pub server-right : AtServer server-text (bytes "https://auth.example.com/tenant1") (Ok true)
+unfolding same-list
+server-right =
+  inr ((tenant, (tenant-is, refl)), inr ((texts server-rows, server-object), inr (has-issuer, inr (has-methods,
+    inr ((true, (_, picked (bytes "authorization_response_iss_parameter_supported") server-rows server-read refl, refl)), refl)))))
+
+-- The mix-up: the same document for another issuer.
+pub server-other : AtServer server-text (bytes "https://auth.example.com") (Err OtherIssuer)
+unfolding same-list has-issuer
+server-other = inr ((auth, (auth-is, refl)), inr ((texts server-rows, server-object), inl (bad, refl)))
+  where
+    bad : Found (bytes "issuer") (λ value. Says value (bytes "https://auth.example.com")) (texts server-rows) → ⊥
+    bad (value, picks, says) =
+      let same : value ≡ bytes "\"https://auth.example.com/tenant1\"" =
+        cc only (picks-same (bytes "issuer") (texts server-rows) [ value ] [ bytes "\"https://auth.example.com/tenant1\"" ] picks
+          has-issuer.1) in
+      let said = says-content _ _ (subst (λ v. Says v (bytes "https://auth.example.com")) same says) in
+      absurd (cc only said)
+
+-- The escapes of JSON are resolved.
+pub token-right :
+  AtEndpoint server-text (bytes "https://auth.example.com/tenant1") TokenEndpoint room (bytes "https://auth.example.com/token" ++ replicate 10 0) (Ok 30)
+unfolding replicate same-list
+token-right =
+  inr ((tenant, (tenant-is, refl)), inr ((texts server-rows, server-object), inr (has-issuer, inr (has-methods,
+    inr ((true, (_, picked (bytes "authorization_response_iss_parameter_supported") server-rows server-read refl, refl)),
+      inr ((λ none'. not-both (bytes "token_endpoint") (texts server-rows) (λ _. Unit {0}) none'
+          (_, picked (bytes "token_endpoint") server-rows server-read refl, tt)), inr ((_, picked (bytes "token_endpoint") server-rows server-read refl),
+        inr (string-is _ refl, inr ((bytes "https://auth.example.com/token", says-is _ _ refl refl, omega), inr ((token, token-is), (refl, refl)))))))))))
+
+pub no-registration : (old new : List ℕ) → AtEndpoint server-text (bytes "https://auth.example.com/tenant1") Registration old new (Err NoEndpoint)
+unfolding same-list
+no-registration old new =
+  inr ((tenant, (tenant-is, refl)), inr ((texts server-rows, server-object), inr (has-issuer, inr (has-methods,
+    inr ((true, (_, picked (bytes "authorization_response_iss_parameter_supported") server-rows server-read refl, refl)),
+      inl ((λ there. there (picked (bytes "registration_endpoint") server-rows server-read refl)), refl))))))

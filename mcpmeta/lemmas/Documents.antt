@@ -1,0 +1,217 @@
+-- What the proofs of the code need for the two metadata documents.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.stack_json.specs.Defs use ArrayText, JsonOf, ObjectText, Picks, Says, StringText
+from Rattle.stack_json.specs.Lemmas.Cursor use picks-same
+from Rattle.stack_json.specs.Lemmas.Sayings use says_same
+from Rattle.stack_json.types use Value as ValueOf
+from Rattle.stack_mcpmeta.specs.Defs use
+    Absent, AtDocument, AtEndpoint, AtField, AtMembers, AtResource, AtServer, AtText, Found, Issuer, Lists, Need, ObjectOf, Promise,
+    Resource, field, nth
+from Rattle.stack_mcpmeta.specs.Lemmas.Members use items-once, members-once, not-both
+from Rattle.stack_mcpmeta.types use
+    BadDocument, BadEndpoint, BadIssuer, BadPromise, Endpoint, Expected, LongEndpoint, NoEndpoint, NoIssuer, NoList, NoObject, NoPkce,
+    NoServer, OtherIssuer, OtherResource, ResourceRefusal, ServerRefusal, TooLong
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.List use drop, length, length-take_of_le, take, take-append-drop
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- There is one result
+
+-- If the rest has one result, so has the whole. What is given can be given in two ways, `a` and `b`.
+pub need-once :
+  {A Why : Type 0} (Good : Type 0) (why : Why) (Rest : Good → Result A Why → Type 0) (one other : Result A Why)
+  → ((a b : Good) → Rest a one → Rest b other → one ≡ other) → Need Good why Rest one → Need Good why Rest other → one ≡ other
+need-once Good why Rest one other once (inl (_, is)) (inl (_, is')) = is ∙ sym is'
+need-once Good why Rest one other once (inl (bad, _)) (inr (good, _)) = absurd (bad good)
+need-once Good why Rest one other once (inr (good, _)) (inl (bad, _)) = absurd (bad good)
+need-once Good why Rest one other once (inr (a, rest)) (inr (b, rest')) = once a b rest rest'
+
+pub text-once :
+  {Why : Type 0} (Right : List ℕ → Type 0) (wrong long : Why) (old new value : List ℕ) (one other : Result ℕ Why)
+  → AtText Right wrong long old new value one → AtText Right wrong long old new value other → one ≡ other
+text-once {Why = Why} Right wrong long old new value one other (inl (_, is)) (inl (_, is')) = is ∙ sym is'
+text-once {Why = Why} Right wrong long old new value one other (inl (bad, _)) (inr (good, _)) = absurd (bad good)
+text-once {Why = Why} Right wrong long old new value one other (inr (good, _)) (inl (bad, _)) = absurd (bad good)
+text-once {Why = Why} Right wrong long old new value one other (inr (_, inl (_, is))) (inr (_, inl (_, is'))) = is ∙ sym is'
+text-once {Why = Why} Right wrong long old new value one other (inr (_, inl (bad, _))) (inr (_, inr (good, _))) = absurd (bad good)
+text-once {Why = Why} Right wrong long old new value one other (inr (_, inr (good, _))) (inr (_, inl (bad, _))) = absurd (bad good)
+text-once {Why = Why} Right wrong long old new value one other (inr (_, inr ((said, says, _), here))) (inr (_, inr ((said', says', _), there))) =
+  need-once' said said' (says_same value said said' says says') here there
+  where
+    need-once' : (said said' : List ℕ) → said ≡ said'
+      → Need (Right said) wrong (λ _ result. (result ≡ Ok (length said)) × (new ≡ said ++ drop (length said) old)) one
+      → Need (Right said') wrong (λ _ result. (result ≡ Ok (length said')) × (new ≡ said' ++ drop (length said') old)) other → one ≡ other
+    need-once' said said' same (inl (_, is)) (inl (_, is')) = is ∙ sym is'
+    need-once' said said' same (inl (bad, _)) (inr (good, _)) = absurd (bad (subst Right (sym same) good))
+    need-once' said said' same (inr (good, _)) (inl (bad, _)) = absurd (bad (subst Right same good))
+    need-once' said said' same (inr (_, (is, _))) (inr (_, (is', _))) = is ∙ ap (λ l. Ok (length l)) same ∙ sym is'
+
+pub members-result-once :
+  (asked : List ℕ) (place : ℕ) (old new : List ℕ) (members : List (List ℕ)) (one other : Result ℕ ResourceRefusal)
+  → AtMembers asked place old new members one → AtMembers asked place old new members other → one ≡ other
+members-result-once asked place old new members one other =
+  need-once (Found (bytes "resource") (λ value. Says value asked) members) OtherResource (λ _. Listed) one other (λ _ _.
+  need-once ((items : List (List ℕ)) × Found (bytes "authorization_servers") (ArrayText 127 items) members) NoList (λ (items, _). Rest items) one other
+    (λ (items, (value, picks, array)) (items', (value', picks', array')).
+      let same-value : value ≡ value' = cc only (picks-same (bytes "authorization_servers") members [ value ] [ value' ] picks picks') in
+      need-once' items items' (items-once value' items items' (subst (ArrayText 127 items) same-value array) array')))
+  where
+    Rest : List (List ℕ) → Result ℕ ResourceRefusal → Type 0
+    Rest items = Need ((item : List ℕ) × (nth place items ≡ some item)) NoServer (λ (item, _). AtText Issuer NoIssuer TooLong old new item)
+    Listed : Result ℕ ResourceRefusal → Type 0
+    Listed = Need ((items : List (List ℕ)) × Found (bytes "authorization_servers") (ArrayText 127 items) members) NoList (λ (items, _). Rest items)
+    need-once' : (items items' : List (List ℕ)) → items ≡ items' → Rest items one → Rest items' other → one ≡ other
+    need-once' items items' same first second =
+      need-once ((item : List ℕ) × (nth place items' ≡ some item)) NoServer (λ (item, _). AtText Issuer NoIssuer TooLong old new item) one other
+        (λ (item, is) (item', is') here there.
+          let same-item : item ≡ item' = cc only (is, is') in
+          text-once Issuer NoIssuer TooLong old new item' one other
+            (subst (λ i. AtText Issuer NoIssuer TooLong old new i one) same-item here) there)
+        (subst (λ l. Rest l one) same first) second
+
+pub resource-result-once :
+  (document asked : List ℕ) (place : ℕ) (old new : List ℕ) (one other : Result ℕ ResourceRefusal)
+  → AtResource document asked place old new one → AtResource document asked place old new other → one ≡ other
+resource-result-once document asked place old new one other =
+  need-once (Resource asked) Expected (λ _. Rest) one other (λ _ _.
+  need-once ((members : List (List ℕ)) × ObjectOf document members) NoObject (λ (members, _). AtMembers asked place old new members) one other
+    (λ (members, is) (members', is') here there.
+      members-result-once asked place old new members' one other
+        (subst (λ m. AtMembers asked place old new m one) (members-once document members members' is is') here) there))
+  where
+    Rest : Result ℕ ResourceRefusal → Type 0
+    Rest = Need ((members : List (List ℕ)) × ObjectOf document members) NoObject (λ (members, _). AtMembers asked place old new members)
+
+-- A document makes one promise.
+pub promise-once : (members : List (List ℕ)) (one other : Bool) → Promise members one → Promise members other → one ≡ other
+promise-once members true true _ _ = refl
+promise-once members false false _ _ = refl
+promise-once members true false yes' (inl none') = absurd (not-both _ members _ none' yes')
+promise-once members false true (inl none') yes' = absurd (not-both _ members _ none' yes')
+promise-once members true false (value, picks, is) (inr (value', picks', is')) =
+  absurd (cc only (picks-same _ members [ value ] [ value' ] picks picks', is, is'))
+promise-once members false true (inr (value', picks', is')) (value, picks, is) =
+  absurd (cc only (picks-same _ members [ value ] [ value' ] picks picks', is, is'))
+
+pub document-once :
+  {A : Type 0} (document issuer : List ℕ) (Rest : List (List ℕ) → Bool → Result A ServerRefusal → Type 0) (one other : Result A ServerRefusal)
+  → ((members : List (List ℕ)) (promised : Bool) → Rest members promised one → Rest members promised other → one ≡ other)
+  → AtDocument document issuer Rest one → AtDocument document issuer Rest other → one ≡ other
+document-once {A = A} document issuer Rest one other once =
+  need-once (Issuer issuer) BadIssuer (λ _. Second) one other (λ _ _.
+  need-once ((members : List (List ℕ)) × ObjectOf document members) BadDocument (λ (members, _). Inner members) one other
+    (λ (members, is) (members', is') here there.
+      inner members' (subst (λ m. Inner m one) (members-once document members members' is is') here) there))
+  where
+    Last : List (List ℕ) → Result A ServerRefusal → Type 0
+    Last members = Need ((promised : Bool) × Promise members promised) BadPromise (λ (promised, _). Rest members promised)
+    Third : List (List ℕ) → Result A ServerRefusal → Type 0
+    Third members = Need (Found (bytes "code_challenge_methods_supported") (Lists (bytes "S256")) members) NoPkce (λ _. Last members)
+    Inner : List (List ℕ) → Result A ServerRefusal → Type 0
+    Inner members = Need (Found (bytes "issuer") (λ value. Says value issuer) members) OtherIssuer (λ _. Third members)
+    Second : Result A ServerRefusal → Type 0
+    Second = Need ((members : List (List ℕ)) × ObjectOf document members) BadDocument (λ (members, _). Inner members)
+    last : (members : List (List ℕ)) → Last members one → Last members other → one ≡ other
+    last members =
+      need-once ((promised : Bool) × Promise members promised) BadPromise (λ (promised, _). Rest members promised) one other
+        (λ (promised, is) (promised', is') here there.
+          once members promised' (subst (λ b. Rest members b one) (promise-once members promised promised' is is') here) there)
+    third : (members : List (List ℕ)) → Third members one → Third members other → one ≡ other
+    third members =
+      need-once (Found (bytes "code_challenge_methods_supported") (Lists (bytes "S256")) members) NoPkce (λ _. Last members) one other
+        (λ _ _. last members)
+    inner : (members : List (List ℕ)) → Inner members one → Inner members other → one ≡ other
+    inner members =
+      need-once (Found (bytes "issuer") (λ value. Says value issuer) members) OtherIssuer (λ _. Third members) one other (λ _ _. third members)
+
+pub server-result-once :
+  (document issuer : List ℕ) (one other : Result Bool ServerRefusal) → AtServer document issuer one → AtServer document issuer other → one ≡ other
+server-result-once document issuer one other =
+  document-once document issuer (λ _ promised result. result ≡ Ok promised) one other (λ _ _ is is'. is ∙ sym is')
+
+pub field-once :
+  (endpoint : Endpoint) (old new : List ℕ) (members : List (List ℕ)) (one other : Result ℕ ServerRefusal)
+  → AtField endpoint old new members one → AtField endpoint old new members other → one ≡ other
+field-once endpoint old new members one other =
+  need-once (Absent (field endpoint) members → ⊥) NoEndpoint (λ _. Rest) one other (λ _ _.
+  need-once ((value : List ℕ) × Picks (field endpoint) members [ value ]) BadEndpoint (λ (value, _). Text value) one other
+    (λ (value, is) (value', is') here there.
+      let same : value ≡ value' = cc only (picks-same (field endpoint) members [ value ] [ value' ] is is') in
+      text-once Resource BadEndpoint LongEndpoint old new value' one other (subst (λ v. Text v one) same here) there))
+  where
+    Text : List ℕ → Result ℕ ServerRefusal → Type 0
+    Text value = AtText Resource BadEndpoint LongEndpoint old new value
+    Rest : Result ℕ ServerRefusal → Type 0
+    Rest = Need ((value : List ℕ) × Picks (field endpoint) members [ value ]) BadEndpoint (λ (value, _). Text value)
+
+pub endpoint-once :
+  (document issuer : List ℕ) (endpoint : Endpoint) (old new : List ℕ) (one other : Result ℕ ServerRefusal)
+  → AtEndpoint document issuer endpoint old new one → AtEndpoint document issuer endpoint old new other → one ≡ other
+endpoint-once document issuer endpoint old new one other =
+  document-once document issuer (λ members _. AtField endpoint old new members) one other (λ members _. field-once endpoint old new members one other)
+
+-- ---- The string that is read
+
+pub text-long :
+  {Why : Type 0} (Right : List ℕ → Type 0) (wrong long : Why) (old new value : List ℕ) → StringText value
+  → ((said : List ℕ) → Says value said → length old < length said) → AtText Right wrong long old new value (Err long)
+text-long Right wrong long old new value is none-fits =
+  inr (is, inl ((λ (said, says, fits). absurd (omega only (fits, none-fits said says))), refl))
+
+pub text-wrong :
+  {Why : Type 0} (Right : List ℕ → Type 0) (wrong long : Why) (old new value : List ℕ) (size : ℕ) → StringText value
+  → length new ≡ length old → (size ≤ length old) → Says value (take size new) → (Right (take size new) → ⊥)
+  → AtText Right wrong long old new value (Err wrong)
+text-wrong Right wrong long old new value size is same fits says bad =
+  inr (is, inr ((take size new, says, omega only (fits, length-take_of_le size new (omega only (same, fits)))), inl (bad, refl)))
+
+pub text-ok :
+  {Why : Type 0} (Right : List ℕ → Type 0) (wrong long : Why) (old new value : List ℕ) (size : ℕ) → StringText value
+  → length new ≡ length old → (size ≤ length old) → Says value (take size new) → drop size new ≡ drop size old → Right (take size new)
+  → AtText Right wrong long old new value (Ok size)
+text-ok Right wrong long old new value size is same fits says rest good =
+  let long' : length (take size new) ≡ size = length-take_of_le size new (omega only (same, fits)) in
+  inr (is, inr ((take size new, says, omega only (fits, long')),
+    inr (good, (ap Ok (sym long'),
+      sym (take-append-drop size new) ∙ ap (λ l. take size new ++ l) (rest ∙ ap (λ n. drop n old) (sym long'))))))
+
+-- ---- What `checked` gives to its callers
+
+abbrev pub Opened : List (List ℕ) → Bool → Result (ValueOf × Bool) ServerRefusal → Type 0
+Opened members promised result = (it : ValueOf) × (result ≡ Ok (it, promised)) × ObjectText 127 members it.text.now
+
+pub document-err :
+  {B : Type 0} (document issuer : List ℕ) (Rest : List (List ℕ) → Bool → Result B ServerRefusal → Type 0)
+  (one : Result (ValueOf × Bool) ServerRefusal) (why : ServerRefusal) → one ≡ Err why
+  → AtDocument document issuer Opened one → AtDocument document issuer Rest (Err why)
+document-err document issuer Rest one why is (inl (bad, here)) = inl (bad, cc only (is, here))
+document-err document issuer Rest one why is (inr (a, inl (bad, here))) = inr (a, inl (bad, cc only (is, here)))
+document-err document issuer Rest one why is (inr (a, inr (b, inl (bad, here)))) = inr (a, inr (b, inl (bad, cc only (is, here))))
+document-err document issuer Rest one why is (inr (a, inr (b, inr (c, inl (bad, here))))) =
+  inr (a, inr (b, inr (c, inl (bad, cc only (is, here)))))
+document-err document issuer Rest one why is (inr (a, inr (b, inr (c, inr (d, inl (bad, here)))))) =
+  inr (a, inr (b, inr (c, inr (d, inl (bad, cc only (is, here))))))
+document-err document issuer Rest one why is (inr (a, inr (b, inr (c, inr (d, inr (e, (it, here, _))))))) = absurd (cc only (is, here))
+
+pub document-ok :
+  {B : Type 0} (document issuer : List ℕ) (Rest : List (List ℕ) → Bool → Result B ServerRefusal → Type 0)
+  (one : Result (ValueOf × Bool) ServerRefusal) (result : Result B ServerRefusal) (object : ValueOf) (promised : Bool) → one ≡ Ok (object, promised)
+  → ((members : List (List ℕ)) → ObjectText 127 members object.text.now → Rest members promised result)
+  → AtDocument document issuer Opened one → AtDocument document issuer Rest result
+document-ok document issuer Rest one result object promised is go (inl (bad, here)) = absurd (cc only (is, here))
+document-ok document issuer Rest one result object promised is go (inr (a, inl (bad, here))) = absurd (cc only (is, here))
+document-ok document issuer Rest one result object promised is go (inr (a, inr (b, inl (bad, here)))) = absurd (cc only (is, here))
+document-ok document issuer Rest one result object promised is go (inr (a, inr (b, inr (c, inl (bad, here))))) = absurd (cc only (is, here))
+document-ok document issuer Rest one result object promised is go (inr (a, inr (b, inr (c, inr (d, inl (bad, here)))))) =
+  absurd (cc only (is, here))
+document-ok document issuer Rest one result object promised is go (inr (a, inr ((members, b), inr (c, inr (d, inr ((promised', e), (it, here, text))))))) =
+  let same : object ≡ it = cc only (is, here) in
+  let same' : promised ≡ promised' = cc only (is, here) in
+  inr (a, inr ((members, b), inr (c, inr (d, inr ((promised', e),
+    subst (λ p. Rest members p result) same' (go members (subst (λ (v : ValueOf). ObjectText 127 members v.text.now) (sym same) text)))))))

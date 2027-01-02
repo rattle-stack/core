@@ -60,6 +60,7 @@ TARGETS = {
     "localgate": [],
     "math": [],
     "matrix": ["linear"],
+    "mcpmeta": ["hex", "json", "weburl"],
     "merkle": ["sha256", "tagcmp"],
     "minisig": ["base64", "blake2b", "ed25519", "scrypt", "tagcmp"],
     "mldsa": ["sha3"],

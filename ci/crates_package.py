@@ -84,6 +84,7 @@ ABOUT = {
     "localgate": "Decides whether a request from a browser may reach a local server, by Host, Origin and Sec-Fetch-Site, against DNS rebinding",
     "math": "Reciprocal square root for binary32 and binary64",
     "matrix": "2x2 binary32 matrices: apply, multiply, transpose and determinant",
+    "mcpmeta": "From the 401 answer of an OAuth resource or MCP server to the right authorization server, with the checks of RFC 9728, 8414 and 9207",
     "merkle": "Merkle tree proofs of RFC 9162: an accepted proof means that the entry is in the log, or gives two strings with the same SHA-256",
     "minisig": "minisign keys and signature files, read, verified and written",
     "mldsa": "Check ML-DSA-44, ML-DSA-65 and ML-DSA-87 signatures, the post-quantum standard FIPS 204",

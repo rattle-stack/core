@@ -1,0 +1,235 @@
+-- What the proofs of the code need.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.stack_mcpmeta.specs.Defs use
+    AtIss, AtUrl, IsIssuer, IsResource, Near, OriginOf, ResourceUrl, ServerUrl, Texts, Written, bare, concat, mark, origin_of, same,
+    server_url, unslashed
+from Rattle.stack_mcpmeta.types use
+    AnyHttps, Discovery, Identifier, Iss, IssRefusal, Long, Many, NoUrl, OAuth, OpenIdAppended, OpenIdInserted, Reach, SameOrigin
+from Rattle.stack_weburl.specs.Defs use IsUrl, last, marked
+from Rattle.stack_weburl.specs.Lemmas.Closing use url-one
+from Rattle.stack_weburl.specs.Lemmas.Hosts use both, join-both
+from Rattle.stack_weburl.types use Https, WebUrl
+from RattleGenerated.Prelude use Err, Ok, Result
+from RattleOwnership.References use RefValue
+from native.Bool use eqb
+from native.List use drop, drop_of_length-le, length, length-append, length-take_of_le, take, take-append-drop
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- Lists
+
+pub take-front : (front rest : List ℕ) → take (length front) (front ++ rest) ≡ front
+take-front [] rest = refl
+take-front (c ∷ front) rest = ap (λ l. c ∷ l) (take-front front rest)
+
+pub drop-front : (front rest : List ℕ) → drop (length front) (front ++ rest) ≡ rest
+drop-front [] rest = refl
+drop-front (c ∷ front) rest = drop-front front rest
+
+-- A buffer that was overwritten from `at` on, cut behind what was written.
+pub put-whole :
+  (new old piece : List ℕ) (at n : ℕ) → at + n ≤ length old → n ≡ length piece → new ≡ take at old ++ (piece ++ drop (at + n) old)
+  → (take (at + n) new ≡ take at old ++ piece) × (drop (at + n) new ≡ drop (at + n) old)
+put-whole new old piece at n room size is =
+  let front : List ℕ = take at old ++ piece in
+  let long : length front ≡ at + n =
+    omega only (room, size, length-append (take at old) piece, length-take_of_le at old (omega only room)) in
+  let whole : new ≡ front ++ drop (at + n) old = is ∙ sym (append_assoc (take at old) piece (drop (at + n) old)) in
+  (ap (take (at + n)) whole ∙ ap (λ k. take k (front ++ drop (at + n) old)) (sym long) ∙ take-front front (drop (at + n) old),
+    ap (drop (at + n)) whole ∙ ap (λ k. drop k (front ++ drop (at + n) old)) (sym long) ∙ drop-front front (drop (at + n) old))
+
+pub last-is : (c : ℕ) (text : List ℕ) (size d : ℕ) (rest : List ℕ) → length text ≡ suc size → drop size text ≡ d ∷ rest → last c text ≡ d
+last-is c [] size d rest long _ = absurd (omega only long)
+last-is c (a ∷ []) zero d rest long is = cc only is
+last-is c (a ∷ b ∷ text) zero d rest long _ = absurd (omega only long)
+last-is c (a ∷ text) (suc size) d rest long is = last-is a text size d rest (omega only long) is
+
+-- ---- Identifiers
+
+pub size-front : (url : WebUrl) (text : List ℕ) → IsResource url text → (rest : List ℕ) × (text ≡ origin_of url ++ rest)
+size-front url text (is, https, _) =
+  let rest : List ℕ = url.path.now ++ (marked 63 url.query ++ marked 35 url.fragment) in
+  (rest,
+    is.0 ∙ ap (λ s. Rattle.stack_weburl.specs.Defs.scheme_text s ++ (58 ∷ 47 ∷ 47 ∷ (url.authority.now ++ rest))) https)
+
+pub origin-room : (url : WebUrl) (text : List ℕ) → IsResource url text → 8 + length url.authority.now ≤ length text
+origin-room url text good =
+  let (rest, is) = size-front url text good in
+  omega only (ap length is, length-append (origin_of url) rest, length-append (bytes "https://") url.authority.now)
+
+pub origin-take : (url : WebUrl) (text : List ℕ) → IsResource url text → take (8 + length url.authority.now) text ≡ origin_of url
+origin-take url text good =
+  let (rest, is) = size-front url text good in
+  let size : 8 + length url.authority.now ≡ length (origin_of url) = sym (length-append (bytes "https://") url.authority.now) in
+  ap (take (8 + length url.authority.now)) is ∙ ap (λ n. take n (origin_of url ++ rest)) size ∙ take-front (origin_of url) rest
+
+pub resource-one : (one other : WebUrl) (text : List ℕ) → IsResource one text → IsResource other text → one ≡ other
+resource-one one other text is is' = url-one one other text is.0 is'.0
+
+pub origin-once : (text a b : List ℕ) → OriginOf text a → OriginOf text b → a ≡ b
+origin-once text a b (one, is, made) (other, is', made') = made ∙ ap origin_of (resource-one one other text is is') ∙ sym made'
+
+-- ---- URLs of metadata
+
+pub resource-once : (text a b : List ℕ) → ResourceUrl text a → ResourceUrl text b → a ≡ b
+resource-once text a b (one, is, made) (other, is', made') =
+  made
+    ∙ ap (λ url. origin_of url ++ (bytes "/.well-known/oauth-protected-resource" ++ (bare url.path.now ++ marked 63 url.query)))
+        (resource-one one other text is is')
+    ∙ sym made'
+
+pub server-once : (place : Discovery) (text a b : List ℕ) → ServerUrl place text a → ServerUrl place text b → a ≡ b
+server-once place text a b (one, is, made) (other, is', made') =
+  made ∙ ap (server_url place) (resource-one one other text is.0 is'.0) ∙ sym made'
+
+-- A result is given by what it says.
+pub at-url-once :
+  (Made : List ℕ → Type 0) → ((a b : List ℕ) → Made a → Made b → a ≡ b) → (old new : List ℕ) (one other : Result ℕ NoUrl)
+  → AtUrl Made old new one → AtUrl Made old new other → one ≡ other
+at-url-once Made once old new (Ok a) (Ok b) (made, is, it) (made', is', it') =
+  ap Ok (it.0 ∙ ap length (once made made' is is') ∙ sym it'.0)
+at-url-once Made once old new (Ok a) (Err Identifier) (made, is, _) (none', _) = absurd (none' made is)
+at-url-once Made once old new (Ok a) (Err Long) (made, is, it) (made', is', it') =
+  absurd (omega only (it.0, it.1, it'.0, ap length (once made made' is is')))
+at-url-once Made once old new (Err Identifier) (Ok a) (none', _) (made, is, _) = absurd (none' made is)
+at-url-once Made once old new (Err Long) (Ok a) (made', is', it') (made, is, it) =
+  absurd (omega only (it.0, it.1, it'.0, ap length (once made made' is is')))
+at-url-once Made once old new (Err Identifier) (Err Identifier) _ _ = refl
+at-url-once Made once old new (Err Long) (Err Long) _ _ = refl
+at-url-once Made once old new (Err Identifier) (Err Long) (none', _) (made, is, _) = absurd (none' made is)
+at-url-once Made once old new (Err Long) (Err Identifier) (made, is, _) (none', _) = absurd (none' made is)
+
+pub url-told :
+  (Made : List ℕ → Type 0) (made made' old new new' : List ℕ) (one : Result ℕ NoUrl) → Made made → made ≡ made' → new ≡ new'
+  → Written made' old new' one → AtUrl Made old new one
+url-told Made made made' old new new' (Ok size) is same end it = (made', subst Made same is, subst (λ l. Written made' old l (Ok size)) (sym end) it)
+url-told Made made made' old new new' (Err Long) is same end it =
+  (made', subst Made same is, subst (λ l. Written made' old l (Err Long)) (sym end) it)
+url-told Made made made' old new new' (Err Identifier) is same end bad = absurd bad
+
+pub query-parts :
+  (query : Option (RefValue (List ℕ))) (none-text text : RefValue (List ℕ)) → none-text.now ≡ []
+  → text ≡ elim query [ some it ↦ it | none ↦ none-text ] → mark query ++ text.now ≡ marked 63 query
+query-parts none none-text text empty is = (λ i. (is i).now) ∙ empty
+query-parts (some it) none-text text empty is = ap (λ l. 63 ∷ l) (λ i. (is i).now)
+
+pub last-of : (c : ℕ) (text rest : List ℕ) (d : ℕ) → drop (length text - 1) text ≡ d ∷ rest → last c text ≡ d
+last-of c [] rest d is = absurd (cc only is)
+last-of c (a ∷ text) rest d is = last-is c (a ∷ text) (length text) d rest (omega) (subst (λ n. drop n (a ∷ text) ≡ d ∷ rest) omega is)
+
+pub unslashed-yes : (text rest : List ℕ) (d : ℕ) → drop (length text - 1) text ≡ d ∷ rest → d ≡ 47 → unslashed text ≡ take (length text - 1) text
+unslashed-yes text rest d is slash =
+  let end : last 0 text ≡ 47 = last-of 0 text rest d is ∙ slash in
+  ap (λ n. cond (eqb n 47) (take (length text - 1) text) text) end
+
+pub unslashed-no : (text rest : List ℕ) (d : ℕ) → drop (length text - 1) text ≡ d ∷ rest → eqb d 47 ≡ false → unslashed text ≡ text
+unslashed-no text rest d is other =
+  ap (λ b. cond b (take (length text - 1) text) text) (ap (λ n. eqb n 47) (last-of 0 text rest d is) ∙ other)
+
+pub unslashed-empty : (text : List ℕ) → length text ≡ 0 → unslashed text ≡ text
+unslashed-empty [] _ = refl
+unslashed-empty (a ∷ text) bad = absurd (omega only bad)
+
+-- The parts between the host and the end.
+abbrev pub parts_of : Discovery → (path before name after : List ℕ) → Type 0
+parts_of OAuth path before name after = (before ≡ []) × (name ≡ bytes "/.well-known/oauth-authorization-server") × (after ≡ path)
+parts_of OpenIdInserted path before name after = (before ≡ []) × (name ≡ bytes "/.well-known/openid-configuration") × (after ≡ path)
+parts_of OpenIdAppended path before name after = (before ≡ path) × (name ≡ bytes "/.well-known/openid-configuration") × (after ≡ [])
+
+pub server-parts :
+  (place : Discovery) (url : WebUrl) (before name after : List ℕ) → parts_of place (unslashed url.path.now) before name after
+  → server_url place url ≡ bytes "https://" ++ (url.authority.now ++ (before ++ (name ++ (after ++ []))))
+server-parts OAuth url before name after (one, two, three) =
+  append_assoc (bytes "https://") url.authority.now _
+    ∙ sym (λ i. bytes "https://" ++ (url.authority.now ++ (one i ++ (two i ++ (append-nil after ∙ three) i))))
+server-parts OpenIdInserted url before name after (one, two, three) =
+  append_assoc (bytes "https://") url.authority.now _
+    ∙ sym (λ i. bytes "https://" ++ (url.authority.now ++ (one i ++ (two i ++ (append-nil after ∙ three) i))))
+server-parts OpenIdAppended url before name after (one, two, three) =
+  let end : name ++ (after ++ []) ≡ bytes "/.well-known/openid-configuration" =
+    (λ i. two i ++ append-nil after i) ∙ ap (λ l. bytes "/.well-known/openid-configuration" ++ l) three
+      ∙ append-nil (bytes "/.well-known/openid-configuration") in
+  append_assoc (bytes "https://") url.authority.now _ ∙ sym (λ i. bytes "https://" ++ (url.authority.now ++ (one i ++ end i)))
+
+-- ---- Answers
+
+pub a-some : {A : Type 0} (o : Option A) → elim o [ some _ ↦ false | none ↦ true ] ≡ false → (it : A) × (o ≡ some it)
+a-some none bad = absurd (cc only bad)
+a-some (some it) _ = (it, refl)
+
+pub a-none : {A : Type 0} (o : Option A) → elim o [ some _ ↦ false | none ↦ true ] ≡ true → (it : A) → o ≡ some it → ⊥
+a-none none _ it bad = absurd (cc only bad)
+a-none (some _) bad it _ = absurd (cc only bad)
+
+pub not-some : {A : Type 0} (o : Option A) → elim o [ some _ ↦ true | none ↦ false ] ≡ false → o ≡ none
+not-some none _ = refl
+not-some (some _) bad = absurd (cc only bad)
+
+pub clash : {b : Bool} → b ≡ false → b ≡ true → ⊥
+clash no' yes' = absurd (cc only (no', yes'))
+
+pub same-yes : (a b : List ℕ) → same a b ≡ true → a ≡ b
+same-yes [] [] _ = refl
+same-yes [] (_ ∷ _) bad = absurd (cc only bad)
+same-yes (_ ∷ _) [] bad = absurd (cc only bad)
+same-yes (x ∷ a) (y ∷ b) is =
+  let (here, rest) = both (eqb x y) (same a b) is in
+  let first : x ≡ y = grind only here in
+  λ i. first i ∷ same-yes a b rest i
+
+pub same-self : (a : List ℕ) → same a a ≡ true
+same-self [] = refl
+same-self (x ∷ a) = join-both (eqb x x) (same a a) (grind only) (same-self a)
+
+pub same-is : (a b : List ℕ) → a ≡ b → same a b ≡ true
+same-is a b is = subst (λ l. same a l ≡ true) is (same-self a)
+
+-- ---- The authorization response
+
+pub iss-none : (issuer : List ℕ) (promised : Bool) (values : Texts) (result : Result Iss IssRefusal) → length values ≡ 0
+  → AtIss issuer promised [] result → AtIss issuer promised values result
+iss-none issuer promised [] result _ is = is
+iss-none issuer promised (_ ∷ _) result bad _ = absurd (omega only bad)
+
+pub iss-one : (issuer : List ℕ) (promised : Bool) (values more : Texts) (value : RefValue (List ℕ)) (result : Result Iss IssRefusal)
+  → length values ≡ 1 → values ≡ value ∷ more → AtIss issuer promised [ value ] result → AtIss issuer promised values result
+iss-one issuer promised [] more value result bad _ _ = absurd (omega only bad)
+iss-one issuer promised (one ∷ []) more value result _ is it = subst (λ v. AtIss issuer promised [ v ] result) (cc only is) it
+iss-one issuer promised (_ ∷ _ ∷ _) more value result bad _ _ = absurd (omega only bad)
+
+pub iss-many : (issuer : List ℕ) (promised : Bool) (values : Texts) → (length values ≡ 0 → ⊥) → (length values ≡ 1 → ⊥)
+  → AtIss issuer promised values (Err Many)
+iss-many issuer promised [] bad _ = absurd (bad refl)
+iss-many issuer promised (_ ∷ []) _ bad = absurd (bad refl)
+iss-many issuer promised (_ ∷ _ ∷ _) _ _ = refl
+
+pub iss-once : (issuer : List ℕ) (promised : Bool) (values : Texts) (one other : Result Iss IssRefusal)
+  → AtIss issuer promised values one → AtIss issuer promised values other → one ≡ other
+iss-once issuer promised [] (Ok _) (Ok _) (_, is) (_, is') = ap Ok (is ∙ sym is')
+iss-once issuer promised [] (Ok _) (Err _) (no', _) (yes', _) = absurd (clash no' yes')
+iss-once issuer promised [] (Err _) (Ok _) (yes', _) (no', _) = absurd (clash no' yes')
+iss-once issuer promised [] (Err _) (Err _) (_, is) (_, is') = ap Err (is ∙ sym is')
+iss-once issuer promised (_ ∷ []) (Ok _) (Ok _) (_, is) (_, is') = ap Ok (is ∙ sym is')
+iss-once issuer promised (_ ∷ []) (Ok _) (Err _) (yes', _) (no', _) = absurd (no' yes')
+iss-once issuer promised (_ ∷ []) (Err _) (Ok _) (no', _) (yes', _) = absurd (no' yes')
+iss-once issuer promised (_ ∷ []) (Err _) (Err _) (_, is) (_, is') = ap Err (is ∙ sym is')
+iss-once issuer promised (_ ∷ _ ∷ _) (Ok _) _ bad _ = absurd bad
+iss-once issuer promised (_ ∷ _ ∷ _) (Err _) (Ok _) _ bad = absurd bad
+iss-once issuer promised (_ ∷ _ ∷ _) (Err _) (Err _) is is' = ap Err (is ∙ sym is')
+
+-- ---- Origins
+
+pub near-make :
+  (reach : Reach) (asked made : List ℕ) (text : RefValue (List ℕ)) → OriginOf asked made → OriginOf text.now made → Near reach asked (some text)
+near-make SameOrigin asked made text one two = (made, one, two)
+near-make AnyHttps asked made text _ _ = tt
+
+pub near-open :
+  (reach : Reach) (asked : List ℕ) (text : RefValue (List ℕ)) → (reach ≡ AnyHttps → ⊥) → Near reach asked (some text)
+  → (made : List ℕ) × OriginOf asked made × OriginOf text.now made
+near-open SameOrigin asked text _ is = is
+near-open AnyHttps asked text bad _ = absurd (bad refl)

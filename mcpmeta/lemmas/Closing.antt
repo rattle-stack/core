@@ -1,0 +1,220 @@
+-- The small definitions once more in other words. Each lemma holds for every text.
+
+from Prim.Native.Nat use zero, ℕ, ◌+◌, ◌-◌
+from Rattle.stack_json.specs.Defs use Picks
+from Rattle.stack_json.specs.Lemmas.Cursor use picks-same
+from Rattle.stack_mcpmeta.specs.Defs use
+    Promise, bare, behind, empty, every, field, front, is_in, is_scope, named, quotable, same, scope_byte, small, token_byte, unslashed
+from Rattle.stack_mcpmeta.specs.Lemmas.Steps use same-yes, take-front
+from Rattle.stack_mcpmeta.types use Authorization, Blank, Class, Equals, Registration, Space, Token, Token68, TokenEndpoint
+from Rattle.stack_weburl.specs.Defs use last
+from Rattle.stack_weburl.specs.Lemmas.Closing use picked
+from Rattle.stack_weburl.specs.Lemmas.Hosts use both, join-both
+from native.Bool use eqb, leb
+from native.List use length, length-append, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- Which bytes a class has: all of them, in order
+
+pub token-table :
+  picked token_byte 0 256 ≡ bytes "!#$%&'*+-.0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ^_`abcdefghijklmnopqrstuvwxyz|~"
+token-table = refl
+
+pub token68-table : picked (is_in Token68) 0 256 ≡ bytes "+-./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz~"
+token68-table = refl
+
+pub token-class : picked (is_in Token) 0 256 ≡ picked token_byte 0 256
+token-class = refl
+
+pub blank-table : picked (is_in Blank) 0 256 ≡ [ 9, 32 ]
+blank-table = refl
+
+pub space-table : picked (is_in Space) 0 256 ≡ [ 32 ]
+space-table = refl
+
+pub equals-table : picked (is_in Equals) 0 256 ≡ bytes "="
+equals-table = refl
+
+-- The bytes of RFC 6750, section 3: %x21 / %x23-5B / %x5D-7E.
+pub scope-table :
+  picked scope_byte 0 256
+    ≡ bytes "!#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+scope-table = refl
+
+-- What may not stand between quotation marks: the control bytes but the tab, and 127.
+pub quotable-table :
+  picked (λ c. not (quotable c)) 0 256
+    ≡ [ 0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 127 ]
+quotable-table = refl
+
+-- ---- A class at the front
+
+-- The text is the front and the rest. The front has only bytes of the class, and the rest does not start with one.
+abbrev pub Ends : Class → List ℕ → Type 0
+Ends class [] = Unit {0}
+Ends class (c ∷ _) = is_in class c ≡ false
+
+pub cut-whole : (class : Class) (text : List ℕ) → text ≡ front class text ++ behind class text
+cut-whole class [] = refl
+cut-whole class (c ∷ text) = go (cut-whole class text) (is_in class c) refl
+  where
+    go : text ≡ front class text ++ behind class text → (b : Bool) → is_in class c ≡ b → c ∷ text ≡ front class (c ∷ text) ++ behind class (c ∷ text)
+    go more true is =
+      ap (λ l. c ∷ l) more ∙ sym (ap (λ b. cond b (c ∷ front class text) [] ++ cond b (behind class text) (c ∷ text)) is)
+    go more false is = sym (ap (λ b. cond b (c ∷ front class text) [] ++ cond b (behind class text) (c ∷ text)) is)
+
+pub cut-front : (class : Class) (text : List ℕ) → every (is_in class) (front class text) ≡ true
+cut-front class [] = refl
+cut-front class (c ∷ text) = go (cut-front class text) (is_in class c) refl
+  where
+    go : every (is_in class) (front class text) ≡ true → (b : Bool) → is_in class c ≡ b → every (is_in class) (front class (c ∷ text)) ≡ true
+    go more true is = ap (λ b. every (is_in class) (cond b (c ∷ front class text) [])) is ∙ join-both _ _ is more
+    go more false is = ap (λ b. every (is_in class) (cond b (c ∷ front class text) [])) is
+
+pub cut-rest : (class : Class) (text : List ℕ) → Ends class (behind class text)
+cut-rest class [] = tt
+cut-rest class (c ∷ text) = go (cut-rest class text) (is_in class c) refl
+  where
+    go : Ends class (behind class text) → (b : Bool) → is_in class c ≡ b → Ends class (behind class (c ∷ text))
+    go more true is = subst (λ b. Ends class (cond b (behind class text) (c ∷ text))) (sym is) more
+    go more false is = subst (λ b. Ends class (cond b (behind class text) (c ∷ text))) (sym is) is
+
+-- And there is no other way to cut it.
+pub cut-only :
+  (class : Class) (one rest : List ℕ) → every (is_in class) one ≡ true → Ends class rest
+  → (front class (one ++ rest) ≡ one) × (behind class (one ++ rest) ≡ rest)
+cut-only class [] [] _ _ = (refl, refl)
+cut-only class [] (c ∷ rest) _ ends =
+  (ap (λ b. cond b (c ∷ front class rest) []) ends, ap (λ b. cond b (behind class rest) (c ∷ rest)) ends)
+cut-only class (c ∷ one) rest good ends =
+  let (here, more) = both (is_in class c) (every (is_in class) one) good in
+  let (a, b) = cut-only class one rest more ends in
+  (ap (λ b. cond b (c ∷ front class (one ++ rest)) []) here ∙ ap (λ l. c ∷ l) a,
+    ap (λ b. cond b (behind class (one ++ rest)) (c ∷ one ++ rest)) here ∙ b)
+
+-- ---- Names
+
+-- A name is matched if the text is the same after each capital letter has become a small one.
+pub named-is : (name text : List ℕ) → named name text ≡ same name (map small text)
+named-is [] [] = refl
+named-is [] (_ ∷ _) = refl
+named-is (_ ∷ _) [] = refl
+named-is (x ∷ name) (c ∷ text) = ap (λ b. eqb x (small c) && b) (named-is name text)
+
+pub small-capitals : map small (bytes "ABCDEFGHIJKLMNOPQRSTUVWXYZ") ≡ bytes "abcdefghijklmnopqrstuvwxyz"
+small-capitals = refl
+
+-- All other bytes stay.
+pub small-stays : picked (λ c. not (eqb (small c) c)) 0 256 ≡ bytes "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+small-stays = refl
+
+-- ---- Scopes
+
+abbrev pub Words : List (List ℕ) → Type 0
+Words [] = Unit {0}
+Words (word ∷ rest) = (every scope_byte word ≡ true) × (empty word ≡ false) × Words rest
+
+-- The words with one space between them.
+abbrev pub spaced : List ℕ → List (List ℕ) → List ℕ
+spaced word [] = word
+spaced word (next ∷ rest) = word ++ (32 ∷ spaced next rest)
+
+scope-in : (word rest : List ℕ) → every scope_byte word ≡ true → is_scope false (word ++ rest) ≡ is_scope false rest
+scope-in [] rest _ = refl
+scope-in (c ∷ word) rest good =
+  let (here, more) = both (scope_byte c) (every scope_byte word) good in
+  let other : eqb c 32 ≡ false = grind only here in
+  ap (λ b. cond b (is_scope true (word ++ rest)) (scope_byte c && is_scope false (word ++ rest))) other
+    ∙ ap (λ b. b && is_scope false (word ++ rest)) here ∙ scope-in word rest more
+
+scope-word :
+  (word rest : List ℕ) → every scope_byte word ≡ true → empty word ≡ false → is_scope true (word ++ rest) ≡ is_scope false rest
+scope-word [] rest _ bad = absurd (cc only bad)
+scope-word (c ∷ word) rest good _ =
+  let (here, more) = both (scope_byte c) (every scope_byte word) good in
+  let other : eqb c 32 ≡ false = grind only here in
+  ap (λ b. cond b false (scope_byte c && is_scope false (word ++ rest))) other
+    ∙ ap (λ b. b && is_scope false (word ++ rest)) here ∙ scope-in word rest more
+
+-- One word or more, with one space between them, are a scope.
+pub scope-words : (word : List ℕ) (rest : List (List ℕ)) → Words (word ∷ rest) → is_scope true (spaced word rest) ≡ true
+scope-words word [] (good, full, _) = ap (is_scope true) (sym (append-nil word)) ∙ scope-word word [] good full
+scope-words word (next ∷ rest) (good, full, more) =
+  scope-word word (32 ∷ spaced next rest) good full ∙ scope-words next rest more
+
+-- A scope has no quotation mark, no backslash, no control byte and no byte above 126. It is not empty, and it does not start with a space.
+pub scope-bytes : (fresh : Bool) (text : List ℕ) → is_scope fresh text ≡ true → every (λ c. eqb c 32 || scope_byte c) text ≡ true
+scope-bytes fresh [] _ = refl
+scope-bytes fresh (c ∷ text) is = go (scope-bytes true text) (scope-bytes false text) (eqb c 32) refl
+  where
+    go : (is_scope true text ≡ true → every (λ c. eqb c 32 || scope_byte c) text ≡ true)
+      → (is_scope false text ≡ true → every (λ c. eqb c 32 || scope_byte c) text ≡ true)
+      → (b : Bool) → eqb c 32 ≡ b → every (λ c. eqb c 32 || scope_byte c) (c ∷ text) ≡ true
+    go new old true here =
+      let (_, more) = both (not fresh) (is_scope true text)
+        (sym (ap (λ b. cond b (not fresh && is_scope true text) (scope_byte c && is_scope false text)) here) ∙ is) in
+      join-both _ _ (ap (λ b. b || scope_byte c) here) (new more)
+    go new old false here =
+      let (one, more) = both (scope_byte c) (is_scope false text)
+        (sym (ap (λ b. cond b (not fresh && is_scope true text) (scope_byte c && is_scope false text)) here) ∙ is) in
+      join-both _ _ (ap (λ b. b || scope_byte c) here ∙ one) (old more)
+
+pub scope-none-empty : (is_scope true [] ≡ false) × ((text : List ℕ) → is_scope true (32 ∷ text) ≡ false)
+  × ((text : List ℕ) → is_scope false (32 ∷ 32 ∷ text) ≡ false) × (is_scope false [ 32 ] ≡ false)
+scope-none-empty = (refl, (λ _. refl), (λ _. refl), refl)
+
+-- ---- Paths
+
+last-append : (c : ℕ) (path : List ℕ) → last c (path ++ [ 47 ]) ≡ 47
+last-append c [] = refl
+last-append c (d ∷ path) = last-append d path
+
+-- One slash at the end goes, and not two.
+pub unslashed-slash : (path : List ℕ) → unslashed (path ++ [ 47 ]) ≡ path
+unslashed-slash path =
+  let size : length (path ++ [ 47 ]) - 1 ≡ length path = omega only (length-append path [ 47 ]) in
+  ap (λ n. cond (eqb n 47) (take (length (path ++ [ 47 ]) - 1) (path ++ [ 47 ])) (path ++ [ 47 ])) (last-append 0 path)
+    ∙ ap (λ n. take n (path ++ [ 47 ])) size ∙ take-front path [ 47 ]
+
+pub unslashed-stays : (path : List ℕ) → last 0 path ≢ 47 → unslashed path ≡ path
+unslashed-stays path other =
+  let no' : eqb (last 0 path) 47 ≡ false = grind only other in ap (λ b. cond b (take (length path - 1) path) path) no'
+
+pub bare-slash : bare [ 47 ] ≡ []
+bare-slash = refl
+
+-- Every other path stays, also one with a slash at its end.
+pub bare-stays : (path : List ℕ) → path ≢ [ 47 ] → bare path ≡ path
+bare-stays path other = go (same path [ 47 ]) refl
+  where
+    go : (b : Bool) → same path [ 47 ] ≡ b → bare path ≡ path
+    go true is = absurd (other (same-yes path [ 47 ] is))
+    go false is = ap (λ b. cond b [] path) is
+
+-- ---- Names in the metadata of an authorization server: RFC 8414, section 2, and RFC 9207, section 3
+
+pub field-names :
+  (field Authorization ≡ bytes "authorization_endpoint") × (field TokenEndpoint ≡ bytes "token_endpoint")
+  × (field Registration ≡ bytes "registration_endpoint")
+field-names = (refl, refl, refl)
+
+-- "If omitted, the default value is false."
+pub promise-missing :
+  (members : List (List ℕ)) → Picks (bytes "authorization_response_iss_parameter_supported") members [] → Promise members false
+promise-missing members none' = inl none'
+
+-- If it is there, its text is that of the bool, and no other text makes a promise.
+pub promise-text :
+  (members : List (List ℕ)) (value : List ℕ) (promised : Bool)
+  → Picks (bytes "authorization_response_iss_parameter_supported") members [ value ] → Promise members promised
+  → value ≡ cond promised (bytes "true") (bytes "false")
+promise-text members value true picks (other, picks', is) =
+  cc only (picks-same (bytes "authorization_response_iss_parameter_supported") members [ value ] [ other ] picks picks', is)
+promise-text members value false picks (inl none') =
+  absurd (cc only (picks-same (bytes "authorization_response_iss_parameter_supported") members [ value ] [] picks none'))
+promise-text members value false picks (inr (other, picks', is)) =
+  cc only (picks-same (bytes "authorization_response_iss_parameter_supported") members [ value ] [ other ] picks picks', is)

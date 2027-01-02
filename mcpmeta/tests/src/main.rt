@@ -1,0 +1,170 @@
+//! Use stack_mcpmeta from another crate, and run the generated cases. It returns zero, or the number of the first group of cases with
+//! one that fails.
+#![total]
+
+mod cases;
+
+use stack_mcpmeta::{
+    Challenge, ChallengeRefusal, Discovery, Endpoint, Iss, IssRefusal, NoUrl, Reach, ResourceRefusal, ServerRefusal, check_iss, check_server, discovery, origin,
+    read_challenge, read_endpoint, read_resource, resource_metadata_url, server_metadata_url,
+};
+
+ghost { use Rattle.stack_mcpmeta.specs as mcpmeta };
+ghost { use Rattle.stack_mcpmeta.types as types_of };
+
+/// The first example of the README: the URL of the metadata from a 401 answer. If there is none, the client makes it with
+/// `resource_metadata_url`. Proved from the contracts.
+fn named_metadata<'a>(lines: &[&'a [u8]], asked: &[u8]) -> Option<&'a [u8]>
+    ensures right {
+        (url : _) → result ≡ Some url
+            → (it : types_of.Challenge) × mcpmeta.AtChallenge lines.now asked.now types_of.SameOrigin (Ok it) × (it.resource_metadata ≡ Some url)
+    }
+    ensures nothing {
+        result ≡ None → (it : types_of.Challenge) → mcpmeta.AtChallenge lines.now asked.now types_of.SameOrigin (Ok it)
+            → it.resource_metadata ≡ None
+    }
+{
+    match read_challenge(lines, asked, Reach::SameOrigin) {
+        Ok(it) => it.resource_metadata,
+        Err(_) => None,
+    }
+}
+
+/// The second example: whether the code in an authorization response may be used. `issuer` and `promised` were stored with the
+/// request, and `iss` holds every value of that name in the response. `own_redirect` tells that the redirect URI belongs to this server
+/// alone. Proved from the contracts.
+fn accept_response(issuer: &[u8], promised: bool, own_redirect: bool, iss: &[&[u8]]) -> bool
+    ensures right {
+        result ≡ true
+            → mcpmeta.AtIss issuer.now promised iss.now (Ok types_of.Same)
+                ⊎ ((own_redirect ≡ true) × mcpmeta.AtIss issuer.now promised iss.now (Ok types_of.NotSent))
+    }
+    ensures compared { mcpmeta.AtIss issuer.now promised iss.now (Ok types_of.Same) → result ≡ true }
+    ensures not_sent { own_redirect ≡ true → mcpmeta.AtIss issuer.now promised iss.now (Ok types_of.NotSent) → result ≡ true }
+{
+    match check_iss(issuer, promised, iss) {
+        Ok(Iss::Same) => true,
+        Ok(Iss::NotSent) => own_redirect,
+        Err(_) => false,
+    }
+}
+
+/// Whether the front of `out` is `text`, and all behind it is still 7.
+fn holds(out: &[u8], size: usize, text: &[u8]) -> bool {
+    if size != text.len() || out.len() < size {
+        return false;
+    }
+    let (front, rest) = out.split_at(size);
+    let mut same = true;
+    for &byte in rest {
+        same = same && byte == 7;
+    }
+    same && front == text
+}
+
+/// Every buffer that is too short leaves `Long` and stays as it was. One that is long enough holds the text.
+fn url_fits(make: u8, text: &[u8], expected: Option<&[u8]>) -> bool {
+    let mut out = [7u8; 400];
+    let found = make_url(make, text, &mut out);
+    let Some(url) = expected else { return found == Err(NoUrl::Identifier) && holds(&out, 0, b""); };
+    let Ok(size) = found else { return false; };
+    if !holds(&out, size, url) {
+        return false;
+    }
+    let mut again = [7u8; 400];
+    if size == 0 || size > 400 {
+        return false;
+    }
+    if make_url(make, text, &mut again[..size - 1]) != Err(NoUrl::Long) || !holds(&again, 0, b"") {
+        return false;
+    }
+    make_url(make, text, &mut again[..size]) == Ok(size) && holds(&again, size, url)
+}
+
+fn make_url(make: u8, text: &[u8], out: &mut [u8]) -> Result<usize, NoUrl> {
+    match make {
+        0 => resource_metadata_url(text, out),
+        1 => server_metadata_url(text, Discovery::OAuth, out),
+        2 => server_metadata_url(text, Discovery::OpenIdInserted, out),
+        _ => server_metadata_url(text, Discovery::OpenIdAppended, out),
+    }
+}
+
+fn resource_url(text: &[u8], expected: Option<&[u8]>, start: Option<&[u8]>) -> bool {
+    url_fits(0, text, expected) && origin(text) == start
+}
+
+fn server_url(text: &[u8], place: Discovery, expected: Option<&[u8]>) -> bool {
+    let make = match place {
+        Discovery::OAuth => 1,
+        Discovery::OpenIdInserted => 2,
+        Discovery::OpenIdAppended => 3,
+    };
+    url_fits(make, text, expected)
+}
+
+fn places(issuer: &[u8], expected: &[Discovery]) -> bool {
+    discovery(issuer) == expected
+}
+
+fn challenge(lines: &[&[u8]], asked: &[u8], reach: Reach, expected: Result<(Option<&[u8]>, Option<&[u8]>), ChallengeRefusal>) -> bool {
+    match (read_challenge(lines, asked, reach), expected) {
+        (Ok(Challenge { resource_metadata, scope }), Ok((url, words))) => resource_metadata == url && scope == words,
+        (Err(a), Err(b)) => a == b,
+        _ => false,
+    }
+}
+
+fn issuer_at(document: &[u8], asked: &[u8], place: usize, expected: Result<&[u8], ResourceRefusal>) -> bool {
+    let mut out = [7u8; 200];
+    match (read_resource(document, asked, place, &mut out), expected) {
+        (Ok(size), Ok(issuer)) => holds(&out, size, issuer),
+        (Err(a), Err(b)) => a == b,
+        _ => false,
+    }
+}
+
+fn server(document: &[u8], issuer: &[u8], expected: Result<bool, ServerRefusal>) -> bool {
+    check_server(document, issuer) == expected
+}
+
+/// The answer as a number: 0 for Same, 1 for NotSent, and from 2 the refusals in their order.
+fn sender(issuer: &[u8], promised: bool, values: &[&[u8]], expected: u8) -> bool {
+    let found = match check_iss(issuer, promised, values) {
+        Ok(Iss::Same) => 0,
+        Ok(Iss::NotSent) => 1,
+        Err(IssRefusal::Missing) => 2,
+        Err(IssRefusal::Many) => 3,
+        Err(IssRefusal::Other) => 4,
+    };
+    found == expected
+}
+
+fn endpoint(document: &[u8], issuer: &[u8], name: Endpoint, expected: Result<&[u8], ServerRefusal>) -> bool {
+    let mut out = [7u8; 200];
+    match (read_endpoint(document, issuer, name, &mut out), expected) {
+        (Ok(size), Ok(url)) => holds(&out, size, url),
+        (Err(a), Err(b)) => a == b,
+        _ => false,
+    }
+}
+
+fn main() -> u8 {
+    let asked = b"https://mcp.example.com/mcp";
+    let right: &[u8] = b"Bearer scope=\"a\", resource_metadata=\"https://mcp.example.com/m\"";
+    if named_metadata(&[b"Basic realm=\"x\"", right], asked) != Some(b"https://mcp.example.com/m")
+        || named_metadata(&[right], b"https://evil.example/").is_some()
+        || named_metadata(&[b"Bearer scope=\"a\""], asked).is_some()
+    {
+        return 1;
+    }
+    if !accept_response(b"https://a.example", true, false, &[b"https://a.example"])
+        || accept_response(b"https://a.example", true, true, &[])
+        || accept_response(b"https://a.example", false, true, &[b"https://b.example"])
+        || accept_response(b"https://a.example", false, false, &[])
+        || !accept_response(b"https://a.example", false, true, &[])
+    {
+        return 2;
+    }
+    cases::all()
+}

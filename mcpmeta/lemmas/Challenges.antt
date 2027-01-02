@@ -1,0 +1,229 @@
+-- Headers, and what they say.
+
+from Prim.Native.Nat use ℕ
+from Rattle.stack_mcpmeta.specs.Defs use
+    ahead, begin, closing, credentials, element, elements, every, inside, lines, nothing, param, pieces, quotable, quoted_value, value,
+    with_name, word
+from Rattle.stack_mcpmeta.specs.Lemmas.Header use glue
+from Rattle.stack_mcpmeta.types use Seen
+from Rattle.stack_weburl.specs.Lemmas.Hosts use both
+from RattleOwnership.References use RefValue
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], append-nil, map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+abbrev pub part : List ℕ → RefValue (List ℕ)
+part text = record { now = text }
+
+-- ---- Every URL and every scope that a server writes between quotation marks is read
+
+-- Bytes that need no backslash between quotation marks.
+abbrev pub simple : ℕ → Bool
+simple c = quotable c && (not (eqb c 34) && not (eqb c 92))
+
+pub inside-simple :
+  (text rest : List ℕ) → every simple text ≡ true
+  → (inside false (text ++ (34 ∷ rest)) ≡ text) × (closing false (text ++ (34 ∷ rest)) ≡ 34 ∷ rest) × (every quotable text ≡ true)
+inside-simple [] rest _ = (refl, refl, refl)
+inside-simple (c ∷ text) rest good =
+  let (here, more) = both (simple c) (every simple text) good in
+  let (one, two) = both (quotable c) (not (eqb c 34) && not (eqb c 92)) here in
+  let (no-mark, no-slash) = both (not (eqb c 34)) (not (eqb c 92)) two in
+  let mark : eqb c 34 ≡ false = grind only no-mark in
+  let slash : eqb c 92 ≡ false = grind only no-slash in
+  let (a, b, d) = inside-simple text rest more in
+  let whole : List ℕ = text ++ (34 ∷ rest) in
+  (ap (λ x. cond x [] (c ∷ inside (eqb c 92) whole)) mark ∙ ap (λ x. c ∷ inside x whole) slash ∙ ap (λ l. c ∷ l) a,
+    ap (λ x. cond x (c ∷ whole) (closing (eqb c 92) whole)) mark ∙ ap (λ x. closing x whole) slash ∙ b,
+    ap (λ x. x && every quotable text) one ∙ d)
+
+pub value-quoted : (text : List ℕ) → every simple text ≡ true → value (34 ∷ (text ++ [ 34 ])) ≡ some (part text)
+value-quoted text good =
+  let (a, b, d) = inside-simple text [] good in
+  ap (λ l. quoted_value l (closing false (text ++ [ 34 ]))) a ∙ ap (quoted_value text) b ∙ ap (λ x. cond (x && true) (some (part text)) none) d
+
+pub pieces-simple :
+  (text rest : List ℕ) → every simple text ≡ true → pieces true false (text ++ (34 ∷ rest)) ≡ glue (text ++ [ 34 ]) (pieces false false rest)
+pieces-simple [] rest _ = go (pieces false false rest)
+  where
+    go : (l : List (List ℕ)) → ahead 34 l ≡ glue [ 34 ] l
+    go [] = refl
+    go (_ ∷ _) = refl
+pieces-simple (c ∷ text) rest good =
+  let (here, more) = both (simple c) (every simple text) good in
+  let (_, two) = both (quotable c) (not (eqb c 34) && not (eqb c 92)) here in
+  let (no-mark, no-slash) = both (not (eqb c 34)) (not (eqb c 92)) two in
+  let mark : eqb c 34 ≡ false = grind only no-mark in
+  let slash : eqb c 92 ≡ false = grind only no-slash in
+  let whole : List ℕ = text ++ (34 ∷ rest) in
+  ap (λ x. ahead c (pieces (cond x false true) (eqb c 92) whole)) mark
+    ∙ ap (λ x. ahead c (pieces true x whole)) slash
+    ∙ ap (ahead c) (pieces-simple text rest more)
+    ∙ go (pieces false false rest)
+  where
+    go : (l : List (List ℕ)) → ahead c (glue (text ++ [ 34 ]) l) ≡ glue ((c ∷ text) ++ [ 34 ]) l
+    go [] = refl
+    go (_ ∷ _) = refl
+
+abbrev aheads : List ℕ → List (List ℕ) → List (List ℕ)
+aheads [] l = l
+aheads (c ∷ text) l = ahead c (aheads text l)
+
+aheads-glue : (c : ℕ) (text : List ℕ) (l : List (List ℕ)) → aheads (c ∷ text) l ≡ glue (c ∷ text) l
+aheads-glue c [] [] = refl
+aheads-glue c [] (_ ∷ _) = refl
+aheads-glue c (d ∷ text) l = ap (ahead c) (aheads-glue d text l) ∙ go l
+  where
+    go : (l : List (List ℕ)) → ahead c (glue (d ∷ text) l) ≡ glue (c ∷ d ∷ text) l
+    go [] = refl
+    go (_ ∷ _) = refl
+
+-- The form of the example in RFC 9728, section 5.1, and of the MCP specification.
+abbrev pub header : (url scope : List ℕ) → List ℕ
+header url scope = bytes "Bearer resource_metadata=\"" ++ (url ++ (bytes "\", scope=\"" ++ (scope ++ bytes "\"")))
+
+abbrev pub read_so : (url scope : List ℕ) → Seen
+read_so url scope =
+  record {
+    begun = true; bearer = true; some = true; many = false; twice = false; metadata = some (part url); scope = some (part scope);
+  }
+
+pub header-read : (url scope : List ℕ) → every simple url ≡ true → every simple scope ≡ true
+  → lines nothing [ part (header url scope) ] ≡ some (read_so url scope)
+header-read url scope one two =
+  let first : List ℕ = bytes "Bearer resource_metadata=\"" in
+  let second : List ℕ = bytes " scope=\"" in
+  let tail : pieces false false (bytes " scope=\"" ++ (scope ++ [ 34 ])) ≡ [ second ++ (scope ++ [ 34 ]) ] =
+    aheads-glue 32 (bytes "scope=\"") (pieces true false (scope ++ [ 34 ]))
+      ∙ ap (glue second) (pieces-simple scope [] two) ∙ ap (λ l. [ second ++ l ]) (append-nil (scope ++ [ 34 ])) in
+  let cut : pieces false false (header url scope) ≡ (first ++ (url ++ [ 34 ])) ∷ [ second ++ (scope ++ [ 34 ]) ] =
+    aheads-glue 66 (bytes "earer resource_metadata=\"") (pieces true false (url ++ (bytes "\", scope=\"" ++ (scope ++ [ 34 ]))))
+      ∙ ap (glue first) (pieces-simple url (bytes ", scope=\"" ++ (scope ++ [ 34 ])) one)
+      ∙ ap (λ l. (first ++ l) ∷ pieces false false (bytes " scope=\"" ++ (scope ++ [ 34 ]))) (append-nil (url ++ [ 34 ]))
+      ∙ ap (λ l. (first ++ (url ++ [ 34 ])) ∷ l) tail in
+  let begun : Seen = begin nothing (bytes "Bearer") in
+  let middle : Seen = param begun (bytes "resource_metadata") (part url) in
+  let here : element nothing (first ++ (url ++ [ 34 ])) ≡ some middle =
+    ap (λ v. credentials begun (bytes "resource_metadata=\"" ++ (url ++ [ 34 ])) (with_name (bytes "resource_metadata") v)) (value-quoted url one) in
+  let there : element middle (second ++ (scope ++ [ 34 ])) ≡ some (read_so url scope) =
+    ap (λ v. word middle (bytes "scope=\"" ++ (scope ++ [ 34 ])) (with_name (bytes "scope") v)) (value-quoted scope two) in
+  let last : List (List ℕ) = [ second ++ (scope ++ [ 34 ]) ] in
+  let end : Option Seen → Option Seen = λ o. elim o [ some next ↦ some next | none ↦ none ] in
+  ap (λ l. end (elements nothing l)) cut
+    ∙ ap (λ o. end (elim o [ some next ↦ elements next last | none ↦ none ])) here
+    ∙ ap (λ o. end (end o)) there
+
+-- ---- Several elements and several lines
+
+-- Elements one after the other.
+abbrev pub then : Option Seen → List (List ℕ) → Option Seen
+then none two = none
+then (some next) two = elements next two
+
+pub elements-append : (seen : Seen) (one two : List (List ℕ)) → elements seen (one ++ two) ≡ then (elements seen one) two
+elements-append seen [] two = refl
+elements-append seen (piece ∷ one) two = go (λ next. elements-append next one two) (element seen piece)
+  where
+    go : ((next : Seen) → elements next (one ++ two) ≡ then (elements next one) two) → (o : Option Seen)
+      → elim o [ some next ↦ elements next (one ++ two) | none ↦ none ] ≡ then (elim o [ some next ↦ elements next one | none ↦ none ]) two
+    go more none = refl
+    go more (some next) = more next
+
+-- ---- Headers
+
+abbrev pub say : List (List ℕ) → Option Seen
+say texts = lines nothing (map part texts)
+
+-- What was seen, for a header with one challenge of the scheme Bearer as its last.
+abbrev pub bearer_with : (metadata scope : Option (RefValue (List ℕ))) → Option Seen
+bearer_with metadata scope =
+  some (record { begun = true; bearer = true; some = true; many = false; twice = false; metadata = metadata; scope = scope; })
+
+-- And for one with other challenges only.
+abbrev pub others : Option Seen
+others = some (record { begun = true; bearer = false; some = false; many = false; twice = false; metadata = none; scope = none; })
+
+-- RFC 9728, section 5.1.
+pub rfc-9728 :
+  say [ bytes "Bearer resource_metadata=\"https://resource.example.com/.well-known/oauth-protected-resource\"" ]
+    ≡ bearer_with (some (part (bytes "https://resource.example.com/.well-known/oauth-protected-resource"))) none
+rfc-9728 = refl
+
+-- RFC 6750, section 3.
+pub rfc-6750 :
+  say [ bytes "Bearer realm=\"example\", error=\"invalid_token\", error_description=\"The access token expired\"" ] ≡ bearer_with none none
+rfc-6750 = refl
+
+-- RFC 9110, section 11.6.1, has two challenges in one line, and a comma and escaped quotation marks are around.
+pub rfc-9110 : say [ bytes "Basic realm=\"simple\", Newauth realm=\"apps\", type=1, title=\"Login to \\\"apps\\\"\"" ] ≡ others
+rfc-9110 = refl
+
+-- Bearer behind another scheme, in one line and in two.
+pub behind-other : say [ bytes "Basic realm=\"a, b\", Bearer scope=\"files:read\"" ] ≡ bearer_with none (some (part (bytes "files:read")))
+behind-other = refl
+
+pub two-lines :
+  say (bytes "Negotiate YII=" ∷ [ bytes "bEARER Scope=files, RESOURCE_METADATA = \"https://a.example/m\"" ])
+    ≡ bearer_with (some (part (bytes "https://a.example/m"))) (some (part (bytes "files")))
+two-lines = refl
+
+-- What stands between the quotation marks of another parameter is no parameter.
+pub quoted-scope :
+  say [ bytes "Bearer error_description=\"ask for scope=admin, resource_metadata=https://evil.example/\", scope=\"read\"" ]
+    ≡ bearer_with none (some (part (bytes "read")))
+quoted-scope = refl
+
+-- A name that only ends or begins with one of the two is another name.
+pub other-names : say [ bytes "Bearer x_resource_metadata=a, resource_metadata_uri=b, error_scope=c, scopes=d" ] ≡ bearer_with none none
+other-names = refl
+
+-- The parameter of another scheme is not that of Bearer.
+pub scope-of-other : say [ bytes "Bearer realm=x, DPoP algs=\"ES256\", scope=\"admin\"" ]
+  ≡ some (record { begun = true; bearer = false; some = true; many = false; twice = false; metadata = none; scope = none; })
+scope-of-other = refl
+
+pub empty-elements : say [ bytes " , ,Bearer,, scope=a\t, " ] ≡ bearer_with none (some (part (bytes "a")))
+empty-elements = refl
+
+pub no-header : say [] ≡ some nothing
+no-header = refl
+
+pub two-bearers : say [ bytes "Bearer scope=a, Bearer" ]
+  ≡ some (record { begun = true; bearer = true; some = true; many = true; twice = false; metadata = none; scope = some (part (bytes "a")); })
+two-bearers = refl
+
+pub twice-there : say (bytes "Bearer scope=a" ∷ [ bytes "scope=b" ])
+  ≡ some (record { begun = true; bearer = true; some = true; many = false; twice = true; metadata = none; scope = some (part (bytes "b")); })
+twice-there = refl
+
+-- Texts that are no list of challenges.
+pub no-scheme : say [ bytes "scope=a" ] ≡ none
+no-scheme = refl
+
+pub open-quote : say (bytes "Bearer scope=\"a" ∷ [ bytes "b\"" ]) ≡ none
+open-quote = refl
+
+pub behind-quote : say [ bytes "Bearer scope=\"a\"b" ] ≡ none
+behind-quote = refl
+
+pub no-comma : say [ bytes "Bearer realm=\"a\" scope=\"b\"" ] ≡ none
+no-comma = refl
+
+pub bare-url : say [ bytes "Bearer resource_metadata=https://a.example/m" ] ≡ none
+bare-url = refl
+
+pub no-value : say [ bytes "Bearer realm=x, scope=" ] ≡ none
+no-value = refl
+
+-- By the grammar "scope=" alone behind a scheme is a token68, as "YII=" is. So this challenge has no parameters.
+pub only-sign : say [ bytes "Bearer scope=" ] ≡ bearer_with none none
+only-sign = refl
+
+pub tab-behind-scheme : say [ bytes "Bearer\tscope=a" ] ≡ none
+tab-behind-scheme = refl
+
+pub control-byte : say [ bytes "Bearer scope=\"" ++ (10 ∷ bytes "\"") ] ≡ none
+control-byte = refl

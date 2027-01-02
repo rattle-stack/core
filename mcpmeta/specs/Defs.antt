@@ -1,0 +1,460 @@
+-- How a client gets from a protected resource to its authorization server. A byte is a natural number below 256, and a text is the list of
+-- its bytes.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.stack_json.specs.Defs use ArrayText, JsonOf, ObjectText, Picks, Says, StringText
+from Rattle.stack_mcpmeta.types use
+    AnyHttps, Asked, Authorization, BadDocument, BadEndpoint, BadIssuer, BadPromise, Blank, Challenge, ChallengeRefusal, Class, Discovery,
+    Endpoint, Equals, Escape, Expected, Identifier, Iss, IssRefusal, Long, LongEndpoint, Malformed, Many, ManyBearers, Metadata, Missing,
+    NoBearer, NoEndpoint, NoIssuer, NoList, NoObject, NoPkce, NoServer, NoUrl, NotSent, OAuth, OpenIdAppended, OpenIdInserted, Other,
+    OtherIssuer, OtherOrigin, OtherResource, Reach, Registration, Repeated, ResourceRefusal, Same, SameOrigin, Scope, Seen, ServerRefusal,
+    Space, Token, Token68, TokenEndpoint, TooLong
+from Rattle.stack_weburl.specs.Defs use IsUrl, last, marked
+from Rattle.stack_weburl.types use Https, WebUrl
+from RattleGenerated.Prelude use Err, Ok, Result
+from RattleOwnership.References use RefValue
+from native.Bool use eqb, leb
+from native.List use drop, length, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- Texts
+
+abbrev pub same : List ℕ → List ℕ → Bool
+same [] [] = true
+same [] (_ ∷ _) = false
+same (_ ∷ _) [] = false
+same (a ∷ one) (b ∷ two) = eqb a b && same one two
+
+abbrev pub Texts : Type 0
+Texts = List (RefValue (List ℕ))
+
+abbrev pub concat : Texts → List ℕ
+concat [] = []
+concat (part ∷ rest) = part.now ++ concat rest
+
+-- What a function leaves that writes `made` at the start of a buffer, if there is room.
+abbrev pub Written : (made old new : List ℕ) → Result ℕ NoUrl → Type 0
+Written made old new (Ok size) = (size ≡ length made) × (size ≤ length old) × (new ≡ made ++ drop size old)
+Written made old new (Err Long) = (length old < length made) × (new ≡ old)
+Written made old new (Err Identifier) = ⊥
+
+-- ---- Identifiers
+
+-- `IsUrl` is that of stack_weburl: no user info, no dot segments, and small letters in the host.
+-- RFC 9728, section 1.2: a resource identifier is "a URL that uses the https scheme and has no fragment component".
+abbrev pub IsResource : WebUrl → List ℕ → Type 0
+IsResource url text = IsUrl url text × (url.scheme ≡ Https) × (url.fragment ≡ none)
+
+-- RFC 8414, section 2: an issuer identifier is "a URL that uses the "https" scheme and has no query or fragment components".
+abbrev pub IsIssuer : WebUrl → List ℕ → Type 0
+IsIssuer url text = IsResource url text × (url.query ≡ none)
+
+abbrev pub Issuer : List ℕ → Type 0
+Issuer text = (url : WebUrl) × IsIssuer url text
+
+abbrev pub Resource : List ℕ → Type 0
+Resource text = (url : WebUrl) × IsResource url text
+
+abbrev pub origin_of : WebUrl → List ℕ
+origin_of url = bytes "https://" ++ url.authority.now
+
+abbrev pub OriginOf : (resource made : List ℕ) → Type 0
+OriginOf resource made = (url : WebUrl) × IsResource url resource × (made ≡ origin_of url)
+
+-- ---- URLs of metadata
+
+-- RFC 9728, section 3.1: "If the resource identifier value contains a path or query component, any terminating slash (/) following the host
+-- component MUST be removed before inserting /.well-known/ and the well-known URI path suffix between the host component and the path and/or
+-- query components." So only a path that is one slash, 47, goes away.
+abbrev pub bare : List ℕ → List ℕ
+bare path = cond (same path [ 47 ]) [] path
+
+abbrev pub mark : Option (RefValue (List ℕ)) → List ℕ
+mark none = []
+mark (some _) = [ 63 ]
+
+abbrev pub ResourceUrl : (resource made : List ℕ) → Type 0
+ResourceUrl resource made =
+  (url : WebUrl) × IsResource url resource
+  × (made ≡ origin_of url ++ (bytes "/.well-known/oauth-protected-resource" ++ (bare url.path.now ++ marked 63 url.query)))
+
+-- RFC 8414, section 3.1: "If the issuer identifier value contains a path component, any terminating "/" MUST be removed before inserting
+-- "/.well-known/" and the well-known URI suffix between the host component and the path component." OpenID Connect Discovery, section 4.1, has
+-- the same rule.
+abbrev pub unslashed : List ℕ → List ℕ
+unslashed path = cond (eqb (last 0 path) 47) (take (length path - 1) path) path
+
+abbrev pub server_url : Discovery → WebUrl → List ℕ
+server_url OAuth url = origin_of url ++ (bytes "/.well-known/oauth-authorization-server" ++ unslashed url.path.now)
+server_url OpenIdInserted url = origin_of url ++ (bytes "/.well-known/openid-configuration" ++ unslashed url.path.now)
+server_url OpenIdAppended url = origin_of url ++ (unslashed url.path.now ++ bytes "/.well-known/openid-configuration")
+
+abbrev pub ServerUrl : Discovery → (issuer made : List ℕ) → Type 0
+ServerUrl place issuer made = (url : WebUrl) × IsIssuer url issuer × (made ≡ server_url place url)
+
+-- The MCP specification, "Authorization Server Metadata Discovery": with a path, the three in this order, and without a path the first two.
+abbrev pub places : (path : List ℕ) → List Discovery
+places [] = [ OAuth, OpenIdInserted ]
+places (_ ∷ _) = [ OAuth, OpenIdInserted, OpenIdAppended ]
+
+-- What a function gives that writes a URL.
+abbrev pub AtUrl : (Made : List ℕ → Type 0) → (old new : List ℕ) → Result ℕ NoUrl → Type 0
+AtUrl Made old new (Err Identifier) = ((made : List ℕ) → Made made → ⊥) × (new ≡ old)
+AtUrl Made old new (Err Long) = (made : List ℕ) × Made made × Written made old new (Err Long)
+AtUrl Made old new (Ok size) = (made : List ℕ) × Made made × Written made old new (Ok size)
+
+-- ---- The header
+
+-- The grammar is that of RFC 9110, sections 5.6 and 11. Two bytes at a time are never needed: a quoted string is read with one bit that
+-- tells whether the byte before was a backslash, 92, that escapes this one. The quotation mark is 34 and the comma 44.
+
+abbrev pub letter_or_digit : ℕ → Bool
+letter_or_digit c = (leb 97 c && leb c 122) || (leb 65 c && leb c 90) || (leb 48 c && leb c 57)
+
+-- tchar = "!" / "#" / "$" / "%" / "&" / "'" / "*" / "+" / "-" / "." / "^" / "_" / "`" / "|" / "~" / DIGIT / ALPHA
+abbrev pub token_byte : ℕ → Bool
+token_byte c =
+  letter_or_digit c || eqb c 33 || (leb 35 c && leb c 39) || eqb c 42 || eqb c 43 || eqb c 45 || eqb c 46 || eqb c 94 || eqb c 95 || eqb c 96
+  || eqb c 124 || eqb c 126
+
+-- BWS = *( SP / HTAB ). token68 = 1*( ALPHA / DIGIT / "-" / "." / "_" / "~" / "+" / "/" ) *"="
+abbrev pub is_in : Class → ℕ → Bool
+is_in Blank c = eqb c 32 || eqb c 9
+is_in Space c = eqb c 32
+is_in Equals c = eqb c 61
+is_in Token c = token_byte c
+is_in Token68 c = letter_or_digit c || eqb c 45 || eqb c 46 || eqb c 95 || eqb c 126 || eqb c 43 || eqb c 47
+
+-- The bytes of a class at the front, and what is behind them.
+abbrev pub front : Class → List ℕ → List ℕ
+front class [] = []
+front class (c ∷ rest) = cond (is_in class c) (c ∷ front class rest) []
+
+abbrev pub behind : Class → List ℕ → List ℕ
+behind class [] = []
+behind class (c ∷ rest) = cond (is_in class c) (behind class rest) (c ∷ rest)
+
+abbrev pub empty : List ℕ → Bool
+empty [] = true
+empty (_ ∷ _) = false
+
+abbrev pub only_blanks : List ℕ → Bool
+only_blanks text = empty (behind Blank text)
+
+abbrev pub every : (ℕ → Bool) → List ℕ → Bool
+every test [] = true
+every test (c ∷ rest) = test c && every test rest
+
+-- The text up to the quotation mark that closes it, and from there on.
+abbrev pub inside : (escaped : Bool) → List ℕ → List ℕ
+inside escaped [] = []
+inside escaped (c ∷ rest) = cond (not escaped && eqb c 34) [] (c ∷ inside (not escaped && eqb c 92) rest)
+
+abbrev pub closing : (escaped : Bool) → List ℕ → List ℕ
+closing escaped [] = []
+closing escaped (c ∷ rest) = cond (not escaped && eqb c 34) (c ∷ rest) (closing (not escaped && eqb c 92) rest)
+
+-- quoted-string = DQUOTE *( qdtext / quoted-pair ) DQUOTE, where qdtext is HTAB, SP, and every visible or high byte but the quotation mark
+-- and the backslash, and a quoted-pair is a backslash and any of these. So between the marks only control bytes are wrong.
+abbrev pub quotable : ℕ → Bool
+quotable c = eqb c 9 || (leb 32 c && not (eqb c 127))
+
+-- The value of a parameter as it is written: BWS ( token / quoted-string ), and then blanks.
+abbrev pub quoted_value : List ℕ → (closed : List ℕ) → Option (RefValue (List ℕ))
+quoted_value text [] = none
+quoted_value text (_ ∷ after) = cond (every quotable text && only_blanks after) (some (record { now = text })) none
+
+abbrev pub token_value : List ℕ → Option (RefValue (List ℕ))
+token_value text =
+  cond (not (empty (front Token text)) && only_blanks (behind Token text)) (some (record { now = front Token text })) none
+
+abbrev pub bare_value : List ℕ → Option (RefValue (List ℕ))
+bare_value [] = none
+bare_value (c ∷ rest) = cond (eqb c 34) (quoted_value (inside false rest) (closing false rest)) (token_value (c ∷ rest))
+
+abbrev pub value : List ℕ → Option (RefValue (List ℕ))
+value text = bare_value (behind Blank text)
+
+-- The pieces between the commas that are in no quoted string.
+abbrev pub ahead : ℕ → List (List ℕ) → List (List ℕ)
+ahead c [] = [ [ c ] ]
+ahead c (piece ∷ rest) = (c ∷ piece) ∷ rest
+
+abbrev pub pieces : (inside escaped : Bool) → List ℕ → List (List ℕ)
+pieces inside escaped [] = [ [] ]
+pieces inside escaped (c ∷ rest) =
+  cond (not inside && eqb c 44) ([] ∷ pieces false false rest)
+    (ahead c (pieces (cond (not escaped && eqb c 34) (not inside) inside) (inside && (not escaped && eqb c 92)) rest))
+
+abbrev pub more_pieces : List ℕ → List (List ℕ)
+more_pieces [] = []
+more_pieces (_ ∷ rest) = pieces false false rest
+
+-- RFC 9110, section 11.2: "authentication parameters are name/value pairs, where the name token is matched case-insensitively", and section
+-- 11.1: the scheme is a "case-insensitive token". The name here is in small letters.
+abbrev pub small : ℕ → ℕ
+small c = cond (leb 65 c && leb c 90) (c + 32) c
+
+abbrev pub named : (name text : List ℕ) → Bool
+named [] [] = true
+named [] (_ ∷ _) = false
+named (_ ∷ _) [] = false
+named (x ∷ name) (c ∷ text) = eqb x (small c) && named name text
+
+-- Nothing was read.
+abbrev pub nothing : Seen
+nothing = record { begun = false; bearer = false; some = false; many = false; twice = false; metadata = none; scope = none; }
+
+abbrev pub is_there : Option (RefValue (List ℕ)) → Bool
+is_there none = false
+is_there (some _) = true
+
+-- challenge = auth-scheme [ 1*SP ( token68 / #auth-param ) ]. A scheme begins a challenge.
+abbrev pub begin : Seen → (scheme : List ℕ) → Seen
+begin seen scheme =
+  record {
+    begun = true;
+    bearer = named (bytes "bearer") scheme;
+    some = seen.some || named (bytes "bearer") scheme;
+    many = seen.many || (seen.some && named (bytes "bearer") scheme);
+    twice = seen.twice;
+    metadata = seen.metadata;
+    scope = seen.scope;
+  }
+
+-- A parameter of the challenge that has begun. Two of them matter, and only in a challenge of the scheme Bearer.
+abbrev pub param : Seen → (name : List ℕ) → (value : RefValue (List ℕ)) → Seen
+param seen name value =
+  cond (seen.bearer && named (bytes "resource_metadata") name)
+    (record {
+      begun = seen.begun; bearer = seen.bearer; some = seen.some; many = seen.many; twice = seen.twice || is_there seen.metadata;
+      metadata = some value; scope = seen.scope;
+    })
+    (cond (seen.bearer && named (bytes "scope") name)
+      (record {
+        begun = seen.begun; bearer = seen.bearer; some = seen.some; many = seen.many; twice = seen.twice || is_there seen.scope;
+        metadata = seen.metadata; scope = some value;
+      })
+      seen)
+
+-- auth-param = token BWS "=" BWS ( token / quoted-string ). The equals sign is 61.
+abbrev pub with_name : (name : List ℕ) → Option (RefValue (List ℕ)) → Option (RefValue (List ℕ) × RefValue (List ℕ))
+with_name name none = none
+with_name name (some it) = some (record { now = name }, it)
+
+abbrev pub behind_name : (name rest : List ℕ) → Option (RefValue (List ℕ) × RefValue (List ℕ))
+behind_name name [] = none
+behind_name name (sign ∷ rest) = cond (empty name || not (eqb sign 61)) none (with_name name (value rest))
+
+abbrev pub pair : List ℕ → Option (RefValue (List ℕ) × RefValue (List ℕ))
+pair text = behind_name (front Token text) (behind Blank (behind Token text))
+
+abbrev pub is_token68 : List ℕ → Bool
+is_token68 text = not (empty (front Token68 text)) && only_blanks (behind Equals (behind Token68 text))
+
+-- What is behind a scheme that has begun a challenge: blanks, or spaces and then a parameter or a token68.
+abbrev pub credentials : Seen → (rest : List ℕ) → Option (RefValue (List ℕ) × RefValue (List ℕ)) → Option Seen
+credentials seen rest (some (name, it)) = some (param seen name.now it)
+credentials seen rest none = cond (is_token68 rest) (some seen) none
+
+abbrev pub behind_scheme : Seen → (after : List ℕ) → Option Seen
+behind_scheme seen after =
+  cond (only_blanks after) (some seen)
+    (cond (empty (front Space after)) none (credentials seen (behind Space after) (pair (behind Space after))))
+
+-- One element of the list, without the blanks in front. "A recipient MUST parse and ignore a reasonable number of empty list elements"
+-- (section 5.6.1.2). A parameter belongs to the scheme before it, so without a scheme there is none.
+abbrev pub word : Seen → (text : List ℕ) → Option (RefValue (List ℕ) × RefValue (List ℕ)) → Option Seen
+word seen text (some (name, it)) = cond seen.begun (some (param seen name.now it)) none
+word seen text none =
+  cond (empty text) (some seen) (cond (empty (front Token text)) none (behind_scheme (begin seen (front Token text)) (behind Token text)))
+
+abbrev pub element : Seen → List ℕ → Option Seen
+element seen text = word seen (behind Blank text) (pair (behind Blank text))
+
+abbrev pub elements : Seen → List (List ℕ) → Option Seen
+elements seen [] = some seen
+elements seen (piece ∷ rest) = elim (element seen piece) [ some next ↦ elements next rest | none ↦ none ]
+
+-- RFC 9110, section 5.3: several lines of one field are one list, in their order. Here no quoted string goes over the end of a line.
+abbrev pub lines : Seen → Texts → Option Seen
+lines seen [] = some seen
+lines seen (line ∷ rest) = elim (elements seen (pieces false false line.now)) [ some next ↦ lines next rest | none ↦ none ]
+
+-- ---- Checks in an order
+
+-- Either this is not given, and the result is this reason, or it is given, and the rest decides.
+abbrev pub Need : {A Why : Type 0} → (Good : Type 0) → Why → (Rest : Good → Result A Why → Type 0) → Result A Why → Type 0
+Need Good why Rest result = ((Good → ⊥) × (result ≡ Err why)) ⊎ ((it : Good) × Rest it result)
+
+-- ---- What a challenge gives
+
+abbrev pub unescaped : Option (RefValue (List ℕ)) → Bool
+unescaped none = true
+unescaped (some text) = every (λ c. not (eqb c 92)) text.now
+
+-- RFC 6750, section 3: the characters of `scope` are "%x21 / %x23-5B / %x5D-7E for representing scope values and %x20 for delimiters between
+-- scope values". RFC 6749, section 3.3: scope = scope-token *( SP scope-token ). `fresh` tells that a word has to begin.
+abbrev pub scope_byte : ℕ → Bool
+scope_byte c = leb 33 c && leb c 126 && not (eqb c 34) && not (eqb c 92)
+
+abbrev pub is_scope : (fresh : Bool) → List ℕ → Bool
+is_scope fresh [] = not fresh
+is_scope fresh (c ∷ rest) = cond (eqb c 32) (not fresh && is_scope true rest) (scope_byte c && is_scope false rest)
+
+abbrev pub scope_right : Option (RefValue (List ℕ)) → Bool
+scope_right none = true
+scope_right (some text) = is_scope true text.now
+
+abbrev pub MetadataRight : Option (RefValue (List ℕ)) → Type 0
+MetadataRight none = Unit {0}
+MetadataRight (some text) = Resource text.now
+
+abbrev pub Near : Reach → (asked : List ℕ) → Option (RefValue (List ℕ)) → Type 0
+Near reach asked none = Unit {0}
+Near AnyHttps asked (some text) = Unit {0}
+Near SameOrigin asked (some text) = (made : List ℕ) × OriginOf asked made × OriginOf text.now made
+
+abbrev pub AtChallenge : (header : Texts) → (asked : List ℕ) → Reach → Result Challenge ChallengeRefusal → Type 0
+AtChallenge header asked reach =
+  Need (Resource asked) Asked (λ _.
+  Need ((seen : Seen) × (lines nothing header ≡ some seen)) Malformed (λ (seen, _).
+  Need (seen.some ≡ true) NoBearer (λ _.
+  Need (seen.many ≡ false) ManyBearers (λ _.
+  Need (seen.twice ≡ false) Repeated (λ _.
+  Need ((unescaped seen.metadata && unescaped seen.scope) ≡ true) Escape (λ _.
+  Need (scope_right seen.scope ≡ true) Scope (λ _.
+  Need (MetadataRight seen.metadata) Metadata (λ _.
+  Need (Near reach asked seen.metadata) OtherOrigin (λ _ result.
+  result ≡ Ok (record { resource_metadata = seen.metadata; scope = seen.scope; }))))))))))
+
+-- ---- The authorization response
+
+-- RFC 9207, section 2.4: "Clients that support this specification MUST extract the value of the iss parameter from authorization responses
+-- they receive if the parameter is present. Clients MUST then decode the value from its "application/x-www-form-urlencoded" form [...]
+-- and compare the result to the issuer identifier of the authorization server where the authorization request was sent to. This comparison
+-- MUST use simple string comparison [...]. If the value does not match the expected issuer identifier, clients MUST reject the authorization
+-- response". And: "If a client receives an authorization response that does not contain the iss parameter from one of the authorization
+-- servers that are known to support it, it MUST reject the response".
+abbrev pub AtIss : (issuer : List ℕ) → (promised : Bool) → (values : Texts) → Result Iss IssRefusal → Type 0
+AtIss issuer promised [] (Ok it) = (promised ≡ false) × (it ≡ NotSent)
+AtIss issuer promised [] (Err why) = (promised ≡ true) × (why ≡ Missing)
+AtIss issuer promised (value ∷ []) (Ok it) = (value.now ≡ issuer) × (it ≡ Same)
+AtIss issuer promised (value ∷ []) (Err why) = (value.now ≢ issuer) × (why ≡ Other)
+AtIss issuer promised (_ ∷ _ ∷ _) (Ok _) = ⊥
+AtIss issuer promised (_ ∷ _ ∷ _) (Err why) = why ≡ Many
+
+-- ---- Members of a JSON object
+
+-- JSON is that of stack_json: `JsonOf`, `ObjectText`, `ArrayText`, `StringText`, `Picks`, and `Says`, which resolves the escapes.
+
+-- The text is a JSON text whose value is an object, and its members have these texts.
+abbrev pub ObjectOf : (text : List ℕ) (members : List (List ℕ)) → Type 0
+ObjectOf text members = (value : List ℕ) × JsonOf 128 value text × ObjectText 127 members value
+
+-- No member has the name.
+abbrev pub Absent : (name : List ℕ) (members : List (List ℕ)) → Type 0
+Absent name members = Picks name members []
+
+-- One member and no other has the name, and its value is of this kind.
+abbrev pub Found : (name : List ℕ) (Kind : List ℕ → Type 0) (members : List (List ℕ)) → Type 0
+Found name Kind members = (value : List ℕ) × Picks name members [ value ] × Kind value
+
+abbrev pub Any : (Kind : List ℕ → Type 0) → List (List ℕ) → Type 0
+Any Kind [] = ⊥
+Any Kind (one ∷ more) = Kind one ⊎ Any Kind more
+
+-- The value is an array, and one of its elements is a string that says this.
+abbrev pub Lists : (wanted value : List ℕ) → Type 0
+Lists wanted value = (items : List (List ℕ)) × ArrayText 127 items value × Any (λ one. Says one wanted) items
+
+-- The first place is 0.
+abbrev pub nth : (place : ℕ) → List (List ℕ) → Option (List ℕ)
+nth place [] = none
+nth zero (one ∷ more) = some one
+nth (suc place) (one ∷ more) = nth place more
+
+-- What a bool says.
+abbrev pub Tells : Bool → Type 0 → Type 0
+Tells true It = It
+Tells false It = It → ⊥
+
+-- ---- Writing what a string says
+
+-- What is given for the text of a JSON value that has to be a string with a URL in it. `old` is the buffer, and `new` is what is in it
+-- afterwards. What the string says has to fit, and it has to be right.
+abbrev pub AtText :
+  {Why : Type 0} → (Right : List ℕ → Type 0) → (wrong long : Why) → (old new value : List ℕ) → Result ℕ Why → Type 0
+AtText Right wrong long old new value =
+  Need (StringText value) wrong (λ _.
+  Need ((said : List ℕ) × Says value said × (length said ≤ length old)) long (λ (said, _, _).
+  Need (Right said) wrong (λ _ result.
+  (result ≡ Ok (length said)) × (new ≡ said ++ drop (length said) old))))
+
+-- ---- The metadata of a protected resource
+
+-- RFC 9728, section 3.3: "The resource value returned MUST be identical to the protected resource's resource identifier value into which the
+-- well-known URI path suffix was inserted to create the URL used to retrieve the metadata. If these values are not identical, the data
+-- contained in the response MUST NOT be used." And for a URL from a challenge it "MUST be identical to the URL that the client used to make
+-- the request to the resource server." Section 2: `authorization_servers` is a "JSON array containing a list of OAuth authorization server
+-- issuer identifiers".
+abbrev pub AtMembers : (asked : List ℕ) → (place : ℕ) → (old new : List ℕ) → (members : List (List ℕ)) → Result ℕ ResourceRefusal → Type 0
+AtMembers asked place old new members =
+  Need (Found (bytes "resource") (λ value. Says value asked) members) OtherResource (λ _.
+  Need ((items : List (List ℕ)) × Found (bytes "authorization_servers") (ArrayText 127 items) members) NoList (λ (items, _).
+  Need ((item : List ℕ) × (nth place items ≡ some item)) NoServer (λ (item, _).
+  AtText Issuer NoIssuer TooLong old new item)))
+
+abbrev pub AtResource : (document asked : List ℕ) → (place : ℕ) → (old new : List ℕ) → Result ℕ ResourceRefusal → Type 0
+AtResource document asked place old new =
+  Need (Resource asked) Expected (λ _.
+  Need ((members : List (List ℕ)) × ObjectOf document members) NoObject (λ (members, _).
+  AtMembers asked place old new members))
+
+-- ---- The metadata of an authorization server
+
+-- RFC 9207, section 3: `authorization_response_iss_parameter_supported` is a "Boolean parameter indicating whether the authorization server
+-- provides the iss parameter in the authorization response [...]. If omitted, the default value is false."
+abbrev pub Promise : (members : List (List ℕ)) → Bool → Type 0
+Promise members true = Found (bytes "authorization_response_iss_parameter_supported") (λ value. value ≡ bytes "true") members
+Promise members false =
+  Absent (bytes "authorization_response_iss_parameter_supported") members
+  ⊎ Found (bytes "authorization_response_iss_parameter_supported") (λ value. value ≡ bytes "false") members
+
+-- RFC 8414, section 3.3: "The "issuer" value returned MUST be identical to the authorization server's issuer identifier value into which the
+-- well-known URI string was inserted to create the URL used to retrieve the metadata. If these values are not identical, the data contained
+-- in the response MUST NOT be used." The MCP specification, "Authorization Code Protection": "If code_challenge_methods_supported is absent,
+-- the authorization server does not support PKCE and MCP clients MUST refuse to proceed."
+abbrev pub AtDocument :
+  {A : Type 0} → (document issuer : List ℕ) → (Rest : List (List ℕ) → Bool → Result A ServerRefusal → Type 0) → Result A ServerRefusal → Type 0
+AtDocument document issuer Rest =
+  Need (Issuer issuer) BadIssuer (λ _.
+  Need ((members : List (List ℕ)) × ObjectOf document members) BadDocument (λ (members, _).
+  Need (Found (bytes "issuer") (λ value. Says value issuer) members) OtherIssuer (λ _.
+  Need (Found (bytes "code_challenge_methods_supported") (Lists (bytes "S256")) members) NoPkce (λ _.
+  Need ((promised : Bool) × Promise members promised) BadPromise (λ (promised, _).
+  Rest members promised)))))
+
+abbrev pub AtServer : (document issuer : List ℕ) → Result Bool ServerRefusal → Type 0
+AtServer document issuer = AtDocument document issuer (λ _ promised result. result ≡ Ok promised)
+
+abbrev pub field : Endpoint → List ℕ
+field Authorization = bytes "authorization_endpoint"
+field TokenEndpoint = bytes "token_endpoint"
+field Registration = bytes "registration_endpoint"
+
+-- RFC 8414, section 2: these are URLs. The MCP specification, "Communication Security": "All authorization server endpoints MUST be served
+-- over HTTPS."
+abbrev pub AtField : Endpoint → (old new : List ℕ) → (members : List (List ℕ)) → Result ℕ ServerRefusal → Type 0
+AtField endpoint old new members =
+  Need (Absent (field endpoint) members → ⊥) NoEndpoint (λ _.
+  Need ((value : List ℕ) × Picks (field endpoint) members [ value ]) BadEndpoint (λ (value, _).
+  AtText Resource BadEndpoint LongEndpoint old new value))
+
+abbrev pub AtEndpoint : (document issuer : List ℕ) → Endpoint → (old new : List ℕ) → Result ℕ ServerRefusal → Type 0
+AtEndpoint document issuer endpoint old new = AtDocument document issuer (λ members _. AtField endpoint old new members)

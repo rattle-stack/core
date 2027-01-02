@@ -1,0 +1,100 @@
+-- What the proofs of the code need for the header.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.stack_mcpmeta.specs.Defs use ahead, behind, closing, front, inside, is_in, more_pieces, pieces
+from Rattle.stack_mcpmeta.types use Class
+from native.Bool use eqb
+from native.List use drop, length, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A text in front of the first piece.
+abbrev pub glue : List ℕ → List (List ℕ) → List (List ℕ)
+glue text [] = [ text ]
+glue text (piece ∷ rest) = (text ++ piece) ∷ rest
+
+pub take-next : (text : List ℕ) (at c : ℕ) (rest : List ℕ) → drop at text ≡ c ∷ rest → take (suc at) text ≡ take at text ++ [ c ]
+take-next [] zero c rest is = absurd (cc only is)
+take-next [] (suc at) c rest is = absurd (cc only is)
+take-next (a ∷ text) zero c rest is = ap (λ x. [ x ]) (cc only is)
+take-next (a ∷ text) (suc at) c rest is = ap (λ l. a ∷ l) (take-next text at c rest is)
+
+pub drop-next : (text : List ℕ) (at c : ℕ) (rest : List ℕ) → drop at text ≡ c ∷ rest → drop (suc at) text ≡ rest
+drop-next [] zero c rest is = absurd (cc only is)
+drop-next [] (suc at) c rest is = absurd (cc only is)
+drop-next (a ∷ text) zero c rest is = cc only is
+drop-next (a ∷ text) (suc at) c rest is = drop-next text at c rest is
+
+-- One byte goes from the rest to the front.
+pub move :
+  (text : List ℕ) (at c : ℕ) (rest more : List ℕ) → drop at text ≡ c ∷ rest → take at text ++ (c ∷ more) ≡ take (suc at) text ++ more
+move text at c rest more is = sym (append_assoc (take at text) [ c ] more) ∙ ap (λ l. l ++ more) (sym (take-next text at c rest is))
+
+pub glue-move :
+  (text : List ℕ) (at c : ℕ) (rest : List ℕ) (more : List (List ℕ)) → drop at text ≡ c ∷ rest
+  → glue (take at text) (ahead c more) ≡ glue (take (suc at) text) more
+glue-move text at c rest [] is = ap (λ l. [ l ]) (sym (take-next text at c rest is))
+glue-move text at c rest (piece ∷ more) is = ap (λ l. l ∷ more) (move text at c rest piece is)
+
+-- ---- One step of each loop
+
+pub cut-stop :
+  (class : Class) (text rest : List ℕ) (at c : ℕ) → drop at text ≡ c ∷ rest → is_in class c ≡ false
+  → (front class (drop at text) ≡ []) × (behind class (drop at text) ≡ drop at text)
+cut-stop class text rest at c is no' =
+  (ap (front class) is ∙ ap (λ b. cond b (c ∷ front class rest) []) no',
+    ap (behind class) is ∙ ap (λ b. cond b (behind class rest) (c ∷ rest)) no' ∙ sym is)
+
+pub cut-go :
+  (class : Class) (text rest : List ℕ) (at c : ℕ) → drop at text ≡ c ∷ rest → is_in class c ≡ true
+  → (take at text ++ front class (drop at text) ≡ take (suc at) text ++ front class (drop (suc at) text))
+    × (behind class (drop at text) ≡ behind class (drop (suc at) text))
+cut-go class text rest at c is yes' =
+  (ap (λ l. take at text ++ front class l) is ∙ ap (λ b. take at text ++ cond b (c ∷ front class rest) []) yes'
+      ∙ move text at c rest (front class rest) is ∙ ap (λ l. take (suc at) text ++ front class l) (sym (drop-next text at c rest is)),
+    ap (behind class) is ∙ ap (λ b. cond b (behind class rest) (c ∷ rest)) yes' ∙ ap (behind class) (sym (drop-next text at c rest is)))
+
+pub quote-stop :
+  (text rest : List ℕ) (at c : ℕ) (escaped : Bool) → drop at text ≡ c ∷ rest → (not escaped && eqb c 34) ≡ true
+  → (inside escaped (drop at text) ≡ []) × (closing escaped (drop at text) ≡ drop at text)
+quote-stop text rest at c escaped is ends =
+  (ap (inside escaped) is ∙ ap (λ b. cond b [] (c ∷ inside (not escaped && eqb c 92) rest)) ends,
+    ap (closing escaped) is ∙ ap (λ b. cond b (c ∷ rest) (closing (not escaped && eqb c 92) rest)) ends ∙ sym is)
+
+pub quote-go :
+  (text rest : List ℕ) (at c : ℕ) (escaped next : Bool) → drop at text ≡ c ∷ rest → (not escaped && eqb c 34) ≡ false
+  → (not escaped && eqb c 92) ≡ next
+  → (take at text ++ inside escaped (drop at text) ≡ take (suc at) text ++ inside next (drop (suc at) text))
+    × (closing escaped (drop at text) ≡ closing next (drop (suc at) text))
+quote-go text rest at c escaped next is goes now' =
+  (ap (λ l. take at text ++ inside escaped l) is
+      ∙ ap (λ b. take at text ++ cond b [] (c ∷ inside (not escaped && eqb c 92) rest)) goes
+      ∙ ap (λ b. take at text ++ (c ∷ inside b rest)) now'
+      ∙ move text at c rest (inside next rest) is ∙ ap (λ l. take (suc at) text ++ inside next l) (sym (drop-next text at c rest is)),
+    ap (closing escaped) is ∙ ap (λ b. cond b (c ∷ rest) (closing (not escaped && eqb c 92) rest)) goes
+      ∙ ap (λ b. closing b rest) now' ∙ ap (closing next) (sym (drop-next text at c rest is)))
+
+pub piece-stop :
+  (text rest : List ℕ) (at c : ℕ) (in' escaped : Bool) → drop at text ≡ c ∷ rest → (not in' && eqb c 44) ≡ true
+  → glue (take at text) (pieces in' escaped (drop at text)) ≡ take at text ∷ more_pieces (drop at text)
+piece-stop text rest at c in' escaped is ends =
+  ap (λ l. glue (take at text) (pieces in' escaped l)) is
+    ∙ ap (λ b. glue (take at text) (cond b ([] ∷ pieces false false rest)
+        (ahead c (pieces (cond (not escaped && eqb c 34) (not in') in') (in' && (not escaped && eqb c 92)) rest)))) ends
+    ∙ ap (λ l. l ∷ pieces false false rest) (append-nil (take at text)) ∙ ap (λ l. take at text ∷ more_pieces l) (sym is)
+
+pub piece-go :
+  (text rest : List ℕ) (at c : ℕ) (in' escaped next next' : Bool) → drop at text ≡ c ∷ rest → (not in' && eqb c 44) ≡ false
+  → cond (not escaped && eqb c 34) (not in') in' ≡ next → (in' && (not escaped && eqb c 92)) ≡ next'
+  → glue (take at text) (pieces in' escaped (drop at text)) ≡ glue (take (suc at) text) (pieces next next' (drop (suc at) text))
+piece-go text rest at c in' escaped next next' is goes one two =
+  ap (λ l. glue (take at text) (pieces in' escaped l)) is
+    ∙ ap (λ b. glue (take at text) (cond b ([] ∷ pieces false false rest)
+        (ahead c (pieces (cond (not escaped && eqb c 34) (not in') in') (in' && (not escaped && eqb c 92)) rest)))) goes
+    ∙ (λ i. glue (take at text) (ahead c (pieces (one i) (two i) rest)))
+    ∙ glue-move text at c rest (pieces next next' rest) is
+    ∙ ap (λ l. glue (take (suc at) text) (pieces next next' l)) (sym (drop-next text at c rest is))
+
+pub piece-end : (text : List ℕ) (in' escaped : Bool) → glue text (pieces in' escaped []) ≡ [ text ]
+piece-end text in' escaped = ap (λ l. [ l ]) (append-nil text)

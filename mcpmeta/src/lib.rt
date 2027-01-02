@@ -1,0 +1,933 @@
+//! From the 401 answer of an OAuth protected resource, such as an MCP server, to its authorization server: RFC 9728, RFC 8414 and
+//! RFC 9207. This fetches nothing. The definitions are in `specs/Defs.antt`.
+
+use stack_json::{Elements, Kind, Lookup, Value, parse};
+use stack_weburl::{Scheme, WebUrl, read};
+
+ghost { from Rattle.stack_json.specs.Defs use ArrayText, ElementsLeft, JsonOf, ObjectText, Picks, Says };
+ghost { from std.Option use none, some };
+
+// ---- Texts
+
+#[total]
+fn same(a: &[u8], b: &[u8]) -> bool
+    ensures value { result ≡ specs.same a.now b.now }
+{
+    let mut rest = b;
+    for &x in a {
+        let [y, more @ ..] = rest else { return false; };
+        if x != *y {
+            return false;
+        }
+        rest = more;
+    }
+    rest.len() == 0
+}
+
+// ---- Writing
+
+/// Store `bytes` at `at`, and return where they end.
+#[total]
+fn put(out: &mut [u8], at: usize, bytes: &[u8]) -> usize
+    requires { at + length bytes.now ≤ length out.old }
+    ensures end { result ≡ at + length bytes.now }
+    ensures size { length out.new ≡ length out.old }
+    ensures text { take result out.new ≡ take at out.old ++ bytes.now }
+    ensures rest { drop result out.new ≡ drop result out.old }
+{
+    out[at..at + bytes.len()].copy_from_slice(bytes);
+    at + bytes.len()
+}
+
+/// Why no URL is written.
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub enum NoUrl {
+    /// The text that it has to be made from is no identifier.
+    Identifier,
+    /// The URL is longer than `out`.
+    Long,
+}
+
+/// Write the parts one after the other at the start of `out`.
+#[total]
+fn write(parts: &[&[u8]], out: &mut [u8]) -> Result<usize, NoUrl>
+    ensures told { specs.Written (specs.concat parts.now) out.old out.new result }
+{
+    let mut left = out.len();
+    for &part in parts {
+        if left < part.len() {
+            return Err(NoUrl::Long);
+        }
+        left -= part.len();
+    }
+    let mut at = 0;
+    for &part in parts {
+        at = put(out, at, part);
+    }
+    Ok(at)
+}
+
+// ---- Identifiers
+
+/// An https URL without a fragment.
+#[total]
+fn resource_url(text: &[u8]) -> Option<WebUrl<'_>>
+    ensures found { (url : _) → result ≡ Some url → specs.IsResource url text.now }
+    ensures complete { (url : _) → specs.IsResource url text.now → result ≡ Some url }
+{
+    let Some(url) = read(text) else { return None; };
+    if url.scheme == Scheme::Https && url.fragment.is_none() { Some(url) } else { None }
+}
+
+/// An https URL without a query and a fragment.
+#[total]
+fn issuer_url(text: &[u8]) -> Option<WebUrl<'_>>
+    ensures found { (url : _) → result ≡ Some url → specs.IsIssuer url text.now }
+    ensures complete { (url : _) → specs.IsIssuer url text.now → result ≡ Some url }
+{
+    let Some(url) = resource_url(text) else { return None; };
+    if url.query.is_none() { Some(url) } else { None }
+}
+
+/// The origin of a protected resource: `https://`, the host, and the port if one is written. Some servers have one metadata document
+/// for the whole origin. None if the text is no resource identifier.
+#[total]
+pub fn origin(resource: &[u8]) -> Option<&[u8]>
+    ensures found { (it : _) → result ≡ Some it → specs.OriginOf resource.now it.now }
+    ensures complete {
+        (made : List ℕ) → specs.OriginOf resource.now made → (it : _) × (result ≡ Some it) × (it.now ≡ made)
+    }
+{
+    let Some(url) = resource_url(resource) else { return None; };
+    Some(resource.split_at(8 + url.authority.len()).0)
+}
+
+// ---- URLs of metadata
+
+/// Nothing for a path that is only a slash.
+#[total]
+fn bare(path: &[u8]) -> &[u8]
+    ensures value { result.now ≡ specs.bare path.now }
+{
+    if same(path, b"/") { b"" } else { path }
+}
+
+/// The path without one slash at its end.
+#[total]
+fn unslashed(path: &[u8]) -> &[u8]
+    ensures value { result.now ≡ specs.unslashed path.now }
+{
+    let size = path.len();
+    if size != 0 && path[size - 1] == b'/' { path.split_at(size - 1).0 } else { path }
+}
+
+#[total]
+fn mark(query: Option<&[u8]>) -> &'static [u8]
+    ensures value { result.now ≡ specs.mark query }
+{
+    if query.is_some() { b"?" } else { b"" }
+}
+
+/// Write the URL of the metadata of a protected resource (RFC 9728, section 3.1) at the start of `out`, and return its length. If it
+/// is an error, `out` stays as it was.
+#[total]
+pub fn resource_metadata_url(resource: &[u8], out: &mut [u8]) -> Result<usize, NoUrl>
+    ensures told { specs.AtUrl (specs.ResourceUrl resource.now) out.old out.new result }
+    ensures only { (other : _) → specs.AtUrl (specs.ResourceUrl resource.now) out.old out.new other → result ≡ other }
+{
+    let Some(url) = resource_url(resource) else { return Err(NoUrl::Identifier); };
+    let query = url.query.unwrap_or(b"");
+    let parts: [&[u8]; 6] =
+        [b"https://", url.authority, b"/.well-known/oauth-protected-resource", bare(url.path), mark(url.query), query];
+    write(&parts, out)
+}
+
+/// A place where the metadata of an authorization server can be.
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub enum Discovery {
+    /// RFC 8414: `/.well-known/oauth-authorization-server` between the host and the path.
+    OAuth,
+    /// `/.well-known/openid-configuration` between the host and the path.
+    OpenIdInserted,
+    /// OpenID Connect Discovery: `/.well-known/openid-configuration` behind the path.
+    OpenIdAppended,
+}
+
+/// The places to ask, in the order of the MCP specification. Without a path the last two are the same, and the last is left out. Empty
+/// if the text is no issuer identifier.
+#[total]
+pub fn discovery(issuer: &[u8]) -> &'static [Discovery]
+    ensures right { (url : _) → specs.IsIssuer url issuer.now → result.now ≡ specs.places (specs.unslashed url.path.now) }
+    ensures wrong { ((url : _) → specs.IsIssuer url issuer.now → ⊥) → result.now ≡ [] }
+{
+    let Some(url) = issuer_url(issuer) else { return &[]; };
+    if unslashed(url.path).len() == 0 {
+        &[Discovery::OAuth, Discovery::OpenIdInserted]
+    } else {
+        &[Discovery::OAuth, Discovery::OpenIdInserted, Discovery::OpenIdAppended]
+    }
+}
+
+/// Write the URL of the metadata of an authorization server at the start of `out`, and return its length. If it is an error, `out`
+/// stays as it was.
+#[total]
+pub fn server_metadata_url(issuer: &[u8], place: Discovery, out: &mut [u8]) -> Result<usize, NoUrl>
+    ensures told { specs.AtUrl (specs.ServerUrl place issuer.now) out.old out.new result }
+    ensures only { (other : _) → specs.AtUrl (specs.ServerUrl place issuer.now) out.old out.new other → result ≡ other }
+{
+    let Some(url) = issuer_url(issuer) else { return Err(NoUrl::Identifier); };
+    let path = unslashed(url.path);
+    let (before, name, after): (&[u8], &[u8], &[u8]) = match place {
+        Discovery::OAuth => (b"", b"/.well-known/oauth-authorization-server", path),
+        Discovery::OpenIdInserted => (b"", b"/.well-known/openid-configuration", path),
+        Discovery::OpenIdAppended => (path, b"/.well-known/openid-configuration", b""),
+    };
+    let parts: [&[u8]; 5] = [b"https://", url.authority, before, name, after];
+    write(&parts, out)
+}
+
+// ---- The header
+
+/// Bytes that the header is cut at.
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+enum Class {
+    /// A space or a tab.
+    Blank,
+    Space,
+    Equals,
+    /// A byte of a token.
+    Token,
+    /// A byte of a token68 before the equals signs.
+    Token68,
+}
+
+#[total]
+fn letter_or_digit(c: u8) -> bool
+    ensures value { result ≡ specs.letter_or_digit c }
+{
+    b'a' <= c && c <= b'z' || b'A' <= c && c <= b'Z' || b'0' <= c && c <= b'9'
+}
+
+#[total]
+fn token_byte(c: u8) -> bool
+    ensures value { result ≡ specs.token_byte c }
+{
+    letter_or_digit(c) || c == b'!' || b'#' <= c && c <= b'\'' || c == b'*' || c == b'+' || c == b'-' || c == b'.' || c == b'^' || c == b'_'
+        || c == b'`' || c == b'|' || c == b'~'
+}
+
+#[total]
+fn is_in(class: Class, c: u8) -> bool
+    ensures value { result ≡ specs.is_in class c }
+{
+    match class {
+        Class::Blank => c == b' ' || c == b'\t',
+        Class::Space => c == b' ',
+        Class::Equals => c == b'=',
+        Class::Token => token_byte(c),
+        Class::Token68 => letter_or_digit(c) || c == b'-' || c == b'.' || c == b'_' || c == b'~' || c == b'+' || c == b'/',
+    }
+}
+
+/// The bytes of this class at the front, and the rest.
+#[total]
+fn cut(class: Class, text: &[u8]) -> (&[u8], &[u8])
+    ensures front { result.0.now ≡ specs.front class text.now }
+    ensures rest { result.1.now ≡ specs.behind class text.now }
+{
+    let mut at = 0;
+    while at < text.len() {
+        if !is_in(class, text[at]) {
+            return text.split_at(at);
+        }
+        at += 1;
+    }
+    text.split_at(at)
+}
+
+/// The text up to the quotation mark that closes it, and the rest from there. If there is none, the rest is empty.
+#[total]
+fn quoted(text: &[u8]) -> (&[u8], &[u8])
+    ensures inside { result.0.now ≡ specs.inside false text.now }
+    ensures rest { result.1.now ≡ specs.closing false text.now }
+{
+    let mut at = 0;
+    let mut escaped = false;
+    while at < text.len() {
+        let c = text[at];
+        if !escaped && c == b'"' {
+            return text.split_at(at);
+        }
+        escaped = !escaped && c == b'\\';
+        at += 1;
+    }
+    text.split_at(at)
+}
+
+/// The text up to the first comma that is in no quoted string, and the rest from there.
+#[total]
+fn piece(text: &[u8]) -> (&[u8], &[u8])
+    ensures pieces { specs.pieces false false text.now ≡ result.0.now ∷ specs.more_pieces result.1.now }
+    ensures shorter { length result.1.now ≤ length text.now }
+{
+    let mut at = 0;
+    let mut inside = false;
+    let mut escaped = false;
+    while at < text.len() {
+        let c = text[at];
+        if !inside && c == b',' {
+            return text.split_at(at);
+        }
+        let turns = !escaped && c == b'"';
+        escaped = inside && !escaped && c == b'\\';
+        inside = if turns { !inside } else { inside };
+        at += 1;
+    }
+    text.split_at(at)
+}
+
+#[total]
+fn only_blanks(text: &[u8]) -> bool
+    ensures value { result ≡ specs.only_blanks text.now }
+{
+    cut(Class::Blank, text).1.len() == 0
+}
+
+#[total]
+fn all_quotable(text: &[u8]) -> bool
+    ensures value { result ≡ specs.every specs.quotable text.now }
+{
+    let mut good = true;
+    for &c in text {
+        good = good && (c == b'\t' || b' ' <= c && c != 127);
+    }
+    good
+}
+
+/// The value of a parameter: a token, or what stands between quotation marks. Only blanks may be in front of it and behind it.
+#[total]
+fn value(text: &[u8]) -> Option<&[u8]>
+    ensures value { result ≡ specs.value text.now }
+{
+    let text = cut(Class::Blank, text).1;
+    if let [first, more @ ..] = text {
+        if *first == b'"' {
+            let (inside, rest) = quoted(more);
+            let [_, after @ ..] = rest else { return None; };
+            return if all_quotable(inside) && only_blanks(after) { Some(inside) } else { None };
+        }
+    }
+    let (token, after) = cut(Class::Token, text);
+    if token.len() != 0 && only_blanks(after) { Some(token) } else { None }
+}
+
+/// Whether a text is this name, which is in small letters. Small and capital letters are the same.
+#[total]
+fn named(name: &[u8], text: &[u8]) -> bool
+    ensures value { result ≡ specs.named name.now text.now }
+{
+    let mut rest = text;
+    for &x in name {
+        let [c, more @ ..] = rest else { return false; };
+        if x != small(*c) {
+            return false;
+        }
+        rest = more;
+    }
+    rest.len() == 0
+}
+
+#[total]
+fn small(c: u8) -> u8
+    ensures value { result ≡ specs.small c }
+{
+    if b'A' <= c && c <= b'Z' { c + 32 } else { c }
+}
+
+/// What was read so far.
+#[derive(Clone, Copy)]
+struct Seen<'a> {
+    /// A challenge has begun.
+    begun: bool,
+    /// And it is one of the scheme Bearer.
+    bearer: bool,
+    /// There is a challenge of this scheme.
+    some: bool,
+    /// There are two or more.
+    many: bool,
+    /// A parameter that is asked for was there twice.
+    twice: bool,
+    metadata: Option<&'a [u8]>,
+    scope: Option<&'a [u8]>,
+}
+
+/// A scheme begins a challenge.
+#[total]
+fn begin<'a>(seen: Seen<'a>, scheme: &[u8]) -> Seen<'a>
+    ensures value { result ≡ specs.begin seen scheme.now }
+{
+    let bearer = named(b"bearer", scheme);
+    Seen { begun: true, bearer, some: seen.some || bearer, many: seen.many || seen.some && bearer, ..seen }
+}
+
+/// A parameter of the challenge that has begun.
+#[total]
+fn param<'a>(seen: Seen<'a>, name: &[u8], value: &'a [u8]) -> Seen<'a>
+    ensures value { result ≡ specs.param seen name.now value }
+{
+    if !seen.bearer {
+        return seen;
+    }
+    if named(b"resource_metadata", name) {
+        return Seen { twice: seen.twice || seen.metadata.is_some(), metadata: Some(value), ..seen };
+    }
+    if named(b"scope", name) {
+        return Seen { twice: seen.twice || seen.scope.is_some(), scope: Some(value), ..seen };
+    }
+    seen
+}
+
+/// A name, an equals sign and a value, with blanks around the sign.
+#[total]
+fn pair(text: &[u8]) -> Option<(&[u8], &[u8])>
+    ensures value { result ≡ specs.pair text.now }
+{
+    let (name, after) = cut(Class::Token, text);
+    let [sign, rest @ ..] = cut(Class::Blank, after).1 else { return None; };
+    if name.len() == 0 || *sign != b'=' {
+        return None;
+    }
+    let Some(value) = value(rest) else { return None; };
+    Some((name, value))
+}
+
+/// Letters, digits and six marks, then equals signs, then blanks.
+#[total]
+fn is_token68(text: &[u8]) -> bool
+    ensures value { result ≡ specs.is_token68 text.now }
+{
+    let (front, rest) = cut(Class::Token68, text);
+    front.len() != 0 && only_blanks(cut(Class::Equals, rest).1)
+}
+
+/// One element of the list: nothing, a parameter, or a scheme with what is behind it.
+#[total]
+fn element<'a>(seen: Seen<'a>, text: &'a [u8]) -> Option<Seen<'a>>
+    ensures value { result ≡ specs.element seen text.now }
+{
+    let text = cut(Class::Blank, text).1;
+    if text.len() == 0 {
+        return Some(seen);
+    }
+    if let Some((name, value)) = pair(text) {
+        return if seen.begun { Some(param(seen, name, value)) } else { None };
+    }
+    let (scheme, after) = cut(Class::Token, text);
+    if scheme.len() == 0 {
+        return None;
+    }
+    let seen = begin(seen, scheme);
+    if only_blanks(after) {
+        return Some(seen);
+    }
+    let (space, rest) = cut(Class::Space, after);
+    if space.len() == 0 {
+        return None;
+    }
+    if let Some((name, value)) = pair(rest) {
+        return Some(param(seen, name, value));
+    }
+    if is_token68(rest) { Some(seen) } else { None }
+}
+
+/// One header line.
+#[total]
+fn line<'a>(seen: Seen<'a>, text: &'a [u8]) -> Option<Seen<'a>>
+    ensures value { result ≡ specs.elements seen (specs.pieces false false text.now) }
+{
+    let mut seen = seen;
+    let mut rest = text;
+    loop {
+        let (front, after) = piece(rest);
+        let Some(next) = element(seen, front) else { return None; };
+        seen = next;
+        let [_, more @ ..] = after else { return Some(seen); };
+        rest = more;
+    }
+}
+
+#[total]
+fn all_lines<'a>(lines: &[&'a [u8]]) -> Option<Seen<'a>>
+    ensures value { result ≡ specs.lines specs.nothing lines.now }
+{
+    let mut seen =
+        Seen { begun: false, bearer: false, some: false, many: false, twice: false, metadata: None, scope: None };
+    for &text in lines {
+        let Some(next) = line(seen, text) else { return None; };
+        seen = next;
+    }
+    Some(seen)
+}
+
+/// Which servers the metadata may come from.
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub enum Reach {
+    /// Only the origin of the protected resource. Everything else would be a request to a place that the server picked.
+    SameOrigin,
+    /// Every https URL. Then the program that fetches it has to keep away from addresses inside its own network.
+    AnyHttps,
+}
+
+/// What a `Bearer` challenge says.
+#[derive(Clone, Copy)]
+pub struct Challenge<'a> {
+    /// The URL of the metadata of the protected resource. If there is none, use `resource_metadata_url`.
+    pub resource_metadata: Option<&'a [u8]>,
+    /// The scope to ask for.
+    pub scope: Option<&'a [u8]>,
+}
+
+/// Why nothing in the header is to be used. The first that fits, in this order.
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub enum ChallengeRefusal {
+    /// The URL that was asked for is no resource identifier.
+    Asked,
+    /// The header does not have the form of RFC 9110.
+    Malformed,
+    /// There is no challenge of the scheme `Bearer`.
+    NoBearer,
+    ManyBearers,
+    /// `resource_metadata` or `scope` is there twice.
+    Repeated,
+    /// There is a backslash in the value of one of the two.
+    Escape,
+    /// The value of `scope` does not have the form of RFC 6750.
+    Scope,
+    /// The value of `resource_metadata` is no https URL without a fragment.
+    Metadata,
+    /// The metadata is at another origin than the resource, and `Reach::SameOrigin` was asked for.
+    OtherOrigin,
+}
+
+/// No backslash.
+#[total]
+fn unescaped(value: Option<&[u8]>) -> bool
+    ensures value { result ≡ specs.unescaped value }
+{
+    let Some(text) = value else { return true; };
+    let mut good = true;
+    for &c in text {
+        good = good && c != b'\\';
+    }
+    good
+}
+
+/// Words with one space between them.
+#[total]
+fn is_scope(text: &[u8]) -> bool
+    ensures value { result ≡ specs.is_scope true text.now }
+{
+    let mut fresh = true;
+    for &c in text {
+        if c == b' ' {
+            if fresh {
+                return false;
+            }
+            fresh = true;
+        } else {
+            if c < b'!' || c == b'"' || c == b'\\' || b'~' < c {
+                return false;
+            }
+            fresh = false;
+        }
+    }
+    !fresh
+}
+
+#[total]
+fn scope_right(scope: Option<&[u8]>) -> bool
+    ensures value { result ≡ specs.scope_right scope }
+{
+    match scope {
+        Some(text) => is_scope(text),
+        None => true,
+    }
+}
+
+#[total]
+fn metadata_right(metadata: Option<&[u8]>) -> bool
+    ensures yes { result ≡ true → specs.MetadataRight metadata }
+    ensures no { specs.MetadataRight metadata → result ≡ true }
+{
+    match metadata {
+        Some(text) => resource_url(text).is_some(),
+        None => true,
+    }
+}
+
+#[total]
+fn near(reach: Reach, asked: &[u8], metadata: Option<&[u8]>) -> bool
+    ensures yes { result ≡ true → specs.Near reach asked.now metadata }
+    ensures no { specs.Near reach asked.now metadata → result ≡ true }
+{
+    let Some(text) = metadata else { return true; };
+    if reach == Reach::AnyHttps {
+        return true;
+    }
+    match (origin(asked), origin(text)) {
+        (Some(one), Some(other)) => same(one, other),
+        _ => false,
+    }
+}
+
+/// Read the values of all `WWW-Authenticate` lines of an answer: one item for each line, in their order. `asked` is the URL of the
+/// protected resource that the request went to. If it is an error, use the URLs that `resource_metadata_url` makes, and no scope.
+#[total]
+pub fn read_challenge<'a>(lines: &[&'a [u8]], asked: &[u8], reach: Reach) -> Result<Challenge<'a>, ChallengeRefusal>
+    ensures told { specs.AtChallenge lines.now asked.now reach result }
+    ensures only { (other : _) → specs.AtChallenge lines.now asked.now reach other → result ≡ other }
+{
+    if resource_url(asked).is_none() {
+        return Err(ChallengeRefusal::Asked);
+    }
+    let Some(seen) = all_lines(lines) else { return Err(ChallengeRefusal::Malformed); };
+    if !seen.some {
+        return Err(ChallengeRefusal::NoBearer);
+    }
+    if seen.many {
+        return Err(ChallengeRefusal::ManyBearers);
+    }
+    if seen.twice {
+        return Err(ChallengeRefusal::Repeated);
+    }
+    if !(unescaped(seen.metadata) && unescaped(seen.scope)) {
+        return Err(ChallengeRefusal::Escape);
+    }
+    if !scope_right(seen.scope) {
+        return Err(ChallengeRefusal::Scope);
+    }
+    if !metadata_right(seen.metadata) {
+        return Err(ChallengeRefusal::Metadata);
+    }
+    if !near(reach, asked, seen.metadata) {
+        return Err(ChallengeRefusal::OtherOrigin);
+    }
+    Ok(Challenge { resource_metadata: seen.metadata, scope: seen.scope })
+}
+
+// ---- Members of a JSON object
+
+/// A document that is one JSON object.
+#[total]
+fn open(text: &[u8]) -> Option<Value<'_>>
+    ensures found {
+        (it : _) → result ≡ Some it
+            → (members : List (List ℕ)) × JsonOf 128 it.text.now text.now × ObjectText 127 members it.text.now
+    }
+    ensures refused { result ≡ None → (members : List (List ℕ)) → specs.ObjectOf text.now members → ⊥ }
+{
+    let Some(value) = parse(text) else { return None; };
+    if value.members().is_some() { Some(value) } else { None }
+}
+
+/// The value of the one member with this name. None if there is no such member, or if there are two.
+#[total]
+fn only<'a>(object: Value<'a>, name: &[u8]) -> Option<Value<'a>>
+    ensures found {
+        (it : _) → result ≡ Some it → (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → Picks name.now members [ it.text.now ]
+    }
+    ensures refused {
+        result ≡ None → (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → (value : List ℕ) → Picks name.now members [ value ] → ⊥
+    }
+{
+    match object.get(name) {
+        Lookup::One(value) => Some(value),
+        _ => None,
+    }
+}
+
+/// Whether one member and no other has the name, and its value is a string that says `wanted`.
+#[total]
+fn says(object: Value<'_>, name: &[u8], wanted: &[u8]) -> bool
+    ensures value {
+        (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → specs.Tells result (specs.Found name.now (λ value. Says value wanted.now) members)
+    }
+{
+    let Some(value) = only(object, name) else { return false; };
+    let Some(text) = value.string() else { return false; };
+    text.is(wanted)
+}
+
+/// The element at this place. The first place is 0.
+#[total]
+fn nth(start: Elements<'_>, place: usize) -> Option<Value<'_>>
+    ensures found {
+        (it : _) → result ≡ Some it → (items : List (List ℕ)) → ElementsLeft items start.rest.now
+            → specs.nth place items ≡ some it.text.now
+    }
+    ensures refused {
+        result ≡ None → (items : List (List ℕ)) → ElementsLeft items start.rest.now → specs.nth place items ≡ none
+    }
+{
+    let mut elements = start;
+    let mut left = place;
+    while let Some(element) = elements.next() {
+        if left == 0 {
+            return Some(element);
+        }
+        left -= 1;
+    }
+    None
+}
+
+// ---- The metadata of a protected resource
+
+/// Why no authorization server is given. The first that fits, in this order.
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub enum ResourceRefusal {
+    /// The URL that the metadata has to be for is no resource identifier.
+    Expected,
+    /// The document is not one JSON object.
+    NoObject,
+    /// `resource` is missing, or there twice, or something else than the URL that was asked for. Use nothing of this document.
+    OtherResource,
+    /// `authorization_servers` is missing, or there twice, or no array.
+    NoList,
+    /// The list has no element at this place.
+    NoServer,
+    /// The element is longer than `out`, or a string with half of a surrogate pair.
+    TooLong,
+    /// The element is no string, or what it says is no issuer identifier.
+    NoIssuer,
+}
+
+/// Write the issuer identifier of the authorization server at `place` in the metadata of a protected resource at the start of `out`, and
+/// return its length. Count `place` up from 0 until `NoServer` comes. `asked` is the URL that the metadata URL was made from, or the URL of
+/// the protected resource if the metadata URL came from a challenge. If it is an error, `out` may be partly written.
+#[total]
+pub fn read_resource(document: &[u8], asked: &[u8], place: usize, out: &mut [u8]) -> Result<usize, ResourceRefusal>
+    ensures told { specs.AtResource document.now asked.now place out.old out.new result }
+    ensures only { (other : _) → specs.AtResource document.now asked.now place out.old out.new other → result ≡ other }
+{
+    if resource_url(asked).is_none() {
+        return Err(ResourceRefusal::Expected);
+    }
+    let Some(object) = open(document) else { return Err(ResourceRefusal::NoObject); };
+    if !says(object, b"resource", asked) {
+        return Err(ResourceRefusal::OtherResource);
+    }
+    let Some(value) = only(object, b"authorization_servers") else { return Err(ResourceRefusal::NoList); };
+    let Some(elements) = value.elements() else { return Err(ResourceRefusal::NoList); };
+    let Some(element) = nth(elements, place) else { return Err(ResourceRefusal::NoServer); };
+    let Some(text) = element.string() else { return Err(ResourceRefusal::NoIssuer); };
+    let Some(size) = text.read(out) else { return Err(ResourceRefusal::TooLong); };
+    if issuer_url(out.split_at(size).0).is_none() {
+        return Err(ResourceRefusal::NoIssuer);
+    }
+    Ok(size)
+}
+
+// ---- The metadata of an authorization server
+
+/// Why the metadata of an authorization server is refused. The first that fits, in this order.
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub enum ServerRefusal {
+    /// The text that the metadata has to be for is no issuer identifier.
+    BadIssuer,
+    /// The document is not one JSON object.
+    BadDocument,
+    /// `issuer` is missing, or there twice, or something else than the issuer that the URL was made from. Use nothing of this document.
+    OtherIssuer,
+    /// `code_challenge_methods_supported` is not one array with `S256` in it.
+    NoPkce,
+    /// `authorization_response_iss_parameter_supported` is there twice, or is neither `true` nor `false`.
+    BadPromise,
+    /// The document does not have this endpoint.
+    NoEndpoint,
+    /// The endpoint is longer than `out`, or a string with half of a surrogate pair.
+    LongEndpoint,
+    /// The endpoint is there twice, or is no string, or is no https URL without a fragment.
+    BadEndpoint,
+}
+
+#[total]
+fn some_says(start: Elements<'_>, wanted: &[u8]) -> bool
+    ensures value {
+        (items : List (List ℕ)) → ElementsLeft items start.rest.now
+            → specs.Tells result (specs.Any (λ one. Says one wanted.now) items)
+    }
+{
+    let mut elements = start;
+    while let Some(element) = elements.next() {
+        if let Some(text) = element.string() {
+            if text.is(wanted) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Whether one member and no other has the name, and its value is an array with a string that says `wanted`.
+#[total]
+fn lists(object: Value<'_>, name: &[u8], wanted: &[u8]) -> bool
+    ensures value {
+        (members : List (List ℕ)) → ObjectText 127 members object.text.now
+            → specs.Tells result (specs.Found name.now (specs.Lists wanted.now) members)
+    }
+{
+    let Some(value) = only(object, name) else { return false; };
+    let Some(elements) = value.elements() else { return false; };
+    some_says(elements, wanted)
+}
+
+/// Whether the server says that it sends `iss` in each authorization response. None if it says so in a wrong way.
+#[total]
+fn promise(object: Value<'_>) -> Option<bool>
+    ensures found {
+        (it : Bool) → result ≡ Some it → (members : List (List ℕ)) → ObjectText 127 members object.text.now → specs.Promise members it
+    }
+    ensures refused {
+        result ≡ None → (members : List (List ℕ)) → ObjectText 127 members object.text.now → (it : Bool) → specs.Promise members it → ⊥
+    }
+{
+    match object.get(b"authorization_response_iss_parameter_supported") {
+        Lookup::Missing => Some(false),
+        Lookup::One(value) => match value.kind() {
+            Kind::True => Some(true),
+            Kind::False => Some(false),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The object in the document, if it is the metadata of this issuer, and whether the server promises `iss`.
+#[total]
+fn checked<'a>(document: &'a [u8], issuer: &[u8]) -> Result<(Value<'a>, bool), ServerRefusal>
+    ensures told {
+        specs.AtDocument document.now issuer.now
+            (λ members promised result. (it : _) × (result ≡ Ok (it, promised)) × ObjectText 127 members it.text.now) result
+    }
+{
+    if issuer_url(issuer).is_none() {
+        return Err(ServerRefusal::BadIssuer);
+    }
+    let Some(object) = open(document) else { return Err(ServerRefusal::BadDocument); };
+    if !says(object, b"issuer", issuer) {
+        return Err(ServerRefusal::OtherIssuer);
+    }
+    if !lists(object, b"code_challenge_methods_supported", b"S256") {
+        return Err(ServerRefusal::NoPkce);
+    }
+    let Some(promised) = promise(object) else { return Err(ServerRefusal::BadPromise); };
+    Ok((object, promised))
+}
+
+/// Check the metadata of an authorization server. `issuer` is the issuer identifier that the URL of the document was made from. On success,
+/// store the issuer and what comes back with the authorization request: `check_iss` needs both.
+#[total]
+pub fn check_server(document: &[u8], issuer: &[u8]) -> Result<bool, ServerRefusal>
+    ensures told { specs.AtServer document.now issuer.now result }
+    ensures only { (other : _) → specs.AtServer document.now issuer.now other → result ≡ other }
+{
+    match checked(document, issuer) {
+        Ok((_, promised)) => Ok(promised),
+        Err(why) => Err(why),
+    }
+}
+
+/// An endpoint of an authorization server.
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub enum Endpoint {
+    /// `authorization_endpoint`
+    Authorization,
+    /// `token_endpoint`
+    TokenEndpoint,
+    /// `registration_endpoint`
+    Registration,
+}
+
+#[total]
+fn field(endpoint: Endpoint) -> &'static [u8]
+    ensures value { result.now ≡ specs.field endpoint }
+{
+    match endpoint {
+        Endpoint::Authorization => b"authorization_endpoint",
+        Endpoint::TokenEndpoint => b"token_endpoint",
+        Endpoint::Registration => b"registration_endpoint",
+    }
+}
+
+/// Check the document as `check_server` does, and write the URL of an endpoint at the start of `out`. This gives its length. If it is an
+/// error, `out` may be partly written.
+#[total]
+pub fn read_endpoint(document: &[u8], issuer: &[u8], endpoint: Endpoint, out: &mut [u8]) -> Result<usize, ServerRefusal>
+    ensures told { specs.AtEndpoint document.now issuer.now endpoint out.old out.new result }
+    ensures only { (other : _) → specs.AtEndpoint document.now issuer.now endpoint out.old out.new other → result ≡ other }
+{
+    let object = match checked(document, issuer) {
+        Ok((object, _)) => object,
+        Err(why) => return Err(why),
+    };
+    let value = match object.get(field(endpoint)) {
+        Lookup::One(value) => value,
+        Lookup::Missing => return Err(ServerRefusal::NoEndpoint),
+        _ => return Err(ServerRefusal::BadEndpoint),
+    };
+    let Some(text) = value.string() else { return Err(ServerRefusal::BadEndpoint); };
+    let Some(size) = text.read(out) else { return Err(ServerRefusal::LongEndpoint); };
+    if resource_url(out.split_at(size).0).is_none() {
+        return Err(ServerRefusal::BadEndpoint);
+    }
+    Ok(size)
+}
+
+// ---- The authorization response
+
+/// Why an authorization response is refused. Then nothing else in it is to be used, and nothing is to be shown of it: no code, no error
+/// text.
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub enum IssRefusal {
+    /// There is no `iss`, and the server has promised one.
+    Missing,
+    /// There are two or more.
+    Many,
+    /// The `iss` is not the issuer that the request went to.
+    Other,
+}
+
+/// What the `iss` of a response has shown. It is neither `Copy` nor `Drop`, so a program that never looks at it does not compile.
+pub enum Iss {
+    /// The `iss` is the issuer that the request went to.
+    Same,
+    /// There is no `iss`, and the server has not promised one. Only other measures can tell where this response comes from, such as a
+    /// redirect URI for each server.
+    NotSent,
+}
+
+/// Check `iss` in an authorization response (RFC 9207), also in one that reports an error. `issuer` is the one that was stored with the
+/// request, `promised` is what `check_server` gave for it, and `values` holds every `iss` of the response, form-decoded once.
+#[total]
+pub fn check_iss(issuer: &[u8], promised: bool, values: &[&[u8]]) -> Result<Iss, IssRefusal>
+    ensures told { specs.AtIss issuer.now promised values.now result }
+    ensures only { (other : _) → specs.AtIss issuer.now promised values.now other → result ≡ other }
+{
+    match values {
+        [] => if promised { Err(IssRefusal::Missing) } else { Ok(Iss::NotSent) },
+        [value] => if same(*value, issuer) { Ok(Iss::Same) } else { Err(IssRefusal::Other) },
+        _ => Err(IssRefusal::Many),
+    }
+}
