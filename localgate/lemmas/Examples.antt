@@ -1,0 +1,76 @@
+-- Requests that are admitted, and the ones that an attacker sends. The checker of proofs computes each of them.
+
+from Prim.Native.Nat use ℕ
+from Rattle.stack_localgate.specs.Defs use Texts, is_host, is_origin, is_sound, local_names
+from Rattle.stack_localgate.specs.Lemmas.Whole use verdict
+from Rattle.stack_localgate.types use HostNotListed, Http, NullOrigin, OriginNotListed, OtherSite, Policy, Request
+from RattleOwnership.References use RefValue
+from std.Bool use false, true
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
+from std.Path use refl, ◌≡◌
+from text.TextBytes use bytes
+
+abbrev pub part : List ℕ → RefValue (List ℕ)
+part it = record { now = it }
+
+-- The server on port 8080, and a page at https://app.example that may call it.
+abbrev pub server : Policy
+server = record {
+  scheme = Http;
+  port = 8080;
+  names = record { now = local_names };
+  origins = record { now = [ part (bytes "https://app.example") ] };
+  origin_required = false;
+}
+
+abbrev pub asks : (hosts origins sites : Texts) → Request
+asks hosts origins sites = record { hosts = record { now = hosts }; origins = record { now = origins }; sites = record { now = sites } }
+
+abbrev pub local_host : Texts
+local_host = [ part (bytes "localhost:8080") ]
+
+pub server-sound : is_sound server ≡ true
+server-sound = refl
+
+pub program-in : verdict server (asks local_host [] []) ≡ none
+program-in = refl
+
+pub own-page-in : verdict server (asks local_host [ part (bytes "http://127.0.0.1:8080") ] []) ≡ none
+own-page-in = refl
+
+pub other-page-in : verdict server (asks [ part (bytes "[::1]:8080") ] [ part (bytes "https://app.example") ] [ part (bytes "cross-site") ]) ≡ none
+other-page-in = refl
+
+-- DNS rebinding: both fields have the name of the attacker, or there is no Origin.
+pub rebinding-out :
+  verdict server (asks [ part (bytes "evil.example:8080") ] [ part (bytes "http://evil.example:8080") ] []) ≡ some HostNotListed
+rebinding-out = refl
+
+pub rebinding-silent-out : verdict server (asks [ part (bytes "evil.example:8080") ] [] [ part (bytes "same-origin") ]) ≡ some HostNotListed
+rebinding-silent-out = refl
+
+-- A name that only starts like a right one.
+pub prefix-out : verdict server (asks local_host [ part (bytes "http://localhost.attacker.com") ] []) ≡ some OriginNotListed
+prefix-out = refl
+
+pub port-prefix-out : verdict server (asks local_host [ part (bytes "http://localhost:80801") ] []) ≡ some OriginNotListed
+port-prefix-out = refl
+
+pub null-out : verdict server (asks local_host [ part (bytes "null") ] []) ≡ some NullOrigin
+null-out = refl
+
+pub other-site-out : verdict server (asks local_host [] [ part (bytes "cross-site") ]) ≡ some OtherSite
+other-site-out = refl
+
+-- Entries that no policy may have.
+pub star-out : (is_host (bytes "*") ≡ false) × (is_origin (bytes "*") ≡ false) × (is_origin (bytes "https://*.example") ≡ false)
+star-out = (refl, refl, refl)
+
+pub null-entry-out : is_origin (bytes "null") ≡ false
+null-entry-out = refl
+
+pub useless-entries-out :
+  (is_origin (bytes "https://app.example/") ≡ false) × (is_origin (bytes "https://app.example:443") ≡ false)
+  × (is_origin (bytes "https://App.example") ≡ false) × (is_host (bytes "localhost:8080") ≡ false)
+useless-entries-out = (refl, refl, refl, refl)

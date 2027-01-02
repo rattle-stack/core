@@ -1,0 +1,408 @@
+//! Decides whether an HTTP request, which perhaps comes from a browser, may reach a server on a person's own computer. This is no
+//! authentication: a program that is not a browser can write any header. The definitions are in `specs/Defs.antt`.
+
+// ---- Bytes
+
+/// The byte as it is, or with a small letter for a capital one.
+#[total]
+fn fold(exact: bool, c: u8) -> u8
+    ensures value { result ≡ specs.fold exact c }
+{
+    if !exact && b'A' <= c && c <= b'Z' { c + 32 } else { c }
+}
+
+#[total]
+fn same(a: &[u8], b: &[u8]) -> bool
+    ensures value { result ≡ specs.same a.now b.now }
+{
+    let mut rest = b;
+    for &x in a {
+        let [y, more @ ..] = rest else { return false; };
+        if x != *y {
+            return false;
+        }
+        rest = more;
+    }
+    rest.len() == 0
+}
+
+/// Whether one of the texts is the same as this one.
+#[total]
+fn among(list: &[&[u8]], text: &[u8]) -> bool
+    ensures value { result ≡ specs.among list.now text.now }
+{
+    let mut found = false;
+    for &item in list {
+        found = found || same(item, text);
+    }
+    found
+}
+
+/// The text before the first mark, and the rest from there. If there is no mark, the rest is empty.
+#[total]
+fn cut(mark: u8, text: &[u8]) -> (&[u8], &[u8])
+    ensures front { result.0.now ≡ specs.upto mark text.now }
+    ensures rest { result.1.now ≡ specs.onward mark text.now }
+{
+    let mut at = 0;
+    while at < text.len() {
+        if text[at] == mark {
+            return text.split_at(at);
+        }
+        at += 1;
+    }
+    text.split_at(at)
+}
+
+// ---- Ports
+
+/// `http`, or `https` if your server speaks TLS.
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub enum Scheme {
+    Http,
+    Https,
+}
+
+#[total]
+fn default_port(scheme: Scheme) -> u16
+    ensures value { result ≡ specs.default_port scheme }
+{
+    match scheme {
+        Scheme::Http => 80,
+        Scheme::Https => 443,
+    }
+}
+
+/// A port from 1 to 65535, without a zero in front.
+#[total]
+fn port(text: &[u8]) -> Option<u16>
+    ensures value { result ≡ specs.port text.now }
+{
+    let [first, ..] = text else { return None; };
+    if *first == b'0' {
+        return None;
+    }
+    let mut value: u32 = 0;
+    for &c in text {
+        if c < b'0' || b'9' < c {
+            return None;
+        }
+        value = value * 10 + (c - b'0') as u32;
+        if value > 65535 {
+            return None;
+        }
+    }
+    Some(value as u16)
+}
+
+/// What is behind the host: a colon and this port, or nothing for the default port. If `exact`, a default port is not written.
+#[total]
+fn behind(exact: bool, scheme: Scheme, number: u16, text: &[u8]) -> bool
+    ensures value { result ≡ specs.behind exact scheme number text.now }
+{
+    let usual = number == default_port(scheme);
+    let [colon, digits @ ..] = text else { return usual; };
+    let Some(n) = port(digits) else { return false; };
+    *colon == b':' && n == number && !(exact && usual)
+}
+
+// ---- Names of the server
+
+/// Whether the text is this name with this port behind it.
+#[total]
+fn named(exact: bool, scheme: Scheme, number: u16, name: &[u8], text: &[u8]) -> bool
+    ensures value { result ≡ specs.named exact scheme number name.now text.now }
+{
+    let mut rest = text;
+    for &x in name {
+        let [c, more @ ..] = rest else { return false; };
+        if x != fold(exact, *c) {
+            return false;
+        }
+        rest = more;
+    }
+    behind(exact, scheme, number, rest)
+}
+
+#[total]
+fn any_named(exact: bool, scheme: Scheme, number: u16, names: &[&[u8]], text: &[u8]) -> bool
+    ensures value { result ≡ specs.any_named exact scheme number names.now text.now }
+{
+    let mut found = false;
+    for &name in names {
+        found = found || named(exact, scheme, number, name, text);
+    }
+    found
+}
+
+#[total]
+fn start(scheme: Scheme) -> &'static [u8]
+    ensures value { result.now ≡ specs.start scheme }
+{
+    match scheme {
+        Scheme::Http => b"http://",
+        Scheme::Https => b"https://",
+    }
+}
+
+/// Whether the text is the origin of a page that the server itself gave out.
+#[total]
+fn own_origin(scheme: Scheme, number: u16, names: &[&[u8]], text: &[u8]) -> bool
+    ensures value { result ≡ specs.own_origin scheme number names.now text.now }
+{
+    let mut rest = text;
+    for &x in start(scheme) {
+        let [c, more @ ..] = rest else { return false; };
+        if x != *c {
+            return false;
+        }
+        rest = more;
+    }
+    any_named(true, scheme, number, names, rest)
+}
+
+// ---- The policy
+
+/// What the server is called, and which pages may call it. `local(port)` makes the usual one.
+#[derive(Clone, Copy)]
+pub struct Policy<'a> {
+    /// How clients reach the server.
+    pub scheme: Scheme,
+    /// The port that clients connect to, from 1 to 65535.
+    pub port: u16,
+    /// The names of the server, without a port: small letters, or an address as a browser writes it, with brackets around IPv6.
+    pub names: &'a [&'a [u8]],
+    /// The origins of other pages that may call the server, as a browser writes them, such as `https://app.example`. Pages of the
+    /// server itself need no entry.
+    pub origins: &'a [&'a [u8]],
+    /// Refuse each request without an `Origin`. Browsers send none when a person opens a page, and most other programs never send one.
+    pub origin_required: bool,
+}
+
+/// `localhost`, `127.0.0.1` and `[::1]` on this port, by http, and no other pages.
+#[total]
+pub fn local(port: u16) -> Policy<'static>
+    ensures scheme { result.scheme ≡ types.Http }
+    ensures port { result.port ≡ port }
+    ensures names { result.names.now ≡ specs.local_names }
+    ensures origins { result.origins.now ≡ [] }
+    ensures origin_required { result.origin_required ≡ false }
+{
+    Policy { scheme: Scheme::Http, port, names: &[b"localhost", b"127.0.0.1", b"[::1]"], origins: &[], origin_required: false }
+}
+
+#[total]
+fn name_byte(c: u8) -> bool
+    ensures value { result ≡ specs.in_name c }
+{
+    b'a' <= c && c <= b'z' || b'0' <= c && c <= b'9' || c == b'-' || c == b'.' || c == b'_'
+}
+
+#[total]
+fn is_name(text: &[u8]) -> bool
+    ensures value { result ≡ specs.is_name text.now }
+{
+    let mut good = true;
+    for &c in text {
+        good = good && name_byte(c);
+    }
+    text.len() != 0 && good
+}
+
+#[total]
+fn is_inside(text: &[u8]) -> bool
+    ensures value { result ≡ specs.is_inside text.now }
+{
+    let mut good = true;
+    for &c in text {
+        good = good && (b'0' <= c && c <= b'9' || b'a' <= c && c <= b'f' || c == b':');
+    }
+    text.len() != 0 && good
+}
+
+/// A host, and what is behind it. None if the host is wrong.
+#[total]
+fn host(text: &[u8]) -> Option<&[u8]>
+    ensures right { (it : _) → result ≡ Some it → (specs.host_ok text.now ≡ true) × (it.now ≡ specs.host_rest text.now) }
+    ensures wrong { result ≡ None → specs.host_ok text.now ≡ false }
+{
+    if let [first, more @ ..] = text {
+        if *first == b'[' {
+            let (inside, after) = cut(b']', more);
+            let [_, rest @ ..] = after else { return None; };
+            return if is_inside(inside) { Some(rest) } else { None };
+        }
+    }
+    let (name, rest) = cut(b':', text);
+    if is_name(name) { Some(rest) } else { None }
+}
+
+/// A host and nothing else.
+#[total]
+fn is_host(text: &[u8]) -> bool
+    ensures value { result ≡ specs.is_host text.now }
+{
+    match host(text) {
+        Some(rest) => rest.len() == 0,
+        None => false,
+    }
+}
+
+#[total]
+fn is_scheme(text: &[u8]) -> bool
+    ensures value { result ≡ specs.is_scheme text.now }
+{
+    let [first, ..] = text else { return false; };
+    let mut good = true;
+    for &c in text {
+        good = good && (b'a' <= c && c <= b'z' || b'0' <= c && c <= b'9' || c == b'+' || c == b'-' || c == b'.');
+    }
+    b'a' <= *first && *first <= b'z' && good
+}
+
+/// The port that a browser leaves out behind this scheme, or 0.
+#[total]
+fn usual_port(scheme: &[u8]) -> u16
+    ensures value { result ≡ specs.usual_port scheme.now }
+{
+    if same(scheme, b"http") { 80 } else if same(scheme, b"https") { 443 } else { 0 }
+}
+
+/// Nothing, or a colon and a port that a browser would write.
+#[total]
+fn written_port(usual: u16, text: &[u8]) -> bool
+    ensures value { result ≡ specs.written_port usual text.now }
+{
+    let [colon, digits @ ..] = text else { return true; };
+    let Some(n) = port(digits) else { return false; };
+    *colon == b':' && n != usual
+}
+
+/// An origin in the form that a browser writes.
+#[total]
+fn is_origin(text: &[u8]) -> bool
+    ensures value { result ≡ specs.is_origin text.now }
+{
+    let (scheme, after) = cut(b':', text);
+    let [_, a, b, place @ ..] = after else { return false; };
+    if *a != b'/' || *b != b'/' || !is_scheme(scheme) {
+        return false;
+    }
+    match host(place) {
+        Some(rest) => written_port(usual_port(scheme), rest),
+        None => false,
+    }
+}
+
+/// Whether the port is not 0 and every entry of the two lists has the right form. Ask this when the server starts. If it is false,
+/// `admit` refuses every request.
+#[total]
+pub fn is_sound(policy: &Policy<'_>) -> bool
+    ensures value { result ≡ specs.is_sound policy.now }
+{
+    let mut good = policy.port != 0;
+    for &name in policy.names {
+        good = good && is_host(name);
+    }
+    for &origin in policy.origins {
+        good = good && is_origin(origin);
+    }
+    good
+}
+
+// ---- The request
+
+/// All values of three header fields, each list in full: one item for each field line, and an empty list if there is none.
+#[derive(Clone, Copy)]
+pub struct Request<'a> {
+    /// The values of `Host`. In HTTP/2 and HTTP/3, the value of `:authority`.
+    pub hosts: &'a [&'a [u8]],
+    /// The values of `Origin`.
+    pub origins: &'a [&'a [u8]],
+    /// The values of `Sec-Fetch-Site`.
+    pub sites: &'a [&'a [u8]],
+}
+
+/// Why a request is refused. The first that fits, in this order.
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub enum Refusal {
+    /// The policy itself is wrong: see `is_sound`. No request is admitted.
+    BadPolicy,
+    NoHost,
+    ManyHosts,
+    /// The `Host` is no name of the server with its port. This is what DNS rebinding looks like.
+    HostNotListed,
+    ManyOrigins,
+    /// The `Origin` is `null`, as from a sandboxed frame.
+    NullOrigin,
+    /// The `Origin` is neither the server itself nor on the list.
+    OriginNotListed,
+    /// There is no `Origin`, and the policy requires one.
+    NoOrigin,
+    /// There is no `Origin`, and `Sec-Fetch-Site` is neither `same-origin` nor `none`.
+    OtherSite,
+}
+
+#[total]
+fn own_site(sites: &[&[u8]]) -> bool
+    ensures value { result ≡ specs.own_site sites.now }
+{
+    match sites {
+        [] => true,
+        [site] => same(*site, b"same-origin") || same(*site, b"none"),
+        _ => false,
+    }
+}
+
+#[total]
+fn check_host(policy: &Policy<'_>, hosts: &[&[u8]]) -> Result<(), Refusal>
+    ensures right { result ≡ Ok tt → specs.HostRight policy.now hosts.now }
+    ensures wrong { (why : _) → result ≡ Err why → specs.HostWrong why policy.now hosts.now }
+{
+    match hosts {
+        [] => Err(Refusal::NoHost),
+        [host] => if any_named(false, policy.scheme, policy.port, policy.names, *host) { Ok(()) } else { Err(Refusal::HostNotListed) },
+        _ => Err(Refusal::ManyHosts),
+    }
+}
+
+#[total]
+fn check_origin(policy: &Policy<'_>, origins: &[&[u8]], sites: &[&[u8]]) -> Result<(), Refusal>
+    ensures right { result ≡ Ok tt → specs.OriginRight policy.now origins.now sites.now }
+    ensures wrong { (why : _) → result ≡ Err why → specs.OriginWrong why policy.now origins.now sites.now }
+{
+    match origins {
+        [] => if policy.origin_required {
+            Err(Refusal::NoOrigin)
+        } else if own_site(sites) {
+            Ok(())
+        } else {
+            Err(Refusal::OtherSite)
+        },
+        [origin] => if same(*origin, b"null") {
+            Err(Refusal::NullOrigin)
+        } else if own_origin(policy.scheme, policy.port, policy.names, *origin) || among(policy.origins, *origin) {
+            Ok(())
+        } else {
+            Err(Refusal::OriginNotListed)
+        },
+        _ => Err(Refusal::ManyOrigins),
+    }
+}
+
+/// Whether the request may go on. `Ok` exactly if the policy is sound, there is one `Host` and it is the server's, and there is one
+/// `Origin` that is the server's or on the list, or none and nothing speaks against that. `specs.Admitted` says it in full.
+#[total]
+pub fn admit(policy: &Policy<'_>, request: &Request<'_>) -> Result<(), Refusal>
+    ensures admitted { result ≡ Ok tt → specs.Admitted policy.now request.now }
+    ensures complete { specs.Admitted policy.now request.now → result ≡ Ok tt }
+    ensures refused { (why : _) → result ≡ Err why → specs.Reason why policy.now request.now }
+{
+    if !is_sound(policy) {
+        return Err(Refusal::BadPolicy);
+    }
+    check_host(policy, request.hosts)?;
+    check_origin(policy, request.origins, request.sites)
+}

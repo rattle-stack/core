@@ -1,0 +1,185 @@
+# stack_localgate
+
+Decides whether an HTTP request, which perhaps comes from a browser, may reach a server on a person's own computer. It is for MCP servers,
+development servers and dashboards. Every web page that the person opens can send requests to `localhost`. With DNS rebinding, a page can
+even read the answers: its own name suddenly stands for 127.0.0.1. This library looks at `Host`, `Origin` and `Sec-Fetch-Site`, and admits
+only what fits a list that you write.
+
+Each public function is proved against a [definition](specs/Defs.antt), for every input. Nothing allocates and nothing can panic.
+
+**Read this before use.**
+
+- **This is not authentication.** Whoever is not a browser can write any header. `Host: localhost:8080` can come from the other end of the
+  world, and it is admitted. So bind to `127.0.0.1` or `::1` and never to `0.0.0.0`, and ask for a token too. Other programs and other users
+  of the same computer can reach the port in any case.
+- **Ask before anything else.** Call `admit` for every request, on every path, for `OPTIONS` and before you accept a WebSocket. A page that may not read your
+  answer has still sent the request, and your server has still done what it says.
+- **A `GET` must not change anything.** Browsers send many `GET` and `HEAD` requests of other sites without an `Origin`: see
+  [below](#requests-without-an-origin). `Sec-Fetch-Site` tells them apart, but old browsers do not send it, and no browser sends it to a name such as
+  `http://box.lan`.
+- **Give every value of each header**, one item for each field line, and not only the first. Do not join them, and do not change them.
+- **This library does not answer CORS.** If a page on your list has to read the answer, send `Access-Control-Allow-Origin` with that origin, and only after `Ok`.
+- **The library is not audited. No independent review.**
+
+## Use
+
+For an MCP server on `localhost`, `127.0.0.1` and `[::1]`:
+
+```rattle
+use stack_localgate::{Refusal, Request, admit, local};
+
+fn status(port: u16, request: &Request<'_>) -> u16 {
+    match admit(&local(port), request) {
+        Ok(()) => 200, // Go on.
+        Err(Refusal::NoHost) => 400,
+        Err(Refusal::ManyHosts) => 400,
+        // Your own mistake: ask `is_sound` when the server starts.
+        Err(Refusal::BadPolicy) => 500,
+        Err(_) => 403,
+    }
+}
+// 200: Request { hosts: &[b"localhost:8080"], origins: &[], sites: &[] }
+// 403: Request { hosts: &[b"evil.example:8080"], origins: &[b"http://evil.example:8080"], sites: &[] }
+// 403: Request { hosts: &[b"localhost:8080"], origins: &[b"http://localhost.evil.example"], sites: &[] }
+```
+
+The [MCP specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http) says that a server must
+answer 403 if `Origin` is there and invalid. RFC 9112 section 3.2 asks for 400 if there is no `Host` or more than one.
+
+If a page elsewhere may call the server, write the policy yourself:
+
+```rattle
+Policy {
+    scheme: Scheme::Http,
+    port: 8080,
+    names: &[b"localhost", b"127.0.0.1", b"[::1]"],
+    origins: &[b"https://app.example", b"http://localhost:5173"],
+    origin_required: false,
+}
+```
+
+| Function | |
+|---|---|
+| `local(port) -> Policy` | `localhost`, `127.0.0.1` and `[::1]` on this port, by http. No other pages |
+| `is_sound(&policy) -> bool` | Whether the port is not 0 and every entry has the right form. Ask when the server starts |
+| `admit(&policy, &request) -> Result<(), Refusal>` | `Ok(())` exactly if the request is admitted |
+
+| Field of `Policy` | |
+|---|---|
+| `scheme` | `Scheme::Http`, or `Scheme::Https` if clients reach the server by TLS |
+| `port` | The port that clients connect to. With a forwarded port, that is the one outside |
+| `names` | The names of the server, without a port |
+| `origins` | The origins of other pages that may call it. The server's own pages need no entry |
+| `origin_required` | Refuse each request without an `Origin` |
+
+A request is admitted exactly if all of this holds:
+
+1. The policy is sound.
+2. There is one `Host`. It is a name on the list with the port behind it. If the port is 80 for http or 443 for https, it may be left out.
+3. There is one `Origin`, and it is the scheme, a name on the list and the port, or an entry of `origins`, byte for byte. Or there is no `Origin`, the
+   policy does not require one, and `Sec-Fetch-Site` is missing, `same-origin` or `none`.
+
+Otherwise the reason is the first that fits, in this order:
+
+| `Refusal` | |
+|---|---|
+| `BadPolicy` | The policy is not sound. No request is admitted |
+| `NoHost`, `ManyHosts` | There is not exactly one `Host` |
+| `HostNotListed` | The `Host` is not the server. This is what DNS rebinding looks like |
+| `ManyOrigins` | There is more than one `Origin` |
+| `NullOrigin` | The `Origin` is `null` |
+| `OriginNotListed` | The `Origin` is neither the server nor on the list |
+| `NoOrigin` | There is no `Origin`, and the policy requires one |
+| `OtherSite` | There is no `Origin`, and `Sec-Fetch-Site` is there and is not `same-origin` or `none` |
+
+## Why both headers
+
+**`Origin` must never be compared with `Host` alone.** After DNS rebinding the page is `http://evil.example:8080`, and it asks
+`evil.example:8080`. Both headers have the same name, and the name is the attacker's. Only a list that you wrote knows that this is not your server.
+
+**`Host` alone is not enough.** A page of another site can ask `http://localhost:8080` without any trick. Then `Host` is right.
+
+**`Origin` alone is not enough.** After rebinding, a `GET` of the page is a request to its own origin, and it has no `Origin`.
+
+Compare whole values. A test of the start lets `http://localhost.attacker.com` through, and a test of the end lets `attacker-app.example` through.
+
+## Requests without an Origin
+
+By the [Fetch Standard](https://fetch.spec.whatwg.org/#origin-header), a browser sends `Origin` with every request that is neither `GET` nor `HEAD`, with every
+WebSocket, and with a `GET` of a script to another origin if the script wants to read the answer. It sends none with
+
+- a `GET` or `HEAD` of a page to its own origin;
+- a link, a typed address, and a form with the method `GET`;
+- an image, a script or a `no-cors` request with `GET` or `HEAD`, **also if the page belongs to another site**.
+
+Most programs that are not browsers never send one. `curl` and the `fetch` of Node did not when we tried them, and clients of AI agents may not
+either. So for an MCP server leave `origin_required` off. Turn it on if only scripts in pages call the server, and only with requests that have an `Origin`. A dashboard cannot use it
+for the page itself.
+
+For the last kind in the list, browsers send [`Sec-Fetch-Site`](https://www.w3.org/TR/fetch-metadata/#sec-fetch-site-header). It is `same-origin`, `same-site`,
+`cross-site`, or `none` if the person typed the address or used a bookmark. Without an `Origin`, `admit` refuses all but the first and the last. It looks at this header only then.
+What it does not do:
+
+- **It does not help against DNS rebinding.** For the browser such a page asks its own origin. `Host` stops it.
+- **Browsers send it only to trustworthy addresses**: https, or `localhost`, `127.0.0.1` and `[::1]` ([Secure Contexts](https://www.w3.org/TR/secure-contexts/#is-origin-trustworthy)). Without it, such a `GET` is admitted.
+
+## Decisions
+
+| Value | Decision and reason |
+|---|---|
+| `Host: LocalHost:8080` | Accepted. By RFC 9110 section 4.2.3 letters do not matter in a host. A browser writes small letters, and `curl` sends what was typed |
+| `Origin: http://LocalHost:8080` | Refused. A browser always writes small letters in the origins that you can list here |
+| `Host: localhost` for port 8080 | Refused. Without a port, 80 is meant, or 443 for https |
+| `Host: localhost:80` for port 80 | Accepted, as `localhost` is |
+| `Origin: http://localhost:80` | Refused. RFC 6454 section 6.2 leaves the usual port out |
+| `localhost:08080`, `localhost:` | Refused |
+| `localhost.`, with a dot at the end | Refused, unless you put `localhost.` on the list. For a browser it is another name |
+| `127.1`, `[0:0:0:0:0:0:0:1]` | Refused. A browser turns them into `127.0.0.1` and `[::1]` before it sends them |
+| `0.0.0.0`, `127.0.0.2`, `app.localhost` | Refused, unless on the list |
+| `Origin: null` | Refused, always. Any site can make it, with a sandboxed frame. An entry `null` makes the policy unsound. Firefox also sends it for a `no-cors` `POST` with the referrer policy `no-referrer`, so do not use that policy for your own pages |
+| Two `Origin` headers, or two values in one | Refused. RFC 6454 section 7.3 forbids the first, and no browser sends the second any more |
+| An `Origin` with a path or a slash at the end | Refused. It is no origin |
+| A page of the server under another of its names | Accepted if it sends an `Origin`. If it loads an image or a script without one, browsers say `cross-site` or `same-site`, and it is refused. Use one name in your pages, or relative addresses |
+| A page on another port of `localhost` | Refused, unless on the list |
+| A link to the server from another site | Refused as `OtherSite` if the browser sends `Sec-Fetch-Site`. This also meets a login that sends the browser back to `http://localhost:8080/callback`. Handle such a path on its own, with the check of `state` |
+| `chrome-extension://...`, `vscode-webview://...` | Put the whole origin on the list. Never admit all extensions |
+| `*` in the policy | Not sound. There are no patterns |
+| Entries such as `https://app.example/`, `https://app.example:443`, `https://App.example`, or a name with a port | Not sound, because no browser sends them. You see the mistake at the start, and not by a page that does not work |
+| Entries of the right form that no browser sends, such as the name `127.1` or `a..b` | Sound. `is_sound` looks at the form only. `127.1` as a name admits only `Host: 127.1`, and no browser sends that |
+| HTTP/2 and HTTP/3 | Give the value of `:authority` as the `Host`. If a request has both, ask `admit` once with each, and go on only if both are admitted |
+| `GET http://other.example/ HTTP/1.1` | By RFC 9112 section 3.2.2 the host in that line counts, and not the header. Give that one, or refuse such a request |
+
+A name may have small letters, digits, `-`, `.` and `_`, or it is an IPv6 address in brackets with digits, `a` to `f` and colons. Write names outside
+of ASCII in their `xn--` form.
+
+## For a proof that uses this library
+
+- `Lemmas.Whole` says what the definition means in other words. `admitted-is` and `is-admitted`: which requests are admitted, in both directions. `one-reason` and
+  `no-reason`: a refused request has exactly one reason, and an admitted one has none. `foreign-host`: if `Host` is not on the list, no `Origin` helps. `null-never`: no sound policy lists `null`.
+- `Lemmas.Closing` has the two headers. `host-is` and `is-host`, and `own-is` and `is-own`: each text that is accepted, and that all of these are. `name-table`, `six-table` and
+  `scheme-table` list the bytes.
+- `Lemmas.Policies` has `sound-is` and `is-sound`: which policies are sound, in both directions.
+- `Lemmas.Ports` has `port-text` and `number-port`: each port from 1 to 65535 has exactly one text.
+- `Lemmas.Examples` has an attack by rebinding, the prefix, `null` and others, each computed by the checker of proofs.
+- `status` in the [tests](tests/src/main.rt) is the first example above. It is proved from the contract of `admit` that it is 200 only if `Host` is one of the three names with
+  the port, and the `Origin` is missing or one of the three.
+
+## Check the examples
+
+From the Core root, run `python3 -B localgate/tests/reference.py`. It needs no Rattle compiler and no network. It has a model of its own, makes the
+[cases](tests/src/cases.rt), and compares the model on 67,515 values with `urllib.parse.urlsplit` of the Python that runs it and with the class `URL` of Node, if
+there is one. Few values are right, so only 49 of these are accepted. For Python 3.15.3 and 3.9.6 and for Node 24.20.0 each of them is the server or an entry of the list. [VECTORS.txt](tests/VECTORS.txt) says where the cases come from.
+
+[browsers.py](tests/browsers.py) shows what a browser really sends. It opens pages of two small servers on 127.0.0.1, with names that exist only inside that browser, and gives
+what arrives to the model. With Chrome for Testing 156 and Firefox 161 on macOS, without a window, we saw 121 requests each. All from the pages of other sites, of another
+port and after rebinding were refused. 34 and 31 were admitted, all from the server's own pages or a typed address. Firefox sent the three others as `null`, because of `no-referrer`. We did not try Safari, phones, HTTP/2, https or extensions.
+
+On a [Linux proof host](../README.md#build-and-check), run the actual consumer and its negative control.
+
+```sh
+bazel --ignore_all_rc_files run --override_module="rattle=$RATTLE_HOME/rattle" //localgate/tests:localgate_vectors
+bash localgate/tests/negative.sh
+```
+
+The consumer returns zero if every case passes, and otherwise the number of the first group with one that fails. The [negative control](tests/wrong/src/lib.rt) trusts an
+`Origin` that fits the `Host`. The prover has to refuse it, at the clause `admitted` and nowhere else.

@@ -57,6 +57,7 @@ TARGETS = {
     "jws": ["ed25519", "hmac", "p256", "p256ct", "p256sign", "sha256"],
     "jwt": ["hmac", "json", "jws"],
     "linear": ["math"],
+    "localgate": [],
     "math": [],
     "matrix": ["linear"],
     "merkle": ["sha256", "tagcmp"],

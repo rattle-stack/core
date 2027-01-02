@@ -81,6 +81,7 @@ ABOUT = {
     "jws": "Signed tokens in the compact form of RFC 7515, the outer layer of JSON Web Tokens, with HS256, Ed25519 and ES256",
     "jwt": "JSON Web Tokens signed with HS256, Ed25519 or ES256: the signature, the header and the registered claims",
     "linear": "2D and 3D binary32 vectors: dot, cross, squared norm and normalize",
+    "localgate": "Decides whether a request from a browser may reach a local server, by Host, Origin and Sec-Fetch-Site, against DNS rebinding",
     "math": "Reciprocal square root for binary32 and binary64",
     "matrix": "2x2 binary32 matrices: apply, multiply, transpose and determinant",
     "merkle": "Merkle tree proofs of RFC 9162: an accepted proof means that the entry is in the log, or gives two strings with the same SHA-256",

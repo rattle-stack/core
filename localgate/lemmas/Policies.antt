@@ -1,0 +1,262 @@
+-- Which policies are sound, in other words and in both directions.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.stack_localgate.specs.Defs use
+    Texts, all_texts, digit, empty, every, host_ok, host_rest, in_name, in_scheme, in_six, is_host, is_inside, is_name, is_origin, is_place, is_scheme,
+    is_sound, onward, port, port_not, same, slashed, small, starts_small, starts_with, tail, upto, usual_port, written_port
+from Rattle.stack_localgate.specs.Lemmas.Closing use
+    All, Each, NameByte, SchemeByte, SixByte, Small, all-are, are-all, are-each, byte-name, byte-scheme, byte-six, each-are, is-same, name-byte,
+    same-is, same-self, scheme-byte, six-byte
+from Rattle.stack_localgate.specs.Lemmas.Ports use both, join-both, number, number-port, port-other
+from Rattle.stack_localgate.types use Policy
+from RattleOwnership.References use RefValue
+from native.Bool use eqb, leb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- Cutting
+
+-- A text that is empty or starts with the mark.
+abbrev pub Stopped : ℕ → List ℕ → Type 0
+Stopped mark text = (text ≡ []) ⊎ ((rest : List ℕ) × (text ≡ mark ∷ rest))
+
+pub cut-whole : (mark : ℕ) (text : List ℕ) → (text ≡ upto mark text ++ onward mark text) × Stopped mark (onward mark text)
+cut-whole mark [] = (refl, inl refl)
+cut-whole mark (c ∷ text) = go (cut-whole mark text) (eqb c mark) refl
+  where
+    go : (text ≡ upto mark text ++ onward mark text) × Stopped mark (onward mark text) → (b : Bool) → eqb c mark ≡ b
+      → (c ∷ text ≡ cond b [] (c ∷ upto mark text) ++ cond b (c ∷ text) (onward mark text)) × Stopped mark (cond b (c ∷ text) (onward mark text))
+    go _ true here = let first : c ≡ mark = grind only here in (refl, inr (text, ap (λ x. x ∷ text) first))
+    go (whole, stop) false _ = (ap (λ l. c ∷ l) whole, stop)
+
+-- There is only one place to cut.
+pub cut-at : (mark : ℕ) (front rest : List ℕ) → every (λ c. not (eqb c mark)) front ≡ true → Stopped mark rest
+  → (upto mark (front ++ rest) ≡ front) × (onward mark (front ++ rest) ≡ rest)
+cut-at mark [] rest _ (inl is) = (ap (upto mark) is, ap (onward mark) is ∙ sym is)
+cut-at mark [] rest _ (inr (more, is)) =
+  let here : eqb mark mark ≡ true = grind in
+  (ap (upto mark) is ∙ ap (λ b. cond b [] (mark ∷ upto mark more)) here,
+    ap (onward mark) is ∙ ap (λ b. cond b (mark ∷ more) (onward mark more)) here ∙ sym is)
+cut-at mark (c ∷ front) rest free stop =
+  let (here, others) = both (not (eqb c mark)) (every (λ c. not (eqb c mark)) front) free in
+  let not-mark : eqb c mark ≡ false = grind only here in
+  let (one, two) = cut-at mark front rest others stop in
+  (ap (λ b. cond b [] (c ∷ upto mark (front ++ rest))) not-mark ∙ ap (λ l. c ∷ l) one,
+    ap (λ b. cond b (c ∷ (front ++ rest)) (onward mark (front ++ rest))) not-mark ∙ two)
+
+every-more : (test other : ℕ → Bool) → ((c : ℕ) → test c ≡ true → other c ≡ true) → (text : List ℕ) → every test text ≡ true
+  → every other text ≡ true
+every-more test other more [] _ = refl
+every-more test other more (c ∷ text) is =
+  let (here, rest) = both (test c) (every test text) is in join-both _ _ (more c here) (every-more test other more text rest)
+
+-- ---- Hosts
+
+-- A host on a list: a name of these bytes, or an IPv6 address in brackets, 91 and 93. Neither is empty.
+abbrev pub HostName : List ℕ → Type 0
+HostName text =
+  ((1 ≤ length text) × Each NameByte text)
+  ⊎ ((inside : List ℕ) × (text ≡ 91 ∷ (inside ++ [ 93 ])) × (1 ≤ length inside) × Each SixByte inside)
+
+some-bytes : (text : List ℕ) → not (empty text) ≡ true → 1 ≤ length text
+some-bytes [] bad = absurd (cc only bad)
+some-bytes (c ∷ text) _ = omega
+
+bytes-some : (text : List ℕ) → 1 ≤ length text → not (empty text) ≡ true
+bytes-some [] bad = absurd (omega only bad)
+bytes-some (c ∷ text) _ = refl
+
+pub host-front : (text : List ℕ) → host_ok text ≡ true → (front : List ℕ) × (text ≡ front ++ host_rest text) × HostName front
+host-front text is = go (starts_with 91 text) refl
+  where
+    inner : (l : List ℕ) → starts_with 91 l ≡ true
+      → (not (empty (onward 93 (tail l))) && is_inside (upto 93 (tail l))) ≡ true
+      → (front : List ℕ) × (l ≡ front ++ tail (onward 93 (tail l))) × HostName front
+    inner [] bad _ = absurd (cc only bad)
+    inner (c ∷ rest) bracket good =
+      let first : c ≡ 91 = grind only bracket in
+      let (closed, inside-ok) = both (not (empty (onward 93 rest))) (is_inside (upto 93 rest)) good in
+      let (long, each) = both (not (empty (upto 93 rest))) (every in_six (upto 93 rest)) inside-ok in
+      let (whole, stop) = cut-whole 93 rest in
+      let inside = upto 93 rest in
+      elim stop
+        [ inl none-left ↦ absurd (cc only (closed, ap (λ l. not (empty l)) none-left))
+        | inr (more, is-more) ↦
+            (91 ∷ (inside ++ [ 93 ]),
+              (λ i. first i ∷ whole i) ∙ ap (λ l. 91 ∷ (inside ++ l)) (is-more ∙ ap (λ l. 93 ∷ l) (sym (ap tail is-more)))
+                ∙ ap (λ l. 91 ∷ l) (sym (append_assoc inside [ 93 ] (tail (onward 93 rest)))),
+              inr (inside, refl, some-bytes inside long, each-are in_six SixByte six-byte inside each)) ]
+    go : (b : Bool) → starts_with 91 text ≡ b → (front : List ℕ) × (text ≡ front ++ host_rest text) × HostName front
+    go true bracket =
+      let good = sym (ap (λ b. cond b (not (empty (onward 93 (tail text))) && is_inside (upto 93 (tail text))) (is_name (upto 58 text))) bracket) ∙ is in
+      let (front, whole, right) = inner text bracket good in
+      (front, whole ∙ ap (λ l. front ++ l) (sym (ap (λ b. cond b (tail (onward 93 (tail text))) (onward 58 text)) bracket)), right)
+    go false plain =
+      let good = sym (ap (λ b. cond b (not (empty (onward 93 (tail text))) && is_inside (upto 93 (tail text))) (is_name (upto 58 text))) plain) ∙ is in
+      let (long, each) = both (not (empty (upto 58 text))) (every in_name (upto 58 text)) good in
+      (upto 58 text,
+        (cut-whole 58 text).0 ∙ ap (λ l. upto 58 text ++ l) (sym (ap (λ b. cond b (tail (onward 93 (tail text))) (onward 58 text)) plain)),
+        inl (some-bytes (upto 58 text) long, each-are in_name NameByte name-byte (upto 58 text) each))
+
+pub front-host : (front rest : List ℕ) → HostName front → Stopped 58 rest → (host_ok (front ++ rest) ≡ true) × (host_rest (front ++ rest) ≡ rest)
+front-host front rest (inr (inside, is, long, each)) stop =
+  let good = are-each in_six SixByte byte-six inside each in
+  let free = every-more in_six (λ c. not (eqb c 93)) (λ c here. grind only here) inside good in
+  let (one, two) = cut-at 93 inside (93 ∷ rest) free (inr (rest, refl)) in
+  let whole : front ++ rest ≡ 91 ∷ (inside ++ (93 ∷ rest)) = ap (λ l. l ++ rest) is ∙ ap (λ l. 91 ∷ l) (append_assoc inside [ 93 ] rest) in
+  (ap host_ok whole
+      ∙ join-both _ _ (ap (λ l. not (empty l)) two) (ap is_inside one ∙ join-both _ _ (bytes-some inside long) good),
+    ap host_rest whole ∙ ap tail two)
+front-host [] rest (inl (long, _)) stop = absurd (omega only long)
+front-host (c ∷ front) rest (inl (long, each)) stop =
+  let good = are-each in_name NameByte byte-name (c ∷ front) each in
+  let free = every-more in_name (λ c. not (eqb c 58)) (λ c here. grind only here) (c ∷ front) good in
+  let (one, two) = cut-at 58 (c ∷ front) rest free stop in
+  let (here, _) = both (in_name c) (every in_name front) good in
+  let plain : eqb c 91 ≡ false = grind only here in
+  let text = c ∷ (front ++ rest) in
+  (ap (λ b. cond b (not (empty (onward 93 (tail text))) && is_inside (upto 93 (tail text))) (is_name (upto 58 text))) plain ∙ ap is_name one ∙ good,
+    ap (λ b. cond b (tail (onward 93 (tail text))) (onward 58 text)) plain ∙ two)
+
+pub host-name : (text : List ℕ) → is_host text ≡ true → HostName text
+host-name text is =
+  let (good, nothing) = both (host_ok text) (empty (host_rest text)) is in
+  let (front, whole, right) = host-front text good in
+  let none-left : host_rest text ≡ [] = is-empty (host_rest text) nothing in
+  subst HostName (sym (whole ∙ ap (λ l. front ++ l) none-left ∙ append-nil front)) right
+  where
+    is-empty : (l : List ℕ) → empty l ≡ true → l ≡ []
+    is-empty [] _ = refl
+    is-empty (c ∷ l) bad = absurd (cc only bad)
+
+pub name-host : (text : List ℕ) → HostName text → is_host text ≡ true
+name-host text right =
+  let (good, rest) = front-host text [] right (inl refl) in
+  ap is_host (sym (append-nil text)) ∙ join-both _ _ good (ap empty rest)
+
+-- ---- Origins
+
+abbrev pub SchemeText : List ℕ → Type 0
+SchemeText text = (c : ℕ) × (rest : List ℕ) × (text ≡ c ∷ rest) × Small c × Each SchemeByte rest
+
+-- Nothing, or a colon and a port from 1 to 65535 that is not the usual one of http or https.
+abbrev pub WrittenPort : (scheme text : List ℕ) → Type 0
+WrittenPort scheme text =
+  (text ≡ [])
+  ⊎ ((n : ℕ) × (text ≡ 58 ∷ number n) × (1 ≤ n) × (n ≤ 65535) × (scheme ≡ bytes "http" → n ≢ 80) × (scheme ≡ bytes "https" → n ≢ 443))
+
+-- A scheme, "://", a host, and perhaps a port. There is no path, no query, no user and no star.
+abbrev pub OriginText : List ℕ → Type 0
+OriginText text =
+  (scheme host port : List ℕ) × (text ≡ scheme ++ (58 ∷ 47 ∷ 47 ∷ (host ++ port))) × SchemeText scheme × HostName host × WrittenPort scheme port
+
+scheme-text : (text : List ℕ) → is_scheme text ≡ true → SchemeText text
+scheme-text [] bad = absurd (cc only bad)
+scheme-text (c ∷ text) is =
+  let (first, all) = both (small c) (every in_scheme (c ∷ text)) is in
+  let (_, rest) = both (in_scheme c) (every in_scheme text) all in
+  (c, text, refl, (grind only first, grind only first), each-are in_scheme SchemeByte scheme-byte text rest)
+
+text-scheme : (text : List ℕ) → SchemeText text → is_scheme text ≡ true
+text-scheme text (c, rest, is, (low, high), each) =
+  ap is_scheme is
+    ∙ join-both _ _ (let it : small c ≡ true = grind only (low, high) in it)
+      (join-both _ _ (let it : in_scheme c ≡ true = grind only (low, high) in it) (are-each in_scheme SchemeByte byte-scheme rest each))
+
+http-port : (scheme : List ℕ) → scheme ≡ bytes "http" → usual_port scheme ≡ 80
+http-port scheme is = ap usual_port is
+
+https-port : (scheme : List ℕ) → scheme ≡ bytes "https" → usual_port scheme ≡ 443
+https-port scheme is = ap usual_port is
+
+written-is : (scheme text : List ℕ) → written_port (usual_port scheme) text ≡ true → WrittenPort scheme text
+written-is scheme [] _ = inl refl
+written-is scheme (c ∷ digits) is =
+  let (colon, more) = both (eqb c 58) (port_not (usual_port scheme) (port digits)) is in
+  let (n, text, low, high, other) = port-other (usual_port scheme) digits more in
+  let first : c ≡ 58 = grind only colon in
+  inr (n, (λ i. first i ∷ text i), low, high,
+    (λ http equal. absurd (grind only (other, equal, http-port scheme http))),
+    (λ https equal. absurd (grind only (other, equal, https-port scheme https))))
+
+is-written : (scheme text : List ℕ) → WrittenPort scheme text → written_port (usual_port scheme) text ≡ true
+is-written scheme text (inl is) = ap (written_port (usual_port scheme)) is
+is-written scheme text (inr (n, is, low, high, not-http, not-https)) =
+  ap (written_port (usual_port scheme)) is
+    ∙ join-both _ _ refl (ap (port_not (usual_port scheme)) (number-port n low high) ∙ other (same scheme (bytes "http")) refl)
+  where
+    apart : (m : ℕ) → n ≢ m → not (eqb n m) ≡ true
+    apart m other = go (eqb n m) refl
+      where
+        go : (b : Bool) → eqb n m ≡ b → not b ≡ true
+        go true bad = absurd (other (grind only bad))
+        go false _ = refl
+    last-case : (b : Bool) → same scheme (bytes "https") ≡ b → not (eqb n (cond b 443 0)) ≡ true
+    last-case true here = apart 443 (not-https (same-is scheme (bytes "https") here))
+    last-case false _ = grind only low
+    other : (b : Bool) → same scheme (bytes "http") ≡ b → not (eqb n (cond b 80 (cond (same scheme (bytes "https")) 443 0))) ≡ true
+    other true here = apart 80 (not-http (same-is scheme (bytes "http") here))
+    other false _ = last-case (same scheme (bytes "https")) refl
+
+written-stops : (scheme text : List ℕ) → WrittenPort scheme text → Stopped 58 text
+written-stops scheme text (inl is) = inl is
+written-stops scheme text (inr (n, is, _, _, _, _)) = inr (number n, is)
+
+pub origin-text : (text : List ℕ) → is_origin text ≡ true → OriginText text
+origin-text text is =
+  let scheme = upto 58 text in
+  let (good, more) = both (is_scheme scheme) (slashed (usual_port scheme) (onward 58 text)) is in
+  let (whole, stop) = cut-whole 58 text in
+  let (place, is-place, good-place) = after (onward 58 text) stop more in
+  let (host-good, port-good) = both (host_ok place) (written_port (usual_port scheme) (host_rest place)) good-place in
+  let (front, cut, right) = host-front place host-good in
+  (scheme, front, host_rest place, whole ∙ ap (λ l. scheme ++ l) (is-place ∙ ap (λ l. 58 ∷ 47 ∷ 47 ∷ l) cut), scheme-text scheme good, right,
+    written-is scheme (host_rest place) port-good)
+  where
+    after : (l : List ℕ) → Stopped 58 l → slashed (usual_port (upto 58 text)) l ≡ true
+      → (place : List ℕ) × (l ≡ 58 ∷ 47 ∷ 47 ∷ place) × (is_place (usual_port (upto 58 text)) place ≡ true)
+    after [] _ bad = absurd (cc only bad)
+    after (_ ∷ []) _ bad = absurd (cc only bad)
+    after (_ ∷ _ ∷ []) _ bad = absurd (cc only bad)
+    after (c ∷ a ∷ b ∷ place) stop good =
+      let (one, more) = both (eqb a 47) (eqb b 47 && is_place (usual_port (upto 58 text)) place) good in
+      let (two, right) = both (eqb b 47) (is_place (usual_port (upto 58 text)) place) more in
+      let first : c ≡ 58 = elim stop [ inl bad ↦ absurd (cc only bad) | inr (rest, is) ↦ cc only is ] in
+      let second : a ≡ 47 = grind only one in
+      let third : b ≡ 47 = grind only two in
+      (place, (λ i. first i ∷ second i ∷ third i ∷ place), right)
+
+pub text-origin : (text : List ℕ) → OriginText text → is_origin text ≡ true
+text-origin text (scheme, host, port, whole, good, right, written) =
+  let good-scheme = text-scheme scheme good in
+  let (_, each) = both (starts_small scheme) (every in_scheme scheme) good-scheme in
+  let free = every-more in_scheme (λ c. not (eqb c 58)) (λ c here. grind only here) scheme each in
+  let rest = 58 ∷ 47 ∷ 47 ∷ (host ++ port) in
+  let (one, two) = cut-at 58 scheme rest free (inr (47 ∷ 47 ∷ (host ++ port), refl)) in
+  let (host-good, host-end) = front-host host port right (written-stops scheme port written) in
+  let place : is_place (usual_port scheme) (host ++ port) ≡ true =
+    join-both _ _ host-good (ap (written_port (usual_port scheme)) host-end ∙ is-written scheme port written) in
+  ap is_origin whole ∙ (λ i. is_scheme (one i) && slashed (usual_port (one i)) (two i)) ∙ join-both _ _ good-scheme place
+
+-- ---- The policy
+
+-- A policy is sound exactly if the port is not 0, each name is a host, and each other origin is an origin.
+abbrev pub SoundPolicy : Policy → Type 0
+SoundPolicy policy = (1 ≤ policy.port) × All HostName policy.names.now × All OriginText policy.origins.now
+
+pub sound-is : (policy : Policy) → is_sound policy ≡ true → SoundPolicy policy
+sound-is policy is =
+  let (some-port, lists) = both (not (eqb policy.port 0)) (all_texts is_host policy.names.now && all_texts is_origin policy.origins.now) is in
+  let (names, origins) = both (all_texts is_host policy.names.now) (all_texts is_origin policy.origins.now) lists in
+  (grind only some-port, all-are is_host HostName host-name policy.names.now names, all-are is_origin OriginText origin-text policy.origins.now origins)
+
+pub is-sound : (policy : Policy) → SoundPolicy policy → is_sound policy ≡ true
+is-sound policy (some-port, names, origins) =
+  join-both _ _ (let it : not (eqb policy.port 0) ≡ true = grind only some-port in it)
+    (join-both _ _ (are-all is_host HostName name-host policy.names.now names)
+      (are-all is_origin OriginText text-origin policy.origins.now origins))

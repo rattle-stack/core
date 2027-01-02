@@ -1,0 +1,249 @@
+-- Which requests are admitted, in other words and in both directions, and that each refused request has one reason.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+from Rattle.stack_localgate.specs.Defs use
+    Admitted, HostRight, HostWrong, OriginRight, OriginWrong, Reason, Texts, all_texts, among, host_listed, is_origin, is_host, is_sound, local_names,
+    origin_listed, own_origin, own_site, same
+from Rattle.stack_localgate.specs.Lemmas.Closing use Any, HostText, OwnText, among-is, either, host-is, is-among, is-host, is-own, is-same, left, own-is, right, same-is
+from Rattle.stack_localgate.specs.Lemmas.Policies use SoundPolicy, is-sound, sound-is
+from Rattle.stack_localgate.specs.Lemmas.Ports use both, join-both
+from Rattle.stack_localgate.types use
+    BadPolicy, HostNotListed, Http, Https, ManyHosts, ManyOrigins, NoHost, NoOrigin, NullOrigin, OriginNotListed, OtherSite, Policy,
+    Refusal, Request, Scheme
+from RattleOwnership.References use RefValue
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- There is no Origin, the policy lets that pass, and if the browser says what caused the request, it is the server's own page or the person.
+abbrev pub Silent : Policy → (origins sites : Texts) → Type 0
+Silent policy origins sites =
+  (origins ≡ []) × (policy.origin_required ≡ false)
+  × ((sites ≡ []) ⊎ ((site : RefValue (List ℕ)) × (sites ≡ [ site ]) × ((site.now ≡ bytes "same-origin") ⊎ (site.now ≡ bytes "none"))))
+
+-- The one Origin is that of the server itself, or it is on the list, byte for byte.
+abbrev pub Known : Policy → (origins : Texts) → Type 0
+Known policy origins =
+  (origin : RefValue (List ℕ)) × (origins ≡ [ origin ])
+  × (Any (λ name. OwnText policy.scheme policy.port name origin.now) policy.names.now ⊎ Any (λ item. item ≡ origin.now) policy.origins.now)
+
+abbrev pub Right : Policy → Request → Type 0
+Right policy request =
+  SoundPolicy policy
+  × ((host : RefValue (List ℕ)) × (request.hosts.now ≡ [ host ])
+    × Any (λ name. HostText policy.scheme policy.port name host.now) policy.names.now)
+  × (Silent policy request.origins.now request.sites.now ⊎ Known policy request.origins.now)
+
+site-is : (sites : Texts) → own_site sites ≡ true
+  → (sites ≡ []) ⊎ ((site : RefValue (List ℕ)) × (sites ≡ [ site ]) × ((site.now ≡ bytes "same-origin") ⊎ (site.now ≡ bytes "none")))
+site-is [] _ = inl refl
+site-is (site ∷ []) is =
+  inr (site, refl,
+    elim (either (same site.now (bytes "same-origin")) (same site.now (bytes "none")) is)
+      [ inl one ↦ inl (same-is site.now _ one) | inr two ↦ inr (same-is site.now _ two) ])
+site-is (_ ∷ _ ∷ _) bad = absurd (cc only bad)
+
+is-site : (sites : Texts)
+  → (sites ≡ []) ⊎ ((site : RefValue (List ℕ)) × (sites ≡ [ site ]) × ((site.now ≡ bytes "same-origin") ⊎ (site.now ≡ bytes "none")))
+  → own_site sites ≡ true
+is-site sites (inl is) = ap own_site is
+is-site sites (inr (site, is, inl one)) = ap own_site is ∙ left _ _ (is-same site.now _ one)
+is-site sites (inr (site, is, inr two)) = ap own_site is ∙ right (same site.now (bytes "same-origin")) _ (is-same site.now _ two)
+
+-- No sound policy has `null` on a list, and it is no server's own origin.
+own-not-null : (scheme : Scheme) (n : ℕ) (names : Texts) → own_origin scheme n names (bytes "null") ≡ false
+own-not-null Http n names = refl
+own-not-null Https n names = refl
+
+list-not-null : (list : Texts) → all_texts is_origin list ≡ true → among list (bytes "null") ≡ true → ⊥
+list-not-null [] _ bad = cc only bad
+list-not-null (item ∷ rest) good found =
+  let (here, more) = both (is_origin item.now) (all_texts is_origin rest) good in
+  elim (either (same item.now (bytes "null")) (among rest (bytes "null")) found)
+    [ inl one ↦ (let it : is_origin (bytes "null") ≡ true = ap is_origin (sym (same-is item.now _ one)) ∙ here in cc only it)
+    | inr two ↦ list-not-null rest more two ]
+
+pub null-never : (policy : Policy) → is_sound policy ≡ true → origin_listed policy (bytes "null") ≡ true → ⊥
+null-never policy good found =
+  let (_, lists) = both _ (all_texts is_host policy.names.now && all_texts is_origin policy.origins.now) good in
+  let (_, origins) = both (all_texts is_host policy.names.now) (all_texts is_origin policy.origins.now) lists in
+  elim (either (own_origin policy.scheme policy.port policy.names.now (bytes "null")) (among policy.origins.now (bytes "null")) found)
+    [ inl one ↦ cc only (one, own-not-null policy.scheme policy.port policy.names.now) | inr two ↦ list-not-null policy.origins.now origins two ]
+
+pub admitted-is : (policy : Policy) (request : Request) → Admitted policy request → Right policy request
+admitted-is policy request (good, host, origin) =
+  (sound-is policy good, hosts request.hosts.now host, origins request.origins.now request.sites.now origin)
+  where
+    hosts : (list : Texts) → HostRight policy list
+      → (host : RefValue (List ℕ)) × (list ≡ [ host ]) × Any (λ name. HostText policy.scheme policy.port name host.now) policy.names.now
+    hosts [] bad = absurd bad
+    hosts (host ∷ []) is = (host, refl, host-is policy.scheme policy.port policy.names.now host.now is)
+    hosts (_ ∷ _ ∷ _) bad = absurd bad
+    origins : (list sites : Texts) → OriginRight policy list sites → Silent policy list sites ⊎ Known policy list
+    origins [] sites (free, site) = inl (refl, free, site-is sites site)
+    origins (origin ∷ []) sites (_, listed) =
+      inr (origin, refl,
+        elim (either (own_origin policy.scheme policy.port policy.names.now origin.now) (among policy.origins.now origin.now) listed)
+          [ inl one ↦ inl (own-is policy.scheme policy.port policy.names.now origin.now one) | inr two ↦ inr (among-is policy.origins.now origin.now two) ])
+    origins (_ ∷ _ ∷ _) sites bad = absurd bad
+
+-- The port of a policy is a u16, so it is below 65536.
+pub is-admitted : (policy : Policy) (request : Request) → policy.port ≤ 65535 → Right policy request → Admitted policy request
+is-admitted policy request high (sound, (host, one-host, listed), origin) =
+  let good = is-sound policy sound in
+  (good,
+    hosts request.hosts.now one-host (is-host policy.scheme policy.port policy.names.now host.now sound.0 high listed),
+    origins good request.origins.now request.sites.now origin)
+  where
+    hosts : (list : Texts) → list ≡ [ host ] → host_listed policy host.now ≡ true → HostRight policy list
+    hosts [] bad _ = absurd (cc only bad)
+    hosts (first ∷ []) is listed-so = let same-host : first ≡ host = cc only is in ap (λ h. host_listed policy h.now) same-host ∙ listed-so
+    hosts (_ ∷ _ ∷ _) bad _ = absurd (cc only bad)
+    found : (origin : RefValue (List ℕ))
+      → Any (λ name. OwnText policy.scheme policy.port name origin.now) policy.names.now ⊎ Any (λ item. item ≡ origin.now) policy.origins.now
+      → origin_listed policy origin.now ≡ true
+    found origin (inl one) = left _ _ (is-own policy.scheme policy.port policy.names.now origin.now sound.0 high one)
+    found origin (inr two) = right (own_origin policy.scheme policy.port policy.names.now origin.now) _ (is-among policy.origins.now origin.now two)
+    origins : is_sound policy ≡ true → (list sites : Texts) → Silent policy list sites ⊎ Known policy list → OriginRight policy list sites
+    origins good [] sites (inl (_, free, site)) = (free, is-site sites site)
+    origins good (_ ∷ _) sites (inl (bad, _, _)) = absurd (cc only bad)
+    origins good [] sites (inr (_, bad, _)) = absurd (cc only bad)
+    origins good (first ∷ []) sites (inr (origin, is, known)) =
+      let same-origin : origin ≡ first = cc only is in
+      let right : origin_listed policy first.now ≡ true = ap (λ o. origin_listed policy o.now) (sym same-origin) ∙ found origin known in
+      ((λ null. null-never policy good (ap (origin_listed policy) (sym null) ∙ right)), right)
+    origins good (_ ∷ _ ∷ _) sites (inr (_, bad, _)) = absurd (cc only bad)
+
+-- ---- What an attacker can choose does not matter
+
+-- Without a name of the server in Host nothing is admitted, whatever the Origin is. So an Origin that fits a foreign Host does not help.
+pub foreign-host : (policy : Policy) (request : Request) (host : RefValue (List ℕ)) → request.hosts.now ≡ [ host ]
+  → host_listed policy host.now ≡ false → Admitted policy request → ⊥
+foreign-host policy request host is foreign (_, right, _) = go request.hosts.now is right
+  where
+    go : (list : Texts) → list ≡ [ host ] → HostRight policy list → ⊥
+    go [] bad _ = cc only bad
+    go (first ∷ []) is right = let same-host : first ≡ host = cc only is in cc only (right, ap (λ h. host_listed policy h.now) same-host, foreign)
+    go (_ ∷ _ ∷ _) bad _ = cc only bad
+
+-- ---- One reason
+
+abbrev pub host_verdict : Policy → Texts → Option Refusal
+host_verdict policy [] = some NoHost
+host_verdict policy (host ∷ []) = cond (host_listed policy host.now) none (some HostNotListed)
+host_verdict policy (_ ∷ _ ∷ _) = some ManyHosts
+
+abbrev pub origin_verdict : Policy → (origins sites : Texts) → Option Refusal
+origin_verdict policy [] sites = cond policy.origin_required (some NoOrigin) (cond (own_site sites) none (some OtherSite))
+origin_verdict policy (origin ∷ []) sites =
+  cond (same origin.now (bytes "null")) (some NullOrigin) (cond (origin_listed policy origin.now) none (some OriginNotListed))
+origin_verdict policy (_ ∷ _ ∷ _) sites = some ManyOrigins
+
+abbrev pub first_of_two : Option Refusal → Option Refusal → Option Refusal
+first_of_two none other = other
+first_of_two (some why) other = some why
+
+abbrev pub verdict : Policy → Request → Option Refusal
+verdict policy request =
+  cond (is_sound policy)
+    (first_of_two (host_verdict policy request.hosts.now) (origin_verdict policy request.origins.now request.sites.now)) (some BadPolicy)
+
+differs : (text : List ℕ) → text ≢ bytes "null" → same text (bytes "null") ≡ false
+differs text other = go (same text (bytes "null")) refl
+  where
+    go : (b : Bool) → same text (bytes "null") ≡ b → b ≡ false
+    go true is = absurd (other (same-is text _ is))
+    go false _ = refl
+
+host-none : (policy : Policy) (hosts : Texts) → HostRight policy hosts → host_verdict policy hosts ≡ none
+host-none policy [] bad = absurd bad
+host-none policy (host ∷ []) is = ap (λ b. cond b none (some HostNotListed)) is
+host-none policy (_ ∷ _ ∷ _) bad = absurd bad
+
+origin-none : (policy : Policy) (origins sites : Texts) → OriginRight policy origins sites → origin_verdict policy origins sites ≡ none
+origin-none policy [] sites (free, site) =
+  ap (λ b. cond b (some NoOrigin) (cond (own_site sites) none (some OtherSite))) free ∙ ap (λ b. cond b none (some OtherSite)) site
+origin-none policy (origin ∷ []) sites (other, listed) =
+  ap (λ b. cond b (some NullOrigin) (cond (origin_listed policy origin.now) none (some OriginNotListed))) (differs origin.now other)
+    ∙ ap (λ b. cond b none (some OriginNotListed)) listed
+origin-none policy (_ ∷ _ ∷ _) sites bad = absurd bad
+
+many-hosts : (policy : Policy) (hosts : Texts) → 2 ≤ length hosts → host_verdict policy hosts ≡ some ManyHosts
+many-hosts policy [] long = absurd (omega only long)
+many-hosts policy (_ ∷ []) long = absurd (omega only long)
+many-hosts policy (_ ∷ _ ∷ _) _ = refl
+
+many-origins : (policy : Policy) (origins sites : Texts) → 2 ≤ length origins → origin_verdict policy origins sites ≡ some ManyOrigins
+many-origins policy [] sites long = absurd (omega only long)
+many-origins policy (_ ∷ []) sites long = absurd (omega only long)
+many-origins policy (_ ∷ _ ∷ _) sites _ = refl
+
+origin-some : (policy : Policy) (why : Refusal) (origins sites : Texts) → OriginWrong why policy origins sites
+  → origin_verdict policy origins sites ≡ some why
+origin-some policy ManyOrigins origins sites long = many-origins policy origins sites long
+origin-some policy NullOrigin origins sites (origin, is, null) =
+  ap (λ l. origin_verdict policy l sites) is
+    ∙ ap (λ b. cond b (some NullOrigin) (cond (origin_listed policy origin.now) none (some OriginNotListed))) (is-same origin.now _ null)
+origin-some policy OriginNotListed origins sites (origin, is, other, foreign) =
+  ap (λ l. origin_verdict policy l sites) is
+    ∙ ap (λ b. cond b (some NullOrigin) (cond (origin_listed policy origin.now) none (some OriginNotListed))) (differs origin.now other)
+    ∙ ap (λ b. cond b none (some OriginNotListed)) foreign
+origin-some policy NoOrigin origins sites (is, required) =
+  ap (λ l. origin_verdict policy l sites) is ∙ ap (λ b. cond b (some NoOrigin) (cond (own_site sites) none (some OtherSite))) required
+origin-some policy OtherSite origins sites (is, free, other) =
+  ap (λ l. origin_verdict policy l sites) is ∙ ap (λ b. cond b (some NoOrigin) (cond (own_site sites) none (some OtherSite))) free
+    ∙ ap (λ b. cond b none (some OtherSite)) other
+origin-some policy BadPolicy origins sites bad = absurd bad
+origin-some policy NoHost origins sites bad = absurd bad
+origin-some policy ManyHosts origins sites bad = absurd bad
+origin-some policy HostNotListed origins sites bad = absurd bad
+
+pub admitted-verdict : (policy : Policy) (request : Request) → Admitted policy request → verdict policy request ≡ none
+admitted-verdict policy request (good, host, origin) =
+  ap (λ b. cond b (first_of_two (host_verdict policy request.hosts.now) (origin_verdict policy request.origins.now request.sites.now)) (some BadPolicy))
+    good
+    ∙ ap (λ v. first_of_two v (origin_verdict policy request.origins.now request.sites.now)) (host-none policy request.hosts.now host)
+    ∙ origin-none policy request.origins.now request.sites.now origin
+
+pub reason-verdict : (why : Refusal) (policy : Policy) (request : Request) → Reason why policy request → verdict policy request ≡ some why
+reason-verdict why policy request = go why
+  where
+    hosts : Option Refusal
+    hosts = host_verdict policy request.hosts.now
+    origins : Option Refusal
+    origins = origin_verdict policy request.origins.now request.sites.now
+    by-host : (why : Refusal) → is_sound policy ≡ true → host_verdict policy request.hosts.now ≡ some why → verdict policy request ≡ some why
+    by-host why good is =
+      ap (λ b. cond b (first_of_two (host_verdict policy request.hosts.now) (origin_verdict policy request.origins.now request.sites.now)) (some BadPolicy)) good
+        ∙ ap (λ v. first_of_two v (origin_verdict policy request.origins.now request.sites.now)) is
+    by-origin : (why : Refusal) → is_sound policy ≡ true → HostRight policy request.hosts.now
+      → OriginWrong why policy request.origins.now request.sites.now → verdict policy request ≡ some why
+    by-origin why good host is =
+      ap (λ b. cond b (first_of_two (host_verdict policy request.hosts.now) (origin_verdict policy request.origins.now request.sites.now)) (some BadPolicy)) good
+        ∙ ap (λ v. first_of_two v (origin_verdict policy request.origins.now request.sites.now)) (host-none policy request.hosts.now host)
+        ∙ origin-some policy why request.origins.now request.sites.now is
+    go : (why : Refusal) → Reason why policy request → verdict policy request ≡ some why
+    go BadPolicy bad =
+      ap (λ b. cond b (first_of_two (host_verdict policy request.hosts.now) (origin_verdict policy request.origins.now request.sites.now)) (some BadPolicy)) bad
+    go NoHost (good, is) = by-host NoHost good (ap (host_verdict policy) is)
+    go ManyHosts (good, long) = by-host ManyHosts good (many-hosts policy request.hosts.now long)
+    go HostNotListed (good, (host, is, foreign)) =
+      by-host HostNotListed good (ap (host_verdict policy) is ∙ ap (λ b. cond b none (some HostNotListed)) foreign)
+    go ManyOrigins (good, host, is) = by-origin ManyOrigins good host is
+    go NullOrigin (good, host, is) = by-origin NullOrigin good host is
+    go OriginNotListed (good, host, is) = by-origin OriginNotListed good host is
+    go NoOrigin (good, host, is) = by-origin NoOrigin good host is
+    go OtherSite (good, host, is) = by-origin OtherSite good host is
+
+-- A refused request has one reason, and an admitted one has none.
+pub one-reason : (one two : Refusal) (policy : Policy) (request : Request) → Reason one policy request → Reason two policy request → one ≡ two
+one-reason one two policy request first second =
+  let it : some one ≡ some two = sym (reason-verdict one policy request first) ∙ reason-verdict two policy request second in cc only it
+
+pub no-reason : (why : Refusal) (policy : Policy) (request : Request) → Reason why policy request → Admitted policy request → ⊥
+no-reason why policy request is admitted =
+  cc only (sym (reason-verdict why policy request is) ∙ admitted-verdict policy request admitted)

@@ -1,0 +1,328 @@
+-- What the definitions mean in other words, in both directions and for every text.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.stack_localgate.specs.Defs use
+    Admitted, HostRight, HostWrong, OriginRight, OriginWrong, Reason, Texts, all_texts, among, any_named, behind, default_port, empty, every, fold,
+    host_listed, host_ok, host_rest, in_name, in_scheme, in_six, is_host, is_inside, is_name, is_origin, is_place, is_port, is_scheme, is_sound, led,
+    named, onward, origin_listed, own_origin, own_site, port, port_is, port_not, same, slashed, small, start, starts_with, tail, upto, usual_port,
+    written_port
+from Rattle.stack_localgate.specs.Lemmas.Ports use both, join-both, number, number-port, port-is, port-other
+from Rattle.stack_localgate.types use
+    BadPolicy, HostNotListed, Http, Https, ManyHosts, ManyOrigins, NoHost, NoOrigin, NullOrigin, OriginNotListed, OtherSite, Policy,
+    Refusal, Request, Scheme
+from RattleOwnership.References use RefValue
+from native.Bool use eqb, leb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- Texts and lists
+
+pub same-is : (a b : List ℕ) → same a b ≡ true → a ≡ b
+same-is [] [] _ = refl
+same-is [] (_ ∷ _) bad = absurd (cc only bad)
+same-is (_ ∷ _) [] bad = absurd (cc only bad)
+same-is (x ∷ a) (y ∷ b) is =
+  let (here, rest) = both (eqb x y) (same a b) is in
+  let first : x ≡ y = grind only here in
+  let more = same-is a b rest in λ i. first i ∷ more i
+
+pub same-self : (a : List ℕ) → same a a ≡ true
+same-self [] = refl
+same-self (x ∷ a) = join-both _ _ (let it : eqb x x ≡ true = grind in it) (same-self a)
+
+pub is-same : (a b : List ℕ) → a ≡ b → same a b ≡ true
+is-same a b is = ap (same a) (sym is) ∙ same-self a
+
+-- One of the texts has this property, and all of them have it.
+abbrev pub Any : (List ℕ → Type 0) → Texts → Type 0
+Any Right [] = ⊥
+Any Right (item ∷ rest) = Right item.now ⊎ Any Right rest
+
+abbrev pub All : (List ℕ → Type 0) → Texts → Type 0
+All Right [] = Unit {0}
+All Right (item ∷ rest) = Right item.now × All Right rest
+
+pub either : (a b : Bool) → (a || b) ≡ true → (a ≡ true) ⊎ (b ≡ true)
+either true b _ = inl refl
+either false b is = inr is
+
+pub left : (a b : Bool) → a ≡ true → (a || b) ≡ true
+left a b is = ap (λ x. x || b) is
+
+pub right : (a b : Bool) → b ≡ true → (a || b) ≡ true
+right true b _ = refl
+right false b is = is
+
+pub among-is : (list : Texts) (text : List ℕ) → among list text ≡ true → Any (λ item. item ≡ text) list
+among-is [] text bad = absurd (cc only bad)
+among-is (item ∷ rest) text is =
+  elim (either (same item.now text) (among rest text) is)
+    [ inl here ↦ inl (same-is item.now text here) | inr more ↦ inr (among-is rest text more) ]
+
+pub is-among : (list : Texts) (text : List ℕ) → Any (λ item. item ≡ text) list → among list text ≡ true
+is-among [] text bad = absurd bad
+is-among (item ∷ rest) text (inl here) = left _ _ (is-same item.now text here)
+is-among (item ∷ rest) text (inr more) = right (same item.now text) _ (is-among rest text more)
+
+pub all-are : (test : List ℕ → Bool) (Right : List ℕ → Type 0) → ((text : List ℕ) → test text ≡ true → Right text) → (list : Texts)
+  → all_texts test list ≡ true → All Right list
+all-are test Right each [] _ = tt
+all-are test Right each (item ∷ rest) is =
+  let (here, more) = both (test item.now) (all_texts test rest) is in (each item.now here, all-are test Right each rest more)
+
+pub are-all : (test : List ℕ → Bool) (Right : List ℕ → Type 0) → ((text : List ℕ) → Right text → test text ≡ true) → (list : Texts)
+  → All Right list → all_texts test list ≡ true
+are-all test Right each [] _ = refl
+are-all test Right each (item ∷ rest) (here, more) = join-both _ _ (each item.now here) (are-all test Right each rest more)
+
+-- ---- Which bytes: all of them, in order
+
+abbrev pub picked : (test : ℕ → Bool) (from many : ℕ) → List ℕ
+picked test from zero = []
+picked test from (suc many) = cond (test from) (from ∷ picked test (suc from) many) (picked test (suc from) many)
+
+pub name-table : picked in_name 0 256 ≡ bytes "-.0123456789_abcdefghijklmnopqrstuvwxyz"
+name-table = refl
+
+pub six-table : picked in_six 0 256 ≡ bytes "0123456789:abcdef"
+six-table = refl
+
+pub scheme-table : picked in_scheme 0 256 ≡ bytes "+-.0123456789abcdefghijklmnopqrstuvwxyz"
+scheme-table = refl
+
+abbrev pub Each : (ℕ → Type 0) → List ℕ → Type 0
+Each Right [] = Unit {0}
+Each Right (c ∷ rest) = Right c × Each Right rest
+
+pub each-are : (test : ℕ → Bool) (Right : ℕ → Type 0) → ((c : ℕ) → test c ≡ true → Right c) → (text : List ℕ) → every test text ≡ true
+  → Each Right text
+each-are test Right one [] _ = tt
+each-are test Right one (c ∷ text) is =
+  let (here, more) = both (test c) (every test text) is in (one c here, each-are test Right one text more)
+
+pub are-each : (test : ℕ → Bool) (Right : ℕ → Type 0) → ((c : ℕ) → Right c → test c ≡ true) → (text : List ℕ) → Each Right text
+  → every test text ≡ true
+are-each test Right one [] _ = refl
+are-each test Right one (c ∷ text) (here, more) = join-both _ _ (one c here) (are-each test Right one text more)
+
+abbrev pub Small : ℕ → Type 0
+Small c = (97 ≤ c) × (c ≤ 122)
+
+abbrev pub Digit : ℕ → Type 0
+Digit c = (48 ≤ c) × (c ≤ 57)
+
+-- A small letter, a digit, or one of - . _
+abbrev pub NameByte : ℕ → Type 0
+NameByte c = Small c ⊎ Digit c ⊎ (c ≡ 45) ⊎ (c ≡ 46) ⊎ (c ≡ 95)
+
+-- A digit, a letter from a to f, or a colon.
+abbrev pub SixByte : ℕ → Type 0
+SixByte c = Digit c ⊎ ((97 ≤ c) × (c ≤ 102)) ⊎ (c ≡ 58)
+
+-- A small letter, a digit, or one of + - .
+abbrev pub SchemeByte : ℕ → Type 0
+SchemeByte c = Small c ⊎ Digit c ⊎ (c ≡ 43) ⊎ (c ≡ 45) ⊎ (c ≡ 46)
+
+pub name-byte : (c : ℕ) → in_name c ≡ true → NameByte c
+name-byte c is = grind only is
+
+pub byte-name : (c : ℕ) → NameByte c → in_name c ≡ true
+byte-name c is = grind only is
+
+pub six-byte : (c : ℕ) → in_six c ≡ true → SixByte c
+six-byte c is = grind only is
+
+pub byte-six : (c : ℕ) → SixByte c → in_six c ≡ true
+byte-six c is = grind only is
+
+pub scheme-byte : (c : ℕ) → in_scheme c ≡ true → SchemeByte c
+scheme-byte c is = grind only is
+
+pub byte-scheme : (c : ℕ) → SchemeByte c → in_scheme c ≡ true
+byte-scheme c is = grind only is
+
+-- ---- The Host header
+
+-- The byte x of a name on the list is met by c: the same byte, or the capital letter for it. A capital letter on the list is met by nothing.
+abbrev pub Letter : ℕ → ℕ → Type 0
+Letter x c = ((x ≡ c) × ((c < 65) ⊎ (90 < c))) ⊎ ((65 ≤ c) × (c ≤ 90) × (x ≡ c + 32))
+
+-- The two texts have the same length, and each byte of the name is met.
+abbrev pub Meets : (name front : List ℕ) → Type 0
+Meets [] [] = Unit {0}
+Meets [] (_ ∷ _) = ⊥
+Meets (_ ∷ _) [] = ⊥
+Meets (x ∷ name) (c ∷ front) = Letter x c × Meets name front
+
+abbrev pub usual : Scheme → ℕ
+usual Http = 80
+usual Https = 443
+
+-- A colon and the port, or nothing if the port is the usual one.
+abbrev pub HostPort : Scheme → ℕ → List ℕ → Type 0
+HostPort scheme n text = (text ≡ 58 ∷ number n) ⊎ ((text ≡ []) × (n ≡ usual scheme))
+
+-- The text is a name of the server and the port, and nothing else.
+abbrev pub HostText : Scheme → ℕ → (name text : List ℕ) → Type 0
+HostText scheme n name text = (front rest : List ℕ) × (text ≡ front ++ rest) × Meets name front × HostPort scheme n rest
+
+usual-is : (scheme : Scheme) → default_port scheme ≡ usual scheme
+usual-is Http = refl
+usual-is Https = refl
+
+letter-is : (x c : ℕ) → eqb x (fold false c) ≡ true → Letter x c
+letter-is x c is = grind only is
+
+is-letter : (x c : ℕ) → Letter x c → eqb x (fold false c) ≡ true
+is-letter x c is = grind only is
+
+behind-is : (scheme : Scheme) (n : ℕ) (text : List ℕ) → behind false scheme n text ≡ true → HostPort scheme n text
+behind-is scheme n [] is = inr (refl, (let it : n ≡ default_port scheme = grind only is in it) ∙ usual-is scheme)
+behind-is scheme n (c ∷ digits) is =
+  let (colon, more) = both (eqb c 58) _ is in
+  let (right-port, _) = both (port_is n (port digits)) true more in
+  let (text, _, _) = port-is n digits right-port in
+  let first : c ≡ 58 = grind only colon in
+  inl (λ i. first i ∷ text i)
+
+is-behind : (scheme : Scheme) (n : ℕ) (text : List ℕ) → 1 ≤ n → n ≤ 65535 → HostPort scheme n text → behind false scheme n text ≡ true
+is-behind scheme n text low high (inl is) =
+  ap (behind false scheme n) is
+    ∙ join-both _ _ refl (join-both _ _ (ap (port_is n) (number-port n low high) ∙ (let it : eqb n n ≡ true = grind in it)) refl)
+is-behind scheme n text low high (inr (is, here)) =
+  ap (behind false scheme n) is ∙ (let it : eqb n (default_port scheme) ≡ true = grind only (here, usual-is scheme) in it)
+
+host-text : (scheme : Scheme) (n : ℕ) (name text : List ℕ) → named false scheme n name text ≡ true → HostText scheme n name text
+host-text scheme n [] text is = ([], text, refl, tt, behind-is scheme n text is)
+host-text scheme n (x ∷ name) [] is = absurd (cc only is)
+host-text scheme n (x ∷ name) (c ∷ text) is =
+  let (here, more) = both (eqb x (fold false c)) (named false scheme n name text) is in
+  let (front, rest, whole, meets, port) = host-text scheme n name text more in
+  (c ∷ front, rest, ap (λ l. c ∷ l) whole, (letter-is x c here, meets), port)
+
+text-host : (scheme : Scheme) (n : ℕ) (name front rest : List ℕ) → 1 ≤ n → n ≤ 65535 → Meets name front → HostPort scheme n rest
+  → named false scheme n name (front ++ rest) ≡ true
+text-host scheme n [] [] rest low high _ port = is-behind scheme n rest low high port
+text-host scheme n [] (_ ∷ _) rest low high bad port = absurd bad
+text-host scheme n (_ ∷ _) [] rest low high bad port = absurd bad
+text-host scheme n (x ∷ name) (c ∷ front) rest low high (here, more) port =
+  join-both _ _ (is-letter x c here) (text-host scheme n name front rest low high more port)
+
+-- A Host is accepted exactly if it is one of the names with the port.
+pub host-is : (scheme : Scheme) (n : ℕ) (names : Texts) (text : List ℕ) → any_named false scheme n names text ≡ true
+  → Any (λ name. HostText scheme n name text) names
+host-is scheme n [] text bad = absurd (cc only bad)
+host-is scheme n (name ∷ rest) text is =
+  elim (either (named false scheme n name.now text) (any_named false scheme n rest text) is)
+    [ inl here ↦ inl (host-text scheme n name.now text here) | inr more ↦ inr (host-is scheme n rest text more) ]
+
+pub is-host : (scheme : Scheme) (n : ℕ) (names : Texts) (text : List ℕ) → 1 ≤ n → n ≤ 65535
+  → Any (λ name. HostText scheme n name text) names → any_named false scheme n names text ≡ true
+is-host scheme n [] text low high bad = absurd bad
+is-host scheme n (name ∷ rest) text low high (inl (front, port, whole, meets, right-port)) =
+  left _ _ (ap (named false scheme n name.now) whole ∙ text-host scheme n name.now front port low high meets right-port)
+is-host scheme n (name ∷ rest) text low high (inr more) =
+  right (named false scheme n name.now text) _ (is-host scheme n rest text low high more)
+
+-- ---- The Origin header
+
+-- What a browser writes behind the host: nothing for the usual port, and a colon and the port for each other one.
+abbrev pub OriginPort : Scheme → ℕ → List ℕ → Type 0
+OriginPort scheme n text = ((text ≡ 58 ∷ number n) × (n ≢ usual scheme)) ⊎ ((text ≡ []) × (n ≡ usual scheme))
+
+abbrev pub scheme_start : Scheme → List ℕ
+scheme_start Http = bytes "http://"
+scheme_start Https = bytes "https://"
+
+-- The one text of the origin of a server.
+abbrev pub OwnText : Scheme → ℕ → (name text : List ℕ) → Type 0
+OwnText scheme n name text = (port : List ℕ) × (text ≡ scheme_start scheme ++ (name ++ port)) × OriginPort scheme n port
+
+exact-is : (scheme : Scheme) (n : ℕ) (text : List ℕ) → behind true scheme n text ≡ true → OriginPort scheme n text
+exact-is scheme n [] is = inr (refl, (let it : n ≡ default_port scheme = grind only is in it) ∙ usual-is scheme)
+exact-is scheme n (c ∷ digits) is =
+  let (colon, more) = both (eqb c 58) _ is in
+  let (right-port, other) = both (port_is n (port digits)) (not (eqb n (default_port scheme))) more in
+  let (text, _, _) = port-is n digits right-port in
+  let first : c ≡ 58 = grind only colon in
+  inl ((λ i. first i ∷ text i), (λ equal. let it : n ≡ default_port scheme = equal ∙ sym (usual-is scheme) in absurd (grind only (it, other))))
+
+is-exact : (scheme : Scheme) (n : ℕ) (text : List ℕ) → 1 ≤ n → n ≤ 65535 → OriginPort scheme n text → behind true scheme n text ≡ true
+is-exact scheme n text low high (inl (is, other)) =
+  ap (behind true scheme n) is
+    ∙ join-both _ _ refl
+      (join-both _ _ (ap (port_is n) (number-port n low high) ∙ (let it : eqb n n ≡ true = grind in it)) (go (eqb n (default_port scheme)) refl))
+  where
+    go : (b : Bool) → eqb n (default_port scheme) ≡ b → not b ≡ true
+    go true bad = absurd (other ((let it : n ≡ default_port scheme = grind only bad in it) ∙ usual-is scheme))
+    go false _ = refl
+is-exact scheme n text low high (inr (is, here)) =
+  ap (behind true scheme n) is ∙ (let it : eqb n (default_port scheme) ≡ true = grind only (here, usual-is scheme) in it)
+
+exact-text : (scheme : Scheme) (n : ℕ) (name text : List ℕ) → named true scheme n name text ≡ true
+  → (port : List ℕ) × (text ≡ name ++ port) × OriginPort scheme n port
+exact-text scheme n [] text is = (text, refl, exact-is scheme n text is)
+exact-text scheme n (x ∷ name) [] is = absurd (cc only is)
+exact-text scheme n (x ∷ name) (c ∷ text) is =
+  let (here, more) = both (eqb x c) (named true scheme n name text) is in
+  let first : c ≡ x = grind only here in
+  let (port, whole, right-port) = exact-text scheme n name text more in
+  (port, (λ i. first i ∷ whole i), right-port)
+
+text-exact : (scheme : Scheme) (n : ℕ) (name port : List ℕ) → 1 ≤ n → n ≤ 65535 → OriginPort scheme n port
+  → named true scheme n name (name ++ port) ≡ true
+text-exact scheme n [] port low high right-port = is-exact scheme n port low high right-port
+text-exact scheme n (x ∷ name) port low high right-port =
+  join-both _ _ (let it : eqb x x ≡ true = grind in it) (text-exact scheme n name port low high right-port)
+
+led-is : (test : List ℕ → Bool) (front text : List ℕ) → led test front text ≡ true → (rest : List ℕ) × (text ≡ front ++ rest) × (test rest ≡ true)
+led-is test [] text is = (text, refl, is)
+led-is test (x ∷ front) [] is = absurd (cc only is)
+led-is test (x ∷ front) (c ∷ text) is =
+  let (here, more) = both (eqb x c) (led test front text) is in
+  let first : c ≡ x = grind only here in
+  let (rest, whole, passes) = led-is test front text more in
+  (rest, (λ i. first i ∷ whole i), passes)
+
+is-led : (test : List ℕ → Bool) (front rest : List ℕ) → test rest ≡ true → led test front (front ++ rest) ≡ true
+is-led test [] rest is = is
+is-led test (x ∷ front) rest is = join-both _ _ (let it : eqb x x ≡ true = grind in it) (is-led test front rest is)
+
+start-is : (scheme : Scheme) → start scheme ≡ scheme_start scheme
+start-is Http = refl
+start-is Https = refl
+
+pub own-is : (scheme : Scheme) (n : ℕ) (names : Texts) (text : List ℕ) → own_origin scheme n names text ≡ true
+  → Any (λ name. OwnText scheme n name text) names
+own-is scheme n names text is =
+  let (rest, whole, passes) = led-is (any_named true scheme n names) (start scheme) text is in go names rest whole passes
+  where
+    go : (names : Texts) (rest : List ℕ) → text ≡ start scheme ++ rest → any_named true scheme n names rest ≡ true
+      → Any (λ name. OwnText scheme n name text) names
+    go [] rest whole bad = absurd (cc only bad)
+    go (name ∷ names) rest whole passes =
+      elim (either (named true scheme n name.now rest) (any_named true scheme n names rest) passes)
+        [ inl here ↦
+            let (port, is, right-port) = exact-text scheme n name.now rest here in
+            inl (port, whole ∙ (λ i. start-is scheme i ++ is i), right-port)
+        | inr more ↦ inr (go names rest whole more) ]
+
+pub is-own : (scheme : Scheme) (n : ℕ) (names : Texts) (text : List ℕ) → 1 ≤ n → n ≤ 65535
+  → Any (λ name. OwnText scheme n name text) names → own_origin scheme n names text ≡ true
+is-own scheme n names text low high found =
+  let (rest, whole, passes) = go names found in
+  ap (own_origin scheme n names) whole ∙ is-led (any_named true scheme n names) (start scheme) rest passes
+  where
+    go : (some-names : Texts) → Any (λ name. OwnText scheme n name text) some-names
+      → (rest : List ℕ) × (text ≡ start scheme ++ rest) × (any_named true scheme n some-names rest ≡ true)
+    go [] bad = absurd bad
+    go (name ∷ more) (inl (port, is, right-port)) =
+      (name.now ++ port, is ∙ ap (λ l. l ++ (name.now ++ port)) (sym (start-is scheme)),
+        left _ _ (text-exact scheme n name.now port low high right-port))
+    go (name ∷ more) (inr later) =
+      let (rest, whole, passes) = go more later in (rest, whole, right (named true scheme n name.now rest) _ passes)

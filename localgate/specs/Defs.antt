@@ -1,0 +1,257 @@
+-- Which requests are admitted. A byte is a natural number below 256, and a text is the list of its bytes.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.stack_localgate.types use
+    BadPolicy, HostNotListed, Http, Https, ManyHosts, ManyOrigins, NoHost, NoOrigin, NullOrigin, OriginNotListed, OtherSite, Policy,
+    Refusal, Request, Scheme
+from RattleOwnership.References use RefValue
+from native.Bool use eqb, leb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- Texts
+
+abbrev pub every : (ℕ → Bool) → List ℕ → Bool
+every test [] = true
+every test (c ∷ rest) = test c && every test rest
+
+abbrev pub same : List ℕ → List ℕ → Bool
+same [] [] = true
+same [] (_ ∷ _) = false
+same (_ ∷ _) [] = false
+same (a ∷ one) (b ∷ two) = eqb a b && same one two
+
+abbrev pub Texts : Type 0
+Texts = List (RefValue (List ℕ))
+
+abbrev pub among : Texts → List ℕ → Bool
+among [] text = false
+among (item ∷ rest) text = same item.now text || among rest text
+
+-- The text before the first mark, and the rest from there.
+abbrev pub upto : (mark : ℕ) → List ℕ → List ℕ
+upto mark [] = []
+upto mark (c ∷ text) = cond (eqb c mark) [] (c ∷ upto mark text)
+
+abbrev pub onward : (mark : ℕ) → List ℕ → List ℕ
+onward mark [] = []
+onward mark (c ∷ text) = cond (eqb c mark) (c ∷ text) (onward mark text)
+
+abbrev pub starts_with : ℕ → List ℕ → Bool
+starts_with mark [] = false
+starts_with mark (c ∷ rest) = eqb c mark
+
+abbrev pub empty : List ℕ → Bool
+empty [] = true
+empty (_ ∷ _) = false
+
+-- ---- Ports
+
+abbrev pub digit : ℕ → Bool
+digit c = leb 48 c && leb c 57
+
+abbrev pub small : ℕ → Bool
+small c = leb 97 c && leb c 122
+
+abbrev pub capital : ℕ → Bool
+capital c = leb 65 c && leb c 90
+
+abbrev pub decimal : (so_far : ℕ) → List ℕ → ℕ
+decimal so_far [] = so_far
+decimal so_far (c ∷ rest) = decimal (so_far * 10 + (c - 48)) rest
+
+-- RFC 3986, section 3.2.3: port = *DIGIT. Here there is at least one digit, the first is not 0, and the port is below 65536.
+abbrev pub is_port : List ℕ → Bool
+is_port text = not (empty text) && (not (starts_with 48 text) && (every digit text && leb (decimal 0 text) 65535))
+
+abbrev pub port : List ℕ → Option ℕ
+port text = cond (is_port text) (some (decimal 0 text)) none
+
+abbrev pub port_is : (n : ℕ) → Option ℕ → Bool
+port_is n none = false
+port_is n (some m) = eqb m n
+
+-- RFC 9110, sections 4.2.1 and 4.2.2: 80 for http, and 443 for https.
+abbrev pub default_port : Scheme → ℕ
+default_port Http = 80
+default_port Https = 443
+
+-- RFC 9110, section 7.2: Host = uri-host [ ":" port ]. This is what may stand behind the host: a colon, 58, and the port, or nothing if
+-- the port is the default. In an `Origin` a default port is left out (RFC 6454, section 6.2), so there, if `exact`, it may not be written.
+abbrev pub behind : (exact : Bool) → Scheme → (number : ℕ) → List ℕ → Bool
+behind exact scheme number [] = eqb number (default_port scheme)
+behind exact scheme number (c ∷ digits) =
+  eqb c 58 && (port_is number (port digits) && not (exact && eqb number (default_port scheme)))
+
+-- ---- Names of the server
+
+-- RFC 9110, section 4.2.3: "The scheme and host are case-insensitive". A browser writes small letters, and an `Origin` must have them.
+abbrev pub fold : (exact : Bool) → ℕ → ℕ
+fold exact c = cond (not exact && capital c) (c + 32) c
+
+-- The text is the name and the port, and nothing else.
+abbrev pub named : (exact : Bool) → Scheme → (number : ℕ) → (name text : List ℕ) → Bool
+named exact scheme number [] text = behind exact scheme number text
+named exact scheme number (x ∷ name) [] = false
+named exact scheme number (x ∷ name) (c ∷ text) = eqb x (fold exact c) && named exact scheme number name text
+
+abbrev pub any_named : (exact : Bool) → Scheme → (number : ℕ) → (names : Texts) → List ℕ → Bool
+any_named exact scheme number [] text = false
+any_named exact scheme number (name ∷ rest) text = named exact scheme number name.now text || any_named exact scheme number rest text
+
+-- RFC 6454, section 6.2, and the HTML Standard, "serialization of an origin": the scheme, "://", the host, and the port if it is not
+-- the default.
+abbrev pub start : Scheme → List ℕ
+start Http = bytes "http://"
+start Https = bytes "https://"
+
+-- The text starts with these bytes, and the rest passes the test.
+abbrev pub led : (test : List ℕ → Bool) → (front : List ℕ) → List ℕ → Bool
+led test [] text = test text
+led test (x ∷ front) [] = false
+led test (x ∷ front) (c ∷ text) = eqb x c && led test front text
+
+abbrev pub own_origin : Scheme → (number : ℕ) → (names : Texts) → List ℕ → Bool
+own_origin scheme number names text = led (any_named true scheme number names) (start scheme) text
+
+-- ---- The policy
+
+abbrev pub local_names : Texts
+local_names = [ record { now = bytes "localhost" }, record { now = bytes "127.0.0.1" }, record { now = bytes "[::1]" } ]
+
+-- A small letter, a digit, a hyphen, a dot or an underscore.
+abbrev pub in_name : ℕ → Bool
+in_name c = small c || digit c || eqb c 45 || eqb c 46 || eqb c 95
+
+abbrev pub is_name : List ℕ → Bool
+is_name text = not (empty text) && every in_name text
+
+-- What a browser writes between the brackets of an IPv6 address: digits, the letters from a to f, and colons.
+abbrev pub in_six : ℕ → Bool
+in_six c = digit c || (leb 97 c && leb c 102) || eqb c 58
+
+abbrev pub is_inside : List ℕ → Bool
+is_inside text = not (empty text) && every in_six text
+
+abbrev pub tail : List ℕ → List ℕ
+tail [] = []
+tail (_ ∷ rest) = rest
+
+-- A host at the front of the text. The brackets are 91 and 93, and without brackets the host ends at the first colon.
+abbrev pub host_ok : List ℕ → Bool
+host_ok text =
+  cond (starts_with 91 text) (not (empty (onward 93 (tail text))) && is_inside (upto 93 (tail text))) (is_name (upto 58 text))
+
+-- And what is behind it.
+abbrev pub host_rest : List ℕ → List ℕ
+host_rest text = cond (starts_with 91 text) (tail (onward 93 (tail text))) (onward 58 text)
+
+abbrev pub is_host : List ℕ → Bool
+is_host text = host_ok text && empty (host_rest text)
+
+-- The Fetch Standard, "`Origin` header": serialized-scheme = lower-alpha *( lower-alphanum / "+" / "-" / "." ).
+abbrev pub in_scheme : ℕ → Bool
+in_scheme c = small c || digit c || eqb c 43 || eqb c 45 || eqb c 46
+
+abbrev pub starts_small : List ℕ → Bool
+starts_small [] = false
+starts_small (c ∷ _) = small c
+
+abbrev pub is_scheme : List ℕ → Bool
+is_scheme text = starts_small text && every in_scheme text
+
+-- No port is 0, so 0 stands for a scheme without a default.
+abbrev pub usual_port : List ℕ → ℕ
+usual_port scheme = cond (same scheme (bytes "http")) 80 (cond (same scheme (bytes "https")) 443 0)
+
+abbrev pub port_not : (n : ℕ) → Option ℕ → Bool
+port_not n none = false
+port_not n (some m) = not (eqb m n)
+
+abbrev pub written_port : (usual : ℕ) → List ℕ → Bool
+written_port usual [] = true
+written_port usual (c ∷ digits) = eqb c 58 && port_not usual (port digits)
+
+-- serialized-origin = serialized-scheme "://" serialized-host [ ":" serialized-port ]. The slash is 47.
+abbrev pub is_place : (usual : ℕ) → List ℕ → Bool
+is_place usual text = host_ok text && written_port usual (host_rest text)
+
+abbrev pub slashed : (usual : ℕ) → List ℕ → Bool
+slashed usual [] = false
+slashed usual (_ ∷ []) = false
+slashed usual (_ ∷ _ ∷ []) = false
+slashed usual (_ ∷ a ∷ b ∷ place) = eqb a 47 && (eqb b 47 && is_place usual place)
+
+abbrev pub is_origin : List ℕ → Bool
+is_origin text = is_scheme (upto 58 text) && slashed (usual_port (upto 58 text)) (onward 58 text)
+
+abbrev pub all_texts : (List ℕ → Bool) → Texts → Bool
+all_texts test [] = true
+all_texts test (item ∷ rest) = test item.now && all_texts test rest
+
+-- The port is not 0, and every entry has the form that a browser writes. Whether a name exists is not asked.
+abbrev pub is_sound : Policy → Bool
+is_sound policy = not (eqb policy.port 0) && (all_texts is_host policy.names.now && all_texts is_origin policy.origins.now)
+
+-- ---- The request
+
+abbrev pub host_listed : Policy → List ℕ → Bool
+host_listed policy text = any_named false policy.scheme policy.port policy.names.now text
+
+abbrev pub origin_listed : Policy → List ℕ → Bool
+origin_listed policy text = own_origin policy.scheme policy.port policy.names.now text || among policy.origins.now text
+
+-- Fetch Metadata, section 2.3: "same-origin", or "none" if the person caused the request, for example with a bookmark. A browser that says
+-- "same-site" or "cross-site" speaks of another page. Without the field nothing is known.
+abbrev pub own_site : Texts → Bool
+own_site [] = true
+own_site (site ∷ []) = same site.now (bytes "same-origin") || same site.now (bytes "none")
+own_site (_ ∷ _ ∷ _) = false
+
+-- There is one `Host`, and it is a name of the server.
+abbrev pub HostRight : Policy → Texts → Type 0
+HostRight policy [] = ⊥
+HostRight policy (host ∷ []) = host_listed policy host.now ≡ true
+HostRight policy (_ ∷ _ ∷ _) = ⊥
+
+-- There is one `Origin`, and it is on the list. Or there is none, the policy does not require one, and the browser does not say that
+-- another page is the cause.
+abbrev pub OriginRight : Policy → (origins sites : Texts) → Type 0
+OriginRight policy [] sites = (policy.origin_required ≡ false) × (own_site sites ≡ true)
+OriginRight policy (origin ∷ []) sites = (origin.now ≢ bytes "null") × (origin_listed policy origin.now ≡ true)
+OriginRight policy (_ ∷ _ ∷ _) sites = ⊥
+
+abbrev pub Admitted : Policy → Request → Type 0
+Admitted policy request =
+  (is_sound policy ≡ true) × HostRight policy request.hosts.now × OriginRight policy request.origins.now request.sites.now
+
+-- ---- Why a request is refused
+
+abbrev pub HostWrong : Refusal → Policy → Texts → Type 0
+HostWrong NoHost policy hosts = hosts ≡ []
+HostWrong ManyHosts policy hosts = 2 ≤ length hosts
+HostWrong HostNotListed policy hosts = (host : RefValue (List ℕ)) × (hosts ≡ [ host ]) × (host_listed policy host.now ≡ false)
+HostWrong _ policy hosts = ⊥
+
+abbrev pub OriginWrong : Refusal → Policy → (origins sites : Texts) → Type 0
+OriginWrong ManyOrigins policy origins sites = 2 ≤ length origins
+OriginWrong NullOrigin policy origins sites = (origin : RefValue (List ℕ)) × (origins ≡ [ origin ]) × (origin.now ≡ bytes "null")
+OriginWrong OriginNotListed policy origins sites =
+  (origin : RefValue (List ℕ)) × (origins ≡ [ origin ]) × (origin.now ≢ bytes "null") × (origin_listed policy origin.now ≡ false)
+OriginWrong NoOrigin policy origins sites = (origins ≡ []) × (policy.origin_required ≡ true)
+OriginWrong OtherSite policy origins sites = (origins ≡ []) × (policy.origin_required ≡ false) × (own_site sites ≡ false)
+OriginWrong _ policy origins sites = ⊥
+
+-- The reasons in their order: the policy, then the host, then the origin.
+abbrev pub Reason : Refusal → Policy → Request → Type 0
+Reason BadPolicy policy request = is_sound policy ≡ false
+Reason NoHost policy request = (is_sound policy ≡ true) × HostWrong NoHost policy request.hosts.now
+Reason ManyHosts policy request = (is_sound policy ≡ true) × HostWrong ManyHosts policy request.hosts.now
+Reason HostNotListed policy request = (is_sound policy ≡ true) × HostWrong HostNotListed policy request.hosts.now
+Reason why policy request =
+  (is_sound policy ≡ true) × HostRight policy request.hosts.now × OriginWrong why policy request.origins.now request.sites.now

@@ -1,0 +1,153 @@
+-- Each port from 1 to 65535 has exactly one text.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌%◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.stack_localgate.specs.Defs use decimal, digit, empty, every, is_port, port, port_is, port_not, starts_with
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+pub both : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+both true b is = (refl, is)
+both false b is = absurd (cc only is)
+
+pub join-both : (a b : Bool) → a ≡ true → b ≡ true → (a && b) ≡ true
+join-both a b one two = ap (λ x. x && b) one ∙ two
+
+-- The digits of a number, without a zero in front. The fuel only has to be larger than the number.
+abbrev pub digits_of : (fuel n : ℕ) → List ℕ
+digits_of zero n = []
+digits_of (suc fuel) n = cond (leb n 9) [ 48 + n ] (digits_of fuel (n / 10) ++ [ 48 + n % 10 ])
+
+abbrev pub number : ℕ → List ℕ
+number n = digits_of (suc n) n
+
+pub number-examples : (number 1 ≡ bytes "1") × (number 80 ≡ bytes "80") × (number 8080 ≡ bytes "8080") × (number 65535 ≡ bytes "65535")
+number-examples = (refl, refl, refl, refl)
+
+fuel-free : (f g n : ℕ) → n < f → n < g → digits_of f n ≡ digits_of g n
+fuel-free zero g n low _ = absurd (omega only low)
+fuel-free (suc f) zero n _ low = absurd (omega only low)
+fuel-free (suc f) (suc g) n one two = go (fuel-free f g (n / 10)) (leb n 9) refl
+  where
+    go : (n / 10 < f → n / 10 < g → digits_of f (n / 10) ≡ digits_of g (n / 10)) → (b : Bool) → leb n 9 ≡ b
+      → cond (leb n 9) [ 48 + n ] (digits_of f (n / 10) ++ [ 48 + n % 10 ])
+        ≡ cond (leb n 9) [ 48 + n ] (digits_of g (n / 10) ++ [ 48 + n % 10 ])
+    go _ true is = ap (λ b. cond b [ 48 + n ] (digits_of f (n / 10) ++ [ 48 + n % 10 ])) is
+      ∙ sym (ap (λ b. cond b [ 48 + n ] (digits_of g (n / 10) ++ [ 48 + n % 10 ])) is)
+    go shorter false is =
+      let big : 10 ≤ n = grind only is in
+      ap (λ l. cond (leb n 9) [ 48 + n ] (l ++ [ 48 + n % 10 ])) (shorter (omega only (big, one)) (omega only (big, two)))
+
+digits-next : (n c : ℕ) → 1 ≤ n → digit c ≡ true → number (n * 10 + (c - 48)) ≡ number n ++ [ c ]
+digits-next n c low is =
+  let m = n * 10 + (c - 48) in
+  let from : 48 ≤ c = grind only is in
+  let to : c ≤ 57 = grind only is in
+  let big : leb m 9 ≡ false = grind only low in
+  let tens : m / 10 ≡ n = omega only (from, to) in
+  let ones : 48 + m % 10 ≡ c = omega only (from, to) in
+  ap (λ b. cond b [ 48 + m ] (digits_of m (m / 10) ++ [ 48 + m % 10 ])) big
+    ∙ (λ i. digits_of m (tens i) ++ [ ones i ])
+    ∙ ap (λ l. l ++ [ c ]) (fuel-free m (suc n) n (omega only low) omega)
+
+digits-all : (text : List ℕ) (n : ℕ) → 1 ≤ n → every digit text ≡ true → number (decimal n text) ≡ number n ++ text
+digits-all [] n low _ = sym (std.List.append-nil (number n))
+digits-all (c ∷ text) n low is =
+  let (here, rest) = both (digit c) (every digit text) is in
+  digits-all text (n * 10 + (c - 48)) (omega only low) rest ∙ ap (λ l. l ++ text) (digits-next n c low here)
+    ∙ append_assoc (number n) [ c ] text
+
+-- A text that is read as a port is the one text of that port.
+pub port-text : (text : List ℕ) → is_port text ≡ true → (text ≡ number (decimal 0 text)) × (1 ≤ decimal 0 text) × (decimal 0 text ≤ 65535)
+port-text [] is = absurd (cc only is)
+port-text (c ∷ text) is =
+  let (_, more) = both true (not (eqb c 48) && (every digit (c ∷ text) && leb (decimal 0 (c ∷ text)) 65535)) is in
+  let (first, rest) = both (not (eqb c 48)) (every digit (c ∷ text) && leb (decimal 0 (c ∷ text)) 65535) more in
+  let (digits, small) = both (every digit (c ∷ text)) (leb (decimal 0 (c ∷ text)) 65535) rest in
+  let (here, others) = both (digit c) (every digit text) digits in
+  let d = 0 * 10 + (c - 48) in
+  let low : 1 ≤ d = grind only (first, here) in
+  let high : d ≤ 9 = grind only here in
+  let one : number d ≡ [ c ] =
+    ap (λ b. cond b [ 48 + d ] (digits_of d (d / 10) ++ [ 48 + d % 10 ])) (let it : leb d 9 ≡ true = grind only high in it)
+      ∙ (let it : 48 + d ≡ c = grind only (first, here) in λ i. [ it i ]) in
+  (sym (digits-all text d low others ∙ ap (λ l. l ++ text) one), omega only (low, grows d text), grind only small)
+  where
+    grows : (so_far : ℕ) (text : List ℕ) → so_far ≤ decimal so_far text
+    grows so_far [] = omega
+    grows so_far (c ∷ text) = omega (grows (so_far * 10 + (c - 48)) text)
+
+pub port-none : (text : List ℕ) → is_port text ≡ false → port text ≡ none
+port-none text is = ap (λ b. cond b (some (decimal 0 text)) none) is
+
+pub port-some : (text : List ℕ) → is_port text ≡ true → port text ≡ some (decimal 0 text)
+port-some text is = ap (λ b. cond b (some (decimal 0 text)) none) is
+
+-- What the two tests of a port that was read mean.
+pub port-is : (n : ℕ) (text : List ℕ) → port_is n (port text) ≡ true → (text ≡ number n) × (1 ≤ n) × (n ≤ 65535)
+port-is n text is = go (is_port text) refl
+  where
+    go : (b : Bool) → is_port text ≡ b → (text ≡ number n) × (1 ≤ n) × (n ≤ 65535)
+    go true good =
+      let same : decimal 0 text ≡ n =
+        (let it : eqb (decimal 0 text) n ≡ true = sym (ap (port_is n) (port-some text good)) ∙ is in grind only it) in
+      let (one, low, high) = port-text text good in
+      (one ∙ ap number same, omega only (low, same), omega only (high, same))
+    go false bad = absurd (cc only (sym (ap (port_is n) (port-none text bad)) ∙ is))
+
+pub port-other :
+  (usual : ℕ) (text : List ℕ) → port_not usual (port text) ≡ true
+  → (n : ℕ) × (text ≡ number n) × (1 ≤ n) × (n ≤ 65535) × (eqb n usual ≡ false)
+port-other usual text is = go (is_port text) refl
+  where
+    go : (b : Bool) → is_port text ≡ b → (n : ℕ) × (text ≡ number n) × (1 ≤ n) × (n ≤ 65535) × (eqb n usual ≡ false)
+    go true good =
+      let here : not (eqb (decimal 0 text) usual) ≡ true = sym (ap (port_not usual) (port-some text good)) ∙ is in
+      let (one, low, high) = port-text text good in
+      (decimal 0 text, one, low, high, (let it : eqb (decimal 0 text) usual ≡ false = grind only here in it))
+    go false bad = absurd (cc only (sym (ap (port_not usual) (port-none text bad)) ∙ is))
+
+-- ---- The other way: the text of each port is read as that port
+
+decimal-more : (so_far : ℕ) (text : List ℕ) (c : ℕ) → decimal so_far (text ++ [ c ]) ≡ decimal so_far text * 10 + (c - 48)
+decimal-more so_far [] c = refl
+decimal-more so_far (d ∷ text) c = decimal-more (so_far * 10 + (d - 48)) text c
+
+every-one : (text : List ℕ) (c : ℕ) → every digit text ≡ true → digit c ≡ true → every digit (text ++ [ c ]) ≡ true
+every-one [] c _ here = join-both _ _ here refl
+every-one (d ∷ text) c is here = let (one, rest) = both (digit d) (every digit text) is in join-both _ _ one (every-one text c rest here)
+
+abbrev pub Reads : ℕ → List ℕ → Type 0
+Reads n text = (empty text ≡ false) × (starts_with 48 text ≡ false) × (every digit text ≡ true) × (decimal 0 text ≡ n)
+
+longer : (n d : ℕ) (text : List ℕ) → Reads n text → d ≤ 9 → Reads (n * 10 + d) (text ++ [ 48 + d ])
+longer n d [] (bad, _, _, _) _ = absurd (cc only bad)
+longer n d (c ∷ text) (_, first, digits, is) high =
+  let last-step : decimal 0 (c ∷ text) * 10 + (48 + d - 48) ≡ n * 10 + d = omega only is in
+  (refl, first, every-one (c ∷ text) (48 + d) digits (let it : digit (48 + d) ≡ true = grind only high in it),
+    decimal-more 0 (c ∷ text) (48 + d) ∙ last-step)
+
+digits-read : (fuel n : ℕ) → n < fuel → 1 ≤ n → Reads n (digits_of fuel n)
+digits-read zero n fits _ = absurd (omega only fits)
+digits-read (suc fuel) n fits low = go (digits-read fuel (n / 10)) (leb n 9) refl
+  where
+    go : (n / 10 < fuel → 1 ≤ n / 10 → Reads (n / 10) (digits_of fuel (n / 10))) → (b : Bool) → leb n 9 ≡ b
+      → Reads n (cond b [ 48 + n ] (digits_of fuel (n / 10) ++ [ 48 + n % 10 ]))
+    go _ true is =
+      let high : n ≤ 9 = grind only is in
+      (refl, grind only low, join-both _ _ (let it : digit (48 + n) ≡ true = grind only high in it) refl,
+        (let it : 0 * 10 + (48 + n - 48) ≡ n = omega in it))
+    go shorter false is =
+      let big : 10 ≤ n = grind only is in
+      let same : n / 10 * 10 + n % 10 ≡ n = omega in
+      subst (λ m. Reads m (digits_of fuel (n / 10) ++ [ 48 + n % 10 ])) same
+        (longer (n / 10) (n % 10) _ (shorter (omega only (fits, big)) (omega only big)) omega)
+
+pub number-port : (n : ℕ) → 1 ≤ n → n ≤ 65535 → port (number n) ≡ some n
+number-port n low high =
+  let (some-text, first, digits, is) = digits-read (suc n) n omega low in
+  let small : leb (decimal 0 (number n)) 65535 ≡ true = ap (λ m. leb m 65535) is ∙ (let it : leb n 65535 ≡ true = grind only high in it) in
+  port-some (number n) (join-both _ _ (ap not some-text) (join-both _ _ (ap not first) (join-both _ _ digits small))) ∙ ap some is
