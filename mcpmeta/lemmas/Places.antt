@@ -3,7 +3,8 @@
 from Prim.Native.Nat use ℕ, ◌-◌
 from Rattle.stack_hex.specs.Defs use is_hex
 from Rattle.stack_mcpmeta.specs.Defs use IsIssuer, IsResource, ResourceUrl, ServerUrl, bare, origin_of, places, same, server_url, unslashed
-from Rattle.stack_mcpmeta.specs.Lemmas.Closing use unslashed-slash
+from Rattle.stack_mcpmeta.specs.Lemmas.Closing use unslashed-slash, unslashed-stays
+from Rattle.stack_mcpmeta.specs.Lemmas.Steps use resource-one
 from Rattle.stack_mcpmeta.types use Discovery, OAuth, OpenIdAppended, OpenIdInserted
 from Rattle.stack_weburl.specs.Defs use
     ahead, all, chars, empty, in_path, is_dots, is_path, last, marked, no_dots, scheme_text, split, starts_with, together
@@ -219,3 +220,49 @@ pub places-same : (url : WebUrl) → unslashed url.path.now ≡ [] → server_ur
 places-same url none' =
   ap (λ l. origin_of url ++ (l ++ bytes "/.well-known/openid-configuration")) none'
     ∙ sym (ap (λ l. origin_of url ++ (bytes "/.well-known/openid-configuration" ++ l)) none')
+
+-- ---- With and without the slash at the end
+
+-- The same URL with one slash behind its path.
+abbrev pub slashed : WebUrl → WebUrl
+slashed url = with_path url (url.path.now ++ [ 47 ]) url.query
+
+slashed-is : (url : WebUrl) (text : List ℕ) → IsIssuer url text → IsIssuer (slashed url) (text ++ [ 47 ])
+slashed-is url text (is, no-query) =
+  let path : List ℕ = url.path.now in
+  let good : is_path (path ++ [ 47 ]) ≡ true = path-two path [ 47 ] is.0.2 refl in
+  let before : text ≡ origin_of url ++ path =
+    is.0.0
+      ∙ ap (λ s. scheme_text s ++ (58 ∷ 47 ∷ 47 ∷ (url.authority.now ++ (path ++ (marked 63 url.query ++ marked 35 url.fragment))))) is.1
+      ∙ ap (λ q. origin_of url ++ (path ++ (marked 63 q ++ marked 35 url.fragment))) no-query
+      ∙ ap (λ f. origin_of url ++ (path ++ marked 35 f)) is.2 ∙ ap (λ l. origin_of url ++ l) (append-nil path) in
+  let after : origin_of url ++ ((path ++ [ 47 ]) ++ marked 63 url.query) ≡ text ++ [ 47 ] =
+    ap (λ q. origin_of url ++ ((path ++ [ 47 ]) ++ marked 63 q)) no-query ∙ ap (λ l. origin_of url ++ l) (append-nil (path ++ [ 47 ]))
+      ∙ sym (append_assoc (origin_of url) path [ 47 ]) ∙ ap (λ l. l ++ [ 47 ]) (sym before) in
+  (subst (IsResource (slashed url)) after (with-path url text (path ++ [ 47 ]) is good), no-query)
+
+-- An issuer with a slash at its end and the same one without have the same metadata URLs, in all three places.
+pub server-slash :
+  (place : Discovery) (url : WebUrl) (issuer made : List ℕ) → IsIssuer url issuer → last 0 url.path.now ≢ 47
+  → ServerUrl place issuer made → ServerUrl place (issuer ++ [ 47 ]) made
+server-slash place url issuer made is other (it, it-is, same) =
+  let one : it ≡ url = resource-one it url issuer it-is.0 is.0 in
+  let path : unslashed url.path.now ≡ unslashed (url.path.now ++ [ 47 ]) =
+    unslashed-stays url.path.now other ∙ sym (unslashed-slash url.path.now) in
+  (slashed url, slashed-is url issuer is, same ∙ ap (server_url place) one ∙ go place path)
+  where
+    go : (place : Discovery) → unslashed url.path.now ≡ unslashed (url.path.now ++ [ 47 ]) → server_url place url ≡ server_url place (slashed url)
+    go OAuth path = ap (λ l. origin_of url ++ (bytes "/.well-known/oauth-authorization-server" ++ l)) path
+    go OpenIdInserted path = ap (λ l. origin_of url ++ (bytes "/.well-known/openid-configuration" ++ l)) path
+    go OpenIdAppended path = ap (λ l. origin_of url ++ (l ++ bytes "/.well-known/openid-configuration")) path
+
+-- `https://host` and `https://host/` are one place for the metadata of a resource.
+pub resource-slash :
+  (url : WebUrl) (resource made : List ℕ) → IsIssuer url resource → url.path.now ≡ [] → ResourceUrl resource made
+  → ResourceUrl (resource ++ [ 47 ]) made
+resource-slash url resource made is none' (it, it-is, same) =
+  let one : it ≡ url = resource-one it url resource it-is is.0 in
+  let path : bare url.path.now ≡ bare (url.path.now ++ [ 47 ]) = ap bare none' ∙ sym (ap (λ l. bare (l ++ [ 47 ])) none') in
+  (slashed url, (slashed-is url resource is).0,
+    same ∙ ap (λ (u : WebUrl). origin_of u ++ (bytes "/.well-known/oauth-protected-resource" ++ (bare u.path.now ++ marked 63 u.query))) one
+      ∙ ap (λ l. origin_of url ++ (bytes "/.well-known/oauth-protected-resource" ++ (l ++ marked 63 url.query))) path)

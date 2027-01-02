@@ -8,8 +8,9 @@ from Rattle.stack_mcpmeta.specs.Defs use
     Absent, AtChallenge, AtDocument, AtEndpoint, AtField, AtResource, AtServer, AtText, Found, Issuer, Lists, MetadataRight, Near, ObjectOf,
     Promise, Resource, Texts, field, lines, nothing, nth, scope_right, unescaped
 from Rattle.stack_mcpmeta.types use
-    BadDocument, BadEndpoint, BadIssuer, BadPromise, Challenge, Endpoint, Expected, LongEndpoint, NoEndpoint, NoIssuer, NoList, NoObject,
-    NoPkce, NoServer, OtherIssuer, OtherResource, Reach, ResourceRefusal, Seen, ServerRefusal, TooLong
+    Asked, BadDocument, BadEndpoint, BadIssuer, BadPromise, Challenge, ChallengeRefusal, Endpoint, Escape, Expected, LongEndpoint, Malformed,
+    ManyBearers, Metadata, NoBearer, NoEndpoint, NoIssuer, NoList, NoObject, NoPkce, NoServer, OtherIssuer, OtherOrigin, OtherResource, Reach,
+    Repeated, ResourceRefusal, Scope, Seen, ServerRefusal, TooLong
 from RattleGenerated.Prelude use Err, Ok, Result
 from native.List use drop, length
 from std.Bool use Bool, false, true, ◌&&◌
@@ -268,3 +269,50 @@ pub challenge-is :
   → AtChallenge header asked reach (Ok (record { resource_metadata = seen.metadata; scope = seen.scope; }))
 challenge-is header asked reach seen (a, b, c, d, e, f, g, h, i) =
   inr (a, inr ((seen, b), inr (c, inr (d, inr (e, inr (f, inr (g, inr (h, inr (i, refl)))))))))
+
+-- When each reason is given: all that comes before it in the list is right, and this is not.
+abbrev pub Reads : (header : Texts) → (asked : List ℕ) → Seen → Type 0
+Reads header asked seen = Resource asked × (lines nothing header ≡ some seen)
+
+abbrev pub Single : Seen → Type 0
+Single seen = (seen.some ≡ true) × (seen.many ≡ false) × (seen.twice ≡ false)
+
+abbrev pub Plain : Seen → Type 0
+Plain seen = (unescaped seen.metadata && unescaped seen.scope) ≡ true
+
+abbrev pub WhyChallenge : (header : Texts) → (asked : List ℕ) → Reach → ChallengeRefusal → Type 0
+WhyChallenge header asked reach Asked = Resource asked → ⊥
+WhyChallenge header asked reach Malformed = Resource asked × ((seen : Seen) → lines nothing header ≡ some seen → ⊥)
+WhyChallenge header asked reach NoBearer = (seen : Seen) × Reads header asked seen × (seen.some ≡ true → ⊥)
+WhyChallenge header asked reach ManyBearers = (seen : Seen) × Reads header asked seen × (seen.some ≡ true) × (seen.many ≡ false → ⊥)
+WhyChallenge header asked reach Repeated =
+  (seen : Seen) × Reads header asked seen × (seen.some ≡ true) × (seen.many ≡ false) × (seen.twice ≡ false → ⊥)
+WhyChallenge header asked reach Escape = (seen : Seen) × Reads header asked seen × Single seen × (Plain seen → ⊥)
+WhyChallenge header asked reach Scope = (seen : Seen) × Reads header asked seen × Single seen × Plain seen × (scope_right seen.scope ≡ true → ⊥)
+WhyChallenge header asked reach Metadata =
+  (seen : Seen) × Reads header asked seen × Single seen × Plain seen × (scope_right seen.scope ≡ true) × (MetadataRight seen.metadata → ⊥)
+WhyChallenge header asked reach OtherOrigin =
+  (seen : Seen) × Reads header asked seen × Single seen × Plain seen × (scope_right seen.scope ≡ true) × MetadataRight seen.metadata
+  × (Near reach asked seen.metadata → ⊥)
+
+pub challenge-why :
+  (header : Texts) (asked : List ℕ) (reach : Reach) (why : ChallengeRefusal) → AtChallenge header asked reach (Err why)
+  → WhyChallenge header asked reach why
+challenge-why header asked reach why (inl (no', is)) = subst (WhyChallenge header asked reach) (sym (err-of is)) no'
+challenge-why header asked reach why (inr (a, inl (no', is))) =
+  subst (WhyChallenge header asked reach) (sym (err-of is)) (a, λ seen it. no' (seen, it))
+challenge-why header asked reach why (inr (a, inr ((seen, b), inl (no', is)))) =
+  subst (WhyChallenge header asked reach) (sym (err-of is)) (seen, (a, b), no')
+challenge-why header asked reach why (inr (a, inr ((seen, b), inr (c, inl (no', is))))) =
+  subst (WhyChallenge header asked reach) (sym (err-of is)) (seen, (a, b), c, no')
+challenge-why header asked reach why (inr (a, inr ((seen, b), inr (c, inr (d, inl (no', is)))))) =
+  subst (WhyChallenge header asked reach) (sym (err-of is)) (seen, (a, b), c, d, no')
+challenge-why header asked reach why (inr (a, inr ((seen, b), inr (c, inr (d, inr (e, inl (no', is))))))) =
+  subst (WhyChallenge header asked reach) (sym (err-of is)) (seen, (a, b), (c, d, e), no')
+challenge-why header asked reach why (inr (a, inr ((seen, b), inr (c, inr (d, inr (e, inr (f, inl (no', is)))))))) =
+  subst (WhyChallenge header asked reach) (sym (err-of is)) (seen, (a, b), (c, d, e), f, no')
+challenge-why header asked reach why (inr (a, inr ((seen, b), inr (c, inr (d, inr (e, inr (f, inr (g, inl (no', is))))))))) =
+  subst (WhyChallenge header asked reach) (sym (err-of is)) (seen, (a, b), (c, d, e), f, g, no')
+challenge-why header asked reach why (inr (a, inr ((seen, b), inr (c, inr (d, inr (e, inr (f, inr (g, inr (h, inl (no', is)))))))))) =
+  subst (WhyChallenge header asked reach) (sym (err-of is)) (seen, (a, b), (c, d, e), f, g, h, no')
+challenge-why header asked reach why (inr (_, inr (_, inr (_, inr (_, inr (_, inr (_, inr (_, inr (_, inr (_, bad)))))))))) = absurd (cc only bad)

@@ -275,13 +275,17 @@ HEADERS = [
     ['Bearer error="resource_metadata=https://evil.example/"'], ['Bearer, scope=a'], ['BearerX scope=a'], ['XBearer scope=a'], ['Bearer2 scope=a, Bearer'], ['Bearer Bearer'], ['Bearer Bearer scope=a'],
     # Blanks.
     ['  Bearer   scope = a  ,\tresource_metadata\t=\t"' + META + '"\t'], ['Bearer\tscope=a'], ['Bearer \tscope=a'], ['Bearer scope= "a" '], ['Bearer '], [',,Bearer,,'],
+    ['\tBearer scope=a'], ['Bearer \t'], ['Bearer scope="a" \t, realm="b" '], ['Bearer scope\t=\ta'], ['Bearer   scope=a'], ['Bearer , scope=a'], ['Bearer abc=, scope=a'],
     # No list of challenges.
     [], [''], [' , ,'], ['scope=a'], ['=a'], ['Bearer scope='], ['Bearer realm=a, scope='], ['Bearer scope=="a"'], ['Bearer scope="a'], ['Bearer scope="a', 'b"'], ['Bearer scope="a\\"'], ['Bearer scope="a"b'],
     ['Bearer scope="a" realm="b"'], ['Bearer scope=a b'], [f'Bearer resource_metadata={META}'], ['Bearer "a"'], ['"Bearer" scope=a'], ['Bearer: scope=a'], ['Bearer @'], ['Bearer scope="\n"'], ['Bearer scope="\x7f"'],
     ['Bearer scope=\xc3\xa9'], ['Bearer realm="\xc3\xa9\xff"'], ['Bearer a=b=c'], ['Bearer abc==='], ['Bearer ab=c='], ['Bearer abc= ='], ['Bearer realm=\'a, b\''], ['Bearer scope=a;realm=b'], ['Bearer', 'scope'],
+    ['Bearer =a'], ['Bearer scope=a, =b'], ['Bearer =='], ['Bearer realm="a\\\\", scope=b'], ['Bearer realm="a\\\\\\", scope=b'],
     # Two of them.
     ['Bearer scope=a, Bearer scope=a'], ['Bearer', 'Bearer'], ['Bearer scope=a, scope=a'], ['Bearer scope=a', 'Scope=b'], [f'Bearer resource_metadata="{META}", resource_metadata="https://evil.example/"'],
-    ['Bearer realm=a, realm=b'], ['Bearer scope=a, Basic scope=b'],
+    ['Bearer realm=a, realm=b'], ['Bearer scope=a, Basic scope=b'], ['Bearer scope=a, Basic realm=x, Bearer realm=y'], [f'Bearer resource_metadata="{META}", resource_metadata="{META}"'],
+    # Two things wrong, and the first reason in the list counts.
+    ['Bearer scope="a  b", resource_metadata="http://mcp.example.com/"'], ['Bearer scope="a  b", resource_metadata="https:\\/\\/mcp.example.com/"'], ['Bearer scope=a, scope=b, Bearer'],
     # Values that are not to be used.
     ['Bearer scope="\\a"'], ['Bearer resource_metadata="https:\\/\\/mcp.example.com/"'], ['Bearer realm="\\a", scope=b'], ['Bearer scope=""'], ['Bearer scope=" a"'], ['Bearer scope="a "'], ['Bearer scope="a  b"'],
     ['Bearer scope="a\tb"'], ['Bearer scope="a\xc3\xa9"'], ["Bearer scope=\"a'b!#~[]{}\""], ['Bearer resource_metadata=""'], ['Bearer resource_metadata="/.well-known/oauth-protected-resource"'],
@@ -322,6 +326,10 @@ def resource_documents():
     yield plain.replace('"a"', '"\\ud800"'), MCP
     yield from ((text, MCP) for text in broken(plain))
     yield text_of({'x': {'resource': MCP}, 'authorization_servers': [AUTH]}), MCP
+    # The one slash that may be tried both ways, and a document at the root that names the full URL.
+    for host in ('https://mcp.example.com', 'https://mcp.example.com/'):
+        for told in ('https://mcp.example.com', 'https://mcp.example.com/', MCP):
+            yield text_of(dict(good, resource=told)), host
 
 
 def broken(plain):
@@ -347,6 +355,10 @@ def server_documents():
     yield plain.replace('/token', '/\\udc00'), AUTH
     yield plain.replace('true', 'True'), AUTH
     yield from ((text, AUTH) for text in broken(plain))
+    # With a slash at the end, for both texts of the issuer, and the form that names no tenant.
+    for expected in (AUTH, AUTH + '/'):
+        yield text_of(dict(good, issuer=AUTH + '/', code_challenge_methods_supported=['S256', 'plain'])), expected
+    yield text_of(dict(good, issuer='https://auth.example.com/{tenantid}/v2.0')), 'https://auth.example.com/common/v2.0'
 
 
 # ---- Other readers
