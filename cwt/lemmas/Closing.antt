@@ -1,0 +1,409 @@
+-- What the definitions say, written out with the numbers of the RFCs and without the words of Defs: every form of a token, each rule in
+-- both directions, and each reason. A definition that is too wide, too narrow or has another reason does not pass here.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.stack_cbor.specs.Defs use Each, Has, IsArray, IsBytes, IsMap, IsTag, IsText, IsUnsigned
+from Rattle.stack_cbor.specs.Lemmas.Building use kind-same
+from Rattle.stack_cbor.types use Array as ArrayKind, Tag as TagKind
+from Rattle.stack_cose.specs.Defs use Ed25519Fits, Ed25519Right, Es256Fits, Placed, Signed, ed25519_numbers, es256_numbers, shown
+from Rattle.stack_cose.specs.Defs use Because as CoseBecause
+from Rattle.stack_cose.specs.Defs use Left as CoseLeft
+from Rattle.stack_cose.types use Form, Tagged, Untagged
+from Rattle.stack_cwt.specs.Defs use
+    Accepted, AcceptedEd25519, AcceptedEs256, Any, AudienceRight, Because, BecauseEd25519, BecauseEs256, Begun, Fault, Flawed, Framed, HasExpiry,
+    Held, IsFor, IssuerRight, Left, Said, Typed, Unexpired, said
+from Rattle.stack_cwt.types use
+    Audience, Claim, Claims, Cose, Expired, HeaderClaims, Issuer, NoExpiry, Payload, Policy, Refusal, TooEarly
+from Rattle.stack_ed25519.specs.Defs use has_small_order
+from RattleOwnership.References use RefValue
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The words of this file
+
+abbrev pub Pairs : Type 0
+Pairs = List (List ℕ × List ℕ)
+
+abbrev pub Nowhere : (key : List ℕ) → Pairs → Type 0
+Nowhere key pairs = (value : List ℕ) → Has key value pairs → ⊥
+
+-- What the key n says: nothing, because it is not there, or this.
+abbrev pub Tells-of : {A : Type 0} (Kind : A → List ℕ → Type 0) (key : List ℕ) → Pairs → Option A → Type 0
+Tells-of {A} Kind key pairs it =
+  (Nowhere key pairs × (it ≡ none)) ⊎ ((a : A) × (value : List ℕ) × (it ≡ some a) × Has key value pairs × Kind a value)
+
+abbrev pub TextOrTexts : List ℕ → Type 0
+TextOrTexts value =
+  ((content : List ℕ) × IsText content value)
+  ⊎ ((items : List (List ℕ)) × IsArray items value × Each (λ item. (content : List ℕ) × IsText content item) items)
+
+-- The text itself, or an array with an item that is this text.
+abbrev pub Mentions : (wanted value : List ℕ) → Type 0
+Mentions wanted value =
+  IsText wanted value
+  ⊎ ((before : List (List ℕ)) × (item : List ℕ) × (after : List (List ℕ)) × IsArray (before ++ (item ∷ after)) value × IsText wanted item)
+
+-- The seven claims of RFC 8392, section 4, by their numbers.
+pub record Seven (pairs : Pairs) (one : Said) : Type 0 where
+  pub iss : Tells-of IsText (1 ∷ []) pairs one.issuer
+  pub sub : Tells-of IsText (2 ∷ []) pairs one.subject
+  pub aud : Nowhere (3 ∷ []) pairs ⊎ ((value : List ℕ) × Has (3 ∷ []) value pairs × TextOrTexts value)
+  pub exp : Tells-of IsUnsigned (4 ∷ []) pairs one.expires
+  pub nbf : Tells-of IsUnsigned (5 ∷ []) pairs one.not_before
+  pub iat : Tells-of IsUnsigned (6 ∷ []) pairs one.issued_at
+  pub cti : Tells-of IsBytes (7 ∷ []) pairs one.id
+
+-- The message in a token: what is in the tag 61, which then has to have a tag itself, or all of it.
+abbrev pub Around : (token message : List ℕ) → Form → Type 0
+Around token message form =
+  (IsTag 61 message token × (form ≡ Tagged)) ⊎ ((message ≡ token) × ((content : List ℕ) → IsTag 61 content token → ⊥))
+
+-- ---- Claims, both ways
+
+tells-of : {A : Type 0} (Kind : A → List ℕ → Type 0) (key : List ℕ) (pairs : Pairs) (it : Option A) → Held Kind key pairs it → Tells-of Kind key pairs it
+tells-of Kind key pairs none not = inl (not, refl)
+tells-of Kind key pairs (some a) (value, has, is) = inr (a, value, refl, has, is)
+
+held-of : {A : Type 0} (Kind : A → List ℕ → Type 0) (key : List ℕ) (pairs : Pairs) (it : Option A) → Tells-of Kind key pairs it → Held Kind key pairs it
+held-of Kind key pairs it (inl (not, is)) = subst (Held Kind key pairs) (sym is) not
+held-of Kind key pairs it (inr (a, value, is, has, kind)) = subst (Held Kind key pairs) (sym is) (value, has, kind)
+
+pub typed-seven : (pairs : Pairs) (one : Said) → Typed pairs one → Seven pairs one
+typed-seven pairs one is = record {
+  iss = tells-of IsText (1 ∷ []) pairs one.issuer is.issuer;
+  sub = tells-of IsText (2 ∷ []) pairs one.subject is.subject;
+  aud = is.audience;
+  exp = tells-of IsUnsigned (4 ∷ []) pairs one.expires is.expires;
+  nbf = tells-of IsUnsigned (5 ∷ []) pairs one.not_before is.not_before;
+  iat = tells-of IsUnsigned (6 ∷ []) pairs one.issued_at is.issued_at;
+  cti = tells-of IsBytes (7 ∷ []) pairs one.id is.id;
+}
+
+pub seven-typed : (pairs : Pairs) (one : Said) → Seven pairs one → Typed pairs one
+seven-typed pairs one is = record {
+  issuer = held-of IsText (1 ∷ []) pairs one.issuer is.iss;
+  subject = held-of IsText (2 ∷ []) pairs one.subject is.sub;
+  audience = is.aud;
+  expires = held-of IsUnsigned (4 ∷ []) pairs one.expires is.exp;
+  not_before = held-of IsUnsigned (5 ∷ []) pairs one.not_before is.nbf;
+  issued_at = held-of IsUnsigned (6 ∷ []) pairs one.issued_at is.iat;
+  id = held-of IsBytes (7 ∷ []) pairs one.id is.cti;
+}
+
+any-split :
+  (wanted : List ℕ) (items : List (List ℕ)) → Any (IsText wanted) items
+  → (before : List (List ℕ)) × (item : List ℕ) × (after : List (List ℕ)) × (items ≡ before ++ (item ∷ after)) × IsText wanted item
+any-split wanted [] nowhere = absurd nowhere
+any-split wanted (one ∷ more) (inl is) = ([], one, more, refl, is)
+any-split wanted (one ∷ more) (inr later) =
+  let (before, item, after, same, is) = any-split wanted more later in (one ∷ before, item, after, ap (λ l. one ∷ l) same, is)
+
+any-join : (wanted : List ℕ) (before : List (List ℕ)) (item : List ℕ) (after : List (List ℕ)) → IsText wanted item → Any (IsText wanted) (before ++ (item ∷ after))
+any-join wanted [] item after is = inl is
+any-join wanted (one ∷ before) item after is = inr (any-join wanted before item after is)
+
+-- A value is for this audience if it is that text or a list with it, and for no other reason, such as a wildcard.
+pub for-only : (wanted value : List ℕ) → IsFor wanted value → Mentions wanted value
+for-only wanted value (inl is) = inl is
+for-only wanted value (inr (items, is, any)) =
+  let (before, item, after, same, text) = any-split wanted items any in
+  inr (before, item, after, subst (λ l. IsArray l value) same is, text)
+
+pub for-each : (wanted value : List ℕ) → Mentions wanted value → IsFor wanted value
+for-each wanted value (inl is) = inl is
+for-each wanted value (inr (before, item, after, is, text)) =
+  inr (before ++ (item ∷ after), is, any-join wanted before item after text)
+
+-- ---- What every accepted token is like
+
+-- There is a message in it that stack_cose takes, without external data, and with no label in `crit` that only the caller knows. It has
+-- the tag 61 once or not at all. Neither header has the label 15 of RFC 9597.
+pub record Whole (Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (token p b : List ℕ) : Type 0 where
+  pub message : List ℕ
+  pub form : Form
+  pub around : Around token message form
+  pub signed : Signed Right numbers form none [] [] message p b
+  pub inside : Nowhere (15 ∷ []) signed.well.signed
+  pub outside : Nowhere (15 ∷ []) signed.well.other
+
+tagged-61 : (token message : List ℕ) (form : Form) (Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (p b : List ℕ)
+  → Signed Right numbers form none [] [] message p b → Framed token message form → Around token message form
+tagged-61 token message form Right numbers p b signed (inl one) = inl one
+tagged-61 token message form Right numbers p b signed (inr (inl (_, not, same, _))) = inr (same, not)
+tagged-61 token message form Right numbers p b signed (inr (inr (not, same, _))) = inr (same, λ content is. not (61, content, is))
+
+pub accepted-whole :
+  (Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (policy : Policy) (now : ℕ) (token p b : List ℕ) (one : Said)
+  → Accepted Right numbers policy now token p b one → Whole Right numbers token p b
+accepted-whole Right numbers policy now token p b one is = record {
+  message = is.message;
+  form = is.form;
+  around = tagged-61 token is.message is.form Right numbers p b is.signed is.framed;
+  signed = is.signed;
+  inside = is.plain.0;
+  outside = is.plain.1;
+}
+
+-- So the bytes of a token begin in one of three ways: 61(18([..])), 18([..]) or [..].
+pub accepted-starts :
+  (Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (policy : Policy) (now : ℕ) (token p b : List ℕ) (one : Said)
+  → Accepted Right numbers policy now token p b one
+  → (rest : List ℕ) × ((token ≡ 216 ∷ (61 ∷ (210 ∷ (132 ∷ rest)))) ⊎ ((token ≡ 210 ∷ (132 ∷ rest)) ⊎ (token ≡ 132 ∷ rest)))
+accepted-starts Right numbers policy now token p b one is =
+  let it = accepted-whole Right numbers policy now token p b one is in
+  let shape = it.signed.well.headers.shape in
+  let (rest, start) = four shape.is_array in
+  (rest, go it.form token it.message shape.array rest start shape.placed it.around)
+  where
+    four : {a b c d array : List ℕ} → IsArray (a ∷ (b ∷ (c ∷ (d ∷ [])))) array → (rest : List ℕ) × (array ≡ 132 ∷ rest)
+    four (_, _, is) = (_, is)
+    go : (form : Form) (token message array rest : List ℕ) → array ≡ 132 ∷ rest → Placed form array message
+      → Around token message form
+      → (token ≡ 216 ∷ (61 ∷ (210 ∷ (132 ∷ rest)))) ⊎ ((token ≡ 210 ∷ (132 ∷ rest)) ⊎ (token ≡ 132 ∷ rest))
+    go Tagged token message array rest start (_, _, m) (inl ((_, _, t), _)) =
+      inl (t ∙ ap (λ l. 216 ∷ (61 ∷ l)) (m ∙ ap (λ l. 210 ∷ l) start))
+    go Tagged token message array rest start (_, _, m) (inr (same, _)) = inr (inl (sym same ∙ m ∙ ap (λ l. 210 ∷ l) start))
+    go Untagged token message array rest start m (inl (_, wrong)) = absurd (cc only wrong)
+    go Untagged token message array rest start m (inr (same, _)) = inr (inr (sym same ∙ m ∙ start))
+
+-- ---- What is enough for a token to be accepted
+
+-- Nothing else is asked for: not a claim that the RFC leaves out, not a limit on a date or a length, and no claim is refused because nobody
+-- knows it.
+pub record Enough (policy : Policy) (now : ℕ) (pairs : Pairs) (one : Said) : Type 0 where
+  pub seven : Seven pairs one
+  pub exp_there : policy.expiry_required ≡ true → one.expires ≡ none → ⊥
+  pub exp_later : (date : ℕ) → one.expires ≡ some date → now < date + policy.leeway
+  pub nbf_before : (date : ℕ) → one.not_before ≡ some date → date ≤ now + policy.leeway
+  pub iss_right : (wanted : RefValue (List ℕ)) → policy.issuer ≡ some wanted → (value : List ℕ) × Has (1 ∷ []) value pairs × IsText wanted.now value
+  pub aud_nobody : policy.audience ≡ none → Nowhere (3 ∷ []) pairs
+  pub aud_right : (wanted : RefValue (List ℕ)) → policy.audience ≡ some wanted → (value : List ℕ) × Has (3 ∷ []) value pairs × Mentions wanted.now value
+
+framed-of :
+  (token message : List ℕ) (form : Form) (Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (p b : List ℕ)
+  → Signed Right numbers form none [] [] message p b → Around token message form → Framed token message form
+framed-of token message form Right numbers p b signed (inl one) = inl one
+framed-of token message Tagged Right numbers p b signed (inr (same, not)) =
+  let shape = signed.well.headers.shape in
+  inr (inl ((18, shape.array, subst (IsTag 18 shape.array) same shape.placed), not, same, refl))
+framed-of token message Untagged Right numbers p b signed (inr (same, not)) =
+  let shape = signed.well.headers.shape in
+  let items = shape.first ∷ (signed.unprotected ∷ (shape.third ∷ (shape.fourth ∷ []))) in
+  let list : IsArray items token = subst (IsArray items) (sym shape.placed ∙ same) shape.is_array in
+  inr (inr ((λ tag. absurd (cc only (kind-same ArrayKind TagKind token (items, list) tag))), same, refl))
+
+pub enough-accepted :
+  (Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (policy : Policy) (now : ℕ) (token p b : List ℕ)
+  (pairs : Pairs) (one : Said) → Whole Right numbers token p b → IsMap pairs b → Enough policy now pairs one
+  → Accepted Right numbers policy now token p b one
+enough-accepted Right numbers policy now token p b pairs one it map is = record {
+  message = it.message;
+  form = it.form;
+  framed = framed-of token it.message it.form Right numbers p b it.signed it.around;
+  signed = it.signed;
+  plain = (it.inside, it.outside);
+  pairs = pairs;
+  map = map;
+  right = record {
+    typed = seven-typed pairs one is.seven;
+    has_expiry = there one.expires is.exp_there;
+    unexpired = later one.expires is.exp_later;
+    begun = before one.not_before is.nbf_before;
+    issuer = iss policy.issuer is.iss_right;
+    audience = aud policy.audience is.aud_nobody is.aud_right;
+  };
+}
+  where
+    there : (it : Option ℕ) → (policy.expiry_required ≡ true → it ≡ none → ⊥) → HasExpiry policy it
+    there (some _) _ = tt
+    there none not = flag policy.expiry_required refl
+      where
+        flag : (b : Bool) → policy.expiry_required ≡ b → policy.expiry_required ≡ false
+        flag true is = absurd (not is refl)
+        flag false is = is
+    later : (it : Option ℕ) → ((date : ℕ) → it ≡ some date → now < date + policy.leeway) → Unexpired policy now it
+    later none _ = tt
+    later (some date) all = all date refl
+    before : (it : Option ℕ) → ((date : ℕ) → it ≡ some date → date ≤ now + policy.leeway) → Begun policy now it
+    before none _ = tt
+    before (some date) all = all date refl
+    iss : (it : Option (RefValue (List ℕ)))
+      → ((wanted : RefValue (List ℕ)) → it ≡ some wanted → (value : List ℕ) × Has (1 ∷ []) value pairs × IsText wanted.now value)
+      → IssuerRight it pairs
+    iss none _ = tt
+    iss (some wanted) all = all wanted refl
+    aud : (it : Option (RefValue (List ℕ))) → (it ≡ none → Nowhere (3 ∷ []) pairs)
+      → ((wanted : RefValue (List ℕ)) → it ≡ some wanted → (value : List ℕ) × Has (3 ∷ []) value pairs × Mentions wanted.now value)
+      → AudienceRight it pairs
+    aud none nobody _ = nobody refl
+    aud (some wanted) _ all = let (value, has, is) = all wanted refl in (value, has, for-each wanted.now value is)
+
+-- ---- The keys
+
+-- With these two, all that is said of `Accepted` is said of the two functions: the signature is checked with the key of the caller.
+pub ed25519-is :
+  (key : List ℕ) (policy : Policy) (now : ℕ) (token p b : List ℕ) (one : Said)
+  → AcceptedEd25519 key policy now token p b one ≡ Accepted (Ed25519Right key) ed25519_numbers policy now token p b one
+ed25519-is key policy now token p b one = refl
+
+pub es256-is :
+  (key : List ℕ) (policy : Policy) (now : ℕ) (token p b : List ℕ) (one : Said)
+  → AcceptedEs256 key policy now token p b one ≡ Accepted (Es256Fits key) es256_numbers policy now token p b one
+es256-is key policy now token p b one = refl
+
+pub because-ed25519-is :
+  (why : Refusal) (key : List ℕ) (policy : Policy) (now : ℕ) (token : List ℕ) (room : ℕ)
+  → BecauseEd25519 why key policy now token room
+    ≡ Because why (has_small_order key ≡ true) (Ed25519Fits key) (Ed25519Right key) ed25519_numbers policy now token room
+because-ed25519-is why key policy now token room = refl
+
+pub because-es256-is :
+  (why : Refusal) (key : List ℕ) (policy : Policy) (now : ℕ) (token : List ℕ) (room : ℕ)
+  → BecauseEs256 why key policy now token room ≡ Because why ⊥ (Es256Fits key) (Es256Fits key) es256_numbers policy now token room
+because-es256-is why key policy now token room = refl
+
+-- ---- What the caller gets
+
+pub said-each :
+  (claims : Claims)
+  → ((said claims).issuer ≡ shown claims.issuer) × ((said claims).subject ≡ shown claims.subject) × ((said claims).expires ≡ claims.expires)
+    × ((said claims).not_before ≡ claims.not_before) × ((said claims).issued_at ≡ claims.issued_at) × ((said claims).id ≡ shown claims.id)
+said-each claims = (refl, refl, refl, refl, refl, refl)
+
+-- ---- The reasons
+
+-- What each reason says of a token whose signature is right. `signed` and `other` are the pairs of its headers, `b` is its payload.
+abbrev pub Reason : Refusal → Policy → (now : ℕ) (signed other : Pairs) (b : List ℕ) → Type 0
+Reason (Cose why) policy now signed other b = ⊥
+Reason HeaderClaims policy now signed other b = Nowhere (15 ∷ []) signed → Nowhere (15 ∷ []) other → ⊥
+Reason Payload policy now signed other b = (pairs : Pairs) → IsMap pairs b → ⊥
+Reason Claim policy now signed other b = (pairs : Pairs) × IsMap pairs b × ((one : Said) → Seven pairs one → ⊥)
+Reason NoExpiry policy now signed other b =
+  (pairs : Pairs) × IsMap pairs b × Nowhere (4 ∷ []) pairs × (policy.expiry_required ≡ false → ⊥)
+Reason Expired policy now signed other b =
+  (pairs : Pairs) × IsMap pairs b
+    × ((date : ℕ) × (value : List ℕ) × Has (4 ∷ []) value pairs × IsUnsigned date value × (date + policy.leeway ≤ now))
+Reason TooEarly policy now signed other b =
+  (pairs : Pairs) × IsMap pairs b
+    × ((date : ℕ) × (value : List ℕ) × Has (5 ∷ []) value pairs × IsUnsigned date value × (now + policy.leeway < date))
+Reason Issuer policy now signed other b =
+  (pairs : Pairs) × IsMap pairs b
+    × ((wanted : RefValue (List ℕ)) × (policy.issuer ≡ some wanted) × ((value : List ℕ) → Has (1 ∷ []) value pairs → IsText wanted.now value → ⊥))
+Reason Audience policy now signed other b =
+  (pairs : Pairs) × IsMap pairs b
+    × (((policy.audience ≡ none) × (Nowhere (3 ∷ []) pairs → ⊥))
+      ⊎ ((wanted : RefValue (List ℕ)) × (policy.audience ≡ some wanted) × ((value : List ℕ) → Has (3 ∷ []) value pairs → Mentions wanted.now value → ⊥)))
+
+-- The signature is right for the message in the token, and this is wrong.
+pub record Wrong (why : Refusal) (Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (policy : Policy) (now : ℕ)
+  (token : List ℕ) : Type 0 where
+  pub message : List ℕ
+  pub form : Form
+  pub around : Around token message form
+  pub p : List ℕ
+  pub b : List ℕ
+  pub signed : Signed Right numbers form none [] [] message p b
+  pub reason : Reason why policy now signed.well.signed signed.well.other b
+
+wrong-of :
+  (why : Refusal) (Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (policy : Policy) (now : ℕ) (token : List ℕ)
+  → Flawed why Right numbers policy now token → Wrong why Right numbers policy now token
+wrong-of why Right numbers policy now token is = record {
+  message = is.message;
+  form = is.form;
+  around = tagged-61 token is.message is.form Right numbers is.protected is.payload is.signed is.framed;
+  p = is.protected;
+  b = is.payload;
+  signed = is.signed;
+  reason = go why is.fault;
+}
+  where
+    go : (why : Refusal) → Fault why policy now is.signed.well.signed is.signed.well.other is.payload
+      → Reason why policy now is.signed.well.signed is.signed.well.other is.payload
+    go (Cose why) fault = fault
+    go HeaderClaims fault = λ inside outside. fault (inside, outside)
+    go Payload fault = fault
+    go Claim (pairs, map, not) = (pairs, map, λ one seven. not (one, seven-typed pairs one seven))
+    go NoExpiry (pairs, map, (one, typed, not)) =
+      let (nowhere, asked) = missing one.expires typed.expires not in (pairs, map, nowhere, asked)
+      where
+        missing : (it : Option ℕ) → Held IsUnsigned (4 ∷ []) pairs it → (HasExpiry policy it → ⊥)
+          → Nowhere (4 ∷ []) pairs × (policy.expiry_required ≡ false → ⊥)
+        missing none nowhere not = (nowhere, not)
+        missing (some date) _ not = absurd (not tt)
+    go Expired (pairs, map, (one, typed, not)) = (pairs, map, late one.expires typed.expires not)
+      where
+        late : (it : Option ℕ) → Held IsUnsigned (4 ∷ []) pairs it → (Unexpired policy now it → ⊥)
+          → (date : ℕ) × (value : List ℕ) × Has (4 ∷ []) value pairs × IsUnsigned date value × (date + policy.leeway ≤ now)
+        late none _ not = absurd (not tt)
+        late (some date) (value, has, is) not = (date, value, has, is, omega only not)
+    go TooEarly (pairs, map, (one, typed, not)) = (pairs, map, early one.not_before typed.not_before not)
+      where
+        early : (it : Option ℕ) → Held IsUnsigned (5 ∷ []) pairs it → (Begun policy now it → ⊥)
+          → (date : ℕ) × (value : List ℕ) × Has (5 ∷ []) value pairs × IsUnsigned date value × (now + policy.leeway < date)
+        early none _ not = absurd (not tt)
+        early (some date) (value, has, is) not = (date, value, has, is, omega only not)
+    go Issuer (pairs, map, not) = (pairs, map, other policy.issuer not)
+      where
+        other : (it : Option (RefValue (List ℕ))) → (IssuerRight it pairs → ⊥)
+          → (wanted : RefValue (List ℕ)) × (it ≡ some wanted) × ((value : List ℕ) → Has (1 ∷ []) value pairs → IsText wanted.now value → ⊥)
+        other none not = absurd (not tt)
+        other (some wanted) not = (wanted, refl, λ value has is. not (value, has, is))
+    go Audience (pairs, map, not) = (pairs, map, other policy.audience not)
+      where
+        other : (it : Option (RefValue (List ℕ))) → (AudienceRight it pairs → ⊥)
+          → ((it ≡ none) × (Nowhere (3 ∷ []) pairs → ⊥))
+            ⊎ ((wanted : RefValue (List ℕ)) × (it ≡ some wanted) × ((value : List ℕ) → Has (3 ∷ []) value pairs → Mentions wanted.now value → ⊥))
+        other none not = inl (refl, not)
+        other (some wanted) not = inr (wanted, refl, λ value has is. not (value, has, for-each wanted.now value is))
+
+abbrev pub Refused :
+  Refusal → (Weak : Type 0) (Fits Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (policy : Policy) (now : ℕ)
+  (token : List ℕ) (room : ℕ) → Type 0
+Refused (Cose why) Weak Fits Right numbers policy now token room =
+  (message : List ℕ) × (form : Form) × ((IsTag 61 message token × (form ≡ Tagged)) ⊎ (message ≡ token))
+    × CoseBecause why Weak Fits numbers form none [] [] message room
+Refused HeaderClaims Weak Fits Right numbers policy now token room = Wrong HeaderClaims Right numbers policy now token
+Refused Payload Weak Fits Right numbers policy now token room = Wrong Payload Right numbers policy now token
+Refused Claim Weak Fits Right numbers policy now token room = Wrong Claim Right numbers policy now token
+Refused NoExpiry Weak Fits Right numbers policy now token room = Wrong NoExpiry Right numbers policy now token
+Refused Expired Weak Fits Right numbers policy now token room = Wrong Expired Right numbers policy now token
+Refused TooEarly Weak Fits Right numbers policy now token room = Wrong TooEarly Right numbers policy now token
+Refused Issuer Weak Fits Right numbers policy now token room = Wrong Issuer Right numbers policy now token
+Refused Audience Weak Fits Right numbers policy now token room = Wrong Audience Right numbers policy now token
+
+-- Each reason, in the words above. A reason other than `Cose` says that the signature is right.
+pub refused-each :
+  (why : Refusal) (Weak : Type 0) (Fits Right : (input signature : List ℕ) → Type 0) (numbers : List (List ℕ)) (policy : Policy) (now : ℕ)
+  (token : List ℕ) (room : ℕ) → Because why Weak Fits Right numbers policy now token room
+  → Refused why Weak Fits Right numbers policy now token room
+refused-each (Cose why) Weak Fits Right numbers policy now token room (message, form, framed, is) = (message, form, place framed, is)
+  where
+    place : Framed token message form → (IsTag 61 message token × (form ≡ Tagged)) ⊎ (message ≡ token)
+    place (inl one) = inl one
+    place (inr (inl (_, _, same, _))) = inr same
+    place (inr (inr (_, same, _))) = inr same
+refused-each HeaderClaims Weak Fits Right numbers policy now token room is = wrong-of HeaderClaims Right numbers policy now token is
+refused-each Payload Weak Fits Right numbers policy now token room is = wrong-of Payload Right numbers policy now token is
+refused-each Claim Weak Fits Right numbers policy now token room is = wrong-of Claim Right numbers policy now token is
+refused-each NoExpiry Weak Fits Right numbers policy now token room is = wrong-of NoExpiry Right numbers policy now token is
+refused-each Expired Weak Fits Right numbers policy now token room is = wrong-of Expired Right numbers policy now token is
+refused-each TooEarly Weak Fits Right numbers policy now token room is = wrong-of TooEarly Right numbers policy now token is
+refused-each Issuer Weak Fits Right numbers policy now token room is = wrong-of Issuer Right numbers policy now token is
+refused-each Audience Weak Fits Right numbers policy now token room is = wrong-of Audience Right numbers policy now token is
+
+-- ---- The buffer
+
+-- What is left is what stack_cose leaves for the message in the token: nothing, or the text that the signature has to be for.
+pub left-each :
+  (token old new : List ℕ) → Left token old new
+  → (message : List ℕ) × (form : Form) × ((IsTag 61 message token × (form ≡ Tagged)) ⊎ (message ≡ token)) × CoseLeft form none [] message old new
+left-each token old new (message, form, framed, is) = (message, form, place framed, is)
+  where
+    place : Framed token message form → (IsTag 61 message token × (form ≡ Tagged)) ⊎ (message ≡ token)
+    place (inl one) = inl one
+    place (inr (inl (_, _, same, _))) = inr same
+    place (inr (inr (_, same, _))) = inr same

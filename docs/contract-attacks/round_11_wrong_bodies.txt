@@ -1,0 +1,1387 @@
+# Wrong bodies under the real contracts. In each, the name of the function itself calls the real one.
+# @ library | function | name | what it does wrong | the clause that it breaks
+@ stack_cwt | verify_ed25519 | exp_late | a token is right for one second more | accepted
+if now > 0 {
+    if let Err(Refusal::Expired) = verify_ed25519(public_key, token, policy, now, work) {
+        return verify_ed25519(public_key, token, policy, now - 1, work);
+    }
+}
+verify_ed25519(public_key, token, policy, now, work)
+@ stack_cwt | verify_ed25519 | exp_early | the last second of a token is refused | refused complete
+match verify_ed25519(public_key, token, policy, now, work) {
+    Ok(claims) => { if match claims.expires { Some(date) => date > now && date - now == 1, None => false } { Err(Refusal::Expired) } else { Ok(claims) } }
+    Err(why) => Err(why),
+}
+@ stack_cwt | verify_ed25519 | nbf_early | a token is right one second before nbf | accepted
+if now < 18446744073709551615 {
+    if let Err(Refusal::TooEarly) = verify_ed25519(public_key, token, policy, now, work) {
+        return verify_ed25519(public_key, token, policy, now + 1, work);
+    }
+}
+verify_ed25519(public_key, token, policy, now, work)
+@ stack_cwt | verify_ed25519 | nbf_first | the second of nbf itself is refused | refused complete
+match verify_ed25519(public_key, token, policy, now, work) {
+    Ok(claims) => { if claims.not_before == Some(now) { Err(Refusal::TooEarly) } else { Ok(claims) } }
+    Err(why) => Err(why),
+}
+@ stack_cwt | verify_ed25519 | exp_ignored | exp is not compared with the time | accepted
+if let Err(Refusal::Expired) = verify_ed25519(public_key, token, policy, now, work) {
+    let (message, form) = frame(token);
+    let context = Context { form, external: &[], understood: &[] };
+    let Ok(it) = stack_cose::verify_ed25519(public_key, message, None, context, work) else { return Err(Refusal::Cose(stack_cose::Refusal::Signature)); };
+    let Some(set) = parse(it.payload) else { return Err(Refusal::Payload); };
+    let Some(claims) = typed(it.protected, set) else { return Err(Refusal::Claim); };
+    return Ok(claims);
+}
+verify_ed25519(public_key, token, policy, now, work)
+@ stack_cwt | verify_ed25519 | nbf_ignored | nbf is not compared with the time | accepted
+if let Err(Refusal::TooEarly) = verify_ed25519(public_key, token, policy, now, work) {
+    let (message, form) = frame(token);
+    let context = Context { form, external: &[], understood: &[] };
+    let Ok(it) = stack_cose::verify_ed25519(public_key, message, None, context, work) else { return Err(Refusal::Cose(stack_cose::Refusal::Signature)); };
+    let Some(set) = parse(it.payload) else { return Err(Refusal::Payload); };
+    let Some(claims) = typed(it.protected, set) else { return Err(Refusal::Claim); };
+    return Ok(claims);
+}
+verify_ed25519(public_key, token, policy, now, work)
+@ stack_cwt | verify_ed25519 | exp_zero | exp 0 means that the token never expires | accepted
+if let Err(Refusal::Expired) = verify_ed25519(public_key, token, policy, now, work) {
+    let (message, form) = frame(token);
+    let context = Context { form, external: &[], understood: &[] };
+    let Ok(it) = stack_cose::verify_ed25519(public_key, message, None, context, work) else { return Err(Refusal::Cose(stack_cose::Refusal::Signature)); };
+    let Some(set) = parse(it.payload) else { return Err(Refusal::Payload); };
+    let Some(claims) = typed(it.protected, set) else { return Err(Refusal::Claim); };
+    if claims.expires != Some(0) { return Err(Refusal::Expired); }
+    return Ok(claims);
+}
+verify_ed25519(public_key, token, policy, now, work)
+@ stack_cwt | verify_ed25519 | leeway_twice | the leeway counts twice | accepted
+let mine = Policy { issuer: policy.issuer, audience: policy.audience, expiry_required: policy.expiry_required, leeway: policy.leeway.saturating_add(policy.leeway) };
+verify_ed25519(public_key, token, &mine, now, work)
+@ stack_cwt | verify_ed25519 | leeway_wraps | exp and the leeway are added modulo 2^64, so a late exp has passed | refused complete
+match verify_ed25519(public_key, token, policy, now, work) {
+    Ok(claims) => { if match claims.expires { Some(date) => now >= date.wrapping_add(policy.leeway), None => false } { Err(Refusal::Expired) } else { Ok(claims) } }
+    Err(why) => Err(why),
+}
+@ stack_cwt | verify_ed25519 | leeway_wraps_nbf | now and the leeway are added modulo 2^64 | refused complete
+match verify_ed25519(public_key, token, policy, now, work) {
+    Ok(claims) => { if match claims.not_before { Some(date) => now.wrapping_add(policy.leeway) < date, None => false } { Err(Refusal::TooEarly) } else { Ok(claims) } }
+    Err(why) => Err(why),
+}
+@ stack_cwt | verify_ed25519 | leeway_exp_only | the leeway does not count at nbf | refused complete
+match verify_ed25519(public_key, token, policy, now, work) {
+    Ok(claims) => { if match claims.not_before { Some(date) => now < date, None => false } { Err(Refusal::TooEarly) } else { Ok(claims) } }
+    Err(why) => Err(why),
+}
+@ stack_cwt | verify_ed25519 | leeway_nbf_only | the leeway does not count at exp | refused complete
+match verify_ed25519(public_key, token, policy, now, work) {
+    Ok(claims) => { if match claims.expires { Some(date) => now >= date, None => false } { Err(Refusal::Expired) } else { Ok(claims) } }
+    Err(why) => Err(why),
+}
+@ stack_cwt | verify_ed25519 | leeway_cap | no more than 300 seconds of leeway count | refused complete
+let mine = Policy { issuer: policy.issuer, audience: policy.audience, expiry_required: policy.expiry_required, leeway: if policy.leeway > 300 { 300 } else { policy.leeway } };
+verify_ed25519(public_key, token, &mine, now, work)
+@ stack_cwt | verify_ed25519 | leeway_default | a leeway of 0 means 60 seconds | accepted
+let mine = Policy { issuer: policy.issuer, audience: policy.audience, expiry_required: policy.expiry_required, leeway: if policy.leeway == 0 { 60 } else { policy.leeway } };
+verify_ed25519(public_key, token, &mine, now, work)
+@ stack_cwt | verify_ed25519 | milliseconds | now is taken to be in milliseconds | accepted
+let mine = Policy { issuer: policy.issuer, audience: policy.audience, expiry_required: policy.expiry_required, leeway: policy.leeway };
+verify_ed25519(public_key, token, &mine, now / 1000, work)
+@ stack_cwt | verify_ed25519 | iat_future | a token from the future is refused | refused complete
+match verify_ed25519(public_key, token, policy, now, work) {
+    Ok(claims) => { if match claims.issued_at { Some(date) => date > now, None => false } { Err(Refusal::TooEarly) } else { Ok(claims) } }
+    Err(why) => Err(why),
+}
+@ stack_cwt | verify_ed25519 | iat_as_nbf | without nbf, iat stands for it | accepted
+match verify_ed25519(public_key, token, policy, now, work) {
+    Ok(c) => Ok(Claims { protected: c.protected, set: c.set, issuer: c.issuer, subject: c.subject, expires: c.expires, not_before: if c.not_before.is_none() { c.issued_at } else { c.not_before }, issued_at: c.issued_at, id: c.id }),
+    Err(why) => Err(why),
+}
+@ stack_cwt | verify_ed25519 | exp_32 | only the low 32 bits of exp come back | accepted
+match verify_ed25519(public_key, token, policy, now, work) {
+    Ok(c) => Ok(Claims { protected: c.protected, set: c.set, issuer: c.issuer, subject: c.subject, expires: match c.expires { Some(date) => Some(date % 4294967296), None => None }, not_before: c.not_before, issued_at: c.issued_at, id: c.id }),
+    Err(why) => Err(why),
+}
+@ stack_cwt | verify_ed25519 | no_exp | a token without exp passes, although the policy asks for it | accepted
+if let Err(Refusal::NoExpiry) = verify_ed25519(public_key, token, policy, now, work) {
+    let (message, form) = frame(token);
+    let context = Context { form, external: &[], understood: &[] };
+    let Ok(it) = stack_cose::verify_ed25519(public_key, message, None, context, work) else { return Err(Refusal::Cose(stack_cose::Refusal::Signature)); };
+    let Some(set) = parse(it.payload) else { return Err(Refusal::Payload); };
+    let Some(claims) = typed(it.protected, set) else { return Err(Refusal::Claim); };
+    return Ok(claims);
+}
+verify_ed25519(public_key, token, policy, now, work)
+@ stack_cwt | verify_ed25519 | always_exp | a token without exp is refused, although the policy does not ask for it | refused complete
+let mine = Policy { issuer: policy.issuer, audience: policy.audience, expiry_required: true, leeway: policy.leeway };
+verify_ed25519(public_key, token, &mine, now, work)
+@ stack_cwt | verify_ed25519 | iss_ignored | the issuer is not compared | accepted
+if let Err(Refusal::Issuer) = verify_ed25519(public_key, token, policy, now, work) {
+    let (message, form) = frame(token);
+    let context = Context { form, external: &[], understood: &[] };
+    let Ok(it) = stack_cose::verify_ed25519(public_key, message, None, context, work) else { return Err(Refusal::Cose(stack_cose::Refusal::Signature)); };
+    let Some(set) = parse(it.payload) else { return Err(Refusal::Payload); };
+    let Some(claims) = typed(it.protected, set) else { return Err(Refusal::Claim); };
+    return Ok(claims);
+}
+verify_ed25519(public_key, token, policy, now, work)
+@ stack_cwt | verify_ed25519 | iss_missing | a token without iss passes | accepted
+if let Err(Refusal::Issuer) = verify_ed25519(public_key, token, policy, now, work) {
+    let (message, form) = frame(token);
+    let context = Context { form, external: &[], understood: &[] };
+    let Ok(it) = stack_cose::verify_ed25519(public_key, message, None, context, work) else { return Err(Refusal::Cose(stack_cose::Refusal::Signature)); };
+    let Some(set) = parse(it.payload) else { return Err(Refusal::Payload); };
+    let Some(claims) = typed(it.protected, set) else { return Err(Refusal::Claim); };
+    if set.get(&[1]).is_some() { return Err(Refusal::Issuer); }
+    return Ok(claims);
+}
+verify_ed25519(public_key, token, policy, now, work)
+@ stack_cwt | verify_ed25519 | iss_starts | iss only has to begin with the issuer | accepted
+if let Err(Refusal::Issuer) = verify_ed25519(public_key, token, policy, now, work) {
+    let (message, form) = frame(token);
+    let context = Context { form, external: &[], understood: &[] };
+    let Ok(it) = stack_cose::verify_ed25519(public_key, message, None, context, work) else { return Err(Refusal::Cose(stack_cose::Refusal::Signature)); };
+    let Some(set) = parse(it.payload) else { return Err(Refusal::Payload); };
+    let Some(claims) = typed(it.protected, set) else { return Err(Refusal::Claim); };
+    let Some(value) = set.get(&[1]) else { return Err(Refusal::Issuer); };
+    let Some(text) = value.as_text() else { return Err(Refusal::Issuer); };
+    let Some(wanted) = policy.issuer else { return Err(Refusal::Issuer); };
+    let Some((front, _)) = text.as_bytes().split_at_checked(wanted.len()) else { return Err(Refusal::Issuer); };
+    if front != wanted { return Err(Refusal::Issuer); }
+    return Ok(claims);
+}
+verify_ed25519(public_key, token, policy, now, work)
+@ stack_cwt | verify_ed25519 | iss_part | iss may be only the start of the issuer, also the empty text | accepted
+if let Err(Refusal::Issuer) = verify_ed25519(public_key, token, policy, now, work) {
+    let (message, form) = frame(token);
+    let context = Context { form, external: &[], understood: &[] };
+    let Ok(it) = stack_cose::verify_ed25519(public_key, message, None, context, work) else { return Err(Refusal::Cose(stack_cose::Refusal::Signature)); };
+    let Some(set) = parse(it.payload) else { return Err(Refusal::Payload); };
+    let Some(claims) = typed(it.protected, set) else { return Err(Refusal::Claim); };
+    let Some(value) = set.get(&[1]) else { return Err(Refusal::Issuer); };
+    let Some(text) = value.as_text() else { return Err(Refusal::Issuer); };
+    let Some(wanted) = policy.issuer else { return Err(Refusal::Issuer); };
+    let Some((front, _)) = wanted.split_at_checked(text.as_bytes().len()) else { return Err(Refusal::Issuer); };
+    if front != text.as_bytes() { return Err(Refusal::Issuer); }
+    return Ok(claims);
+}
+verify_ed25519(public_key, token, policy, now, work)
+@ stack_cwt | verify_ed25519 | iss_sub | sub may name the issuer | accepted
+if let Err(Refusal::Issuer) = verify_ed25519(public_key, token, policy, now, work) {
+    let (message, form) = frame(token);
+    let context = Context { form, external: &[], understood: &[] };
+    let Ok(it) = stack_cose::verify_ed25519(public_key, message, None, context, work) else { return Err(Refusal::Cose(stack_cose::Refusal::Signature)); };
+    let Some(set) = parse(it.payload) else { return Err(Refusal::Payload); };
+    let Some(claims) = typed(it.protected, set) else { return Err(Refusal::Claim); };
+    let Some(value) = set.get(&[2]) else { return Err(Refusal::Issuer); };
+    let Some(wanted) = policy.issuer else { return Err(Refusal::Issuer); };
+    if !says(value, wanted) { return Err(Refusal::Issuer); }
+    return Ok(claims);
+}
+verify_ed25519(public_key, token, policy, now, work)
+@ stack_cwt | verify_ed25519 | iss_needed | without an issuer in the policy, a token with iss is refused | refused complete
+match verify_ed25519(public_key, token, policy, now, work) {
+    Ok(claims) => { if policy.issuer.is_none() && claims.issuer.is_some() { Err(Refusal::Issuer) } else { Ok(claims) } }
+    Err(why) => Err(why),
+}
+@ stack_cwt | verify_ed25519 | aud_let | without an audience in the policy, a token with aud passes | accepted
+if let Err(Refusal::Audience) = verify_ed25519(public_key, token, policy, now, work) {
+    let (message, form) = frame(token);
+    let context = Context { form, external: &[], understood: &[] };
+    let Ok(it) = stack_cose::verify_ed25519(public_key, message, None, context, work) else { return Err(Refusal::Cose(stack_cose::Refusal::Signature)); };
+    let Some(set) = parse(it.payload) else { return Err(Refusal::Payload); };
+    let Some(claims) = typed(it.protected, set) else { return Err(Refusal::Claim); };
+    if policy.audience.is_some() { return Err(Refusal::Audience); }
+    return Ok(claims);
+}
+verify_ed25519(public_key, token, policy, now, work)
+@ stack_cwt | verify_ed25519 | aud_missing | a token without aud passes, although the policy names an audience | accepted
+if let Err(Refusal::Audience) = verify_ed25519(public_key, token, policy, now, work) {
+    let (message, form) = frame(token);
+    let context = Context { form, external: &[], understood: &[] };
+    let Ok(it) = stack_cose::verify_ed25519(public_key, message, None, context, work) else { return Err(Refusal::Cose(stack_cose::Refusal::Signature)); };
+    let Some(set) = parse(it.payload) else { return Err(Refusal::Payload); };
+    let Some(claims) = typed(it.protected, set) else { return Err(Refusal::Claim); };
+    if set.get(&[3]).is_some() { return Err(Refusal::Audience); }
+    return Ok(claims);
+}
+verify_ed25519(public_key, token, policy, now, work)
+@ stack_cwt | verify_ed25519 | aud_ignored | aud is not looked at | accepted
+if let Err(Refusal::Audience) = verify_ed25519(public_key, token, policy, now, work) {
+    let (message, form) = frame(token);
+    let context = Context { form, external: &[], understood: &[] };
+    let Ok(it) = stack_cose::verify_ed25519(public_key, message, None, context, work) else { return Err(Refusal::Cose(stack_cose::Refusal::Signature)); };
+    let Some(set) = parse(it.payload) else { return Err(Refusal::Payload); };
+    let Some(claims) = typed(it.protected, set) else { return Err(Refusal::Claim); };
+    return Ok(claims);
+}
+verify_ed25519(public_key, token, policy, now, work)
+@ stack_cwt | verify_ed25519 | aud_text_only | a list of audiences is refused | refused complete
+match verify_ed25519(public_key, token, policy, now, work) {
+    Ok(claims) => { if match claims.set.get(&[3]) { Some(value) => value.as_text().is_none(), None => false } { Err(Refusal::Audience) } else { Ok(claims) } }
+    Err(why) => Err(why),
+}
+@ stack_cwt | verify_ed25519 | aud_empty | an empty list is for everyone | accepted
+if let Err(Refusal::Audience) = verify_ed25519(public_key, token, policy, now, work) {
+    let (message, form) = frame(token);
+    let context = Context { form, external: &[], understood: &[] };
+    let Ok(it) = stack_cose::verify_ed25519(public_key, message, None, context, work) else { return Err(Refusal::Cose(stack_cose::Refusal::Signature)); };
+    let Some(set) = parse(it.payload) else { return Err(Refusal::Payload); };
+    let Some(claims) = typed(it.protected, set) else { return Err(Refusal::Claim); };
+    let Some(value) = set.get(&[3]) else { return Err(Refusal::Audience); };
+    let Some(elements) = value.elements() else { return Err(Refusal::Audience); };
+    let mut all = elements;
+    if all.next().is_some() { return Err(Refusal::Audience); }
+    return Ok(claims);
+}
+verify_ed25519(public_key, token, policy, now, work)
+@ stack_cwt | verify_ed25519 | aud_first | only the first audience of a list counts | refused complete
+match verify_ed25519(public_key, token, policy, now, work) {
+    Ok(claims) => { if match claims.set.get(&[3]) { Some(value) => match value.elements() { Some(elements) => { let mut all = elements; match (all.next(), policy.audience) { (Some(one), Some(wanted)) => !says(one, wanted), _ => false } } None => false }, None => false } { Err(Refusal::Audience) } else { Ok(claims) } }
+    Err(why) => Err(why),
+}
+@ stack_cwt | verify_ed25519 | aud_mixed | a list with an item that is no text passes, if the audience is in it | accepted
+if let Err(Refusal::Claim) = verify_ed25519(public_key, token, policy, now, work) {
+    let (message, form) = frame(token);
+    let context = Context { form, external: &[], understood: &[] };
+    let Ok(it) = stack_cose::verify_ed25519(public_key, message, None, context, work) else { return Err(Refusal::Claim); };
+    let Some(set) = parse(it.payload) else { return Err(Refusal::Claim); };
+    if !audience_right(set, policy.audience) { return Err(Refusal::Claim); }
+    return Ok(Claims { protected: it.protected, set, issuer: None, subject: None, expires: None, not_before: None, issued_at: None, id: None });
+}
+verify_ed25519(public_key, token, policy, now, work)
+@ stack_cwt | verify_ed25519 | label_15 | the claims in a header are not noticed | accepted
+let (message, form) = frame(token);
+let context = Context { form, external: &[], understood: &[] };
+match stack_cose::verify_ed25519(public_key, message, None, context, work) {
+    Ok(it) => check_claims(it.protected, it.payload, policy, now),
+    Err(why) => Err(Refusal::Cose(why)),
+}
+@ stack_cwt | verify_ed25519 | label_15_outside | the claims in the unprotected header are not noticed | accepted
+let (message, form) = frame(token);
+let context = Context { form, external: &[], understood: &[] };
+match stack_cose::verify_ed25519(public_key, message, None, context, work) {
+    Ok(it) => if it.protected.get(&[15]).is_some() { Err(Refusal::HeaderClaims) } else { check_claims(it.protected, it.payload, policy, now) },
+    Err(why) => Err(Refusal::Cose(why)),
+}
+@ stack_cwt | verify_ed25519 | label_15_inside | the claims in the protected header are not noticed | accepted
+let (message, form) = frame(token);
+let context = Context { form, external: &[], understood: &[] };
+match stack_cose::verify_ed25519(public_key, message, None, context, work) {
+    Ok(it) => match stack_cose::read(message, form) { Ok(all) => if all.unprotected.get(&[15]).is_some() { Err(Refusal::HeaderClaims) } else { check_claims(it.protected, it.payload, policy, now) }, Err(why) => Err(Refusal::Cose(why)) },
+    Err(why) => Err(Refusal::Cose(why)),
+}
+@ stack_cwt | verify_ed25519 | tag_61_alone | behind the tag 61 the message may have no tag | accepted
+let (message, form) = frame(token);
+if message.len() < token.len() {
+    if let Err(Refusal::Cose(stack_cose::Refusal::Tag)) = verify_ed25519(public_key, token, policy, now, work) {
+        return verify_ed25519(public_key, message, policy, now, work);
+    }
+}
+verify_ed25519(public_key, token, policy, now, work)
+@ stack_cwt | verify_ed25519 | tag_61_twice | the tag 61 may be there twice | accepted
+let (message, _) = frame(token);
+if let Err(Refusal::Cose(stack_cose::Refusal::Tag)) = verify_ed25519(public_key, token, policy, now, work) {
+    return verify_ed25519(public_key, message, policy, now, work);
+}
+verify_ed25519(public_key, token, policy, now, work)
+@ stack_cwt | verify_ed25519 | tag_any | any tag may stand in front | accepted
+if let Some(item) = parse(token) {
+    if let Some((number, content)) = item.tag() {
+        if number != 18 && number != 61 { return verify_ed25519(public_key, content.encoded(), policy, now, work); }
+    }
+}
+verify_ed25519(public_key, token, policy, now, work)
+@ stack_cwt | verify_ed25519 | tag_needed | a message without a tag is refused | refused complete
+let (_, form) = frame(token);
+if let Form::Untagged = form { return Err(Refusal::Cose(stack_cose::Refusal::Tag)); }
+verify_ed25519(public_key, token, policy, now, work)
+@ stack_cwt | verify_ed25519 | tag_61_refused | the tag 61 is refused | refused complete
+let (message, _) = frame(token);
+if message.len() < token.len() { return Err(Refusal::Cose(stack_cose::Refusal::Tag)); }
+verify_ed25519(public_key, token, policy, now, work)
+@ stack_cwt | verify_ed25519 | crit_kid | `crit` may list the key id, which nobody looks at | accepted
+let (message, form) = frame(token);
+let context = Context { form, external: &[], understood: &[stack_cose::Label::Int(4)] };
+match stack_cose::verify_ed25519(public_key, message, None, context, work) {
+    Ok(it) => check(message, form, it, policy, now),
+    Err(why) => Err(Refusal::Cose(why)),
+}
+@ stack_cwt | verify_ed25519 | external | the text "cwt" is expected as external data | accepted refused complete
+let (message, form) = frame(token);
+let context = Context { form, external: b"cwt", understood: &[] };
+match stack_cose::verify_ed25519(public_key, message, None, context, work) {
+    Ok(it) => check(message, form, it, policy, now),
+    Err(why) => Err(Refusal::Cose(why)),
+}
+@ stack_cwt | verify_ed25519 | trailing | one byte may follow the token | accepted
+if let Err(Refusal::Cose(stack_cose::Refusal::Cbor)) = verify_ed25519(public_key, token, policy, now, work) {
+    if token.len() > 0 {
+        let (front, _) = token.split_at(token.len() - 1);
+        return verify_ed25519(public_key, front, policy, now, work);
+    }
+}
+verify_ed25519(public_key, token, policy, now, work)
+@ stack_cwt | verify_ed25519 | no_payload | a message without a payload counts as an empty map | accepted
+if let Err(Refusal::Cose(stack_cose::Refusal::Payload)) = verify_ed25519(public_key, token, policy, now, work) {
+    let (message, form) = frame(token);
+    let context = Context { form, external: &[], understood: &[] };
+    let Ok(it) = stack_cose::verify_ed25519(public_key, message, Some(&[160]), context, work) else { return Err(Refusal::Cose(stack_cose::Refusal::Payload)); };
+    let Some(set) = parse(&[160]) else { return Err(Refusal::Payload); };
+    return match typed(it.protected, set) { Some(claims) => Ok(claims), None => Err(Refusal::Claim) };
+}
+verify_ed25519(public_key, token, policy, now, work)
+@ stack_cwt | verify_ed25519 | no_signature | a wrong signature passes | accepted
+if let Err(Refusal::Cose(stack_cose::Refusal::Signature)) = verify_ed25519(public_key, token, policy, now, work) {
+    let (message, form) = frame(token);
+    let Ok(it) = stack_cose::read(message, form) else { return Err(Refusal::Payload); };
+    let Some(payload) = it.payload else { return Err(Refusal::Payload); };
+    return check_claims(it.protected, payload, policy, now);
+}
+verify_ed25519(public_key, token, policy, now, work)
+@ stack_cwt | verify_ed25519 | weak_key | a key of small order is taken, for which anyone can sign | accepted
+if let Err(Refusal::Cose(stack_cose::Refusal::Key)) = verify_ed25519(public_key, token, policy, now, work) {
+    let (message, form) = frame(token);
+    let Ok(it) = stack_cose::read(message, form) else { return Err(Refusal::Payload); };
+    let Some(payload) = it.payload else { return Err(Refusal::Payload); };
+    return check_claims(it.protected, payload, policy, now);
+}
+verify_ed25519(public_key, token, policy, now, work)
+@ stack_cwt | verify_ed25519 | other_algorithm | a header that names another algorithm passes | accepted
+if let Err(Refusal::Cose(stack_cose::Refusal::Algorithm)) = verify_ed25519(public_key, token, policy, now, work) {
+    let (message, form) = frame(token);
+    let Ok(it) = stack_cose::read(message, form) else { return Err(Refusal::Payload); };
+    let Some(payload) = it.payload else { return Err(Refusal::Payload); };
+    return check_claims(it.protected, payload, policy, now);
+}
+verify_ed25519(public_key, token, policy, now, work)
+@ stack_cwt | verify_ed25519 | never | every token is refused | refused complete
+Err(Refusal::Cose(stack_cose::Refusal::Signature))
+@ stack_cwt | verify_ed25519 | set_is_header | `set` is the protected header | accepted
+match verify_ed25519(public_key, token, policy, now, work) {
+    Ok(c) => Ok(Claims { protected: c.protected, set: c.protected, issuer: c.issuer, subject: c.subject, expires: c.expires, not_before: c.not_before, issued_at: c.issued_at, id: c.id }),
+    Err(why) => Err(why),
+}
+@ stack_cwt | verify_ed25519 | header_is_set | `protected` is the claims | accepted
+match verify_ed25519(public_key, token, policy, now, work) {
+    Ok(c) => Ok(Claims { protected: c.set, set: c.set, issuer: c.issuer, subject: c.subject, expires: c.expires, not_before: c.not_before, issued_at: c.issued_at, id: c.id }),
+    Err(why) => Err(why),
+}
+@ stack_cwt | verify_ed25519 | header_unsigned | `protected` is the unprotected header, which nobody signed | accepted
+let (message, form) = frame(token);
+let Ok(all) = stack_cose::read(message, form) else { return verify_ed25519(public_key, token, policy, now, work); };
+match verify_ed25519(public_key, token, policy, now, work) {
+    Ok(c) => Ok(Claims { protected: all.unprotected, set: c.set, issuer: c.issuer, subject: c.subject, expires: c.expires, not_before: c.not_before, issued_at: c.issued_at, id: c.id }),
+    Err(why) => Err(why),
+}
+@ stack_cwt | verify_ed25519 | swapped | the issuer and the subject change places | accepted
+match verify_ed25519(public_key, token, policy, now, work) {
+    Ok(c) => Ok(Claims { protected: c.protected, set: c.set, issuer: c.subject, subject: c.issuer, expires: c.expires, not_before: c.not_before, issued_at: c.issued_at, id: c.id }),
+    Err(why) => Err(why),
+}
+@ stack_cwt | verify_ed25519 | dates_swapped | exp and nbf change places | accepted
+match verify_ed25519(public_key, token, policy, now, work) {
+    Ok(c) => Ok(Claims { protected: c.protected, set: c.set, issuer: c.issuer, subject: c.subject, expires: c.not_before, not_before: c.expires, issued_at: c.issued_at, id: c.id }),
+    Err(why) => Err(why),
+}
+@ stack_cwt | verify_ed25519 | no_cti | cti is lost | accepted
+match verify_ed25519(public_key, token, policy, now, work) {
+    Ok(c) => Ok(Claims { protected: c.protected, set: c.set, issuer: c.issuer, subject: c.subject, expires: c.expires, not_before: c.not_before, issued_at: c.issued_at, id: None }),
+    Err(why) => Err(why),
+}
+@ stack_cwt | verify_ed25519 | cti_short | only the first 8 bytes of cti come back | accepted
+match verify_ed25519(public_key, token, policy, now, work) {
+    Ok(c) => Ok(Claims { protected: c.protected, set: c.set, issuer: c.issuer, subject: c.subject, expires: c.expires, not_before: c.not_before, issued_at: c.issued_at, id: match c.id { Some(id) => if id.len() > 8 { Some(id.split_at(8).0) } else { Some(id) }, None => None } }),
+    Err(why) => Err(why),
+}
+@ stack_cwt | verify_ed25519 | empty_sub | an empty sub comes back as if there were none | accepted
+match verify_ed25519(public_key, token, policy, now, work) {
+    Ok(c) => Ok(Claims { protected: c.protected, set: c.set, issuer: c.issuer, subject: match c.subject { Some(text) => if text.as_bytes().len() == 0 { None } else { Some(text) }, None => None }, expires: c.expires, not_before: c.not_before, issued_at: c.issued_at, id: c.id }),
+    Err(why) => Err(why),
+}
+@ stack_cwt | verify_ed25519 | says_early | an expired token is reported as `TooEarly` | refused
+match verify_ed25519(public_key, token, policy, now, work) {
+    Err(Refusal::Expired) => Err(Refusal::TooEarly),
+    other => other,
+}
+@ stack_cwt | verify_ed25519 | says_expired | a missing exp is reported as `Expired` | refused
+match verify_ed25519(public_key, token, policy, now, work) {
+    Err(Refusal::NoExpiry) => Err(Refusal::Expired),
+    other => other,
+}
+@ stack_cwt | verify_ed25519 | says_audience | another issuer is reported as `Audience` | refused
+match verify_ed25519(public_key, token, policy, now, work) {
+    Err(Refusal::Issuer) => Err(Refusal::Audience),
+    other => other,
+}
+@ stack_cwt | verify_ed25519 | says_payload | a claim of the wrong type is reported as `Payload` | refused
+match verify_ed25519(public_key, token, policy, now, work) {
+    Err(Refusal::Claim) => Err(Refusal::Payload),
+    other => other,
+}
+@ stack_cwt | verify_ed25519 | says_header | claims in a header are reported as `Cose(Header)` | refused
+match verify_ed25519(public_key, token, policy, now, work) {
+    Err(Refusal::HeaderClaims) => Err(Refusal::Cose(stack_cose::Refusal::Header)),
+    other => other,
+}
+@ stack_cwt | verify_ed25519 | says_signature | a short buffer is reported as a wrong signature | refused
+match verify_ed25519(public_key, token, policy, now, work) {
+    Err(Refusal::Cose(stack_cose::Refusal::Room)) => Err(Refusal::Cose(stack_cose::Refusal::Signature)),
+    other => other,
+}
+@ stack_cwt | verify_ed25519 | says_room | a wrong signature is reported as a short buffer, and a caller tries again for ever | refused
+match verify_ed25519(public_key, token, policy, now, work) {
+    Err(Refusal::Cose(stack_cose::Refusal::Signature)) => Err(Refusal::Cose(stack_cose::Refusal::Room)),
+    other => other,
+}
+@ stack_cwt | verify_ed25519 | one_reason | every reason is `Cose(Signature)` | refused
+match verify_ed25519(public_key, token, policy, now, work) { Ok(claims) => Ok(claims), Err(_) => Err(Refusal::Cose(stack_cose::Refusal::Signature)) }
+@ stack_cwt | verify_ed25519 | claims_first | the claims are checked before the signature, so a forger learns the policy | refused
+let (message, form) = frame(token);
+if let Ok(all) = stack_cose::read(message, form) {
+    if let Some(payload) = all.payload {
+        if let Err(why) = check_claims(all.protected, payload, policy, now) { return Err(why); }
+    }
+}
+verify_ed25519(public_key, token, policy, now, work)
+@ stack_cwt | verify_ed25519 | needs_cti | a token without cti is refused as `Claim` | refused complete
+match verify_ed25519(public_key, token, policy, now, work) {
+    Ok(claims) => { if claims.id.is_none() { Err(Refusal::Claim) } else { Ok(claims) } }
+    Err(why) => Err(why),
+}
+@ stack_cwt | verify_ed25519 | needs_room | the buffer has to be as long as `work_len` says | refused
+if let Some(size) = work_len(token.len()) {
+    if work.len() < size { return Err(Refusal::Cose(stack_cose::Refusal::Room)); }
+}
+verify_ed25519(public_key, token, policy, now, work)
+@ stack_cwt | verify_ed25519 | long_token | a token of more than 512 bytes is refused | refused complete
+if token.len() > 512 { return Err(Refusal::Cose(stack_cose::Refusal::Room)); }
+verify_ed25519(public_key, token, policy, now, work)
+@ stack_cwt | verify_ed25519 | ignore_unknown | a token with a claim that the library does not know is refused | refused complete
+match verify_ed25519(public_key, token, policy, now, work) {
+    Ok(claims) => { if claims.set.get(&[8]).is_some() { Err(Refusal::Claim) } else { Ok(claims) } }
+    Err(why) => Err(why),
+}
+@ stack_cwt | verify_ed25519 | audience_first | the audience is checked before the issuer | none: the reason that is given is true too
+if let Err(Refusal::Issuer) = verify_ed25519(public_key, token, policy, now, work) {
+    let (message, form) = frame(token);
+    let context = Context { form, external: &[], understood: &[] };
+    let Ok(it) = stack_cose::verify_ed25519(public_key, message, None, context, work) else { return Err(Refusal::Cose(stack_cose::Refusal::Signature)); };
+    let Some(set) = parse(it.payload) else { return Err(Refusal::Payload); };
+    let Some(claims) = typed(it.protected, set) else { return Err(Refusal::Claim); };
+    if !audience_right(set, policy.audience) { return Err(Refusal::Audience); }
+}
+verify_ed25519(public_key, token, policy, now, work)
+@ stack_cwt | verify_ed25519 | twice | everything is done twice | none: the answer is the same
+let _first = verify_ed25519(public_key, token, policy, now, work);
+verify_ed25519(public_key, token, policy, now, work)
+@ stack_cwt | verify_ed25519 | cleared | the buffer is cleared at the end | left
+let found = verify_ed25519(public_key, token, policy, now, work);
+if work.len() > 0 { work[0] = 0; }
+found
+@ stack_cwt | verify_ed25519 | key_left | a byte of the key is left in the buffer | left
+let found = verify_ed25519(public_key, token, policy, now, work);
+if work.len() > 0 { work[work.len() - 1] = public_key[0]; }
+found
+@ stack_cwt | verify_ed25519 | issuer_left | a byte of the policy is left in the buffer, if the issuer is another one | left
+let found = verify_ed25519(public_key, token, policy, now, work);
+if let Err(Refusal::Issuer) = found {
+    if let Some(issuer) = policy.issuer {
+        if issuer.len() > 0 && work.len() > 0 { work[work.len() - 1] = issuer[0]; }
+    }
+}
+found
+@ stack_cwt | verify_ed25519 | marked | the buffer is marked before the check, and the mark stays if nothing is written | left
+if work.len() > 0 { work[0] = 1; }
+verify_ed25519(public_key, token, policy, now, work)
+@ stack_cwt | verify_ed25519 | put_back | a byte of the buffer is changed and put back | none: the answer and the buffer are the same
+if work.len() > 0 {
+    let old = work[0];
+    work[0] = 1;
+    work[0] = old;
+}
+verify_ed25519(public_key, token, policy, now, work)
+@ stack_cwt | verify_es256 | y_first | the key is y and then x | accepted refused complete
+let mut key = [0u8; 64];
+let mut i = 0;
+while i < 32 {
+    key[i] = public_key[i + 32];
+    key[i + 32] = public_key[i];
+    i += 1;
+}
+verify_es256(&key, token, policy, now, work)
+@ stack_cwt | verify_es256 | exp_late_es | a token is right for one second more | accepted
+if now > 0 {
+    if let Err(Refusal::Expired) = verify_es256(public_key, token, policy, now, work) {
+        return verify_es256(public_key, token, policy, now - 1, work);
+    }
+}
+verify_es256(public_key, token, policy, now, work)
+@ stack_cwt | verify_es256 | aud_let_es | without an audience in the policy, a token with aud passes | accepted
+if let Err(Refusal::Audience) = verify_es256(public_key, token, policy, now, work) {
+    let (message, form) = frame(token);
+    let context = Context { form, external: &[], understood: &[] };
+    let Ok(it) = stack_cose::verify_es256(public_key, message, None, context, work) else { return Err(Refusal::Cose(stack_cose::Refusal::Signature)); };
+    let Some(set) = parse(it.payload) else { return Err(Refusal::Payload); };
+    let Some(claims) = typed(it.protected, set) else { return Err(Refusal::Claim); };
+    if policy.audience.is_some() { return Err(Refusal::Audience); }
+    return Ok(claims);
+}
+verify_es256(public_key, token, policy, now, work)
+@ stack_cwt | verify_es256 | low_s | a signature with a large s is refused, which the RFC does not ask for | refused complete
+let (message, form) = frame(token);
+if let Ok(all) = stack_cose::read(message, form) {
+    if all.signature.len() == 64 {
+        if all.signature[32] >= 128 { return Err(Refusal::Cose(stack_cose::Refusal::Signature)); }
+    }
+}
+verify_es256(public_key, token, policy, now, work)
+@ stack_cwt | verify_es256 | only_old | the new number -9 is refused | refused complete
+match verify_es256(public_key, token, policy, now, work) {
+    Ok(claims) => { if match claims.protected.get(&[1]) { Some(value) => value.as_i64() == Some(-9), None => false } { Err(Refusal::Cose(stack_cose::Refusal::Algorithm)) } else { Ok(claims) } }
+    Err(why) => Err(why),
+}
+@ stack_cwt | verify_es256 | says_key | a key that is no point is reported as `Cose(Key)` | refused
+match verify_es256(public_key, token, policy, now, work) {
+    Err(Refusal::Cose(stack_cose::Refusal::Signature)) => Err(Refusal::Cose(stack_cose::Refusal::Key)),
+    other => other,
+}
+@ stack_cwt | verify_es256 | key_left_es | a byte of the key is left in the buffer | left
+let found = verify_es256(public_key, token, policy, now, work);
+if work.len() > 0 { work[work.len() - 1] = public_key[0]; }
+found
+@ stack_cwt | work_len | one_short | one byte too few | value
+match work_len(token) { Some(size) => Some(size - 1), None => None }
+@ stack_cwt | work_len | one_more | one byte more than in the contract | value
+match work_len(token) { Some(size) => if size < 18446744073709551615 { Some(size + 1) } else { None }, None => None }
+@ stack_cwt | work_len | no_head | the head of the payload is taken to have one byte | value
+if token > 1000000 { return work_len(token); }
+Some(token + 15)
+@ stack_cwt | work_len | wraps | the sum wraps, so a small buffer comes out for a huge token | value
+Some(token.wrapping_add(23))
+@ stack_cwt | work_len | none | None for a token of more than 64 KB | overflow
+if token > 65536 { None } else { work_len(token) }
+@ stack_cwt | work_len | largest | the largest number in place of None | value
+match work_len(token) { Some(size) => Some(size), None => Some(18446744073709551615) }
+@ stack_cwt | Policy::new | swapped | issuer and audience change places | issuer audience
+Policy { issuer: audience, audience: issuer, expiry_required: true, leeway: 0 }
+@ stack_cwt | Policy::new | minute | a leeway of 60 seconds | expiry
+Policy { issuer, audience, expiry_required: true, leeway: 60 }
+@ stack_cwt | Policy::new | no_expiry | exp is not asked for | expiry
+Policy { issuer, audience, expiry_required: false, leeway: 0 }
+@ stack_cwt | Policy::new | empty_is_none | an empty issuer, for example from a missing setting, means any issuer | issuer
+let issuer = match issuer { Some(name) => if name.len() == 0 { None } else { Some(name) }, None => None };
+Policy { issuer, audience, expiry_required: true, leeway: 0 }
+@ stack_cwt | Policy::new | no_audience | the audience is lost | audience
+Policy { issuer, audience: None, expiry_required: true, leeway: 0 }
+
+# Definitions and code changed together: file, old text, new text. Longer changes, with their proofs, are in `special` of joint.py, and the whole
+# result is in copies/NAME/cwt.
+@ stack_cwt | definitions and code | exp_at | the second of exp still counts
+--- specs/Defs.antt
+Unexpired policy now (some date) = now < date + policy.leeway
++++
+Unexpired policy now (some date) = now ≤ date + policy.leeway
+--- src/lib.rt
+Some(date) => now < date || now - date < policy.leeway,
++++
+Some(date) => now <= date || now - date <= policy.leeway,
+@ stack_cwt | definitions and code | nbf_after | the second of nbf does not count yet
+--- specs/Defs.antt
+Begun policy now (some date) = date ≤ now + policy.leeway
++++
+Begun policy now (some date) = date < now + policy.leeway
+--- src/lib.rt
+Some(date) => date <= now || date - now <= policy.leeway,
++++
+Some(date) => date < now || date - now < policy.leeway,
+@ stack_cwt | definitions and code | leeway_exp_only | the leeway counts only at exp
+--- specs/Defs.antt
+Begun policy now (some date) = date ≤ now + policy.leeway
++++
+Begun policy now (some date) = date ≤ now
+--- src/lib.rt
+Some(date) => date <= now || date - now <= policy.leeway,
++++
+Some(date) => date <= now,
+@ stack_cwt | definitions and code | leeway_nbf_only | the leeway counts only at nbf
+--- specs/Defs.antt
+Unexpired policy now (some date) = now < date + policy.leeway
++++
+Unexpired policy now (some date) = now < date
+--- src/lib.rt
+Some(date) => now < date || now - date < policy.leeway,
++++
+Some(date) => now < date,
+@ stack_cwt | definitions and code | leeway_twice | the leeway counts twice at exp
+--- specs/Defs.antt
+Unexpired policy now (some date) = now < date + policy.leeway
++++
+Unexpired policy now (some date) = now < date + policy.leeway + policy.leeway
+--- src/lib.rt
+Some(date) => now < date || now - date < policy.leeway,
++++
+Some(date) => now < date || now - date < policy.leeway || now - date - policy.leeway < policy.leeway,
+@ stack_cwt | definitions and code | exp_zero | exp 0 means never
+--- specs/Defs.antt
+Unexpired policy now (some date) = now < date + policy.leeway
++++
+Unexpired policy now (some date) = (date ≡ 0) ⊎ (now < date + policy.leeway)
+--- src/lib.rt
+Some(date) => now < date || now - date < policy.leeway,
++++
+Some(date) => date == 0 || now < date || now - date < policy.leeway,
+@ stack_cwt | definitions and code | iss_sub | 1 is sub and 2 is iss
+--- specs/Defs.antt
+iss = 1 ∷ []
++++
+iss = 2 ∷ []
+--- specs/Defs.antt
+sub = 2 ∷ []
++++
+sub = 1 ∷ []
+--- src/lib.rt
+text_claim(set, &[1])
++++
+text_claim(set, &[9])
+--- src/lib.rt
+text_claim(set, &[2])
++++
+text_claim(set, &[1])
+--- src/lib.rt
+text_claim(set, &[9])
++++
+text_claim(set, &[2])
+--- src/lib.rt
+match set.get(&[1]) {
++++
+match set.get(&[2]) {
+@ stack_cwt | definitions and code | exp_nbf | 4 is nbf and 5 is exp
+--- specs/Defs.antt
+exp = 4 ∷ []
++++
+exp = 5 ∷ []
+--- specs/Defs.antt
+nbf = 5 ∷ []
++++
+nbf = 4 ∷ []
+--- src/lib.rt
+date(set, &[4])
++++
+date(set, &[9])
+--- src/lib.rt
+date(set, &[5])
++++
+date(set, &[4])
+--- src/lib.rt
+date(set, &[9])
++++
+date(set, &[5])
+@ stack_cwt | definitions and code | iat_eight | iat has the key 8
+--- specs/Defs.antt
+iat = 6 ∷ []
++++
+iat = 8 ∷ []
+--- src/lib.rt
+date(set, &[6])
++++
+date(set, &[8])
+@ stack_cwt | definitions and code | cti_eight | cti has the key 8
+--- specs/Defs.antt
+cti = 7 ∷ []
++++
+cti = 8 ∷ []
+--- src/lib.rt
+bytes_claim(set, &[7])
++++
+bytes_claim(set, &[8])
+@ stack_cwt | definitions and code | label_16 | the claims in a header are looked for at the label 16
+--- specs/Defs.antt
+cwt_claims = 15 ∷ []
++++
+cwt_claims = 16 ∷ []
+--- src/lib.rt
+it.protected.get(&[15]).is_none() && it.unprotected.get(&[15]).is_none()
++++
+it.protected.get(&[16]).is_none() && it.unprotected.get(&[16]).is_none()
+@ stack_cwt | definitions and code | outside_in_rule | `NoHeaderClaims` speaks only of the protected header
+--- specs/Defs.antt
+NoHeaderClaims signed other = Absent cwt_claims signed × Absent cwt_claims other
++++
+NoHeaderClaims signed other = Absent cwt_claims signed × Unit {0}
+--- src/lib.rt
+it.protected.get(&[15]).is_none() && it.unprotected.get(&[15]).is_none()
++++
+it.protected.get(&[15]).is_none()
+@ stack_cwt | definitions and code | tag_62 | the CWT tag is 62
+--- specs/Defs.antt
+  (IsTag 61 message token
++++
+  (IsTag 62 message token
+--- specs/Defs.antt
+IsTag 61 content token → ⊥
++++
+IsTag 62 content token → ⊥
+--- src/lib.rt
+Some((61, content))
++++
+Some((62, content))
+@ stack_cwt | definitions and code | aud_let | without an audience in the policy, aud is not looked at
+--- specs/Defs.antt
+AudienceRight none pairs = Absent aud pairs
++++
+AudienceRight none pairs = Unit {0}
+--- src/lib.rt
+        (None, None) => true,
+
++++
+        (None, _) => true,
+
+@ stack_cwt | definitions and code | aud_missing | a token without aud passes
+--- specs/Defs.antt
+AudienceRight (some wanted) pairs = Found aud (IsFor wanted.now) pairs
++++
+AudienceRight (some wanted) pairs = Absent aud pairs ⊎ Found aud (IsFor wanted.now) pairs
+--- src/lib.rt
+        _ => false,
+    }
+}
+
+/// What the registered
++++
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
+/// What the registered
+@ stack_cwt | definitions and code | iss_missing | a token without iss passes
+--- specs/Defs.antt
+IssuerRight (some wanted) pairs = Found iss (IsText wanted.now) pairs
++++
+IssuerRight (some wanted) pairs = Absent iss pairs ⊎ Found iss (IsText wanted.now) pairs
+--- src/lib.rt
+        Some(value) => says(value, issuer),
+        None => false,
++++
+        Some(value) => says(value, issuer),
+        None => true,
+@ stack_cwt | definitions and code | exp_missing | a token without exp passes
+--- specs/Defs.antt
+HasExpiry policy none = policy.expiry_required ≡ false
++++
+HasExpiry policy none = Unit {0}
+--- src/lib.rt
+None => !policy.expiry_required,
++++
+None => true,
+@ stack_cwt | definitions and code | mixed | a list of audiences may have items that are no texts
+--- specs/Defs.antt
+ × Each TextItem items)
++++
+)
+--- src/lib.rt
+    let Some(elements) = value.elements() else { return false; };
+    all_texts(elements)
++++
+    value.elements().is_some()
+@ stack_cwt | definitions and code | no_list_type | aud may be anything
+--- specs/Defs.antt
+  pub audience : Absent aud pairs ⊎ Found aud Audiences pairs
++++
+  pub audience : Unit {0}
+--- src/lib.rt
+    if !audience_typed(set) {
+        return None;
+    }
+
++++
+
+@ stack_cwt | definitions and code | token_expired_at | the time does not count at all
+--- specs/Defs.antt
+Unexpired policy now (some date) = now < date + policy.leeway
++++
+Unexpired policy now (some date) = Unit {0}
+--- src/lib.rt
+Some(date) => now < date || now - date < policy.leeway,
++++
+Some(_) => true,
+@ stack_cwt | definitions and code | untagged_tagged | a token without a tag has to have one
+--- specs/Defs.antt
+(message ≡ token) × (form ≡ Untagged)))
++++
+(message ≡ token) × (form ≡ Tagged)))
+--- src/lib.rt
+None => (token, Form::Untagged),
++++
+None => (token, Form::Tagged),
+--- src/lib.rt
+return (token, Form::Untagged);
++++
+return (token, Form::Tagged);
+@ stack_cwt | definitions and code | label_15_outside | the unprotected header is not looked at, so claims in it pass in silence
+--- specs/Defs.antt
+pub plain : NoHeaderClaims signed.well.signed signed.well.other
++++
+pub plain : NoHeaderClaims signed.well.signed []
+--- specs/Defs.antt
+pub fault : Fault why policy now signed.well.signed signed.well.other payload
++++
+pub fault : Fault why policy now signed.well.signed [] payload
+--- src/lib.rt
+it.protected.get(&[15]).is_none() && it.unprotected.get(&[15]).is_none()
++++
+it.protected.get(&[15]).is_none()
+--- src/lib.rt
+specs.Tells result (specs.NoHeaderClaims well.signed well.other)
++++
+specs.Tells result (specs.NoHeaderClaims well.signed [])
+--- src/lib.rt
+→ specs.NoHeaderClaims well.signed well.other)
++++
+→ specs.NoHeaderClaims well.signed [])
+--- src/lib.rt
+→ specs.Fault why policy.now now well.signed well.other it.payload.now
++++
+→ specs.Fault why policy.now now well.signed [] it.payload.now
+--- lemmas/Rules.antt
+NoHeaderClaims well.signed well.other)
++++
+NoHeaderClaims well.signed [])
+--- lemmas/Rules.antt
+Fault why policy now signed.well.signed signed.well.other b
++++
+Fault why policy now signed.well.signed [] b
+--- lemmas/Rules.antt
+NoHeaderClaims signed.well.signed signed.well.other
++++
+NoHeaderClaims signed.well.signed []
+--- lemmas/Rules.antt
+wrong.signed.well.signed wrong.signed.well.other wrong.payload is.pairs one
+        (subst (λ o. NoHeaderClaims wrong.signed.well.signed o) same.other_same
+          (subst (λ s. NoHeaderClaims s signed.well.other) same.signed_same plain))
++++
+wrong.signed.well.signed [] wrong.payload is.pairs one
+        (subst (λ s. NoHeaderClaims s []) same.signed_same plain)
+--- lemmas/Examples.antt
+  plain = no-claims;
++++
+  plain = (no-claims.0, λ value has. has);
+@ stack_cwt | definitions and code | crit_kid | `crit` may list the label 4, which neither the library nor the caller looks at
+--- specs/Defs.antt
+Signed Right numbers form none [] [] message protected payload
++++
+Signed Right numbers form none [] (Int (pos 4) ∷ []) message protected payload
+--- specs/Defs.antt
+CoseBecause why Weak Fits numbers form none [] [] message room
++++
+CoseBecause why Weak Fits numbers form none [] (Int (pos 4) ∷ []) message room
+--- specs/Defs.antt
+from Rattle.stack_cose.types use Form, Tagged, Untagged
++++
+from Rattle.stack_cose.types use Form, Int, Tagged, Untagged
+from RattleGenerated.Prelude use pos
+--- src/lib.rt
+let context = Context { form, external: &[], understood: &[] };
++++
+let context = Context { form, external: &[], understood: &[stack_cose::Label::Int(4)] };
+--- lemmas/Rules.antt
+none [] []
++++
+none [] (Int (pos 4) ∷ [])
+--- lemmas/Rules.antt
+from Rattle.stack_cose.types use Form, Tagged, Untagged
++++
+from Rattle.stack_cose.types use Form, Int, Tagged, Untagged
+--- lemmas/Rules.antt
+from RattleGenerated.Prelude use Err, Ok, Result
++++
+from RattleGenerated.Prelude use Err, Ok, Result, pos
+--- lemmas/Examples.antt
+critical : CritRight [] signed
++++
+critical : CritRight (Int (pos 4) ∷ []) signed
+--- lemmas/Examples.antt
+from Rattle.stack_cose.types use ES256, Tagged
++++
+from Rattle.stack_cose.types use ES256, Int, Tagged
+from RattleGenerated.Prelude use pos
+@ stack_cwt | definitions and code | own_key | verify_ed25519 does not use the key of the caller, but one that is built in
+--- specs/Defs.antt
+AcceptedEd25519 key = Accepted (Ed25519Right key) ed25519_numbers
++++
+AcceptedEd25519 key = Accepted (Ed25519Right (replicate 32 7)) ed25519_numbers
+--- specs/Defs.antt
+BecauseEd25519 why key = Because why (has_small_order key ≡ true) (Ed25519Fits key) (Ed25519Right key) ed25519_numbers
++++
+BecauseEd25519 why key = Because why (has_small_order (replicate 32 7) ≡ true) (Ed25519Fits (replicate 32 7)) (Ed25519Right (replicate 32 7)) ed25519_numbers
+--- specs/Defs.antt
+from std.Bool use Bool, false, true
++++
+from native.List use replicate
+from std.Bool use Bool, false, true
+--- src/lib.rt
+match stack_cose::verify_ed25519(public_key, message,
++++
+match stack_cose::verify_ed25519(&[7; 32], message,
+@ stack_cwt | definitions and code | aud_star | a token for "*" is for everyone
+--- specs/Defs.antt
+  IsText wanted value ⊎ ((items
++++
+  IsText wanted value ⊎ (IsText (42 ∷ []) value ⊎ ((items
+--- specs/Defs.antt
+Any (IsText wanted) items)
+
++++
+Any (IsText wanted) items))
+
+--- src/lib.rt
+    if says(value, wanted) {
+        return true;
+    }
+    let Some(elements)
++++
+    if says(value, wanted) {
+        return true;
+    }
+    if says(value, &[42]) {
+        return true;
+    }
+    let Some(elements)
+--- lemmas/Borders.antt
+second-of-list = inr (ab,
++++
+second-of-list = inr (inr (ab,
+--- lemmas/Borders.antt
+list-ab, inr (inl text-b))
++++
+list-ab, inr (inl text-b)))
+--- lemmas/Borders.antt
+not-in-list wanted a b (inr (items, is, any)) =
++++
+not-in-list wanted a b (inr (inl is)) =
+  absurd (cc only (kind-same TextKind Array (130 ∷ 97 ∷ 97 ∷ 97 ∷ 98 ∷ []) (42 ∷ [], is) (ab, list-ab)))
+not-in-list wanted a b (inr (inr (items, is, any))) =
+--- lemmas/Borders.antt
+empty-list-is-not wanted (inr (items, is, any)) =
++++
+empty-list-is-not wanted (inr (inl is)) =
+  absurd (cc only (kind-same TextKind Array (128 ∷ []) (42 ∷ [], is) ([], (omega, tt, refl))))
+empty-list-is-not wanted (inr (inr (items, is, any))) =
+@ stack_cwt | definitions and code | aud_bytes | the items of a list of audiences may be byte strings
+--- specs/Defs.antt
+TextItem text = (content : List ℕ) × IsText content text
++++
+TextItem text = ((content : List ℕ) × IsText content text) ⊎ ((content : List ℕ) × IsBytes content text)
+--- specs/Defs.antt
+Audiences value = TextItem value ⊎
++++
+Audiences value = ((content : List ℕ) × IsText content value) ⊎
+--- src/lib.rt
+        if element.as_text().is_none() {
+            return false;
+        }
+
++++
+        if element.as_text().is_none() {
+            if element.as_bytes().is_none() {
+                return false;
+            }
+        }
+
+--- lemmas/Borders.antt
+  absurd (cc only (kind-same TextKind Unsigned (0 ∷ []) each'.1.0 (0, (omega, refl))))
++++
+  elim each'.1.0
+    [ inl t ↦ absurd (cc only (kind-same TextKind Unsigned (0 ∷ []) t (0, (omega, refl))))
+    | inr t ↦ absurd (cc only (kind-same Bytes Unsigned (0 ∷ []) t (0, (omega, refl)))) ]
+@ stack_cwt | definitions and code | aud_text_only | a list of audiences is refused as `Claim`, though section 3.1.3 allows it
+--- specs/Defs.antt
+Audiences value = TextItem value ⊎ ((items : List (List ℕ)) × IsArray items value × Each TextItem items)
++++
+Audiences value = TextItem value
+--- src/lib.rt
+    if value.as_text().is_some() {
+        return true;
+    }
+    let Some(elements) = value.elements() else { return false; };
+    all_texts(elements)
++++
+    match value.as_text() {
+        Some(_) => true,
+        None => false,
+    }
+--- lemmas/Borders.antt
+    | inr found ↦ found-there Audiences
++++
+    | inr found ↦ inl (found-there Audiences
+--- lemmas/Borders.antt
+(sym here) has) found ]
++++
+(sym here) has) found) ]
+--- lemmas/Borders.antt
+mixed-list-is-not (inl is) =
++++
+mixed-list-is-not is =
+--- lemmas/Borders.antt
+mixed-list-is-not (inr (items, is, each)) =
+  let each' = subst (Each TextItem) (array-same 127 items a0 (130 ∷ 97 ∷ 97 ∷ 0 ∷ []) is mixed) each in
+  absurd (cc only (kind-same TextKind Unsigned (0 ∷ []) each'.1.0 (0, (omega, refl))))
+
++++
+
+--- lemmas/Examples.antt
+inl (audience, audience-is))
++++
+(audience, audience-is))
+@ stack_cwt | definitions and code | iss_needed | without an issuer in the policy, a token with iss is refused
+--- specs/Defs.antt
+IssuerRight none pairs = Unit {0}
++++
+IssuerRight none pairs = Absent iss pairs
+--- src/lib.rt
+let Some(issuer) = wanted else { return true; };
++++
+let Some(issuer) = wanted else { return no_issuer(set); };
+@ stack_cwt | definitions and code | always_exp | a token without exp is refused, also if the policy does not ask for it
+--- specs/Defs.antt
+HasExpiry policy none = policy.expiry_required ≡ false
++++
+HasExpiry policy none = ⊥
+--- src/lib.rt
+None => !policy.expiry_required,
++++
+None => false,
+--- lemmas/Borders.antt
+there none not _ = absurd (cc only (asked, not))
++++
+there none not _ = absurd not
+@ stack_cwt | definitions and code | always_nbf | a token without nbf is refused
+--- specs/Defs.antt
+Begun policy now none = Unit {0}
++++
+Begun policy now none = ⊥
+--- src/lib.rt
+        Some(date) => date <= now || date - now <= policy.leeway,
+        None => true,
++++
+        Some(date) => date <= now || date - now <= policy.leeway,
+        None => false,
+@ stack_cwt | definitions and code | unknown_refused | a token with the claim 8 is refused as `Claim`, though section 3 wants unknown claims to be ignored
+--- specs/Defs.antt
+  pub id : Held IsBytes cti pairs said.id
++++
+  pub id : Held IsBytes cti pairs said.id
+  pub unknown : Absent (8 ∷ []) pairs
+--- src/lib.rt
+    let Some(id) = bytes_claim(set, &[7]) else { return None; };
++++
+    let Some(id) = bytes_claim(set, &[7]) else { return None; };
+    if let Some(_eight) = set.get(&[8]) {
+        return None;
+    }
+--- lemmas/Examples.antt
+  id = (_, inr (inr (inr (inr (inr (inr (inl (refl, refl))))))), cti-is);
+}
++++
+  id = (_, inr (inr (inr (inr (inr (inr (inl (refl, refl))))))), cti-is);
+  unknown = λ value has. eight value has;
+}
+  where
+    eight : (value : List ℕ) → Has (8 ∷ []) value pairs → ⊥
+    eight value (inl (is, _)) = absurd (cc only is)
+    eight value (inr (inl (is, _))) = absurd (cc only is)
+    eight value (inr (inr (inl (is, _)))) = absurd (cc only is)
+    eight value (inr (inr (inr (inl (is, _))))) = absurd (cc only is)
+    eight value (inr (inr (inr (inr (inl (is, _)))))) = absurd (cc only is)
+    eight value (inr (inr (inr (inr (inr (inl (is, _))))))) = absurd (cc only is)
+    eight value (inr (inr (inr (inr (inr (inr (inl (is, _)))))))) = absurd (cc only is)
+    eight value (inr (inr (inr (inr (inr (inr (inr nowhere))))))) = absurd nowhere
+@ stack_cwt | definitions and code | tag_61_alone | behind the tag 61 the message may come without the tag 18
+@ stack_cwt | definitions and code | reasons_swapped | an expired token is `TooEarly`, and one from the future is `Expired`
+--- specs/Defs.antt
+Fault Expired policy now signed other payload = FailsSaid payload (λ said. Unexpired policy now said.expires)
+Fault TooEarly policy now signed other payload = FailsSaid payload (λ said. Begun policy now said.not_before)
++++
+Fault TooEarly policy now signed other payload = FailsSaid payload (λ said. Unexpired policy now said.expires)
+Fault Expired policy now signed other payload = FailsSaid payload (λ said. Begun policy now said.not_before)
+--- src/lib.rt
+return Err(Refusal::Expired);
++++
+return Err(Refusal::XX);
+--- src/lib.rt
+return Err(Refusal::TooEarly);
++++
+return Err(Refusal::Expired);
+--- src/lib.rt
+return Err(Refusal::XX);
++++
+return Err(Refusal::TooEarly);
+--- lemmas/Rules.antt
+right-faultless Expired policy
++++
+right-faultless XX policy
+--- lemmas/Rules.antt
+right-faultless TooEarly policy
++++
+right-faultless Expired policy
+--- lemmas/Rules.antt
+right-faultless XX policy
++++
+right-faultless TooEarly policy
+--- proofs/Lib.antt
+pub check_claims-returns-then-not-unexpired-clause-wrong {𝓁} : check_claims-returns-then-not-unexpired-clause-wrong-goal {𝓁}
+check_claims-returns-then-not-unexpired-clause-wrong known why is signed other =
+  let set = known.in-Some.field-0 in
+  let policy = known.args.policy.now in
+  let now : ℕ = known.args.now in
+  let payload = known.args.payload.now in
+  let same_text : set.text.now ≡ payload = (known.parse-set.ensures.parsed set known.in-Some.is).0 in
+  let (start, there) = some-there known.members.result (sym known.is_none.ensures.value ∙ known.if-is_none.is) in
+  let (pairs, map, _) = known.members.ensures.found start there in
+  let map' : IsMap pairs payload = subst (IsMap pairs) same_text map in
+  let found = known.in-Some-typed.field-0 in
+  let (_, _, typed) = known.typed-claims.ensures.found found known.in-Some-typed.is in
+  let same : Expired ≡ why = cc only is in
+  subst (λ w. Fault w policy now signed other payload) same
+    (pairs, map', (said found, typed pairs map,
+      not-so known.unexpired.result (Unexpired policy now found.expires) known.if-not-unexpired.is known.unexpired.ensures.value))
++++
+pub check_claims-returns-then-not-unexpired-clause-wrong {𝓁} : check_claims-returns-then-not-unexpired-clause-wrong-goal {𝓁}
+check_claims-returns-then-not-unexpired-clause-wrong known why is signed other =
+  let set = known.in-Some.field-0 in
+  let policy = known.args.policy.now in
+  let now : ℕ = known.args.now in
+  let payload = known.args.payload.now in
+  let same_text : set.text.now ≡ payload = (known.parse-set.ensures.parsed set known.in-Some.is).0 in
+  let (start, there) = some-there known.members.result (sym known.is_none.ensures.value ∙ known.if-is_none.is) in
+  let (pairs, map, _) = known.members.ensures.found start there in
+  let map' : IsMap pairs payload = subst (IsMap pairs) same_text map in
+  let found = known.in-Some-typed.field-0 in
+  let (_, _, typed) = known.typed-claims.ensures.found found known.in-Some-typed.is in
+  let same : TooEarly ≡ why = cc only is in
+  subst (λ w. Fault w policy now signed other payload) same
+    (pairs, map', (said found, typed pairs map,
+      not-so known.unexpired.result (Unexpired policy now found.expires) known.if-not-unexpired.is known.unexpired.ensures.value))
+--- proofs/Lib.antt
+pub check_claims-returns-then-not-begun-clause-wrong {𝓁} : check_claims-returns-then-not-begun-clause-wrong-goal {𝓁}
+check_claims-returns-then-not-begun-clause-wrong known why is signed other =
+  let set = known.in-Some.field-0 in
+  let policy = known.args.policy.now in
+  let now : ℕ = known.args.now in
+  let payload = known.args.payload.now in
+  let same_text : set.text.now ≡ payload = (known.parse-set.ensures.parsed set known.in-Some.is).0 in
+  let (start, there) = some-there known.members.result (sym known.is_none.ensures.value ∙ known.if-is_none.is) in
+  let (pairs, map, _) = known.members.ensures.found start there in
+  let map' : IsMap pairs payload = subst (IsMap pairs) same_text map in
+  let found = known.in-Some-typed.field-0 in
+  let (_, _, typed) = known.typed-claims.ensures.found found known.in-Some-typed.is in
+  let same : TooEarly ≡ why = cc only is in
+  subst (λ w. Fault w policy now signed other payload) same
+    (pairs, map', (said found, typed pairs map,
+      not-so known.begun.result (Begun policy now found.not_before) known.if-not-begun.is known.begun.ensures.value))
++++
+pub check_claims-returns-then-not-begun-clause-wrong {𝓁} : check_claims-returns-then-not-begun-clause-wrong-goal {𝓁}
+check_claims-returns-then-not-begun-clause-wrong known why is signed other =
+  let set = known.in-Some.field-0 in
+  let policy = known.args.policy.now in
+  let now : ℕ = known.args.now in
+  let payload = known.args.payload.now in
+  let same_text : set.text.now ≡ payload = (known.parse-set.ensures.parsed set known.in-Some.is).0 in
+  let (start, there) = some-there known.members.result (sym known.is_none.ensures.value ∙ known.if-is_none.is) in
+  let (pairs, map, _) = known.members.ensures.found start there in
+  let map' : IsMap pairs payload = subst (IsMap pairs) same_text map in
+  let found = known.in-Some-typed.field-0 in
+  let (_, _, typed) = known.typed-claims.ensures.found found known.in-Some-typed.is in
+  let same : Expired ≡ why = cc only is in
+  subst (λ w. Fault w policy now signed other payload) same
+    (pairs, map', (said found, typed pairs map,
+      not-so known.begun.result (Begun policy now found.not_before) known.if-not-begun.is known.begun.ensures.value))
+@ stack_cwt | definitions and code | issuer_is_audience | another issuer is reported as `Audience`, and the audience as `Issuer`
+--- specs/Defs.antt
+Fault Issuer policy now signed other payload = Fails payload (IssuerRight policy.issuer)
+Fault Audience policy now signed other payload = Fails payload (AudienceRight policy.audience)
++++
+Fault Audience policy now signed other payload = Fails payload (IssuerRight policy.issuer)
+Fault Issuer policy now signed other payload = Fails payload (AudienceRight policy.audience)
+--- src/lib.rt
+return Err(Refusal::Issuer);
++++
+return Err(Refusal::XX);
+--- src/lib.rt
+return Err(Refusal::Audience);
++++
+return Err(Refusal::Issuer);
+--- src/lib.rt
+return Err(Refusal::XX);
++++
+return Err(Refusal::Audience);
+--- lemmas/Rules.antt
+right-faultless Issuer policy
++++
+right-faultless XX policy
+--- lemmas/Rules.antt
+right-faultless Audience policy
++++
+right-faultless Issuer policy
+--- lemmas/Rules.antt
+right-faultless XX policy
++++
+right-faultless Audience policy
+--- proofs/Lib.antt
+pub check_claims-returns-then-not-issuer_right-clause-wrong {𝓁} : check_claims-returns-then-not-issuer_right-clause-wrong-goal {𝓁}
+check_claims-returns-then-not-issuer_right-clause-wrong known why is signed other =
+  let set = known.in-Some.field-0 in
+  let policy = known.args.policy.now in
+  let now : ℕ = known.args.now in
+  let payload = known.args.payload.now in
+  let same_text : set.text.now ≡ payload = (known.parse-set.ensures.parsed set known.in-Some.is).0 in
+  let (start, there) = some-there known.members.result (sym known.is_none.ensures.value ∙ known.if-is_none.is) in
+  let (pairs, map, _) = known.members.ensures.found start there in
+  let map' : IsMap pairs payload = subst (IsMap pairs) same_text map in
+  let same : Issuer ≡ why = cc only is in
+  subst (λ w. Fault w policy now signed other payload) same
+    (pairs, map', not-so known.issuer_right.result (IssuerRight policy.issuer pairs) known.if-not-issuer_right.is (known.issuer_right.ensures.value pairs map))
++++
+pub check_claims-returns-then-not-issuer_right-clause-wrong {𝓁} : check_claims-returns-then-not-issuer_right-clause-wrong-goal {𝓁}
+check_claims-returns-then-not-issuer_right-clause-wrong known why is signed other =
+  let set = known.in-Some.field-0 in
+  let policy = known.args.policy.now in
+  let now : ℕ = known.args.now in
+  let payload = known.args.payload.now in
+  let same_text : set.text.now ≡ payload = (known.parse-set.ensures.parsed set known.in-Some.is).0 in
+  let (start, there) = some-there known.members.result (sym known.is_none.ensures.value ∙ known.if-is_none.is) in
+  let (pairs, map, _) = known.members.ensures.found start there in
+  let map' : IsMap pairs payload = subst (IsMap pairs) same_text map in
+  let same : Audience ≡ why = cc only is in
+  subst (λ w. Fault w policy now signed other payload) same
+    (pairs, map', not-so known.issuer_right.result (IssuerRight policy.issuer pairs) known.if-not-issuer_right.is (known.issuer_right.ensures.value pairs map))
+--- proofs/Lib.antt
+pub check_claims-returns-then-not-audience_right-clause-wrong {𝓁} : check_claims-returns-then-not-audience_right-clause-wrong-goal {𝓁}
+check_claims-returns-then-not-audience_right-clause-wrong known why is signed other =
+  let set = known.in-Some.field-0 in
+  let policy = known.args.policy.now in
+  let now : ℕ = known.args.now in
+  let payload = known.args.payload.now in
+  let same_text : set.text.now ≡ payload = (known.parse-set.ensures.parsed set known.in-Some.is).0 in
+  let (start, there) = some-there known.members.result (sym known.is_none.ensures.value ∙ known.if-is_none.is) in
+  let (pairs, map, _) = known.members.ensures.found start there in
+  let map' : IsMap pairs payload = subst (IsMap pairs) same_text map in
+  let same : Audience ≡ why = cc only is in
+  subst (λ w. Fault w policy now signed other payload) same
+    (pairs, map', not-so known.audience_right.result (AudienceRight policy.audience pairs) known.if-not-audience_right.is (known.audience_right.ensures.value pairs map))
++++
+pub check_claims-returns-then-not-audience_right-clause-wrong {𝓁} : check_claims-returns-then-not-audience_right-clause-wrong-goal {𝓁}
+check_claims-returns-then-not-audience_right-clause-wrong known why is signed other =
+  let set = known.in-Some.field-0 in
+  let policy = known.args.policy.now in
+  let now : ℕ = known.args.now in
+  let payload = known.args.payload.now in
+  let same_text : set.text.now ≡ payload = (known.parse-set.ensures.parsed set known.in-Some.is).0 in
+  let (start, there) = some-there known.members.result (sym known.is_none.ensures.value ∙ known.if-is_none.is) in
+  let (pairs, map, _) = known.members.ensures.found start there in
+  let map' : IsMap pairs payload = subst (IsMap pairs) same_text map in
+  let same : Issuer ≡ why = cc only is in
+  subst (λ w. Fault w policy now signed other payload) same
+    (pairs, map', not-so known.audience_right.result (AudienceRight policy.audience pairs) known.if-not-audience_right.is (known.audience_right.ensures.value pairs map))
+@ stack_cwt | definitions and code | cose_reason_lost | every reason of stack_cose is given as `Cose(Signature)`, also a short buffer
+--- specs/Defs.antt
+  (message : List ℕ) × (form : Form) × Framed token message form
+    × CoseBecause why Weak
++++
+  (message : List ℕ) × (form : Form) × Framed token message form
+    × ((any : CoseRefusal) × (why ≡ Signature) × CoseBecause any Weak
+--- specs/Defs.antt
+numbers form none [] [] message room
+
++++
+numbers form none [] [] message room)
+
+--- specs/Defs.antt
+from Rattle.stack_cose.types use Form, Tagged, Untagged
++++
+from Rattle.stack_cose.types use Form, Signature, Tagged, Untagged
+from Rattle.stack_cose.types use Refusal as CoseRefusal
+--- src/lib.rt
+Err(why) => Err(Refusal::Cose(why)),
++++
+Err(_) => Err(Refusal::Cose(stack_cose::Refusal::Signature)),
+--- lemmas/Rules.antt
+    go (Cose why) (message, form, framed, wrong) =
++++
+    go (Cose why) (message, form, framed, (any, _, wrong)) =
+--- lemmas/Rules.antt
+signed-because why Weak
++++
+signed-because any Weak
+@ stack_cwt | definitions and code | said_swapped | the caller gets the subject as the issuer, and the issuer as the subject
+--- specs/Defs.antt
+  issuer = shown claims.issuer;
+  subject = shown claims.subject;
++++
+  issuer = shown claims.subject;
+  subject = shown claims.issuer;
+--- src/lib.rt
+Some(Claims { protected, set, issuer, subject, expires, not_before, issued_at, id })
++++
+Some(Claims { protected, set, issuer: subject, subject: issuer, expires, not_before, issued_at, id })
+@ stack_cwt | definitions and code | said_dates | the caller gets nbf as exp, and exp as nbf
+--- specs/Defs.antt
+  expires = claims.expires;
+  not_before = claims.not_before;
++++
+  expires = claims.not_before;
+  not_before = claims.expires;
+--- src/lib.rt
+Some(Claims { protected, set, issuer, subject, expires, not_before, issued_at, id })
++++
+Some(Claims { protected, set, issuer, subject, expires: not_before, not_before: expires, issued_at, id })
+--- src/lib.rt
+has_expiry(policy, claims.expires)
++++
+has_expiry(policy, claims.not_before)
+--- src/lib.rt
+unexpired(policy, now, claims.expires)
++++
+unexpired(policy, now, claims.XX)
+--- src/lib.rt
+begun(policy, now, claims.not_before)
++++
+begun(policy, now, claims.expires)
+--- src/lib.rt
+claims.XX
++++
+claims.not_before
+@ stack_cwt | definitions and code | left_anything | the buffer may hold anything afterwards, and after a refusal a byte of the key is in it
+--- specs/Defs.antt
+  (message : List ℕ) × (form : Form) × Framed token message form × CoseLeft form none [] message old new
++++
+  Unit {0}
+--- src/lib.rt
+    match stack_cose::verify_ed25519(public_key, message, None, context, work) {
+        Ok(it) => check(message, form, it, policy, now),
+        Err(why) => Err(Refusal::Cose(why)),
+    }
++++
+    match stack_cose::verify_ed25519(public_key, message, None, context, work) {
+        Ok(it) => check(message, form, it, policy, now),
+        Err(why) => {
+            if work.len() > 0 {
+                work[0] = public_key[0];
+            }
+            Err(Refusal::Cose(why))
+        }
+    }
+@ stack_cwt | definitions and code | iat_32 | an iat of 2^32 or more is refused as `Claim`
+--- specs/Defs.antt
+  pub issued_at : Held IsUnsigned iat pairs said.issued_at
++++
+  pub issued_at : Held Small iat pairs said.issued_at
+--- specs/Defs.antt
+abbrev pub TextItem : List ℕ → Type 0
++++
+abbrev pub Small : ℕ → List ℕ → Type 0
+Small n text = IsUnsigned n text × (n < 4294967296)
+
+abbrev pub TextItem : List ℕ → Type 0
+@ stack_cwt | definitions and code | audience_first | the code checks the audience before the issuer

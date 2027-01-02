@@ -1,7 +1,7 @@
 # stack_cwt
 
 Checks CBOR Web Tokens (CWT, [RFC 8392](https://www.rfc-editor.org/rfc/rfc8392)) that are signed as COSE_Sign1 with Ed25519 or
-with ES256, which is ECDSA on P-256 with SHA-256: the signature, the header and the registered claims. It is the CBOR sibling
+with ES256, which is ECDSA on P-256 with SHA-256: the signature, the header and the seven claims of RFC 8392. It is the CBOR sibling
 of [`stack_jwt`](../jwt), and the rules for the claims are the same where CBOR allows it.
 
 Each public function is proved against a [definition](specs/Defs.antt) that quotes the RFC, for every input. Nothing allocates
@@ -15,7 +15,20 @@ and nothing can panic. The signed message comes from [`stack_cose`](../cose) and
 - **Only deterministic CBOR.** RFC 8392 does not ask issuers for that, so some right tokens from other programs are refused.
   See [below](#only-deterministic-cbor).
 - **Without an issuer in the policy, every issuer passes**, and tokens without one. Then your program has to see to it that
-  the key belongs to the issuer.
+  the key belongs to the issuer. With more than one issuer, keep a list of your own with the keys of each. Take the key from it,
+  by the issuer that you expect or by the key id, and put the issuer that belongs to this key in the policy. Never take a key
+  because the token says so.
+- **A token can be sent again until it expires**, by everybody who has seen it. It is signed and not encrypted. To take each one
+  once, remember the issuer and `cti` together until `exp` and the leeway are over, and refuse a token without `cti`: it is
+  optional, and then `claims.id` is `None`.
+- **The time is yours.** With a clock that stands at 0 nothing expires, so refuse every token until the clock is set. Seconds,
+  not milliseconds. A large leeway keeps old tokens alive, and a few minutes are usual. There is no limit on how far away `exp`
+  is: compare it yourself if you want one.
+- **A claim that is ignored may be one that limits the token.** With `cnf` (8, [RFC 8747](https://www.rfc-editor.org/rfc/rfc8747))
+  the sender has to prove that they have a key, and this library does not ask for that. Look in `claims.set` for what your
+  issuer uses. Parameters in the headers that nobody knows are ignored too, unless `crit` lists them.
+- **That a token is right for a key does not show that the key's owner made it.** From one ES256 token anyone can compute a
+  second public key for which it is right too. If people can register keys with you, ask for a signature with the key first.
 - **The bytes of a token do not identify it.** Anyone can change the unprotected header, and with ES256 also the signature,
   and the token is still right. Use `cti` if you have to recognise a token. Nothing here remembers one.
 - **Limit the size of what you read.** Nothing here does, and the time grows with it.
@@ -29,7 +42,8 @@ use stack_cwt::{Policy, verify_es256};
 let policy = Policy::new(Some(b"coap://as.example.com"), Some(b"coap://light.example.com"));
 let mut work = [0u8; 512];
 let Ok(claims) = verify_es256(&public_key, token, &policy, now, &mut work) else { return false; };
-// claims.subject, claims.expires and claims.id are checked. Read other claims with claims.set.get_int(-70000).
+// All claims were signed. exp, nbf, iss and aud were compared with the policy and the time.
+// sub, iat and cti were not: that is up to you. Read other claims with claims.set.get_int(-70000).
 ```
 
 | Function | Contract |
@@ -56,7 +70,9 @@ None of them has a `requires`. `now` is the time in whole seconds since 1970, fr
   protected header names the algorithm of the function that you call: -8 or -19 for Ed25519, -7 or -9 for ES256. The function
   decides, never the token. `crit` may list only the labels 1 and 2.
 - **No claims in a header.** See the table below.
-- **Payload.** A map in deterministic CBOR. So no key is there twice, whatever the key is.
+- **Payload.** A map in deterministic CBOR. So no key is there twice, except for floating-point keys: RFC 8949
+  section 5.6.1 calls 0.0 and -0.0 equal, and two NaNs that differ only in the sign, and this library does not. None of the
+  claims 1 to 7 can be there twice.
 - **Claims.** They are found by the integer keys 1 to 7. `iss` (1) and `sub` (2) are texts, `aud` (3) is a text or an array of
   texts, `exp` (4), `nbf` (5) and `iat` (6) are unsigned integers, and `cti` (7) is a byte string. Every other claim is
   ignored, as section 3 demands.
@@ -76,7 +92,7 @@ None of them has a `requires`. `now` is the time in whole seconds since 1970, fr
 | `aud` as an array | Accepted. Section 3.1.3 speaks of an array of texts, and the table in section 4 names only the text. If one member of the array is no text, the token is refused, also if the audience is there |
 | A claim twice | Refused as `Payload`, because the payload is no right map then |
 | Claims in a header ([RFC 9597](https://www.rfc-editor.org/rfc/rfc9597), label 15) | Refused as `HeaderClaims`, in both headers. That RFC says that a receiver MUST compare them with the payload, unless the application has other rules. This library does not compare them, so it does not let them pass in silence |
-| `typ` (label 16, [RFC 9596](https://www.rfc-editor.org/rfc/rfc9596)) | Not checked. If you accept more than one kind of token with a key, look at `claims.protected.get_int(16)` |
+| `typ` (label 16, [RFC 9596](https://www.rfc-editor.org/rfc/rfc9596)) | Not checked. If the key signs anything else than this one kind of token, compare `claims.protected.get_int(16)` with the type that you expect, and refuse the token if it is another one or missing. It is a number or a text. A `typ` in the unprotected header is not allowed by section 2. It is not signed, and you are not told about it. Better still, use a key for one purpose only |
 | A key id | Not used. Take it from `stack_cose::read` if you need it, and only look it up in your own list. For a token with the tag 61, pass what is inside of it |
 | A token in a token | Refused as `Payload`, because the payload is no map |
 | `iat` | Its type is checked, and it is returned. It is not compared with the time |
@@ -92,6 +108,7 @@ The token, its protected header and the payload have to be in the form of RFC 89
   writes the claims in the order of its program, for example `exp` before `iss`, cannot be used. The order is that of the
   encoded bytes, so -1 comes after 7, and texts come after all integers.
 - a number or length with a longer head than it needs, such as a date in 8 bytes that fits in 4
+- a floating-point number that fits in fewer bytes, such as 1.5 in 8 bytes, also in a claim that nobody knows
 - arrays, maps and strings of indefinite length
 
 The issuer signs the bytes of the payload, so you cannot put them in order yourself. Try tokens of your issuer. They fail
@@ -106,7 +123,7 @@ Arrays, maps and tags may be 128 levels deep. In the payload that counts from th
 | `Cose(why)` | The message in the token is not right for the key, or `work` is too short, for this [reason](../cose/README.md) of `stack_cose` |
 | `HeaderClaims` | One of the headers has the label 15 |
 | `Payload` | The payload is not a map in deterministic CBOR |
-| `Claim` | A registered claim has the wrong type |
+| `Claim` | One of the seven claims has the wrong type |
 | `NoExpiry` | `exp` is missing, and the policy requires it |
 | `Expired` | `now` is not before `exp` and the leeway |
 | `TooEarly` | `now` and the leeway are before `nbf` |
@@ -115,13 +132,14 @@ Arrays, maps and tags may be 128 levels deep. In the payload that counts from th
 
 Every refusal other than `Cose` means that the signature is right. That is part of the contract. So the answer to a token
 without a right signature says nothing about your policy. If several things are wrong, the contract says that the reason
-given is true, and not that it is the first one. Tell the sender only that the token was refused.
+given is true, and not that it is the first one. Tell the sender only that the token was refused:
+another reason than `Cose` is an answer about your policy or your clock.
 
 The lemma `accepted-because` proves that no reason can hold for a right token with a buffer that is long enough. So a token is
 never both right and refused.
 
-`work` starts with the text that was signed afterwards, or is unchanged. The clause `left` says so. If the claims are secret,
-clear it.
+Afterwards `work` is unchanged, or it starts with the text that the signature has to be for, also if the token was refused. That
+text has the claims in it. The clause `left` says so. If the claims are secret, clear it.
 
 ## For a proof that uses this library
 
@@ -133,6 +151,10 @@ clear it.
 - `Lemmas.Examples`: `token-right` says that the token of appendix A.3 is right from `nbf` until the second before `exp`, by the
   definitions alone, if its signature is right. `tagged-right` is the same with the tag 61, and `token-expired` is about the
   second of `exp`. The checker does not compute the signature. The compiled tests do.
+- `Lemmas.Closing` has the definitions once more, in both directions and with the numbers of the RFCs. `accepted-whole` and
+  `typed-seven` say what every accepted token is like, and `enough-accepted` says that nothing else is asked for. `for-only` says
+  that an audience is that text or a list with it, and that there is no wildcard. `ed25519-is` and `es256-is` say that the key is
+  the caller's. `said-each`, `refused-each` and `left-each` are about the claims that you get, the reasons and the buffer.
 - `live` in the [tests](tests/src/main.rt) is a small function that proves, from the contracts, that what it lets in has not
   expired.
 
