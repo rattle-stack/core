@@ -1,0 +1,144 @@
+-- What the proofs of the code need.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.stack_codeflow.specs.Defs use
+    At, IsHome, IsPrivate, IsRedirect, IsVerifier, chars, digit, every, has, in_scheme, is_behind, is_port, is_scheme, small, starts_with,
+    unreserved
+from Rattle.stack_codeflow.types use Https, Kind, Loopback, Private
+from Rattle.stack_jws.specs.Defs use Bytes, all_chars, encode, is_char, sextets, text_size
+from Rattle.stack_jws.specs.Lemmas.RoundTrip use length-encode
+from Rattle.stack_jws.specs.Lemmas.Sextets use all_chars-chars, sixes-sextets
+from Rattle.stack_weburl.specs.Defs use IsUrl, scheme_text
+from Rattle.stack_weburl.specs.Lemmas.Closing use url-one
+from Rattle.stack_weburl.specs.Lemmas.Cutting use Free, Stopped, cut-once
+from Rattle.stack_weburl.specs.Lemmas.Hosts use both, join-both
+from Rattle.stack_weburl.types use WebUrl
+use Rattle.stack_weburl.types as web
+from native.Bool use eqb, leb
+from native.List use drop, length, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use none
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Two texts with the same front have the same rest.
+pub same-rest : (front a b : List ℕ) → front ++ a ≡ front ++ b → a ≡ b
+same-rest [] a b is = is
+same-rest (c ∷ front) a b is = same-rest front a b (cc only is)
+
+pub take-front : (front rest : List ℕ) → take (length front) (front ++ rest) ≡ front
+take-front [] rest = refl
+take-front (c ∷ front) rest = ap (λ l. c ∷ l) (take-front front rest)
+
+pub drop-front : (front rest : List ℕ) → drop (length front) (front ++ rest) ≡ rest
+drop-front [] rest = refl
+drop-front (c ∷ front) rest = drop-front front rest
+
+digits-free : (text : List ℕ) → every digit text ≡ true → Free 47 63 35 text
+digits-free [] _ = tt
+digits-free (c ∷ text) is = (grind only is, digits-free text (grind only is))
+
+pub port-free : (text : List ℕ) → is_port text ≡ true → Free 47 63 35 text
+port-free [] _ = tt
+port-free (c ∷ text) is = (grind only is, digits-free text (grind only is))
+
+-- There is one port and one tail behind a front.
+pub at-once :
+  (front port tail port' tail' : List ℕ) → front ++ (port ++ tail) ≡ front ++ (port' ++ tail') → Free 47 63 35 port → is_port port' ≡ true
+  → Stopped 47 63 35 tail → Stopped 47 63 35 tail' → (port ≡ port') × (tail ≡ tail')
+at-once front port tail port' tail' is free right stop stop' =
+  cut-once 47 63 35 port tail port' tail' (same-rest front _ _ is) free (port-free port' right) stop stop'
+
+-- ---- Private schemes
+
+scheme-free : (text : List ℕ) → every in_scheme text ≡ true → Free 58 58 58 text
+scheme-free [] _ = tt
+scheme-free (c ∷ text) is =
+  let (here, rest) = both (in_scheme c) (every in_scheme text) is in (grind only here, scheme-free text rest)
+
+pub scheme-parts :
+  (c : ℕ) (rest : List ℕ) → is_scheme (c ∷ rest) ≡ true
+  → (small c ≡ true) × (every in_scheme (c ∷ rest) ≡ true) × (has 46 (c ∷ rest) ≡ true)
+scheme-parts c rest is =
+  let (front, dot) = both (small c && every in_scheme (c ∷ rest)) (has 46 (c ∷ rest)) is in
+  let (one, two) = both (small c) (every in_scheme (c ∷ rest)) front in
+  (one, two, dot)
+
+pub is-scheme-free : (text : List ℕ) → is_scheme text ≡ true → Free 58 58 58 text
+is-scheme-free [] bad = tt
+is-scheme-free (c ∷ rest) is = scheme-free (c ∷ rest) (scheme-parts c rest is).1
+
+pub private-yes :
+  (text scheme rest : List ℕ) → text ≡ scheme ++ rest → Stopped 58 58 58 rest → is_scheme scheme ≡ true → is_behind rest ≡ true
+  → IsPrivate text
+private-yes text scheme [] _ _ _ bad = absurd (cc only bad)
+private-yes text scheme (c ∷ []) _ _ _ bad = absurd (cc only bad)
+private-yes text scheme (c ∷ slash ∷ behind) is stop good right =
+  let (front, last) = both (not (starts_with 47 behind) && eqb slash 47) (chars behind) right in
+  let (single, here) = both (not (starts_with 47 behind)) (eqb slash 47) front in
+  let colon : c ≡ 58 = grind only stop in
+  let slash-is : slash ≡ 47 = grind only here in
+  let once : starts_with 47 behind ≡ false = grind only single in
+  (scheme, behind, is ∙ (λ i. scheme ++ (colon i ∷ slash-is i ∷ behind)), good, once, last)
+
+pub private-no :
+  (text scheme rest : List ℕ) → text ≡ scheme ++ rest → Free 58 58 58 scheme → Stopped 58 58 58 rest → IsPrivate text
+  → (is_scheme scheme && is_behind rest) ≡ true
+private-no text scheme rest is free stop (scheme', behind, is', good, once, last) =
+  let (one, two) =
+    cut-once 58 58 58 scheme rest scheme' (58 ∷ 47 ∷ behind) (sym is ∙ is') free (is-scheme-free scheme' good) stop refl in
+  join-both _ _ (ap is_scheme one ∙ good) (ap is_behind two ∙ join-both _ _ (join-both _ _ (ap not once) refl) last)
+
+-- ---- The kinds
+
+-- A web URL has no dot in its scheme, so it is never one with a scheme of an app's own.
+pub private-no-url : (url : WebUrl) (text : List ℕ) → IsUrl url text → IsPrivate text → ⊥
+private-no-url url text (is, _, _, _, _) (scheme, behind, is', good, _, _) = go url.scheme refl scheme refl good
+  where
+    dotless : (s : web.Scheme) → has 46 (scheme_text s) ≡ false
+    dotless web.Http = refl
+    dotless web.Https = refl
+    plain-scheme : (s : web.Scheme) → Free 58 58 58 (scheme_text s)
+    plain-scheme web.Http = (refl, (refl, (refl, (refl, tt))))
+    plain-scheme web.Https = (refl, (refl, (refl, (refl, (refl, tt)))))
+    go : (s : web.Scheme) → url.scheme ≡ s → (own : List ℕ) → scheme ≡ own → is_scheme own ≡ true → ⊥
+    go s _ [] _ bad = absurd (cc only bad)
+    go s name (c ∷ rest) own right =
+      let (same, _) =
+        cut-once 58 58 58 (scheme_text url.scheme) _ scheme (58 ∷ 47 ∷ behind) (sym is ∙ is') (plain-scheme url.scheme)
+          (is-scheme-free scheme good) refl refl in
+      absurd (cc only (sym (dotless url.scheme) ∙ ap (has 46) (same ∙ own) ∙ (scheme-parts c rest right).2))
+
+-- What kind a text is, if it is a URL.
+abbrev pub KindOf : Kind → WebUrl → List ℕ → Type 0
+KindOf Https url text = (url.scheme ≡ web.Https) × (url.fragment ≡ none)
+KindOf Loopback url text = (url.scheme ≡ web.Http) × (url.fragment ≡ none) × IsHome text
+KindOf Private url text = ⊥
+
+pub kind-of : (url : WebUrl) (text : List ℕ) (kind : Kind) → IsUrl url text → IsRedirect kind text → KindOf kind url text
+kind-of url text Https is (other, is', scheme, fragment) =
+  let same = url-one url other text is is' in (ap (λ (u : WebUrl). u.scheme) same ∙ scheme, ap (λ (u : WebUrl). u.fragment) same ∙ fragment)
+kind-of url text Loopback is ((other, is', scheme, fragment), home) =
+  let same = url-one url other text is is' in
+  (ap (λ (u : WebUrl). u.scheme) same ∙ scheme, ap (λ (u : WebUrl). u.fragment) same ∙ fragment, home)
+kind-of url text Private is private = private-no-url url text is private
+
+pub no-url-kind : (text : List ℕ) (kind : Kind) → ((url : WebUrl) → IsUrl url text → ⊥) → IsRedirect kind text → (kind ≡ Private) × IsPrivate text
+no-url-kind text Https none' (url, is, _, _) = absurd (none' url is)
+no-url-kind text Loopback none' ((url, is, _, _), _) = absurd (none' url is)
+no-url-kind text Private none' is = (refl, is)
+
+-- ---- Base64url
+
+chars-unreserved : (text : List ℕ) → all_chars text ≡ true → every unreserved text ≡ true
+chars-unreserved [] _ = refl
+chars-unreserved (c ∷ text) is =
+  let (here, rest) = both (is_char c) (all_chars text) is in
+  let this : unreserved c ≡ true = grind only here in
+  join-both _ _ this (chars-unreserved text rest)
+
+-- The text of 32 bytes has 43 characters, and all may stand in a verifier.
+pub encode-verifier : (raw : List ℕ) → length raw ≡ 32 → Bytes raw → IsVerifier (encode raw)
+encode-verifier raw size fits =
+  let long : length (encode raw) ≡ 43 = length-encode raw ∙ ap text_size size in
+  (omega only long, omega only long, chars-unreserved (encode raw) (all_chars-chars (sextets raw) (sixes-sextets raw fits)))

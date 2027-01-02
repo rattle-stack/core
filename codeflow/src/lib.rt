@@ -1,0 +1,400 @@
+//! Two checks of an OAuth authorization server: the redirect URI (RFC 9700, section 2.1, and RFC 8252, section 7) and PKCE (RFC 7636,
+//! and RFC 9700, sections 2.1.1 and 4.8). The definitions are in `specs/Defs.antt`.
+
+use stack_jws::{decode, encode};
+use stack_sha256::sha256;
+use stack_tagcmp::equal;
+use stack_weburl::{Scheme, read};
+
+ghost { from Rattle.stack_jws.specs.Defs use encode as base64url };
+ghost { from text.TextBytes use bytes };
+
+// ---- Cutting
+
+/// The text before the first of three bytes, and the rest from there. If there is none of them, the rest is empty.
+#[total]
+fn until(text: &[u8], a: u8, b: u8, c: u8) -> (&[u8], &[u8])
+    ensures whole { text.now ≡ result.0.now ++ result.1.now }
+    ensures front { specs.Free a b c result.0.now }
+    ensures rest { specs.Stopped a b c result.1.now }
+{
+    let mut at = 0;
+    while at < text.len() {
+        let byte = text[at];
+        if byte == a || byte == b || byte == c {
+            return text.split_at(at);
+        }
+        at += 1;
+    }
+    text.split_at(at)
+}
+
+// ---- Redirect URIs
+
+/// What kind of redirect URI a text is.
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub enum Kind {
+    /// An https URL.
+    Https,
+    /// An http URL with the host `127.0.0.1`, `[::1]` or `localhost`. Only for native apps.
+    Loopback,
+    /// A scheme of an app's own, such as `com.example.app:/cb`. Only for native apps.
+    Private,
+}
+
+#[total]
+fn all_digits(text: &[u8]) -> bool
+    ensures value { result ≡ specs.every specs.digit text.now }
+{
+    let mut good = true;
+    for &c in text {
+        good = good && b'0' <= c && c <= b'9';
+    }
+    good
+}
+
+/// Nothing, or a colon and digits.
+#[total]
+fn is_port(text: &[u8]) -> bool
+    ensures value { result ≡ specs.is_port text.now }
+{
+    let [colon, digits @ ..] = text else { return true; };
+    *colon == b':' && all_digits(digits)
+}
+
+/// What stands behind the front and a port. None if the text does not start with the front, or if something else than a port follows.
+#[total]
+fn behind_port<'a>(text: &'a [u8], front: &[u8]) -> Option<&'a [u8]>
+    ensures found { (tail : _) → result ≡ Some tail → specs.At front.now tail.now text.now }
+    ensures complete {
+        (tail : List ℕ) → specs.At front.now tail text.now → (it : _) × (result ≡ Some it) × (it.now ≡ tail)
+    }
+{
+    if text.len() < front.len() {
+        return None;
+    }
+    let (start, rest) = text.split_at(front.len());
+    if start != front {
+        return None;
+    }
+    let (port, tail) = until(rest, b'/', b'?', b'#');
+    if is_port(port) { Some(tail) } else { None }
+}
+
+#[total]
+fn is_at(text: &[u8], front: &[u8]) -> bool
+    ensures yes { result ≡ true → specs.Begins front.now text.now }
+    ensures no { specs.Begins front.now text.now → result ≡ true }
+{
+    behind_port(text, front).is_some()
+}
+
+/// A small letter, a digit, a hyphen or a dot.
+#[total]
+fn scheme_byte(c: u8) -> bool
+    ensures value { result ≡ specs.in_scheme c }
+{
+    b'a' <= c && c <= b'z' || b'0' <= c && c <= b'9' || c == b'-' || c == b'.'
+}
+
+#[total]
+fn is_scheme(text: &[u8]) -> bool
+    ensures value { result ≡ specs.is_scheme text.now }
+{
+    let [first, ..] = text else { return false; };
+    let mut good = true;
+    let mut dot = false;
+    for &c in text {
+        good = good && scheme_byte(c);
+        dot = dot || c == b'.';
+    }
+    b'a' <= *first && *first <= b'z' && good && dot
+}
+
+/// A byte that may stand in a path and a query.
+#[total]
+fn plain(c: u8) -> bool
+    ensures value { result ≡ specs.plain c }
+{
+    b'a' <= c && c <= b'z' || b'A' <= c && c <= b'Z' || b'0' <= c && c <= b'9' || c == b'-' || c == b'.' || c == b'_' || c == b'~'
+        || c == b'!' || c == b'$' || b'&' <= c && c <= b',' || c == b';' || c == b'=' || c == b':' || c == b'/' || c == b'?'
+}
+
+#[total]
+fn hex(c: u8) -> bool
+    ensures value { result ≡ specs.hex c }
+{
+    b'0' <= c && c <= b'9' || b'A' <= c && c <= b'F' || b'a' <= c && c <= b'f'
+}
+
+/// Whether each byte is plain, or in a percent sign with two hexadecimal digits.
+#[total]
+fn chars(text: &[u8]) -> bool
+    ensures value { result ≡ specs.chars text.now }
+{
+    let mut rest = text;
+    while let [c, more @ ..] = rest {
+        if *c == b'%' {
+            let [high, low, behind @ ..] = more else { return false; };
+            if !hex(*high) || !hex(*low) {
+                return false;
+            }
+            rest = behind;
+        } else {
+            if !plain(*c) {
+                return false;
+            }
+            rest = more;
+        }
+    }
+    true
+}
+
+/// A byte, one slash that no second one follows, and what may stand behind it.
+#[total]
+fn is_behind(text: &[u8]) -> bool
+    ensures value { result ≡ specs.is_behind text.now }
+{
+    let [_, slash, rest @ ..] = text else { return false; };
+    if let [next, ..] = rest {
+        if *next == b'/' {
+            return false;
+        }
+    }
+    *slash == b'/' && chars(rest)
+}
+
+/// A scheme with a dot in it, a colon, one slash, and what may follow.
+#[total]
+fn is_private(text: &[u8]) -> bool
+    ensures yes { result ≡ true → specs.IsPrivate text.now }
+    ensures no { specs.IsPrivate text.now → result ≡ true }
+{
+    let (scheme, rest) = until(text, b':', b':', b':');
+    is_scheme(scheme) && is_behind(rest)
+}
+
+/// The URL is on the computer of the person who uses it, as far as its text says so.
+#[total]
+fn is_home(text: &[u8]) -> bool
+    ensures yes { result ≡ true → specs.IsHome text.now }
+    ensures no { specs.IsHome text.now → result ≡ true }
+{
+    is_at(text, b"http://127.0.0.1") || is_at(text, b"http://[::1]") || is_at(text, b"http://localhost")
+}
+
+/// Whether a text may be registered as a redirect URI, and its kind. Call this when a client is registered, and take `Loopback` and
+/// `Private` only from native apps.
+#[total]
+pub fn redirect_kind(uri: &[u8]) -> Option<Kind>
+    ensures found { (kind : _) → result ≡ Some kind → specs.IsRedirect kind uri.now }
+    ensures complete { (kind : _) → specs.IsRedirect kind uri.now → result ≡ Some kind }
+{
+    if let Some(url) = read(uri) {
+        if url.fragment.is_some() {
+            return None;
+        }
+        if url.scheme == Scheme::Https {
+            return Some(Kind::Https);
+        }
+        return if is_home(uri) { Some(Kind::Loopback) } else { None };
+    }
+    if is_private(uri) { Some(Kind::Private) } else { None }
+}
+
+/// Whether both start with this front, and only the port behind it may differ.
+#[total]
+fn same_but_port(one: &[u8], other: &[u8], front: &[u8]) -> bool
+    ensures yes { result ≡ true → specs.SameAt front.now one.now other.now }
+    ensures no { specs.SameAt front.now one.now other.now → result ≡ true }
+{
+    match (behind_port(one, front), behind_port(other, front)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// Whether an entry that was registered lets this redirect URI through.
+#[total]
+fn fits(entry: &[u8], asked: &[u8]) -> bool
+    ensures yes { result ≡ true → specs.Fits entry.now asked.now }
+    ensures no { specs.Fits entry.now asked.now → result ≡ true }
+{
+    if redirect_kind(entry).is_none() || redirect_kind(asked).is_none() {
+        return false;
+    }
+    entry == asked || same_but_port(entry, asked, b"http://127.0.0.1") || same_but_port(entry, asked, b"http://[::1]")
+}
+
+/// Whether the redirect URI of an authorization request is one that the client has registered: the same bytes, or the same but for the
+/// port if the host is `127.0.0.1` or `[::1]`. An entry that `redirect_kind` refuses lets nothing through.
+#[total]
+pub fn redirect_allowed(registered: &[&[u8]], asked: &[u8]) -> bool
+    ensures yes { result ≡ true → specs.Allowed registered.now asked.now }
+    ensures no { specs.Allowed registered.now asked.now → result ≡ true }
+{
+    for entry in registered {
+        if fits(*entry, asked) {
+            return true;
+        }
+    }
+    false
+}
+
+// ---- PKCE
+
+/// Whether a client has to use PKCE. Public clients must (RFC 9700, section 2.1.1).
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub enum Policy {
+    Required,
+    /// A flow without PKCE is let through, and `Pkce::NotUsed` says so. Only for confidential clients with another protection.
+    Optional,
+}
+
+/// Why an authorization request is refused.
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub enum RequestRefusal {
+    /// PKCE is required, and there is no `code_challenge`.
+    NoChallenge,
+    /// There is a `code_challenge_method` and no `code_challenge`.
+    OnlyMethod,
+    /// The `code_challenge_method` is not `S256`. If there is none, it would be `plain`.
+    Method,
+    /// The `code_challenge` is not the base64url text of 32 bytes.
+    Challenge,
+}
+
+/// Why a token request is refused.
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub enum TokenRefusal {
+    /// PKCE is required, and neither a challenge was stored nor a `code_verifier` sent.
+    NoPkce,
+    /// There is a `code_verifier`, and the authorization request had no challenge. This is the downgrade attack of RFC 9700, section 4.8.
+    Downgrade,
+    /// A challenge was stored, and there is no `code_verifier`.
+    NoVerifier,
+    /// The `code_verifier` does not have 43 to 128 of the allowed characters.
+    Verifier,
+    /// The `code_verifier` does not belong to the challenge.
+    Mismatch,
+}
+
+/// What a token request has shown. It is neither `Copy` nor `Drop`, so a program that never looks at it does not compile.
+pub enum Pkce {
+    /// The `code_verifier` belongs to the challenge that was stored.
+    Verified,
+    /// There was no challenge and there is no verifier, and the policy allows that.
+    NotUsed,
+}
+
+/// Check `code_challenge` and `code_challenge_method` of an authorization request. On success, store what comes back with the code, also
+/// if it is None.
+#[total]
+pub fn check_request<'a>(policy: Policy, challenge: Option<&'a [u8]>, method: Option<&[u8]>) -> Result<Option<&'a [u8]>, RequestRefusal>
+    ensures told { specs.AtRequest policy challenge method result }
+    ensures only { (other : _) → specs.AtRequest policy challenge method other → result ≡ other }
+{
+    let Some(text) = challenge else {
+        if method.is_some() {
+            return Err(RequestRefusal::OnlyMethod);
+        }
+        return match policy {
+            Policy::Required => Err(RequestRefusal::NoChallenge),
+            Policy::Optional => Ok(None),
+        };
+    };
+    let Some(name) = method else { return Err(RequestRefusal::Method); };
+    if name != b"S256" {
+        return Err(RequestRefusal::Method);
+    }
+    if !is_challenge(text) {
+        return Err(RequestRefusal::Challenge);
+    }
+    Ok(Some(text))
+}
+
+/// Check the `code_verifier` of a token request against the challenge that was stored with the code.
+#[total]
+pub fn check_token(policy: Policy, stored: Option<&[u8]>, verifier: Option<&[u8]>) -> Result<Pkce, TokenRefusal>
+    ensures told { specs.AtToken policy stored verifier result }
+    ensures only { (other : _) → specs.AtToken policy stored verifier other → result ≡ other }
+{
+    let Some(challenge) = stored else {
+        if verifier.is_some() {
+            return Err(TokenRefusal::Downgrade);
+        }
+        return match policy {
+            Policy::Required => Err(TokenRefusal::NoPkce),
+            Policy::Optional => Ok(Pkce::NotUsed),
+        };
+    };
+    let Some(text) = verifier else { return Err(TokenRefusal::NoVerifier); };
+    let Some(right) = make_challenge(text) else { return Err(TokenRefusal::Verifier); };
+    if equal(challenge, &right) { Ok(Pkce::Verified) } else { Err(TokenRefusal::Mismatch) }
+}
+
+/// The base64url text of 32 bytes.
+#[total]
+fn is_challenge(text: &[u8]) -> bool
+    ensures yes { result ≡ true → specs.IsChallenge text.now }
+    ensures no { specs.IsChallenge text.now → result ≡ true }
+{
+    let mut digest = [0u8; 32];
+    let Some(size) = decode(text, &mut digest) else { return false; };
+    size == 32
+}
+
+#[total]
+fn is_verifier(text: &[u8]) -> bool
+    ensures yes { result ≡ true → specs.IsVerifier text.now }
+    ensures no { specs.IsVerifier text.now → result ≡ true }
+{
+    let mut good = true;
+    for &c in text {
+        good = good && unreserved(c);
+    }
+    43 <= text.len() && text.len() <= 128 && good
+}
+
+#[total]
+fn unreserved(c: u8) -> bool
+    ensures value { result ≡ specs.unreserved c }
+{
+    b'a' <= c && c <= b'z' || b'A' <= c && c <= b'Z' || b'0' <= c && c <= b'9' || c == b'-' || c == b'.' || c == b'_' || c == b'~'
+}
+
+/// The base64url text of 32 bytes.
+#[total]
+fn text_of(data: &[u8; 32]) -> [u8; 43]
+    ensures value { result ≡ base64url data.now }
+{
+    let mut text = [0u8; 43];
+    encode(data, &mut text);
+    text
+}
+
+/// For a client: a `code_verifier` from 32 random bytes. The bytes have to come from a secure random number generator, new ones for each
+/// authorization request.
+#[total]
+pub fn make_verifier(random: &[u8; 32]) -> [u8; 43]
+    ensures value { result ≡ base64url random.now }
+    ensures right { specs.IsVerifier result }
+{
+    text_of(random)
+}
+
+/// For a client: the `code_challenge` for a `code_verifier`, with the method `S256`. None if the verifier does not have the right form.
+#[total]
+pub fn make_challenge(verifier: &[u8]) -> Option<[u8; 43]>
+    ensures found { (text : _) → result ≡ Some text → specs.IsVerifier verifier.now × (text ≡ specs.challenge_of verifier.now) }
+    ensures complete { specs.IsVerifier verifier.now → result ≡ Some (specs.challenge_of verifier.now) }
+{
+    if !is_verifier(verifier) {
+        return None;
+    }
+    Some(text_of(&sha256(verifier)))
+}

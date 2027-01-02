@@ -1,0 +1,145 @@
+//! Use stack_codeflow from another crate, and run the generated cases. It returns zero, or the number of the first group of cases
+//! with one that fails.
+#![total]
+
+mod cases;
+
+use stack_codeflow::{
+    Kind, Pkce, Policy, RequestRefusal, TokenRefusal, check_request, check_token, make_challenge, make_verifier, redirect_allowed, redirect_kind,
+};
+
+ghost { use Rattle.stack_codeflow.specs as codeflow };
+ghost { use Rattle.stack_codeflow.types as types_of };
+ghost { from RattleOwnership.References use RefValue };
+
+/// The first example of the README: whether a client may register this redirect URI. Proved from the contracts.
+fn may_register(native: bool, uri: &[u8]) -> bool
+    ensures checked {
+        result ≡ true
+            → codeflow.IsRedirect types_of.Https uri.now ⊎ ((native ≡ true) × ((kind : types_of.Kind) × codeflow.IsRedirect kind uri.now))
+    }
+{
+    match redirect_kind(uri) {
+        Some(Kind::Https) => true,
+        Some(Kind::Loopback) | Some(Kind::Private) => native,
+        None => false,
+    }
+}
+
+/// The second example: an authorization request. What comes back is to be stored with the code. Proved from the contracts.
+fn authorize<'a>(registered: &[&[u8]], redirect: &[u8], challenge: Option<&'a [u8]>, method: Option<&[u8]>) -> Option<&'a [u8]>
+    ensures checked {
+        (stored : _) → result ≡ Some stored
+            → codeflow.Allowed registered.now redirect.now × codeflow.IsChallenge stored.now × (challenge ≡ Some stored)
+    }
+{
+    if !redirect_allowed(registered, redirect) {
+        // Show an error to the person. Never send them to this URI.
+        return None;
+    }
+    match check_request(Policy::Required, challenge, method) {
+        Ok(stored) => stored,
+        Err(_) => None,
+    }
+}
+
+/// The third example: a token request. The code was looked up before, it is not used up or too old, and it belongs to this client.
+fn redeem(stored: Option<&[u8]>, verifier: Option<&[u8]>, redirect_before: &[u8], redirect_now: &[u8]) -> bool
+    ensures checked {
+        result ≡ true
+            → (redirect_before.now ≡ redirect_now.now)
+                × ((challenge text : RefValue (List ℕ)) × (stored ≡ Some challenge) × (verifier ≡ Some text)
+                    × (challenge.now ≡ codeflow.challenge_of text.now))
+    }
+{
+    match check_token(Policy::Required, stored, verifier) {
+        Ok(Pkce::Verified) => redirect_before == redirect_now,
+        Ok(Pkce::NotUsed) => false,
+        Err(_) => false,
+    }
+}
+
+/// What a client makes goes through at the server, for all random bytes and both policies.
+fn round_trip(random: &[u8; 32], policy: Policy) -> bool
+    ensures always { result ≡ true }
+{
+    let verifier = make_verifier(random);
+    let Some(challenge) = make_challenge(&verifier) else { return false; };
+    match check_token(policy, Some(&challenge), Some(&verifier)) {
+        Ok(Pkce::Verified) => true,
+        Ok(Pkce::NotUsed) => false,
+        Err(_) => false,
+    }
+}
+
+/// The text is a redirect URI of this kind.
+fn kind(text: &[u8], expected: Kind) -> bool {
+    redirect_kind(text) == Some(expected)
+}
+
+/// The text is none.
+fn none(text: &[u8]) -> bool {
+    redirect_kind(text).is_none() && !redirect_allowed(&[text], text)
+}
+
+/// Whether the entry lets the URI through, alone and behind another entry.
+fn lets(entry: &[u8], asked: &[u8], expected: bool) -> bool {
+    redirect_allowed(&[entry], asked) == expected && redirect_allowed(&[b"https://other.example/", entry], asked) == expected
+}
+
+fn request(policy: Policy, challenge: Option<&[u8]>, method: Option<&[u8]>, expected: Result<Option<&[u8]>, RequestRefusal>) -> bool {
+    match (check_request(policy, challenge, method), expected) {
+        (Ok(Some(a)), Ok(Some(b))) => a == b,
+        (Ok(None), Ok(None)) => true,
+        (Err(a), Err(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// The answer as a number: 0 for Verified, 1 for NotUsed, and from 2 the refusals in their order.
+fn token(policy: Policy, stored: Option<&[u8]>, verifier: Option<&[u8]>, expected: u8) -> bool {
+    let found = match check_token(policy, stored, verifier) {
+        Ok(Pkce::Verified) => 0,
+        Ok(Pkce::NotUsed) => 1,
+        Err(TokenRefusal::NoPkce) => 2,
+        Err(TokenRefusal::Downgrade) => 3,
+        Err(TokenRefusal::NoVerifier) => 4,
+        Err(TokenRefusal::Verifier) => 5,
+        Err(TokenRefusal::Mismatch) => 6,
+    };
+    found == expected
+}
+
+fn made(random: &[u8; 32], verifier: &[u8; 43], challenge: &[u8; 43]) -> bool {
+    make_verifier(random) == *verifier && make_challenge(verifier) == Some(*challenge)
+}
+
+fn main() -> u8 {
+    let list: [&[u8]; 3] = [b"https://good.example/cb", b"http://127.0.0.1/cb", b"com.example.app:/cb"];
+    let right: &[u8] = b"E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+    if authorize(&list, b"http://127.0.0.1:51004/cb", Some(right), Some(b"S256")).is_none()
+        || authorize(&list, b"https://good.example/cb", Some(right), Some(b"S256")).is_none()
+        || authorize(&list, b"com.example.app:/cb", Some(right), Some(b"S256")).is_none()
+        || authorize(&list, b"https://good.example:444/cb", Some(right), Some(b"S256")).is_some()
+        || authorize(&[], b"https://good.example/cb", Some(right), Some(b"S256")).is_some()
+        || authorize(&list, b"https://good.example/cb", None, None).is_some()
+        || authorize(&list, b"https://good.example/cb", Some(right), None).is_some()
+    {
+        return 1;
+    }
+    if !may_register(false, b"https://good.example/cb") || may_register(false, b"http://127.0.0.1/cb") || !may_register(true, b"com.example.app:/cb")
+        || may_register(true, b"http://good.example/cb")
+    {
+        return 1;
+    }
+    let verifier: &[u8] = b"dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+    if !redeem(Some(right), Some(verifier), b"com.example.app:/cb", b"com.example.app:/cb")
+        || redeem(Some(right), Some(verifier), b"http://127.0.0.1:1/cb", b"http://127.0.0.1:2/cb")
+        || redeem(Some(right), Some(right), b"com.example.app:/cb", b"com.example.app:/cb")
+        || redeem(None, Some(verifier), b"com.example.app:/cb", b"com.example.app:/cb")
+        || !round_trip(&[7u8; 32], Policy::Optional)
+    {
+        return 2;
+    }
+    cases::all()
+}

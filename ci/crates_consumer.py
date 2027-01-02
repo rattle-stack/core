@@ -94,6 +94,7 @@ TESTS = [
     ("attest/tests", "attest_vectors", "attest"),
     ("ipaddr/tests", "ipaddr_vectors", "ipaddr"),
     ("weburl/tests", "weburl_vectors", "weburl"),
+    ("codeflow/tests", "codeflow_vectors", "codeflow"),
 ]
 FOLDERS = ("src", "specs", "lemmas", "proofs")
 MODULE = """bazel_dep(name = "rattle")

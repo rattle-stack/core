@@ -1,0 +1,171 @@
+-- What the definitions of PKCE mean, in other words.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.stack_codeflow.specs.Defs use AtRequest, AtToken, IsChallenge, IsVerifier, challenge_of, every, unreserved
+from Rattle.stack_codeflow.specs.Lemmas.Steps use encode-verifier
+from Rattle.stack_codeflow.types use
+    Challenge, Downgrade, Method, Mismatch, NoChallenge, NoPkce, NotUsed, NoVerifier, OnlyMethod, Optional, Pkce, Policy, RequestRefusal,
+    Required, TokenRefusal, Verified, Verifier
+from Rattle.stack_jws.specs.Defs use Bytes, SomeBytes, char, encode, text_size, valid
+from Rattle.stack_jws.specs.Lemmas.RoundTrip use bytes-decode, encode-decode, encode-injective, length-decode, length-encode, valid-encode
+from Rattle.stack_sha256.specs.Defs use sha256
+from Rattle.stack_sha256.specs.Lemmas.Blocks use AllBytes, all_bytes-sha256, length-sha256
+from Rattle.stack_weburl.specs.Lemmas.Closing use picked
+from RattleGenerated.Prelude use Err, Ok, Result
+from RattleOwnership.References use RefValue
+from native.List use length
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- The token endpoint
+
+-- There is one answer to each request.
+pub token-once :
+  (policy : Policy) (stored verifier : Option (RefValue (List ℕ))) (one other : Result Pkce TokenRefusal) → AtToken policy stored verifier one
+  → AtToken policy stored verifier other → one ≡ other
+token-once policy none none (Ok _) (Ok _) (_, a) (_, b) = ap Ok (a ∙ sym b)
+token-once policy none none (Ok _) (Err _) (a, _) (b, _) = absurd (grind only (a, b))
+token-once policy none none (Err _) (Ok _) (a, _) (b, _) = absurd (grind only (a, b))
+token-once policy none none (Err _) (Err _) (_, a) (_, b) = ap Err (a ∙ sym b)
+token-once policy none (some _) (Ok _) other bad _ = absurd bad
+token-once policy none (some _) (Err _) (Ok _) _ bad = absurd bad
+token-once policy none (some _) (Err _) (Err _) a b = ap Err (a ∙ sym b)
+token-once policy (some _) none (Ok _) other bad _ = absurd bad
+token-once policy (some _) none (Err _) (Ok _) _ bad = absurd bad
+token-once policy (some _) none (Err _) (Err _) a b = ap Err (a ∙ sym b)
+token-once policy (some _) (some _) (Ok _) (Ok _) (a, _, _) (b, _, _) = ap Ok (a ∙ sym b)
+token-once policy (some _) (some _) (Ok _) (Err _) (_, form, _) (inl (_, bad)) = absurd (bad form)
+token-once policy (some _) (some _) (Ok _) (Err _) (_, _, same) (inr (_, _, bad)) = absurd (bad same)
+token-once policy (some _) (some _) (Err _) (Ok _) (inl (_, bad)) (_, form, _) = absurd (bad form)
+token-once policy (some _) (some _) (Err _) (Ok _) (inr (_, _, bad)) (_, _, same) = absurd (bad same)
+token-once policy (some _) (some _) (Err _) (Err _) (inl (a, _)) (inl (b, _)) = ap Err (a ∙ sym b)
+token-once policy (some _) (some _) (Err _) (Err _) (inl (_, bad)) (inr (_, form, _)) = absurd (bad form)
+token-once policy (some _) (some _) (Err _) (Err _) (inr (_, form, _)) (inl (_, bad)) = absurd (bad form)
+token-once policy (some _) (some _) (Err _) (Err _) (inr (a, _, _)) (inr (b, _, _)) = ap Err (a ∙ sym b)
+
+-- RFC 9700, section 4.8.2, whatever the policy is. A verifier without a challenge is refused,
+pub no-downgrade :
+  (policy : Policy) (text : RefValue (List ℕ)) (answer : Result Pkce TokenRefusal) → AtToken policy none (some text) answer
+  → answer ≡ Err Downgrade
+no-downgrade policy text answer is = token-once policy none (some text) answer (Err Downgrade) is refl
+
+-- and so is a challenge without a verifier.
+pub no-skip :
+  (policy : Policy) (challenge : RefValue (List ℕ)) (answer : Result Pkce TokenRefusal) → AtToken policy (some challenge) none answer
+  → answer ≡ Err NoVerifier
+no-skip policy challenge answer is = token-once policy (some challenge) none answer (Err NoVerifier) is refl
+
+-- If a request goes through, then either the challenge is that of the verifier, or the policy is Optional and there is neither.
+pub passed :
+  (policy : Policy) (stored verifier : Option (RefValue (List ℕ))) (it : Pkce) → AtToken policy stored verifier (Ok it)
+  → ((it ≡ Verified)
+      × ((challenge text : RefValue (List ℕ)) × (stored ≡ some challenge) × (verifier ≡ some text) × IsVerifier text.now
+          × (challenge.now ≡ encode (sha256 text.now))))
+    ⊎ ((it ≡ NotUsed) × (policy ≡ Optional) × (stored ≡ none) × (verifier ≡ none))
+passed policy none none it (allowed, is) = inr (is, allowed, refl, refl)
+passed policy none (some _) it bad = absurd bad
+passed policy (some _) none it bad = absurd bad
+passed policy (some challenge) (some text) it (is, form, same) = inl (is, (challenge, text, refl, refl, form, same))
+
+-- With Required it is always the first.
+pub required : (stored verifier : Option (RefValue (List ℕ))) (it : Pkce) → AtToken Required stored verifier (Ok it) → it ≡ Verified
+required stored verifier it is = go (passed Required stored verifier it is)
+  where
+    go :
+      ((it ≡ Verified)
+        × ((challenge text : RefValue (List ℕ)) × (stored ≡ some challenge) × (verifier ≡ some text) × IsVerifier text.now
+            × (challenge.now ≡ encode (sha256 text.now))))
+      ⊎ ((it ≡ NotUsed) × (Required ≡ Optional) × (stored ≡ none) × (verifier ≡ none))
+      → it ≡ Verified
+    go (inl (is-it, _)) = is-it
+    go (inr (_, bad, _, _)) = absurd (grind only bad)
+
+-- Every right verifier goes through, with both policies.
+pub right-passes :
+  (policy : Policy) (text : List ℕ) → IsVerifier text
+  → AtToken policy (some (record { now = encode (sha256 text) })) (some (record { now = text })) (Ok Verified)
+right-passes policy text form = (refl, form, refl)
+
+-- ---- The authorization endpoint
+
+pub request-once :
+  (policy : Policy) (challenge method : Option (RefValue (List ℕ))) (one other : Result (Option (RefValue (List ℕ))) RequestRefusal)
+  → AtRequest policy challenge method one → AtRequest policy challenge method other → one ≡ other
+request-once policy none none (Ok _) (Ok _) (_, a) (_, b) = ap Ok (a ∙ sym b)
+request-once policy none none (Ok _) (Err _) (a, _) (b, _) = absurd (grind only (a, b))
+request-once policy none none (Err _) (Ok _) (a, _) (b, _) = absurd (grind only (a, b))
+request-once policy none none (Err _) (Err _) (_, a) (_, b) = ap Err (a ∙ sym b)
+request-once policy none (some _) (Ok _) other bad _ = absurd bad
+request-once policy none (some _) (Err _) (Ok _) _ bad = absurd bad
+request-once policy none (some _) (Err _) (Err _) a b = ap Err (a ∙ sym b)
+request-once policy (some _) none (Ok _) other bad _ = absurd bad
+request-once policy (some _) none (Err _) (Ok _) _ bad = absurd bad
+request-once policy (some _) none (Err _) (Err _) a b = ap Err (a ∙ sym b)
+request-once policy (some _) (some _) (Ok _) (Ok _) (_, _, a) (_, _, b) = ap Ok (a ∙ sym b)
+request-once policy (some _) (some _) (Ok _) (Err _) (name, _, _) (inl (_, bad)) = absurd (bad name)
+request-once policy (some _) (some _) (Ok _) (Err _) (_, form, _) (inr (_, _, bad)) = absurd (bad form)
+request-once policy (some _) (some _) (Err _) (Ok _) (inl (_, bad)) (name, _, _) = absurd (bad name)
+request-once policy (some _) (some _) (Err _) (Ok _) (inr (_, _, bad)) (_, form, _) = absurd (bad form)
+request-once policy (some _) (some _) (Err _) (Err _) (inl (a, _)) (inl (b, _)) = ap Err (a ∙ sym b)
+request-once policy (some _) (some _) (Err _) (Err _) (inl (_, bad)) (inr (_, name, _)) = absurd (bad name)
+request-once policy (some _) (some _) (Err _) (Err _) (inr (_, name, _)) (inl (_, bad)) = absurd (bad name)
+request-once policy (some _) (some _) (Err _) (Err _) (inr (a, _, _)) (inr (b, _, _)) = ap Err (a ∙ sym b)
+
+-- What is stored is the challenge of the request, and there is none only if the request had none and the policy is Optional.
+pub kept :
+  (policy : Policy) (challenge method : Option (RefValue (List ℕ))) (stored : Option (RefValue (List ℕ)))
+  → AtRequest policy challenge method (Ok stored)
+  → (stored ≡ challenge)
+    × ((challenge ≡ none × policy ≡ Optional × method ≡ none)
+      ⊎ ((name : RefValue (List ℕ)) × (method ≡ some name) × (name.now ≡ [ 83, 50, 53, 54 ])))
+kept policy none none stored (allowed, is) = (is, inl (refl, allowed, refl))
+kept policy none (some _) stored bad = absurd bad
+kept policy (some _) none stored bad = absurd bad
+kept policy (some _) (some name) stored (is, _, same) = (same, inr (name, refl, is))
+
+-- ---- Challenges and verifiers
+
+pub unreserved-table : picked unreserved 0 256 ≡ bytes "-.0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz~"
+unreserved-table = refl
+
+-- A challenge has 43 characters, and is right as base64url text.
+pub challenge-is : (text : List ℕ) → IsChallenge text → (length text ≡ 43) × (valid text ≡ true)
+challenge-is text (digest, (size, fits), is) =
+  (ap length is ∙ length-encode digest ∙ ap text_size size, ap valid is ∙ valid-encode digest fits)
+
+pub is-challenge : (text : List ℕ) → length text ≡ 43 → valid text ≡ true → IsChallenge text
+is-challenge text long good =
+  let size : length (Rattle.stack_jws.specs.Defs.decode text) ≡ 32 = length-decode text ∙ ap (λ n. 6 * n / 8) long in
+  (Rattle.stack_jws.specs.Defs.decode text, (size, bytes-decode text), sym (encode-decode text good))
+
+all-bytes : (list : List ℕ) → AllBytes list → Bytes list
+all-bytes [] _ = tt
+all-bytes (c ∷ rest) (here, more) = (here, all-bytes rest more)
+
+-- The challenge of every text is right, so the server takes what a client makes.
+pub challenge-right : (verifier : List ℕ) → IsChallenge (challenge_of verifier)
+challenge-right verifier = (sha256 verifier, (length-sha256 verifier, all-bytes (sha256 verifier) (all_bytes-sha256 verifier)), refl)
+
+pub right-request :
+  (policy : Policy) (verifier : List ℕ)
+  → AtRequest policy (some (record { now = challenge_of verifier })) (some (record { now = bytes "S256" }))
+      (Ok (some (record { now = challenge_of verifier })))
+right-request policy verifier = (refl, challenge-right verifier, refl)
+
+-- From 32 random bytes comes a right verifier, and different bytes give different verifiers.
+pub verifier-made : (random : List ℕ) → length random ≡ 32 → Bytes random → IsVerifier (encode random)
+verifier-made = encode-verifier
+
+pub verifier-differs : (one other : List ℕ) → Bytes one → Bytes other → encode one ≡ encode other → one ≡ other
+verifier-differs = encode-injective
+
+-- What a verifier is: 43 to 128 of the characters in the table, and nothing else.
+pub verifier-is : (text : List ℕ) → IsVerifier text → (43 ≤ length text) × (length text ≤ 128) × (every unreserved text ≡ true)
+verifier-is text is = is
+
+pub is-verifier : (text : List ℕ) → 43 ≤ length text → length text ≤ 128 → every unreserved text ≡ true → IsVerifier text
+is-verifier text low high right = (low, high, right)

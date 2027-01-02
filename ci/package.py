@@ -34,6 +34,7 @@ TARGETS = {
     "chacha20": [],
     "checkpoint": ["base64", "ed25519", "hex", "merkle", "sha256"],
     "checksum": [],
+    "codeflow": ["ipaddr", "jws", "sha256", "tagcmp", "weburl"],
     "cose": ["cbor", "ed25519", "p256", "p256ct", "p256sign", "sha256"],
     "crc": [],
     "cwt": ["cbor", "cose", "ed25519", "p256sign"],

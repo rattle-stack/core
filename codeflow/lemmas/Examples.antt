@@ -1,0 +1,236 @@
+-- The examples of the RFCs, and texts that are no redirect URIs. The checker of proofs computes them.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.stack_codeflow.specs.Defs use AtToken, Fits, IsChallenge, IsRedirect, IsVerifier, challenge_of
+from Rattle.stack_codeflow.specs.Lemmas.Answers use is-challenge
+from Rattle.stack_codeflow.specs.Lemmas.Checker use Refused, refuse
+from Rattle.stack_codeflow.specs.Lemmas.Redirects use any-port-four, any-port-six
+from Rattle.stack_codeflow.types use Https, Kind, Loopback, Optional, Private, Required, Verified
+from Rattle.stack_ipaddr.specs.Lemmas.Ipv6 use ipv6-sound
+from Rattle.stack_ipaddr.types use V4, V6
+from Rattle.stack_jws.specs.Defs use encode
+from Rattle.stack_sha256.specs.Defs use
+    Ch, H0, K, Maj, T1, T2, add_words, compress, hash_padded, next_word, round, sha256, with_next, word_at, Σ0, Σ1, σ0, σ1
+from Rattle.stack_weburl.types use Address, Http, Name, WebUrl
+use Rattle.stack_weburl.types as web
+from RattleGenerated.Prelude use Ok
+from RattleOwnership.References use RefValue
+from native.List use length, replicate
+from std.Bool use false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use none, some
+from std.Path use refl, sym, ◌≡◌
+from text.TextBytes use bytes
+
+abbrev pub part : List ℕ → RefValue (List ℕ)
+part text = record { now = text }
+
+-- ---- RFC 7636, appendix B
+
+abbrev pub random : List ℕ
+random =
+  [ 116, 24, 223, 180, 151, 153, 224, 37, 79, 250, 96, 125, 216, 173, 187, 186, 22, 212, 37, 77, 105, 214, 191, 240, 91, 88, 5, 88, 83, 132,
+    141, 121 ]
+
+abbrev pub verifier : List ℕ
+verifier = bytes "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+
+pub b-verifier : encode random ≡ verifier
+b-verifier = refl
+
+pub b-form : IsVerifier verifier
+b-form = (omega, omega, refl)
+
+pub b-challenge : challenge_of verifier ≡ bytes "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+unfolding Ch H0 K Maj T1 T2 add_words compress hash_padded next_word round sha256 with_next word_at Σ0 Σ1 σ0 σ1 replicate
+b-challenge = refl
+
+pub b-right : IsChallenge (bytes "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
+b-right = is-challenge (bytes "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM") refl refl
+
+pub b-passes : AtToken Required (some (part (bytes "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"))) (some (part verifier)) (Ok Verified)
+b-passes = (refl, b-form, sym b-challenge)
+
+-- ---- RFC 8252, section 7
+
+abbrev pub app : WebUrl
+app = record {
+  scheme = web.Https;
+  authority = part (bytes "app.example.com");
+  host = Name (part (bytes "app.example.com"));
+  port = 443;
+  port_written = false;
+  path = part (bytes "/oauth2redirect/example-provider");
+  query = none;
+  fragment = none;
+}
+
+pub claimed : IsRedirect Https (bytes "https://app.example.com/oauth2redirect/example-provider")
+claimed = (app, (refl, (bytes "app.example.com", [], refl, (refl, refl), (refl, refl)), refl, tt, tt), refl, refl)
+
+pub private : IsRedirect Private (bytes "com.example.app:/oauth2redirect/example-provider")
+private = (bytes "com.example.app", bytes "oauth2redirect/example-provider", refl, refl, refl, refl)
+
+abbrev pub home4 : WebUrl
+home4 = record app {
+  scheme = Http;
+  authority = part (bytes "127.0.0.1:51004");
+  host = Address (V4 2130706433);
+  port = 51004;
+  port_written = true;
+}
+
+pub loopback4 : IsRedirect Loopback (bytes "http://127.0.0.1:51004/oauth2redirect/example-provider")
+loopback4 =
+  ((home4, (refl, (bytes "127.0.0.1", bytes ":51004", refl, (omega, refl), (bytes "51004", refl, (omega, refl, refl, refl, omega))), refl, tt, tt),
+      refl, refl),
+    inl (bytes "/oauth2redirect/example-provider", (bytes ":51004", refl, refl, refl)))
+
+abbrev pub home6 : WebUrl
+home6 = record home4 { authority = part (bytes "[::1]:61023"); host = Address (V6 1); port = 61023 }
+
+pub loopback6 : IsRedirect Loopback (bytes "http://[::1]:61023/oauth2redirect/example-provider")
+loopback6 =
+  ((home6,
+      (refl,
+        (bytes "[::1]", bytes ":61023", refl, (bytes "::1", omega, refl, ipv6-sound (bytes "::1") _ refl),
+          (bytes "61023", refl, (omega, refl, refl, refl, omega))),
+        refl, tt, tt),
+      refl, refl),
+    inr (inl (bytes "/oauth2redirect/example-provider", (bytes ":61023", refl, refl, refl))))
+
+abbrev pub named : WebUrl
+named = record home4 {
+  authority = part (bytes "localhost");
+  host = Name (part (bytes "localhost"));
+  port = 80;
+  port_written = false;
+  path = part (bytes "/cb");
+}
+
+-- RFC 8252, section 8.3: not recommended, and it may be registered.
+pub localhost : IsRedirect Loopback (bytes "http://localhost/cb")
+localhost =
+  ((named, (refl, (bytes "localhost", [], refl, (refl, refl), (refl, refl)), refl, tt, tt), refl, refl),
+    inr (inr (bytes "/cb", ([], refl, refl, refl))))
+
+-- Another port, and none.
+pub other-port4 :
+  Fits (bytes "http://127.0.0.1:51004/oauth2redirect/example-provider") (bytes "http://127.0.0.1:8080/oauth2redirect/example-provider")
+other-port4 =
+  any-port-four (bytes ":51004") (bytes "/oauth2redirect/example-provider") 8080 true (bytes ":8080") loopback4 refl refl
+    (bytes "8080", refl, (omega, refl, refl, refl, omega))
+
+pub no-port6 :
+  Fits (bytes "http://[::1]:61023/oauth2redirect/example-provider") (bytes "http://[::1]/oauth2redirect/example-provider")
+no-port6 = any-port-six (bytes ":61023") (bytes "/oauth2redirect/example-provider") 80 false [] loopback6 refl refl (refl, refl)
+
+-- ---- No redirect URIs
+
+-- A user name in front of the host.
+pub bad-user-info : Refused (bytes "https://good.example@evil.example/cb")
+bad-user-info = refuse (bytes "https://good.example@evil.example/cb") refl
+
+-- The same with a loopback address.
+pub bad-user-info-home : Refused (bytes "http://127.0.0.1@evil.example/cb")
+bad-user-info-home = refuse (bytes "http://127.0.0.1@evil.example/cb") refl
+
+pub bad-user-info-port : Refused (bytes "http://127.0.0.1:80@evil.example/cb")
+bad-user-info-port = refuse (bytes "http://127.0.0.1:80@evil.example/cb") refl
+
+-- A longer name that starts with the address.
+pub bad-longer-name : Refused (bytes "http://127.0.0.1.evil.example/cb")
+bad-longer-name = refuse (bytes "http://127.0.0.1.evil.example/cb") refl
+
+pub bad-longer-localhost : Refused (bytes "http://localhost.evil.example/cb")
+bad-longer-localhost = refuse (bytes "http://localhost.evil.example/cb") refl
+
+pub bad-backslash : Refused (bytes "https://good.example\\@evil.example/cb")
+bad-backslash = refuse (bytes "https://good.example\\@evil.example/cb") refl
+
+-- RFC 6749, section 3.1.2.
+pub bad-fragment : Refused (bytes "https://good.example/cb#top")
+bad-fragment = refuse (bytes "https://good.example/cb#top") refl
+
+pub bad-empty-fragment : Refused (bytes "https://good.example/cb#")
+bad-empty-fragment = refuse (bytes "https://good.example/cb#") refl
+
+pub bad-fragment-home : Refused (bytes "http://127.0.0.1/cb#top")
+bad-fragment-home = refuse (bytes "http://127.0.0.1/cb#top") refl
+
+pub bad-fragment-private : Refused (bytes "com.example.app:/cb#top")
+bad-fragment-private = refuse (bytes "com.example.app:/cb#top") refl
+
+-- RFC 9700, section 2.6.
+pub bad-plain-http : Refused (bytes "http://good.example/cb")
+bad-plain-http = refuse (bytes "http://good.example/cb") refl
+
+-- Only 127.0.0.1 is named in RFC 8252, section 7.3.
+pub bad-other-loopback : Refused (bytes "http://127.0.0.2/cb")
+bad-other-loopback = refuse (bytes "http://127.0.0.2/cb") refl
+
+pub bad-long-six : Refused (bytes "http://[0:0:0:0:0:0:0:1]/cb")
+bad-long-six = refuse (bytes "http://[0:0:0:0:0:0:0:1]/cb") refl
+
+pub bad-mapped-six : Refused (bytes "http://[::ffff:127.0.0.1]/cb")
+bad-mapped-six = refuse (bytes "http://[::ffff:127.0.0.1]/cb") refl
+
+pub bad-port-zero : Refused (bytes "http://127.0.0.1:0/cb")
+bad-port-zero = refuse (bytes "http://127.0.0.1:0/cb") refl
+
+pub bad-port-high : Refused (bytes "http://127.0.0.1:65536/cb")
+bad-port-high = refuse (bytes "http://127.0.0.1:65536/cb") refl
+
+pub bad-port-empty : Refused (bytes "http://127.0.0.1:/cb")
+bad-port-empty = refuse (bytes "http://127.0.0.1:/cb") refl
+
+-- A pattern.
+pub bad-star : Refused (bytes "https://*.good.example/cb")
+bad-star = refuse (bytes "https://*.good.example/cb") refl
+
+-- RFC 9700, section 4.1.1.
+pub bad-star-rfc : Refused (bytes "https://*.somesite.example/*")
+bad-star-rfc = refuse (bytes "https://*.somesite.example/*") refl
+
+-- RFC 8252, section 8.4.
+pub bad-no-dot : Refused (bytes "myapp:/cb")
+bad-no-dot = refuse (bytes "myapp:/cb") refl
+
+pub bad-script : Refused (bytes "javascript:/cb")
+bad-script = refuse (bytes "javascript:/cb") refl
+
+pub bad-content : Refused (bytes "data:/cb")
+bad-content = refuse (bytes "data:/cb") refl
+
+-- RFC 8252, section 7.1.
+pub bad-two-slashes : Refused (bytes "com.example.app://cb")
+bad-two-slashes = refuse (bytes "com.example.app://cb") refl
+
+pub bad-no-slash : Refused (bytes "com.example.app:cb")
+bad-no-slash = refuse (bytes "com.example.app:cb") refl
+
+pub bad-capital-scheme : Refused (bytes "com.Example.app:/cb")
+bad-capital-scheme = refuse (bytes "com.Example.app:/cb") refl
+
+pub bad-digit-first : Refused (bytes "1com.example:/cb")
+bad-digit-first = refuse (bytes "1com.example:/cb") refl
+
+pub bad-at-private : Refused (bytes "com.example.app:/@cb")
+bad-at-private = refuse (bytes "com.example.app:/@cb") refl
+
+pub bad-blank : Refused (bytes "https://good.example/cb ")
+bad-blank = refuse (bytes "https://good.example/cb ") refl
+
+pub bad-line-end : Refused (bytes "https://good.example/cb\n")
+bad-line-end = refuse (bytes "https://good.example/cb\n") refl
+
+pub bad-dots : Refused (bytes "https://good.example/a/../cb")
+bad-dots = refuse (bytes "https://good.example/a/../cb") refl
+
+-- RFC 6749, section 3.1.2: an absolute URI.
+pub bad-relative : Refused (bytes "/cb")
+bad-relative = refuse (bytes "/cb") refl
+
+pub bad-nothing : Refused (bytes "")
+bad-nothing = refuse (bytes "") refl

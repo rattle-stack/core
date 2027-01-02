@@ -77,6 +77,7 @@ targets=(
     //attest:stack_attest
     //ipaddr:stack_ipaddr
     //weburl:stack_weburl
+    //codeflow:stack_codeflow
     //examples/roundtrip:roundtrip //examples/frame:frame //examples/cursor:cursor
     //examples/stream:stream //examples/compressed_receiver:compressed_receiver
     //examples/sealed:sealed //examples/minisign:minisign_verify //examples/age:age_decrypt
@@ -159,6 +160,7 @@ executables=(
     //attest/tests:attest_vectors
     //ipaddr/tests:ipaddr_vectors
     //weburl/tests:weburl_vectors
+    //codeflow/tests:codeflow_vectors
 )
 
 case "${1:-full}" in

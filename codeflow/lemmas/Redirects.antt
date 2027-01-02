@@ -1,0 +1,375 @@
+-- What the definitions of redirect URIs mean, in other words. Each lemma holds for every text.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.stack_codeflow.specs.Defs use
+    Allowed, At, Begins, Fits, IsHome, IsPrivate, IsRedirect, SameAt, capital, chars, digit, every, has, hex, in_scheme, is_port, is_scheme,
+    plain, small, starts_with
+from Rattle.stack_codeflow.specs.Lemmas.Steps use is-scheme-free, kind-of, port-free, private-no-url, scheme-parts
+from Rattle.stack_codeflow.types use Https, Kind, Loopback, Private
+from Rattle.stack_ipaddr.specs.Lemmas.Ipv6 use ipv6-sound
+from Rattle.stack_ipaddr.types use V4, V6
+from Rattle.stack_weburl.specs.Defs use
+    Authority, IsPortText, IsUrl, Optional, in_path, in_query, is_path, marked, scheme_text
+from Rattle.stack_weburl.specs.Lemmas.Closing use authority-one, bracket-ends, host-ends, picked, url-one
+from Rattle.stack_weburl.specs.Lemmas.Cutting use Free, Stopped, cut-once
+from Rattle.stack_weburl.specs.Lemmas.Hosts use authority-bytes, both, every-append, every-more, in_authority, join-both
+from Rattle.stack_weburl.specs.Lemmas.Whole use
+    back-cut, chars-bytes, free-append, front-cut, or_escape, path-free, path-parts, query-free
+from Rattle.stack_weburl.types use Address, Host, WebUrl
+use Rattle.stack_weburl.types as web
+from RattleOwnership.References use RefValue
+from native.Bool use eqb, leb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- The kinds
+
+-- A text has at most one kind.
+pub kind-once : (one other : Kind) (text : List ℕ) → IsRedirect one text → IsRedirect other text → one ≡ other
+kind-once Https Https text _ _ = refl
+kind-once Loopback Loopback text _ _ = refl
+kind-once Private Private text _ _ = refl
+kind-once Https Loopback text (url, is, scheme, _) other =
+  let (name, _, _) = kind-of url text Loopback is other in absurd (grind only (scheme, name))
+kind-once Loopback Https text ((url, is, scheme, _), _) other =
+  let (name, _) = kind-of url text Https is other in absurd (grind only (scheme, name))
+kind-once Https Private text (url, is, _, _) other = absurd (private-no-url url text is other)
+kind-once Loopback Private text ((url, is, _, _), _) other = absurd (private-no-url url text is other)
+kind-once Private Https text one (url, is, _, _) = absurd (private-no-url url text is one)
+kind-once Private Loopback text one ((url, is, _, _), _) = absurd (private-no-url url text is one)
+
+-- ---- Bytes
+
+-- The bytes that a redirect URI can have. There is no "#", so no fragment, and no "@", so no user info. There is no backslash, no blank
+-- and no byte outside of ASCII.
+abbrev pub in_redirect : ℕ → Bool
+in_redirect c = plain c || eqb c 37 || eqb c 91 || eqb c 93
+
+pub redirect-table :
+  picked in_redirect 0 256 ≡ bytes "!$%&'()*+,-./0123456789:;=?ABCDEFGHIJKLMNOPQRSTUVWXYZ[]_abcdefghijklmnopqrstuvwxyz~"
+redirect-table = refl
+
+pub plain-table : picked plain 0 256 ≡ bytes "!$&'()*+,-./0123456789:;=?ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz~"
+plain-table = refl
+
+pub scheme-table : picked in_scheme 0 256 ≡ bytes "-.0123456789abcdefghijklmnopqrstuvwxyz"
+scheme-table = refl
+
+pub hex-table : picked hex 0 256 ≡ bytes "0123456789ABCDEFabcdef"
+hex-table = refl
+
+web-bytes : (url : WebUrl) (text : List ℕ) → IsUrl url text → url.fragment ≡ none → every in_redirect text ≡ true
+web-bytes url text (is, authority, path, query, _) no-fragment =
+  ap (every in_redirect) is
+    ∙ every-append in_redirect (scheme_text url.scheme) _ (name url.scheme)
+      (every-append in_redirect (58 ∷ 47 ∷ 47 ∷ url.authority.now) _
+        (every-more in_authority in_redirect (λ c known. grind only known) url.authority.now
+          (authority-bytes url.scheme url.host url.port url.port_written url.authority.now authority))
+        (every-append in_redirect url.path.now _
+          (every-more (or_escape in_path) in_redirect (λ c known. grind only known) url.path.now
+            (chars-bytes in_path url.path.now (path-parts url.path.now path).1))
+          (every-append in_redirect (marked 63 url.query) _ (question url.query query) (ap (λ f. every in_redirect (marked 35 f)) no-fragment))))
+  where
+    name : (scheme : web.Scheme) → every in_redirect (scheme_text scheme) ≡ true
+    name web.Http = refl
+    name web.Https = refl
+    question : (part : Option (RefValue (List ℕ))) → Optional (Rattle.stack_weburl.specs.Defs.chars in_query) part → every in_redirect (marked 63 part) ≡ true
+    question none _ = refl
+    question (some part) right =
+      every-more (or_escape in_query) in_redirect (λ c known. grind only known) part.now (chars-bytes in_query part.now right)
+
+chars-right : (text : List ℕ) → chars text ≡ true → every in_redirect text ≡ true
+chars-right [] _ = refl
+chars-right (c ∷ []) is = grind only is
+chars-right (c ∷ d ∷ []) is = grind only is
+chars-right (c ∷ d ∷ e ∷ text) is = go (chars-right text) (chars-right (d ∷ e ∷ text)) (eqb c 37) refl
+  where
+    go : (chars text ≡ true → every in_redirect text ≡ true) → (chars (d ∷ e ∷ text) ≡ true → every in_redirect (d ∷ e ∷ text) ≡ true)
+      → (b : Bool) → eqb c 37 ≡ b → every in_redirect (c ∷ d ∷ e ∷ text) ≡ true
+    go far next true percent =
+      let here : (hex d && hex e && chars text) ≡ true =
+        sym (ap (λ b. cond b (hex d && hex e && chars text) (plain c && chars (d ∷ e ∷ text))) percent) ∙ is in
+      let (two, rest) = both (hex d && hex e) (chars text) here in
+      let (one, other) = both (hex d) (hex e) two in
+      let first : in_redirect c ≡ true = grind only percent in
+      let second : in_redirect d ≡ true = grind only one in
+      let third : in_redirect e ≡ true = grind only other in
+      join-both _ _ first (join-both _ _ second (join-both _ _ third (far rest)))
+    go far next false percent =
+      let here : (plain c && chars (d ∷ e ∷ text)) ≡ true =
+        sym (ap (λ b. cond b (hex d && hex e && chars text) (plain c && chars (d ∷ e ∷ text))) percent) ∙ is in
+      let (one, rest) = both (plain c) (chars (d ∷ e ∷ text)) here in
+      let first : in_redirect c ≡ true = grind only one in
+      join-both _ _ first (next rest)
+
+pub redirect-bytes : (kind : Kind) (text : List ℕ) → IsRedirect kind text → every in_redirect text ≡ true
+redirect-bytes Https text (url, is, _, fragment) = web-bytes url text is fragment
+redirect-bytes Loopback text ((url, is, _, fragment), _) = web-bytes url text is fragment
+redirect-bytes Private text (scheme, behind, is, name, _, right) =
+  ap (every in_redirect) is
+    ∙ every-append in_redirect scheme (58 ∷ 47 ∷ behind) (first scheme name) (chars-right behind right)
+  where
+    first : (scheme : List ℕ) → is_scheme scheme ≡ true → every in_redirect scheme ≡ true
+    first [] _ = refl
+    first (c ∷ rest) known = every-more in_scheme in_redirect (λ d here. grind only here) (c ∷ rest) (scheme-parts c rest known).1
+
+-- ---- Loopback
+
+abbrev pub Same : (one other : WebUrl) → Type 0
+Same one other =
+  (one.scheme ≡ other.scheme) × (one.host ≡ other.host) × (one.path.now ≡ other.path.now) × (one.query ≡ other.query)
+  × (one.fragment ≡ other.fragment)
+
+-- What a URL with one of the two addresses in front is made of.
+abbrev pub Home : Host → (host port tail : List ℕ) → WebUrl → Type 0
+Home address host port tail url =
+  (url.scheme ≡ web.Http) × (url.host ≡ address) × (url.authority.now ≡ host ++ port)
+  × IsPortText web.Http url.port url.port_written port × (url.path.now ++ (marked 63 url.query ++ marked 35 url.fragment) ≡ tail)
+
+-- 127.0.0.1 as a number
+abbrev pub four : Host
+four = Address (V4 2130706433)
+
+abbrev pub six : Host
+six = Address (V6 1)
+
+port-stops : (port : List ℕ) → is_port port ≡ true → Stopped 58 58 58 port
+port-stops [] _ = tt
+port-stops (c ∷ digits) is = grind only is
+
+home-four :
+  (url : WebUrl) (text port tail : List ℕ) → IsUrl url text → text ≡ bytes "http://127.0.0.1" ++ (port ++ tail) → is_port port ≡ true
+  → Stopped 47 63 35 tail → Home four (bytes "127.0.0.1") port tail url
+home-four url text port tail is start right stop =
+  let whole = bytes "127.0.0.1" ++ port in
+  let free : Free 47 63 35 whole =
+    (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, port-free port right))))))))) in
+  let (scheme, authority, rest) =
+    front-cut url text web.Http (bytes "127.0.0.1" ++ (port ++ tail)) whole tail is start (sym (append_assoc (bytes "127.0.0.1") port tail))
+      free stop in
+  let dots : Free 58 58 58 (bytes "127.0.0.1") = (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, tt))))))))) in
+  let (_, number) =
+    host-ends url text (bytes "127.0.0.1") port is (ap (Rattle.stack_weburl.specs.Defs.starts_with 91) authority) authority dots
+      (port-stops port right) in
+  let number' : IsPortText web.Http url.port url.port_written port =
+    subst (λ s. IsPortText s url.port url.port_written port) scheme number in
+  let given : Authority web.Http url.host url.port url.port_written whole =
+    subst (λ s. Authority s url.host url.port url.port_written whole) scheme
+      (subst (Authority url.scheme url.host url.port url.port_written) authority is.1) in
+  let (host, _, _) =
+    authority-one web.Http url.host four url.port url.port url.port_written url.port_written whole given
+      (bytes "127.0.0.1", port, refl, (omega, refl), number') in
+  (scheme, host, authority, number', rest)
+
+home-six :
+  (url : WebUrl) (text port tail : List ℕ) → IsUrl url text → text ≡ bytes "http://[::1]" ++ (port ++ tail) → is_port port ≡ true
+  → Stopped 47 63 35 tail → Home six (bytes "[::1]") port tail url
+home-six url text port tail is start right stop =
+  let whole = bytes "[::1]" ++ port in
+  let free : Free 47 63 35 whole = (refl, (refl, (refl, (refl, (refl, port-free port right))))) in
+  let (scheme, authority, rest) =
+    front-cut url text web.Http (bytes "[::1]" ++ (port ++ tail)) whole tail is start (sym (append_assoc (bytes "[::1]") port tail)) free
+      stop in
+  let inside : Free 93 93 93 (bytes "::1") = (refl, (refl, (refl, tt))) in
+  let (_, _, _, number) = bracket-ends url text (bytes "::1") port is authority inside in
+  let number' : IsPortText web.Http url.port url.port_written port =
+    subst (λ s. IsPortText s url.port url.port_written port) scheme number in
+  let given : Authority web.Http url.host url.port url.port_written whole =
+    subst (λ s. Authority s url.host url.port url.port_written whole) scheme
+      (subst (Authority url.scheme url.host url.port url.port_written) authority is.1) in
+  let (host, _, _) =
+    authority-one web.Http url.host six url.port url.port url.port_written url.port_written whole given
+      (bytes "[::1]", port, refl, (bytes "::1", omega, refl, ipv6-sound (bytes "::1") _ refl), number') in
+  (scheme, host, authority, number', rest)
+
+tail-one :
+  (one other : WebUrl) (a b tail : List ℕ) → IsUrl one a → IsUrl other b
+  → one.path.now ++ (marked 63 one.query ++ marked 35 one.fragment) ≡ tail
+  → other.path.now ++ (marked 63 other.query ++ marked 35 other.fragment) ≡ tail
+  → (one.path.now ≡ other.path.now) × (one.query ≡ other.query) × (one.fragment ≡ other.fragment)
+tail-one one other a b tail is is' first second =
+  let (no-hash, no-question) = path-free other.path.now is'.2 in
+  back-cut one.path.now one.query one.fragment tail (other.path.now ++ marked 63 other.query) other.path.now other.query other.fragment is.2
+    is.3 first (sym second ∙ sym (append_assoc other.path.now (marked 63 other.query) (marked 35 other.fragment)))
+    (free-append 35 35 35 other.path.now (marked 63 other.query) no-hash (query-free other.query is'.3)) refl no-question
+
+same-homes :
+  (address : Host) (host port port' tail : List ℕ) (one other : WebUrl) (a b : List ℕ) → IsUrl one a → IsUrl other b
+  → Home address host port tail one → Home address host port' tail other → Same one other
+same-homes address host port port' tail one other a b is is' (scheme, name, _, _, rest) (scheme', name', _, _, rest') =
+  let (path, query, fragment) = tail-one one other a b tail is is' rest rest' in
+  (scheme ∙ sym scheme', name ∙ sym name', path, query, fragment)
+
+-- If an entry lets a URL through, the scheme, the host, the path and the query are the same.
+pub only-port :
+  (entry asked : List ℕ) (one other : WebUrl) → Fits entry asked → IsUrl one entry → IsUrl other asked → Same one other
+only-port entry asked one other (_, _, inl same) is is' =
+  let url = url-one one other asked (subst (IsUrl one) same is) is' in
+  ((λ i. (url i).scheme), (λ i. (url i).host), (λ i. (url i).path.now), (λ i. (url i).query), (λ i. (url i).fragment))
+only-port entry asked one other (_, _, inr (inl (tail, (port, a, right, stop), (port', b, right', stop')))) is is' =
+  same-homes four (bytes "127.0.0.1") port port' tail one other entry asked is is' (home-four one entry port tail is a right stop)
+    (home-four other asked port' tail is' b right' stop')
+only-port entry asked one other (_, _, inr (inr (tail, (port, a, right, stop), (port', b, right', stop')))) is is' =
+  same-homes six (bytes "[::1]") port port' tail one other entry asked is is' (home-six one entry port tail is a right stop)
+    (home-six other asked port' tail is' b right' stop')
+
+private-no-http : (text rest : List ℕ) → text ≡ bytes "http://" ++ rest → IsPrivate text → ⊥
+private-no-http text rest start (scheme, behind, is, name, once, _) =
+  let (_, two) =
+    cut-once 58 58 58 scheme (58 ∷ 47 ∷ behind) (bytes "http") (58 ∷ 47 ∷ 47 ∷ rest) (sym is ∙ start) (is-scheme-free scheme name)
+      (refl, (refl, (refl, (refl, tt)))) refl refl in
+  let slash : behind ≡ 47 ∷ rest = cc only two in
+  absurd (cc only (sym once ∙ ap (starts_with 47) slash))
+
+is-url : (text rest : List ℕ) (kind : Kind) → IsRedirect kind text → text ≡ bytes "http://" ++ rest → (url : WebUrl) × IsUrl url text
+is-url text rest Https (url, is, _, _) _ = (url, is)
+is-url text rest Loopback ((url, is, _, _), _) _ = (url, is)
+is-url text rest Private is start = absurd (private-no-http text rest start is)
+
+-- And if the texts differ at all, both are http URLs with the same one of the two addresses.
+pub only-home :
+  (entry asked : List ℕ) → Fits entry asked → entry ≢ asked
+  → (one other : WebUrl) × IsUrl one entry × IsUrl other asked × (one.scheme ≡ web.Http) × (other.scheme ≡ web.Http)
+    × (((one.host ≡ four) × (other.host ≡ four)) ⊎ ((one.host ≡ six) × (other.host ≡ six)))
+only-home entry asked (_, _, inl same) differ = absurd (differ same)
+only-home entry asked ((kind, is), (kind', is'), inr (inl (tail, (port, a, right, stop), (port', b, right', stop')))) _ =
+  let (one, url) = is-url entry (bytes "127.0.0.1" ++ (port ++ tail)) kind is a in
+  let (other, url') = is-url asked (bytes "127.0.0.1" ++ (port' ++ tail)) kind' is' b in
+  let (scheme, host, _, _, _) = home-four one entry port tail url a right stop in
+  let (scheme', host', _, _, _) = home-four other asked port' tail url' b right' stop' in
+  (one, other, url, url', scheme, scheme', inl (host, host'))
+only-home entry asked ((kind, is), (kind', is'), inr (inr (tail, (port, a, right, stop), (port', b, right', stop')))) _ =
+  let (one, url) = is-url entry (bytes "[::1]" ++ (port ++ tail)) kind is a in
+  let (other, url') = is-url asked (bytes "[::1]" ++ (port' ++ tail)) kind' is' b in
+  let (scheme, host, _, _, _) = home-six one entry port tail url a right stop in
+  let (scheme', host', _, _, _) = home-six other asked port' tail url' b right' stop' in
+  (one, other, url, url', scheme, scheme', inr (host, host'))
+
+http-not-https : (url : WebUrl) (text rest : List ℕ) → IsUrl url text → url.scheme ≡ web.Https → text ≡ bytes "http://" ++ rest → ⊥
+http-not-https url text rest (is, _, _, _, _) scheme start =
+  let clash :
+    bytes "https" ++ (58 ∷ 47 ∷ 47 ∷ (url.authority.now ++ (url.path.now ++ (marked 63 url.query ++ marked 35 url.fragment))))
+      ≡ bytes "http://" ++ rest =
+    (λ i. scheme_text (sym scheme i) ++ (58 ∷ 47 ∷ 47 ∷ (url.authority.now ++ (url.path.now ++ (marked 63 url.query ++ marked 35 url.fragment)))))
+      ∙ sym is ∙ start in
+  let bad : ◌≡◌ {A = ℕ} 115 58 = cc only clash in
+  absurd (omega only bad)
+
+-- An entry of another kind than Loopback lets only itself through,
+pub https-exact : (entry asked : List ℕ) → IsRedirect Https entry → Fits entry asked → entry ≡ asked
+https-exact entry asked _ (_, _, inl same) = same
+https-exact entry asked (url, is, scheme, _) (_, _, inr (inl (tail, (port, a, _, _), _))) =
+  absurd (http-not-https url entry (bytes "127.0.0.1" ++ (port ++ tail)) is scheme a)
+https-exact entry asked (url, is, scheme, _) (_, _, inr (inr (tail, (port, a, _, _), _))) =
+  absurd (http-not-https url entry (bytes "[::1]" ++ (port ++ tail)) is scheme a)
+
+pub private-exact : (entry asked : List ℕ) → IsRedirect Private entry → Fits entry asked → entry ≡ asked
+private-exact entry asked _ (_, _, inl same) = same
+private-exact entry asked is (_, _, inr (inl (tail, (port, a, _, _), _))) =
+  absurd (private-no-http entry (bytes "127.0.0.1" ++ (port ++ tail)) a is)
+private-exact entry asked is (_, _, inr (inr (tail, (port, a, _, _), _))) = absurd (private-no-http entry (bytes "[::1]" ++ (port ++ tail)) a is)
+
+-- and so does one with the name localhost.
+pub localhost-exact : (entry asked : List ℕ) → Begins (bytes "http://localhost") entry → Fits entry asked → entry ≡ asked
+localhost-exact entry asked _ (_, _, inl same) = same
+localhost-exact entry asked (_, (_, here, _, _)) (_, _, inr (inl (_, (_, a, _, _), _))) =
+  let clash = sym here ∙ a in
+  let bad : ◌≡◌ {A = ℕ} 108 49 = cc only clash in
+  absurd (omega only bad)
+localhost-exact entry asked (_, (_, here, _, _)) (_, _, inr (inr (_, (_, a, _, _), _))) =
+  let clash = sym here ∙ a in
+  let bad : ◌≡◌ {A = ℕ} 108 91 = cc only clash in
+  absurd (omega only bad)
+
+-- ---- What is let through
+
+-- Each right entry lets itself through.
+pub exact-fits : (kind : Kind) (text : List ℕ) → IsRedirect kind text → Fits text text
+exact-fits kind text is = ((kind, is), (kind, is), inl refl)
+
+port-good : (n : ℕ) (written : Bool) (port : List ℕ) → IsPortText web.Http n written port → is_port port ≡ true
+port-good n false port (_, is) = ap is_port is
+port-good n true port (digits, is, (_, right, _, _, _)) = ap is_port is ∙ right
+
+-- And with one of the two addresses, every port from 1 to 65535 and no port at all are let through. RFC 8252, section 7.3: "The
+-- authorization server MUST allow any port to be specified at the time of the request for loopback IP redirect URIs".
+-- `Rattle.stack_weburl.specs.Lemmas.Edges.port-every` gives a text for each port.
+pub any-port-four :
+  (port tail : List ℕ) (n : ℕ) (written : Bool) (port' : List ℕ)
+  → IsRedirect Loopback (bytes "http://127.0.0.1" ++ (port ++ tail)) → is_port port ≡ true → Stopped 47 63 35 tail
+  → IsPortText web.Http n written port'
+  → Fits (bytes "http://127.0.0.1" ++ (port ++ tail)) (bytes "http://127.0.0.1" ++ (port' ++ tail))
+any-port-four port tail n written port' ((url, is, scheme, fragment), home) right stop number =
+  let entry = bytes "http://127.0.0.1" ++ (port ++ tail) in
+  let asked = bytes "http://127.0.0.1" ++ (port' ++ tail) in
+  let (_, _, _, _, rest) = home-four url entry port tail is refl right stop in
+  let good = port-good n written port' number in
+  let (_, _, path, query, last) = is in
+  let other : WebUrl =
+    record url { authority = record { now = bytes "127.0.0.1" ++ port' }; host = four; port = n; port_written = written } in
+  let text : asked ≡ scheme_text url.scheme ++ (58 ∷ 47 ∷ 47 ∷ ((bytes "127.0.0.1" ++ port') ++ (url.path.now ++ (marked 63 url.query ++ marked 35 url.fragment)))) =
+    (λ i. scheme_text (sym scheme i) ++ (58 ∷ 47 ∷ 47 ∷ (bytes "127.0.0.1" ++ (port' ++ sym rest i)))) in
+  let number' : IsPortText url.scheme n written port' = subst (λ s. IsPortText s n written port') (sym scheme) number in
+  let is' : IsUrl other asked = (text, (bytes "127.0.0.1", port', refl, (omega, refl), number'), path, query, last) in
+  ((Loopback, ((url, is, scheme, fragment), home)),
+    (Loopback, ((other, is', scheme, fragment), inl (tail, (port', refl, good, stop)))),
+    inr (inl (tail, (port, refl, right, stop), (port', refl, good, stop))))
+
+pub any-port-six :
+  (port tail : List ℕ) (n : ℕ) (written : Bool) (port' : List ℕ)
+  → IsRedirect Loopback (bytes "http://[::1]" ++ (port ++ tail)) → is_port port ≡ true → Stopped 47 63 35 tail
+  → IsPortText web.Http n written port'
+  → Fits (bytes "http://[::1]" ++ (port ++ tail)) (bytes "http://[::1]" ++ (port' ++ tail))
+any-port-six port tail n written port' ((url, is, scheme, fragment), home) right stop number =
+  let entry = bytes "http://[::1]" ++ (port ++ tail) in
+  let asked = bytes "http://[::1]" ++ (port' ++ tail) in
+  let (_, _, _, _, rest) = home-six url entry port tail is refl right stop in
+  let good = port-good n written port' number in
+  let (_, _, path, query, last) = is in
+  let other : WebUrl =
+    record url { authority = record { now = bytes "[::1]" ++ port' }; host = six; port = n; port_written = written } in
+  let text : asked ≡ scheme_text url.scheme ++ (58 ∷ 47 ∷ 47 ∷ ((bytes "[::1]" ++ port') ++ (url.path.now ++ (marked 63 url.query ++ marked 35 url.fragment)))) =
+    (λ i. scheme_text (sym scheme i) ++ (58 ∷ 47 ∷ 47 ∷ (bytes "[::1]" ++ (port' ++ sym rest i)))) in
+  let number' : IsPortText url.scheme n written port' = subst (λ s. IsPortText s n written port') (sym scheme) number in
+  let is' : IsUrl other asked =
+    (text, (bytes "[::1]", port', refl, (bytes "::1", omega, refl, ipv6-sound (bytes "::1") _ refl), number'), path, query, last) in
+  ((Loopback, ((url, is, scheme, fragment), home)),
+    (Loopback, ((other, is', scheme, fragment), inr (inl (tail, (port', refl, good, stop))))),
+    inr (inr (tail, (port, refl, right, stop), (port', refl, good, stop))))
+
+-- Every https URL without a fragment may be registered, with any host and port. And every text with a scheme like com.example.app.
+pub https-known : (url : WebUrl) (text : List ℕ) → IsUrl url text → url.scheme ≡ web.Https → url.fragment ≡ none → IsRedirect Https text
+https-known url text is scheme fragment = (url, is, scheme, fragment)
+
+pub private-known :
+  (c : ℕ) (scheme behind : List ℕ) → small c ≡ true → every in_scheme (c ∷ scheme) ≡ true → has 46 (c ∷ scheme) ≡ true
+  → starts_with 47 behind ≡ false → chars behind ≡ true → IsRedirect Private ((c ∷ scheme) ++ (58 ∷ 47 ∷ behind))
+private-known c scheme behind first right dot once good =
+  (c ∷ scheme, behind, refl, join-both _ _ (join-both _ _ first right) dot, once, good)
+
+-- ---- The list
+
+-- A URI is let through exactly if an entry somewhere in the list fits it.
+pub member-allowed :
+  (before after : List (RefValue (List ℕ))) (entry : RefValue (List ℕ)) (asked : List ℕ) → Fits entry.now asked
+  → Allowed (before ++ (entry ∷ after)) asked
+member-allowed [] after entry asked is = inl is
+member-allowed (_ ∷ before) after entry asked is = inr (member-allowed before after entry asked is)
+
+pub allowed-member :
+  (list : List (RefValue (List ℕ))) (asked : List ℕ) → Allowed list asked
+  → (before after : List (RefValue (List ℕ))) × (entry : RefValue (List ℕ)) × (list ≡ before ++ (entry ∷ after)) × Fits entry.now asked
+allowed-member [] asked bad = absurd bad
+allowed-member (entry ∷ rest) asked (inl is) = ([], rest, entry, refl, is)
+allowed-member (entry ∷ rest) asked (inr more) =
+  let (before, after, found, same, is) = allowed-member rest asked more in
+  (entry ∷ before, after, found, ap (λ l. entry ∷ l) same, is)
+
+-- What is let through could have been registered itself. So it has no fragment, and it is no plain http URL to another computer.
+pub allowed-right : (list : List (RefValue (List ℕ))) (asked : List ℕ) → Allowed list asked → (kind : Kind) × IsRedirect kind asked
+allowed-right list asked is = let (_, _, _, _, (_, right, _)) = allowed-member list asked is in right
