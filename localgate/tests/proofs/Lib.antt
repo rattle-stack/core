@@ -3,59 +3,43 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use ℕ
 from Rattle.core.specs.Lemmas.Auto use with_elements
-from Rattle.localgate_vectors.crate.needs use status-returns-clause-host-goal, status-returns-clause-origin-goal
-from Rattle.stack_localgate.specs.Defs use Admitted, Texts, local_names
-from Rattle.stack_localgate.specs.Lemmas.Closing use Any, HostText, OwnText
-from Rattle.stack_localgate.specs.Lemmas.Whole use Known, Right, Silent, admitted-is
-from Rattle.stack_localgate.types use Http, Policy, Request
-from RattleOwnership.References use RefValue
-from std.List use List, [], ◌∷◌
-from std.Logic use inl, inr, ◌⊎◌
+from Rattle.localgate_vectors.crate.needs use
+    status-returns-clause-admitted-goal, status-returns-clause-complete-goal, status-returns-clause-refused-goal
+from Rattle.localgate_vectors.specs use answer
+from Rattle.stack_localgate.specs.Defs use Admitted, Reason
+from Rattle.stack_localgate.specs.Lemmas.Local use local_policy, the-local-policy
+from Rattle.stack_localgate.specs.Lemmas.Whole use no-reason, one-reason
+from Rattle.stack_localgate.types use Policy, Refusal, Request
+from std.Logic use inl, inr
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 pub ruleset default_tactic = (with_elements)
 
-abbrev OneHost : ℕ → Request → Type 0
-OneHost port request =
-  (host : RefValue (List ℕ)) × (request.hosts.now ≡ [ host ]) × Any (λ name. HostText Http port name host.now) local_names
-
-abbrev OwnOrNone : ℕ → Request → Type 0
-OwnOrNone port request =
-  (request.origins.now ≡ [])
-  ⊎ ((origin : RefValue (List ℕ)) × (request.origins.now ≡ [ origin ]) × Any (λ name. OwnText Http port name origin.now) local_names)
-
--- What `admitted-is` says of the policy that `local` makes.
-local-host : (port : ℕ) (policy : Policy) (request : Request) → policy.scheme ≡ Http → policy.port ≡ port → policy.names.now ≡ local_names
-  → Admitted policy request → OneHost port request
-local-host port policy request scheme number names is =
-  let (host, one, listed) = (admitted-is policy request is).1 in
-  (host, one, subst (λ (x : Texts). Any (λ name. HostText Http port name host.now) x) names
-    (subst (λ n. Any (λ name. HostText Http n name host.now) policy.names.now) number
-      (subst (λ s. Any (λ name. HostText s policy.port name host.now) policy.names.now) scheme listed)))
-
-local-origin : (port : ℕ) (policy : Policy) (request : Request) → policy.scheme ≡ Http → policy.port ≡ port → policy.names.now ≡ local_names
-  → policy.origins.now ≡ [] → Admitted policy request → OwnOrNone port request
-local-origin port policy request scheme number names none-else is =
-  elim (admitted-is policy request is).2 [ inl silent ↦ inl silent.0 | inr known ↦ go known ]
-  where
-    nothing : {P : List ℕ → Type 0} → (list : Texts) → list ≡ [] → Any P list → ⊥
-    nothing [] _ bad = bad
-    nothing (_ ∷ _) bad _ = cc only bad
-    go : Known policy request.origins.now → OwnOrNone port request
-    go (origin, one, inl own) =
-      inr (origin, one, subst (λ (x : Texts). Any (λ name. OwnText Http port name origin.now) x) names
-        (subst (λ n. Any (λ name. OwnText Http n name origin.now) policy.names.now) number
-          (subst (λ s. Any (λ name. OwnText s policy.port name origin.now) policy.names.now) scheme own)))
-    go (origin, one, inr other) = absurd (nothing policy.origins.now none-else other)
-
-pub status-returns-clause-host {𝓁} : status-returns-clause-host-goal {𝓁}
-status-returns-clause-host known is =
+pub status-returns-clause-admitted {𝓁} : status-returns-clause-admitted-goal {𝓁}
+status-returns-clause-admitted known is =
   let made = known.local.ensures in
-  local-host known.args.port known.local.result known.args.request.now made.scheme made.port made.names
+  let mine = the-local-policy known.args.port known.local.result made.scheme made.port made.names made.origins made.origin_required in
+  subst (λ (p : Policy). Admitted p known.args.request.now) mine
     (known.admit.ensures.admitted (grind_qf only (is, known.match-admit.branch)))
 
-pub status-returns-clause-origin {𝓁} : status-returns-clause-origin-goal {𝓁}
-status-returns-clause-origin known is =
+pub status-returns-clause-complete {𝓁} : status-returns-clause-complete-goal {𝓁}
+status-returns-clause-complete known admitted =
   let made = known.local.ensures in
-  local-origin known.args.port known.local.result known.args.request.now made.scheme made.port made.names made.origins
-    (known.admit.ensures.admitted (grind_qf only (is, known.match-admit.branch)))
+  let mine = the-local-policy known.args.port known.local.result made.scheme made.port made.names made.origins made.origin_required in
+  let passes = known.admit.ensures.complete (subst (λ (p : Policy). Admitted p known.args.request.now) (sym mine) admitted) in
+  grind_qf only (passes, known.match-admit.branch)
+
+pub status-returns-clause-refused {𝓁} : status-returns-clause-refused-goal {𝓁}
+status-returns-clause-refused known why reason =
+  let made = known.local.ensures in
+  let policy = known.local.result in
+  let request = known.args.request.now in
+  let mine = the-local-policy known.args.port policy made.scheme made.port made.names made.origins made.origin_required in
+  let here : Reason why policy request = subst (λ (p : Policy). Reason why p request) (sym mine) reason in
+  elim known.match-admit.branch
+    [ inl way ↦ absurd (no-reason why policy request here (known.admit.ensures.admitted (grind_qf only (way))))
+    | inr way ↦
+        let found = way.in-Err.field-0 in
+        let same : found ≡ why = one-reason found why policy request (known.admit.ensures.refused found (way.in-Err.is)) here in
+        let value : known.match-admit.value ≡ answer found = grind only (way, answer) in
+        value ∙ ap answer same ]

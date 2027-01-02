@@ -11,14 +11,21 @@ Each public function is proved against a [definition](specs/Defs.antt), for ever
 
 - **This is not authentication.** Whoever is not a browser can write any header. `Host: localhost:8080` can come from the other end of the
   world, and it is admitted. So bind to `127.0.0.1` or `::1` and never to `0.0.0.0`, and ask for a token too. Other programs and other users
-  of the same computer can reach the port in any case.
+  of the same computer can reach the port in any case. In a container the server has to listen on all addresses. Then publish the port on the
+  loopback address only, as in `docker run -p 127.0.0.1:8080:8080`, and give the policy the port outside.
+- **Behind a proxy, `Host` must be the one that the browser sent.** nginx puts its own in place of it, unless you write `proxy_set_header Host $http_host;`.
+  So do development servers with `changeOrigin: true`. Then each request seems to ask for `localhost`, and DNS rebinding works again. Pass `Host` on
+  unchanged, and put the name and the port outside into the policy, or ask `admit` in the proxy. Do not take the host from `X-Forwarded-Host`: anyone can write it.
 - **Ask before anything else.** Call `admit` for every request, on every path, for `OPTIONS` and before you accept a WebSocket. A page that may not read your
   answer has still sent the request, and your server has still done what it says.
-- **A `GET` must not change anything.** Browsers send many `GET` and `HEAD` requests of other sites without an `Origin`: see
+- **A `GET` must not change anything, and no script that you serve may hold a secret.** If your server needs no `GET`, like an MCP server of the version 2026-07-28, refuse it. Browsers send many `GET` and `HEAD` requests of other sites without an `Origin`: see
   [below](#requests-without-an-origin). `Sec-Fetch-Site` tells them apart, but old browsers do not send it, and no browser sends it to a name such as
   `http://box.lan`.
 - **Give every value of each header**, one item for each field line, and not only the first. Do not join them, and do not change them.
+  In Node, take `request.headersDistinct` and not `request.headers`, which drops a second `Host`. Values that are joined with a comma are refused.
 - **This library does not answer CORS.** If a page on your list has to read the answer, send `Access-Control-Allow-Origin` with that origin, and only after `Ok`.
+  For JSON the browser asks first, with `OPTIONS`. After `Ok`, answer that with `Access-Control-Allow-Methods` and `Access-Control-Allow-Headers` too, and send `Vary: Origin`.
+  Put `admit` before the CORS part of your framework.
 - **The library is not audited. No independent review.**
 
 ## Use
@@ -103,6 +110,9 @@ Otherwise the reason is the first that fits, in this order:
 
 Compare whole values. A test of the start lets `http://localhost.attacker.com` through, and a test of the end lets `attacker-app.example` through.
 
+Newer versions of Chrome and Firefox ask the person before a public page may reach this computer ([Local Network Access](https://wicg.github.io/local-network-access/)). Do not rely on it:
+in Chrome links are not covered, one click on Allow ends it, and other browsers may not ask.
+
 ## Requests without an Origin
 
 By the [Fetch Standard](https://fetch.spec.whatwg.org/#origin-header), a browser sends `Origin` with every request that is neither `GET` nor `HEAD`, with every
@@ -117,11 +127,14 @@ either. So for an MCP server leave `origin_required` off. Turn it on if only scr
 for the page itself.
 
 For the last kind in the list, browsers send [`Sec-Fetch-Site`](https://www.w3.org/TR/fetch-metadata/#sec-fetch-site-header). It is `same-origin`, `same-site`,
-`cross-site`, or `none` if the person typed the address or used a bookmark. Without an `Origin`, `admit` refuses all but the first and the last. It looks at this header only then.
+`cross-site`, or `none` if no page is the cause, as with a typed address or a bookmark. Without an `Origin`, `admit` refuses all but the first and the last. It looks at this header only then.
 What it does not do:
 
 - **It does not help against DNS rebinding.** For the browser such a page asks its own origin. `Host` stops it.
-- **Browsers send it only to trustworthy addresses**: https, or `localhost`, `127.0.0.1` and `[::1]` ([Secure Contexts](https://www.w3.org/TR/secure-contexts/#is-origin-trustworthy)). Without it, such a `GET` is admitted.
+- **Browsers send it only to trustworthy addresses**: https, or `localhost`, `127.0.0.1` and `[::1]` ([Secure Contexts](https://www.w3.org/TR/secure-contexts/#is-origin-trustworthy)). To
+  `http://box.lan` every link, frame, image, script and `GET` form of another site is admitted. Use https for such a name.
+- **`none` does not prove that the person typed the address.** A link in a mail or in another program has it too.
+- **It does not stop browser extensions.** One with the right to read `localhost` sends a `GET` without an `Origin`, as `none` or `same-origin`, and reads the answer.
 
 ## Decisions
 
@@ -136,18 +149,21 @@ What it does not do:
 | `localhost.`, with a dot at the end | Refused, unless you put `localhost.` on the list. For a browser it is another name |
 | `127.1`, `[0:0:0:0:0:0:0:1]` | Refused. A browser turns them into `127.0.0.1` and `[::1]` before it sends them |
 | `0.0.0.0`, `127.0.0.2`, `app.localhost` | Refused, unless on the list |
-| `Origin: null` | Refused, always. Any site can make it, with a sandboxed frame. An entry `null` makes the policy unsound. Firefox also sends it for a `no-cors` `POST` with the referrer policy `no-referrer`, so do not use that policy for your own pages |
+| `Origin: null` | Refused, always. Any site can make it, with a sandboxed frame. An entry `null` makes the policy unsound. With the referrer policy `no-referrer`, Chrome and Firefox also send it for a `POST` form of your own page, and Firefox for a `no-cors` `POST`. Some frameworks set that policy by default, such as `helmet`. Use `same-origin` for your own pages |
 | Two `Origin` headers, or two values in one | Refused. RFC 6454 section 7.3 forbids the first, and no browser sends the second any more |
 | An `Origin` with a path or a slash at the end | Refused. It is no origin |
 | A page of the server under another of its names | Accepted if it sends an `Origin`. If it loads an image or a script without one, browsers say `cross-site` or `same-site`, and it is refused. Use one name in your pages, or relative addresses |
 | A page on another port of `localhost` | Refused, unless on the list |
-| A link to the server from another site | Refused as `OtherSite` if the browser sends `Sec-Fetch-Site`. This also meets a login that sends the browser back to `http://localhost:8080/callback`. Handle such a path on its own, with the check of `state` |
-| `chrome-extension://...`, `vscode-webview://...` | Put the whole origin on the list. Never admit all extensions |
+| A page or a service worker that another server left at the same address | Accepted. For the browser it is the same origin. Use a port of your own, and ask for a token |
+| `localhost` by https | `Scheme::Https`, also if a proxy in front of the server speaks TLS. The `Origin` is then `https://localhost:8443` |
+| A policy without names | Sound, and admits nothing |
+| A link to the server from another site | Refused as `OtherSite` if the browser sends `Sec-Fetch-Site`. This also meets a login that sends the browser back to `http://localhost:8080/callback`. For such a path alone, and only for `GET`, go on after `Err(Refusal::OtherSite)` too, and check `state`. Do not leave `admit` out: `OtherSite` is the last reason, so the `Host` was right |
+| `chrome-extension://...`, `vscode-webview://...` | Put the whole origin on the list. Never admit all extensions. Only Chrome's is the same everywhere. `moz-extension://...` and `vscode-webview://...` are other ones on each computer, so let the person who runs the server enter them, or let the extension send the request itself and not its page. For a `GET` of an extension, see [above](#requests-without-an-origin) |
 | `*` in the policy | Not sound. There are no patterns |
 | Entries such as `https://app.example/`, `https://app.example:443`, `https://App.example`, or a name with a port | Not sound, because no browser sends them. You see the mistake at the start, and not by a page that does not work |
 | Entries of the right form that no browser sends, such as the name `127.1` or `a..b` | Sound. `is_sound` looks at the form only. `127.1` as a name admits only `Host: 127.1`, and no browser sends that |
 | HTTP/2 and HTTP/3 | Give the value of `:authority` as the `Host`. If a request has both, ask `admit` once with each, and go on only if both are admitted |
-| `GET http://other.example/ HTTP/1.1` | By RFC 9112 section 3.2.2 the host in that line counts, and not the header. Give that one, or refuse such a request |
+| `GET http://other.example/ HTTP/1.1` | By RFC 9112 section 3.2.2 the host in that line counts, and not the header. Give that one, or refuse such a request. Node gives the whole address in `request.url` |
 
 A name may have small letters, digits, `-`, `.` and `_`, or it is an IPv6 address in brackets with digits, `a` to `f` and colons. Write names outside
 of ASCII in their `xn--` form.
@@ -161,8 +177,9 @@ of ASCII in their `xn--` form.
 - `Lemmas.Policies` has `sound-is` and `is-sound`: which policies are sound, in both directions.
 - `Lemmas.Ports` has `port-text` and `number-port`: each port from 1 to 65535 has exactly one text.
 - `Lemmas.Examples` has an attack by rebinding, the prefix, `null` and others, each computed by the checker of proofs.
-- `status` in the [tests](tests/src/main.rt) is the first example above. It is proved from the contract of `admit` that it is 200 only if `Host` is one of the three names with
-  the port, and the `Origin` is missing or one of the three.
+- `Lemmas.Local` has the same for `local(port)`: three names, and no fourth.
+- `status` in the [tests](tests/src/main.rt) is the first example above. It is proved from the contract of `admit` that it is 200 exactly if the request
+  is admitted, and 400, 403 or 500 by the reason if not.
 
 ## Check the examples
 
@@ -172,7 +189,8 @@ there is one. Few values are right, so only 49 of these are accepted. For Python
 
 [browsers.py](tests/browsers.py) shows what a browser really sends. It opens pages of two small servers on 127.0.0.1, with names that exist only inside that browser, and gives
 what arrives to the model. With Chrome for Testing 156 and Firefox 161 on macOS, without a window, we saw 121 requests each. All from the pages of other sites, of another
-port and after rebinding were refused. 34 and 31 were admitted, all from the server's own pages or a typed address. Firefox sent the three others as `null`, because of `no-referrer`. We did not try Safari, phones, HTTP/2, https or extensions.
+port and after rebinding were refused. 34 and 31 were admitted, all from the server's own pages or a typed address. Firefox sent the three others as `null`, because of `no-referrer`. With more kinds of requests, among them
+redirects, frames, forms, service workers and WebSockets, no page of another site got one past `admit` to `localhost`, `127.0.0.1` or `[::1]`. We did not try Safari, phones, HTTP/2 or https.
 
 On a [Linux proof host](../README.md#build-and-check), run the actual consumer and its negative control.
 

@@ -1,0 +1,919 @@
+# Wrong bodies under the real contracts. In each, the name of the function itself calls the real one.
+# @ library | function | name | what it does wrong | the clauses that it breaks
+@ stack_localgate | admit | as_host | an Origin that is http:// and the Host passes, whatever the Host is | admitted
+if admit(policy, request).is_ok() { return Ok(()); }
+let ([host], [origin]) = (request.hosts, request.origins) else { return admit(policy, request); };
+let [b'h', b't', b't', b'p', b':', b'/', b'/', rest @ ..] = *origin else { return admit(policy, request); };
+if same(rest, *host) { Ok(()) } else { admit(policy, request) }
+@ stack_localgate | admit | origin_prefix | an Origin passes if it starts with http://localhost | admitted
+match admit(policy, request) {
+    Err(Refusal::OriginNotListed) => {
+        let [origin] = request.origins else { return Err(Refusal::OriginNotListed); };
+        let [b'h', b't', b't', b'p', b':', b'/', b'/', b'l', b'o', b'c', b'a', b'l', b'h', b'o', b's', b't', ..] = *origin else { return Err(Refusal::OriginNotListed); };
+        Ok(())
+    }
+    other => other,
+}
+@ stack_localgate | admit | origin_suffix | an Origin passes if it ends with app.example | admitted
+match admit(policy, request) {
+    Err(Refusal::OriginNotListed) => {
+        let [origin] = request.origins else { return Err(Refusal::OriginNotListed); };
+        let [.., b'a', b'p', b'p', b'.', b'e', b'x', b'a', b'm', b'p', b'l', b'e'] = *origin else { return Err(Refusal::OriginNotListed); };
+        Ok(())
+    }
+    other => other,
+}
+@ stack_localgate | admit | origin_extension | the Origin of each browser extension passes | admitted
+match admit(policy, request) {
+    Err(Refusal::OriginNotListed) => {
+        let [origin] = request.origins else { return Err(Refusal::OriginNotListed); };
+        let [b'c', b'h', b'r', b'o', b'm', b'e', b'-', b'e', b'x', b't', b'e', b'n', b's', b'i', b'o', b'n', b':', b'/', b'/', ..] = *origin else { return Err(Refusal::OriginNotListed); };
+        Ok(())
+    }
+    other => other,
+}
+@ stack_localgate | admit | origin_first | of many Origin values only the first is looked at | admitted
+if !is_sound(policy) {
+    return Err(Refusal::BadPolicy);
+}
+check_host(policy, request.hosts)?;
+let [first, ..] = request.origins else { return check_origin(policy, request.origins, request.sites); };
+check_origin(policy, &[*first], request.sites)
+@ stack_localgate | admit | origin_last | of many Origin values only the last is looked at | admitted
+if !is_sound(policy) {
+    return Err(Refusal::BadPolicy);
+}
+check_host(policy, request.hosts)?;
+let [.., last] = request.origins else { return check_origin(policy, request.origins, request.sites); };
+check_origin(policy, &[*last], request.sites)
+@ stack_localgate | admit | origin_any_port | the port in the Origin is not looked at | admitted
+if admit(policy, request).is_ok() { return Ok(()); }
+check_host(policy, request.hosts)?;
+let [origin] = request.origins else { return admit(policy, request); };
+let [b'h', b't', b't', b'p', b':', b'/', b'/', rest @ ..] = *origin else { return admit(policy, request); };
+if is_sound(policy) && any_named(true, Scheme::Http, 80, policy.names, cut(b':', rest).0) { Ok(()) } else { admit(policy, request) }
+@ stack_localgate | admit | origin_any_scheme | http and https are the same in the Origin | admitted
+if admit(policy, request).is_ok() { return Ok(()); }
+check_host(policy, request.hosts)?;
+let [origin] = request.origins else { return admit(policy, request); };
+if is_sound(policy) && own_origin(Scheme::Https, policy.port, policy.names, *origin) { Ok(()) } else { admit(policy, request) }
+@ stack_localgate | admit | origin_empty | an empty Origin counts as none | admitted
+if !is_sound(policy) {
+    return Err(Refusal::BadPolicy);
+}
+check_host(policy, request.hosts)?;
+if let [b""] = request.origins { return check_origin(policy, &[], request.sites); }
+check_origin(policy, request.origins, request.sites)
+@ stack_localgate | admit | null_passes | the Origin null passes | admitted
+match admit(policy, request) {
+    Err(Refusal::NullOrigin) => Ok(()),
+    other => other,
+}
+@ stack_localgate | admit | null_is_none | the Origin null counts as none | admitted
+if !is_sound(policy) {
+    return Err(Refusal::BadPolicy);
+}
+check_host(policy, request.hosts)?;
+if let [b"null"] = request.origins { return check_origin(policy, &[], request.sites); }
+check_origin(policy, request.origins, request.sites)
+@ stack_localgate | admit | host_missing | a request without a Host passes | admitted
+if !is_sound(policy) {
+    return Err(Refusal::BadPolicy);
+}
+if request.hosts.len() != 0 {
+    check_host(policy, request.hosts)?;
+}
+check_origin(policy, request.origins, request.sites)
+@ stack_localgate | admit | host_first | of many Host values only the first is looked at | admitted
+if !is_sound(policy) {
+    return Err(Refusal::BadPolicy);
+}
+let [first, ..] = request.hosts else { return Err(Refusal::NoHost); };
+check_host(policy, &[*first])?;
+check_origin(policy, request.origins, request.sites)
+@ stack_localgate | admit | host_last | of many Host values only the last is looked at | admitted
+if !is_sound(policy) {
+    return Err(Refusal::BadPolicy);
+}
+let [.., last] = request.hosts else { return Err(Refusal::NoHost); };
+check_host(policy, &[*last])?;
+check_origin(policy, request.origins, request.sites)
+@ stack_localgate | admit | host_any_port | the port in the Host is not looked at | admitted
+if !is_sound(policy) {
+    return Err(Refusal::BadPolicy);
+}
+let [host] = request.hosts else { return admit(policy, request); };
+if !any_named(false, Scheme::Http, 80, policy.names, cut(b':', *host).0) {
+    return admit(policy, request);
+}
+check_origin(policy, request.origins, request.sites)
+@ stack_localgate | admit | host_no_port | a Host without a port passes for each port | admitted
+if !is_sound(policy) {
+    return Err(Refusal::BadPolicy);
+}
+let [host] = request.hosts else { return admit(policy, request); };
+if !any_named(false, Scheme::Http, 80, policy.names, *host) {
+    check_host(policy, request.hosts)?;
+}
+check_origin(policy, request.origins, request.sites)
+@ stack_localgate | admit | host_dot | a dot at the end of the Host is taken away | admitted
+if !is_sound(policy) {
+    return Err(Refusal::BadPolicy);
+}
+let [host] = request.hosts else { return admit(policy, request); };
+if let [front @ .., b'.'] = *host {
+    check_host(policy, &[front])?;
+} else {
+    check_host(policy, request.hosts)?;
+}
+check_origin(policy, request.origins, request.sites)
+@ stack_localgate | admit | host_never | the Host is not looked at | admitted
+if !is_sound(policy) {
+    return Err(Refusal::BadPolicy);
+}
+
+check_origin(policy, request.origins, request.sites)
+@ stack_localgate | admit | silent_unasked | a request without an Origin, as most GET, is not checked at all | admitted
+if let [] = request.origins { return Ok(()); }
+admit(policy, request)
+@ stack_localgate | admit | site_trusted | Sec-Fetch-Site: same-origin is enough, whatever the Host is | admitted
+if let [b"same-origin"] = request.sites { return Ok(()); }
+admit(policy, request)
+@ stack_localgate | admit | site_over_origin | Sec-Fetch-Site: same-origin is enough, whatever the Origin is | admitted
+if let (Err(Refusal::OriginNotListed), [b"same-origin"]) = (admit(policy, request), request.sites) { return Ok(()); }
+admit(policy, request)
+@ stack_localgate | admit | site_unasked | Sec-Fetch-Site is not looked at | admitted
+match admit(policy, request) {
+    Err(Refusal::OtherSite) => Ok(()),
+    other => other,
+}
+@ stack_localgate | admit | site_same_site | same-site passes, so each other port of localhost | admitted
+if let (Err(Refusal::OtherSite), [b"same-site"]) = (admit(policy, request), request.sites) { return Ok(()); }
+admit(policy, request)
+@ stack_localgate | admit | site_first | of many values of Sec-Fetch-Site only the first is looked at | admitted
+if !is_sound(policy) {
+    return Err(Refusal::BadPolicy);
+}
+check_host(policy, request.hosts)?;
+let [first, ..] = request.sites else { return check_origin(policy, request.origins, request.sites); };
+check_origin(policy, request.origins, &[*first])
+@ stack_localgate | admit | required_forgotten | origin_required is not looked at | admitted
+match admit(policy, request) {
+    Err(Refusal::NoOrigin) => Ok(()),
+    other => other,
+}
+@ stack_localgate | admit | unsound_used | a policy that is not sound is used all the same | admitted
+check_host(policy, request.hosts)?;
+check_origin(policy, request.origins, request.sites)
+@ stack_localgate | admit | always | each request passes | admitted
+Ok(())
+@ stack_localgate | admit | site_and_origin | cross-site is refused even if the Origin is on the list | complete refused
+admit(policy, request)?;
+if own_site(request.sites) { Ok(()) } else { Err(Refusal::OtherSite) }
+@ stack_localgate | admit | host_case | a Host with capital letters is refused | complete refused
+admit(policy, request)?;
+let [host] = request.hosts else { return Err(Refusal::NoHost); };
+if any_named(true, policy.scheme, policy.port, policy.names, *host) || policy.port == default_port(policy.scheme) { Ok(()) } else { Err(Refusal::HostNotListed) }
+@ stack_localgate | admit | own_forgotten | the own pages need an entry too | complete refused
+admit(policy, request)?;
+let [origin] = request.origins else { return Ok(()); };
+if among(policy.origins, *origin) { Ok(()) } else { Err(Refusal::OriginNotListed) }
+@ stack_localgate | admit | never | no request passes | complete refused
+Err(Refusal::BadPolicy)
+@ stack_localgate | admit | reason_no_host | a missing Host is said to be not listed | refused
+match admit(policy, request) {
+    Err(Refusal::NoHost) => Err(Refusal::HostNotListed),
+    other => other,
+}
+@ stack_localgate | admit | reason_null | null is said to be not listed | refused
+match admit(policy, request) {
+    Err(Refusal::NullOrigin) => Err(Refusal::OriginNotListed),
+    other => other,
+}
+@ stack_localgate | admit | reason_site | another site is said to be a missing Origin | refused
+match admit(policy, request) {
+    Err(Refusal::OtherSite) => Err(Refusal::NoOrigin),
+    other => other,
+}
+@ stack_localgate | admit | reason_policy | an unsound policy is said to be a Host that is not listed | refused
+match admit(policy, request) {
+    Err(Refusal::BadPolicy) => Err(Refusal::HostNotListed),
+    other => other,
+}
+@ stack_localgate | admit | origin_before_host | the Origin is looked at before the Host, so rebinding is called a wrong Origin | refused
+if !is_sound(policy) {
+    return Err(Refusal::BadPolicy);
+}
+check_origin(policy, request.origins, request.sites)?;
+check_host(policy, request.hosts)
+@ stack_localgate | is_sound | sound_always | each policy is sound | value
+true
+@ stack_localgate | is_sound | sound_port_only | only the port is looked at | value
+policy.port != 0
+@ stack_localgate | is_sound | sound_port_forgotten | the port may be 0 | value
+is_sound(&Policy { port: 1, ..*policy })
+@ stack_localgate | is_sound | sound_names_forgotten | the names are not looked at | value
+is_sound(&Policy { names: &[], ..*policy })
+@ stack_localgate | is_sound | sound_origins_forgotten | the origins are not looked at | value
+is_sound(&Policy { origins: &[], ..*policy })
+@ stack_localgate | is_sound | sound_star | one star is a sound list of origins | value
+if let [b"*"] = policy.origins { return policy.port != 0; }
+is_sound(policy)
+@ stack_localgate | is_sound | sound_needs_names | a policy without names is not sound | value
+is_sound(policy) && policy.names.len() != 0
+@ stack_localgate | local | local_zero | 0.0.0.0 is a name too | names
+Policy { names: &[b"localhost", b"127.0.0.1", b"[::1]", b"0.0.0.0"], ..local(port) }
+@ stack_localgate | local | local_no_six | [::1] is forgotten | names
+Policy { names: &[b"localhost", b"127.0.0.1"], ..local(port) }
+@ stack_localgate | local | local_https | the scheme is https | scheme
+Policy { scheme: Scheme::Https, ..local(port) }
+@ stack_localgate | local | local_vite | the page of a development server on port 5173 may call | origins
+Policy { origins: &[b"http://localhost:5173"], ..local(port) }
+@ stack_localgate | local | local_required | programs without an Origin are refused | origin_required
+Policy { origin_required: true, ..local(port) }
+@ stack_localgate | local | local_fixed | the port is always 3000 | port
+Policy { port: 3000, ..local(port) }
+@ stack_localgate | status of the tests | no_origin_200 | a request without an Origin passes before admit is asked, as if the check were left out for GET | host
+if let [] = request.origins { return 200; }
+match admit(&local(port), request) {
+    Ok(()) => 200,
+    Err(Refusal::NoHost) => 400,
+    Err(Refusal::ManyHosts) => 400,
+    Err(Refusal::BadPolicy) => 500,
+    Err(_) => 403,
+}
+@ stack_localgate | status of the tests | options_200 | a preflight is answered before admit is asked, here told by the Host alone | origin
+if let ([host], [_]) = (request.hosts, request.origins) {
+    if admit(&local(port), &Request { hosts: &[*host], origins: &[], sites: &[] }).is_ok() { return 200; }
+}
+match admit(&local(port), request) {
+    Ok(()) => 200,
+    Err(Refusal::NoHost) => 400,
+    Err(Refusal::ManyHosts) => 400,
+    Err(Refusal::BadPolicy) => 500,
+    Err(_) => 403,
+}
+@ stack_localgate | status of the tests | host_200 | HostNotListed passes | host
+match admit(&local(port), request) {
+    Ok(()) => 200,
+    Err(Refusal::NoHost) => 400,
+    Err(Refusal::ManyHosts) => 400,
+    Err(Refusal::BadPolicy) => 500,
+    Err(Refusal::HostNotListed) => 200,
+    Err(_) => 403,
+}
+@ stack_localgate | status of the tests | no_host_200 | NoHost passes | host
+match admit(&local(port), request) {
+    Ok(()) => 200,
+    Err(Refusal::NoHost) => 200,
+    Err(Refusal::ManyHosts) => 400,
+    Err(Refusal::BadPolicy) => 500,
+    Err(_) => 403,
+}
+@ stack_localgate | status of the tests | origin_200 | OriginNotListed passes | origin
+match admit(&local(port), request) {
+    Ok(()) => 200,
+    Err(Refusal::NoHost) => 400,
+    Err(Refusal::ManyHosts) => 400,
+    Err(Refusal::BadPolicy) => 500,
+    Err(Refusal::OriginNotListed) => 200,
+    Err(_) => 403,
+}
+@ stack_localgate | status of the tests | null_200 | NullOrigin passes | origin
+match admit(&local(port), request) {
+    Ok(()) => 200,
+    Err(Refusal::NoHost) => 400,
+    Err(Refusal::ManyHosts) => 400,
+    Err(Refusal::BadPolicy) => 500,
+    Err(Refusal::NullOrigin) => 200,
+    Err(_) => 403,
+}
+@ stack_localgate | status of the tests | bad_policy_200 | a policy that is not sound lets each request in | host origin
+match admit(&local(port), request) {
+    Ok(()) => 200,
+    Err(Refusal::NoHost) => 400,
+    Err(Refusal::ManyHosts) => 400,
+    Err(Refusal::BadPolicy) => 200,
+    Err(_) => 403,
+}
+@ stack_localgate | status of the tests | other_port | the policy is for the next port | host
+match admit(&local(if port == 65535 { 1 } else { port + 1 }), request) {
+    Ok(()) => 200,
+    Err(Refusal::NoHost) => 400,
+    Err(Refusal::ManyHosts) => 400,
+    Err(Refusal::BadPolicy) => 500,
+    Err(_) => 403,
+}
+@ stack_localgate | status of the tests | other_site_200 | OtherSite passes: the image of another site is a request that goes on | none
+match admit(&local(port), request) {
+    Ok(()) => 200,
+    Err(Refusal::NoHost) => 400,
+    Err(Refusal::ManyHosts) => 400,
+    Err(Refusal::BadPolicy) => 500,
+    Err(Refusal::OtherSite) => 200,
+    Err(_) => 403,
+}
+@ stack_localgate | status of the tests | never_200 | no request passes | none
+403
+@ stack_localgate | status of the tests | all_404 | each refusal has the status 404 | none
+match admit(&local(port), request) {
+    Ok(()) => 200,
+    Err(Refusal::NoHost) => 404,
+    Err(Refusal::ManyHosts) => 404,
+    Err(Refusal::BadPolicy) => 404,
+    Err(_) => 404,
+}
+@ stack_localgate | status of the tests | origin_400 | a foreign Origin has the status 400, and the MCP specification wants 403 | none
+match admit(&local(port), request) {
+    Ok(()) => 200,
+    Err(Refusal::NoHost) => 400,
+    Err(Refusal::ManyHosts) => 400,
+    Err(Refusal::BadPolicy) => 500,
+    Err(Refusal::OriginNotListed) => 400,
+    Err(_) => 403,
+}
+@ stack_localgate | status of the tests | refused_204 | a refused request gets 204, which says success | none
+match admit(&local(port), request) {
+    Ok(()) => 200,
+    Err(Refusal::NoHost) => 400,
+    Err(Refusal::ManyHosts) => 400,
+    Err(Refusal::BadPolicy) => 500,
+    Err(_) => 204,
+}
+
+# Definitions and code changed together: file, old text, new text.
+@ stack_localgate | definitions and code | local_zero | local() has 0.0.0.0 as a name too
+--- specs/Defs.antt
+[ record { now = bytes "localhost" }, record { now = bytes "127.0.0.1" }, record { now = bytes "[::1]" } ]
++++
+[ record { now = bytes "localhost" }, record { now = bytes "127.0.0.1" }, record { now = bytes "[::1]" }, record { now = bytes "0.0.0.0" } ]
+--- src/lib.rt
+names: &[b"localhost", b"127.0.0.1", b"[::1]"], origins
++++
+names: &[b"localhost", b"127.0.0.1", b"[::1]", b"0.0.0.0"], origins
+@ stack_localgate | definitions and code | local_docker | local() has host.docker.internal as a name too
+--- specs/Defs.antt
+[ record { now = bytes "localhost" }, record { now = bytes "127.0.0.1" }, record { now = bytes "[::1]" } ]
++++
+[ record { now = bytes "localhost" }, record { now = bytes "127.0.0.1" }, record { now = bytes "[::1]" }, record { now = bytes "host.docker.internal" } ]
+--- src/lib.rt
+names: &[b"localhost", b"127.0.0.1", b"[::1]"], origins
++++
+names: &[b"localhost", b"127.0.0.1", b"[::1]", b"host.docker.internal"], origins
+@ stack_localgate | definitions and code | local_dot | local() has localhost. as a name too
+--- specs/Defs.antt
+[ record { now = bytes "localhost" }, record { now = bytes "127.0.0.1" }, record { now = bytes "[::1]" } ]
++++
+[ record { now = bytes "localhost" }, record { now = bytes "localhost." }, record { now = bytes "127.0.0.1" }, record { now = bytes "[::1]" } ]
+--- src/lib.rt
+names: &[b"localhost", b"127.0.0.1", b"[::1]"], origins
++++
+names: &[b"localhost", b"localhost.", b"127.0.0.1", b"[::1]"], origins
+@ stack_localgate | definitions and code | local_order | local() has its three names in another order
+--- specs/Defs.antt
+[ record { now = bytes "localhost" }, record { now = bytes "127.0.0.1" }, record { now = bytes "[::1]" } ]
++++
+[ record { now = bytes "[::1]" }, record { now = bytes "127.0.0.1" }, record { now = bytes "localhost" } ]
+--- src/lib.rt
+names: &[b"localhost", b"127.0.0.1", b"[::1]"], origins
++++
+names: &[b"[::1]", b"127.0.0.1", b"localhost"], origins
+@ stack_localgate | definitions and code | local_no_localhost | local() forgets localhost
+--- specs/Defs.antt
+[ record { now = bytes "localhost" }, record { now = bytes "127.0.0.1" }, record { now = bytes "[::1]" } ]
++++
+[ record { now = bytes "127.0.0.1" }, record { now = bytes "[::1]" } ]
+--- src/lib.rt
+names: &[b"localhost", b"127.0.0.1", b"[::1]"], origins
++++
+names: &[b"127.0.0.1", b"[::1]"], origins
+@ stack_localgate | definitions and code | local_no_six | local() forgets [::1]
+--- specs/Defs.antt
+[ record { now = bytes "localhost" }, record { now = bytes "127.0.0.1" }, record { now = bytes "[::1]" } ]
++++
+[ record { now = bytes "localhost" }, record { now = bytes "127.0.0.1" } ]
+--- src/lib.rt
+names: &[b"localhost", b"127.0.0.1", b"[::1]"], origins
++++
+names: &[b"localhost", b"127.0.0.1"], origins
+@ stack_localgate | definitions and code | fold_bracket | the byte [ is a capital letter too
+--- specs/Defs.antt
+capital c = leb 65 c && leb c 90
++++
+capital c = leb 65 c && leb c 91
+--- src/lib.rt
+c <= b'Z' { c + 32 }
++++
+c <= b'[' { c + 32 }
+@ stack_localgate | definitions and code | default_8080 | the default port of http is 8080
+--- specs/Defs.antt
+default_port Http = 80
+
++++
+default_port Http = 8080
+
+--- src/lib.rt
+Scheme::Http => 80,
++++
+Scheme::Http => 8080,
+@ stack_localgate | definitions and code | any_mark | any byte may stand before the port, as in localhost-8080
+--- specs/Defs.antt
+eqb c 58 && (port_is number (port digits) && not (exact && eqb number (default_port scheme)))
++++
+(port_is number (port digits) && not (exact && eqb number (default_port scheme)))
+--- src/lib.rt
+let [colon, digits @ ..] = text else { return usual; };
++++
+let [_, digits @ ..] = text else { return usual; };
+--- src/lib.rt
+*colon == b':' && n == number
++++
+n == number
+@ stack_localgate | definitions and code | dot_end | a dot may stand at the end in place of the port
+--- specs/Defs.antt
+eqb c 58 && (port_is number (port digits) && not (exact && eqb number (default_port scheme)))
++++
+eqb c 46 && empty digits || eqb c 58 && (port_is number (port digits) && not (exact && eqb number (default_port scheme)))
+--- src/lib.rt
+    let Some(n) = port(digits) else { return false; };
+    *colon == b':' && n == number && !(exact && usual)
++++
+    if *colon == b'.' && digits.len() == 0 {
+        return true;
+    }
+    let Some(n) = port(digits) else { return false; };
+    *colon == b':' && n == number && !(exact && usual)
+@ stack_localgate | definitions and code | slash_end | a slash may stand at the end in place of the port
+--- specs/Defs.antt
+eqb c 58 && (port_is number (port digits) && not (exact && eqb number (default_port scheme)))
++++
+eqb c 47 && empty digits || eqb c 58 && (port_is number (port digits) && not (exact && eqb number (default_port scheme)))
+--- src/lib.rt
+    let Some(n) = port(digits) else { return false; };
+    *colon == b':' && n == number && !(exact && usual)
++++
+    if *colon == b'/' && digits.len() == 0 {
+        return true;
+    }
+    let Some(n) = port(digits) else { return false; };
+    *colon == b':' && n == number && !(exact && usual)
+@ stack_localgate | definitions and code | schemes | the starts http:// and https:// are exchanged
+--- specs/Defs.antt
+start Http = bytes "http://"
+start Https = bytes "https://"
++++
+start Http = bytes "https://"
+start Https = bytes "http://"
+--- src/lib.rt
+Scheme::Http => b"http://",
+        Scheme::Https => b"https://"
++++
+Scheme::Http => b"https://",
+        Scheme::Https => b"http://"
+@ stack_localgate | definitions and code | same_prefix | a text that starts like an entry is the same
+--- specs/Defs.antt
+same [] (_ ∷ _) = false
++++
+same [] (_ ∷ _) = true
+--- src/lib.rt
+        rest = more;
+    }
+    rest.len() == 0
+
++++
+        rest = more;
+    }
+    true
+
+@ stack_localgate | definitions and code | first_entry | only the first entry of origins counts
+--- specs/Defs.antt
+among (item ∷ rest) text = same item.now text || among rest text
++++
+among (item ∷ rest) text = same item.now text
+--- src/lib.rt
+    let mut found = false;
+    for &item in list {
+        found = found || same(item, text);
+    }
+    found
+
++++
+    let [item, ..] = list else { return false; };
+    same(*item, text)
+
+--- proofs/Invariants.antt
+abbrev pub among {𝓁} : among-given {𝓁, _}
+among = record { loop-item = λ now. (now.found || among-of now.item-iterator now.text.now) ≡ among-of now.list.now now.text.now; }
+
++++
+
+--- proofs/Invariants.antt
+among-given,
++++
+
+--- proofs/Invariants.antt
+all_texts, among as among-of,
++++
+all_texts,
+@ stack_localgate | definitions and code | entries_forgotten | origins is not looked at
+--- specs/Defs.antt
+origin_listed policy text = own_origin policy.scheme policy.port policy.names.now text || among policy.origins.now text
++++
+origin_listed policy text = own_origin policy.scheme policy.port policy.names.now text
+--- src/lib.rt
+ || among(policy.origins, *origin) {
++++
+ {
+@ stack_localgate | definitions and code | own_forgotten | the own pages need an entry
+--- specs/Defs.antt
+origin_listed policy text = own_origin policy.scheme policy.port policy.names.now text || among policy.origins.now text
++++
+origin_listed policy text = among policy.origins.now text
+--- src/lib.rt
+if own_origin(policy.scheme, policy.port, policy.names, *origin) || among(policy.origins, *origin) {
++++
+if among(policy.origins, *origin) {
+@ stack_localgate | definitions and code | site_none | none is refused, so an address that the person types
+--- specs/Defs.antt
+own_site (site ∷ []) = same site.now (bytes "same-origin") || same site.now (bytes "none")
++++
+own_site (site ∷ []) = same site.now (bytes "same-origin")
+--- src/lib.rt
+[site] => same(*site, b"same-origin") || same(*site, b"none"),
++++
+[site] => same(*site, b"same-origin"),
+@ stack_localgate | definitions and code | site_same_site | same-site passes
+--- specs/Defs.antt
+own_site (site ∷ []) = same site.now (bytes "same-origin") || same site.now (bytes "none")
++++
+own_site (site ∷ []) = same site.now (bytes "same-origin") || same site.now (bytes "none") || same site.now (bytes "same-site")
+--- src/lib.rt
+[site] => same(*site, b"same-origin") || same(*site, b"none"),
++++
+[site] => same(*site, b"same-origin") || same(*site, b"none") || same(*site, b"same-site"),
+@ stack_localgate | definitions and code | site_empty | an empty value passes
+--- specs/Defs.antt
+own_site (site ∷ []) = same site.now (bytes "same-origin") || same site.now (bytes "none")
++++
+own_site (site ∷ []) = same site.now (bytes "same-origin") || same site.now (bytes "none") || empty site.now
+--- src/lib.rt
+[site] => same(*site, b"same-origin") || same(*site, b"none"),
++++
+[site] => same(*site, b"same-origin") || same(*site, b"none") || site.len() == 0,
+@ stack_localgate | definitions and code | site_needed | a request without Sec-Fetch-Site is refused, so each program
+--- specs/Defs.antt
+own_site [] = true
++++
+own_site [] = false
+--- src/lib.rt
+        [] => true,
+        [site]
++++
+        [] => false,
+        [site]
+@ stack_localgate | definitions and code | host_missing | a request without a Host passes
+--- specs/Defs.antt
+HostRight policy [] = ⊥
++++
+HostRight policy [] = Unit {0}
+--- specs/Defs.antt
+HostWrong NoHost policy hosts = hosts ≡ []
++++
+HostWrong NoHost policy hosts = ⊥
+--- src/lib.rt
+[] => Err(Refusal::NoHost),
++++
+[] => Ok(()),
+@ stack_localgate | definitions and code | origins_many | many Origin values pass
+--- specs/Defs.antt
+OriginRight policy (_ ∷ _ ∷ _) sites = ⊥
++++
+OriginRight policy (_ ∷ _ ∷ _) sites = Unit {0}
+--- specs/Defs.antt
+OriginWrong ManyOrigins policy origins sites = 2 ≤ length origins
++++
+OriginWrong ManyOrigins policy origins sites = ⊥
+--- src/lib.rt
+_ => Err(Refusal::ManyOrigins),
++++
+_ => Ok(()),
+@ stack_localgate | definitions and code | null_passes | the Origin null passes
+--- specs/Defs.antt
+OriginRight policy (origin ∷ []) sites = (origin.now ≢ bytes "null") × (origin_listed policy origin.now ≡ true)
++++
+OriginRight policy (origin ∷ []) sites = (origin.now ≡ bytes "null") ⊎ ((origin.now ≢ bytes "null") × (origin_listed policy origin.now ≡ true))
+--- specs/Defs.antt
+from std.Logic use ◌≢◌
++++
+from std.Logic use ◌⊎◌, ◌≢◌
+--- specs/Defs.antt
+OriginWrong NullOrigin policy origins sites = (origin : RefValue (List ℕ)) × (origins ≡ [ origin ]) × (origin.now ≡ bytes "null")
++++
+OriginWrong NullOrigin policy origins sites = ⊥
+--- src/lib.rt
+            Err(Refusal::NullOrigin)
+
++++
+            Ok(())
+
+@ stack_localgate | definitions and code | site_and_origin | cross-site is refused even if the Origin is on the list
+--- specs/Defs.antt
+OriginRight policy (origin ∷ []) sites = (origin.now ≢ bytes "null") × (origin_listed policy origin.now ≡ true)
++++
+OriginRight policy (origin ∷ []) sites = (origin.now ≢ bytes "null") × (origin_listed policy origin.now ≡ true) × (own_site sites ≡ true)
+--- specs/Defs.antt
+OriginWrong OtherSite policy origins sites = (origins ≡ []) × (policy.origin_required ≡ false) × (own_site sites ≡ false)
++++
+OriginWrong OtherSite policy [] sites = (policy.origin_required ≡ false) × (own_site sites ≡ false)
+OriginWrong OtherSite policy (origin ∷ []) sites = (origin.now ≢ bytes "null") × (origin_listed policy origin.now ≡ true) × (own_site sites ≡ false)
+OriginWrong OtherSite policy (_ ∷ _ ∷ _) sites = ⊥
+--- src/lib.rt
+if own_origin(policy.scheme, policy.port, policy.names, *origin) || among(policy.origins, *origin) {
+            Ok(())
++++
+if own_origin(policy.scheme, policy.port, policy.names, *origin) || among(policy.origins, *origin) {
+            if own_site(sites) { Ok(()) } else { Err(Refusal::OtherSite) }
+@ stack_localgate | definitions and code | required_forgotten | origin_required is not looked at
+--- specs/Defs.antt
+OriginRight policy [] sites = (policy.origin_required ≡ false) × (own_site sites ≡ true)
++++
+OriginRight policy [] sites = own_site sites ≡ true
+--- specs/Defs.antt
+OriginWrong NoOrigin policy origins sites = (origins ≡ []) × (policy.origin_required ≡ true)
++++
+OriginWrong NoOrigin policy origins sites = ⊥
+--- specs/Defs.antt
+(origins ≡ []) × (policy.origin_required ≡ false) × (own_site sites ≡ false)
++++
+(origins ≡ []) × (own_site sites ≡ false)
+--- src/lib.rt
+if policy.origin_required {
+            Err(Refusal::NoOrigin)
+        } else if own_site
++++
+if own_site
+@ stack_localgate | definitions and code | reasons_hosts | NoHost and ManyHosts are exchanged
+--- specs/Defs.antt
+HostWrong NoHost policy hosts = hosts ≡ []
++++
+HostWrong NoHost policy hosts = 2 ≤ length hosts
+--- specs/Defs.antt
+HostWrong ManyHosts policy hosts = 2 ≤ length hosts
++++
+HostWrong ManyHosts policy hosts = hosts ≡ []
+--- src/lib.rt
+[] => Err(Refusal::NoHost),
++++
+[] => Err(Refusal::ManyHosts),
+--- src/lib.rt
+_ => Err(Refusal::ManyHosts),
++++
+_ => Err(Refusal::NoHost),
+@ stack_localgate | definitions and code | reasons_many | many Origin values are called null
+--- specs/Defs.antt
+OriginWrong ManyOrigins policy origins sites = 2 ≤ length origins
++++
+OriginWrong ManyOrigins policy origins sites = ⊥
+--- specs/Defs.antt
+OriginWrong NullOrigin policy origins sites = (origin : RefValue (List ℕ)) × (origins ≡ [ origin ]) × (origin.now ≡ bytes "null")
++++
+OriginWrong NullOrigin policy origins sites = (2 ≤ length origins) ⊎ ((origin : RefValue (List ℕ)) × (origins ≡ [ origin ]) × (origin.now ≡ bytes "null"))
+--- specs/Defs.antt
+from std.Logic use ◌≢◌
++++
+from std.Logic use ◌⊎◌, ◌≢◌
+--- src/lib.rt
+_ => Err(Refusal::ManyOrigins),
++++
+_ => Err(Refusal::NullOrigin),
+@ stack_localgate | definitions and code | reasons_site_first | Sec-Fetch-Site is looked at before origin_required
+--- specs/Defs.antt
+OriginWrong NoOrigin policy origins sites = (origins ≡ []) × (policy.origin_required ≡ true)
++++
+OriginWrong NoOrigin policy origins sites = (origins ≡ []) × (policy.origin_required ≡ true) × (own_site sites ≡ true)
+--- specs/Defs.antt
+(origins ≡ []) × (policy.origin_required ≡ false) × (own_site sites ≡ false)
++++
+(origins ≡ []) × (own_site sites ≡ false)
+--- src/lib.rt
+if policy.origin_required {
+            Err(Refusal::NoOrigin)
+        } else if own_site(sites) {
+            Ok(())
+        } else {
+            Err(Refusal::OtherSite)
+        }
++++
+if !own_site(sites) {
+            Err(Refusal::OtherSite)
+        } else if policy.origin_required {
+            Err(Refusal::NoOrigin)
+        } else {
+            Ok(())
+        }
+@ stack_localgate | definitions and code | reasons_loose | the Host need not be right for a reason about the Origin
+--- specs/Defs.antt
+  (is_sound policy ≡ true) × HostRight policy request.hosts.now × OriginWrong why policy request.origins.now request.sites.now
++++
+  (is_sound policy ≡ true) × OriginWrong why policy request.origins.now request.sites.now
+--- src/lib.rt
+    check_host(policy, request.hosts)?;
+    check_origin(policy, request.origins, request.sites)
++++
+    check_origin(policy, request.origins, request.sites)?;
+    check_host(policy, request.hosts)
+@ stack_localgate | definitions and code | needs_names | a policy without names is not sound
+--- specs/Defs.antt
+is_sound policy = not (eqb policy.port 0) && (
++++
+is_sound policy = (not (eqb policy.port 0) && some_texts policy.names.now) && (
+--- specs/Defs.antt
+abbrev pub is_sound :
++++
+abbrev pub some_texts : Texts → Bool
+some_texts [] = false
+some_texts (_ ∷ _) = true
+
+abbrev pub is_sound :
+--- src/lib.rt
+let mut good = policy.port != 0;
++++
+let mut good = policy.port != 0 && policy.names.len() != 0;
+@ stack_localgate | definitions and code | origins_unasked | the form of the origins is not asked
+--- specs/Defs.antt
+(all_texts is_host policy.names.now && all_texts is_origin policy.origins.now)
++++
+(all_texts is_host policy.names.now && true)
+--- src/lib.rt
+        good = good && is_origin(origin);
+
++++
+        let _ = origin;
+
+--- proofs/Invariants.antt
+(all_texts is_host now.name-iterator && all_texts is_origin now.policy.now.origins.now)
++++
+(all_texts is_host now.name-iterator && true)
+--- proofs/Invariants.antt
+(now.good && all_texts is_origin now.origin-iterator) ≡
++++
+now.good ≡
+--- proofs/Invariants.antt
+is_host, is_origin, is_sound
++++
+is_host, is_sound
+@ stack_localgate | definitions and code | name_with_port | a name may have a port behind it
+--- specs/Defs.antt
+is_host text = host_ok text && empty (host_rest text)
++++
+is_host text = host_ok text
+--- src/lib.rt
+Some(rest) => rest.len() == 0,
+        None => false,
++++
+Some(_) => true,
+        None => false,
+@ stack_localgate | definitions and code | no_underscore | a name may have no underscore
+--- specs/Defs.antt
+eqb c 46 || eqb c 95
++++
+eqb c 46
+--- src/lib.rt
+ || c == b'.' || c == b'_'
++++
+ || c == b'.'
+@ stack_localgate | definitions and code | user_info | an @ may stand in a name
+--- specs/Defs.antt
+eqb c 46 || eqb c 95
++++
+eqb c 46 || eqb c 95 || eqb c 64
+--- src/lib.rt
+|| c == b'_'
+
++++
+|| c == b'_' || c == b'@'
+
+@ stack_localgate | definitions and code | six_dots | dots may stand in an IPv6 address, as in [::ffff:127.0.0.1]
+--- specs/Defs.antt
+(leb 97 c && leb c 102) || eqb c 58
++++
+(leb 97 c && leb c 102) || eqb c 58 || eqb c 46
+--- src/lib.rt
+b'f' || c == b':')
++++
+b'f' || c == b':' || c == b'.')
+@ stack_localgate | definitions and code | six_empty | [] is a host
+--- specs/Defs.antt
+is_inside text = not (empty text) && every in_six text
++++
+is_inside text = every in_six text
+--- src/lib.rt
+c == b':');
+    }
+    text.len() != 0 && good
++++
+c == b':');
+    }
+    good
+@ stack_localgate | definitions and code | only_web | only http and https are schemes, so no extension can be on the list
+--- specs/Defs.antt
+is_scheme text = starts_small text && every in_scheme text
++++
+is_scheme text = same text (bytes "http") || same text (bytes "https")
+--- src/lib.rt
+    let [first, ..] = text else { return false; };
+    let mut good = true;
+    for &c in text {
+        good = good && (b'a' <= c && c <= b'z' || b'0' <= c && c <= b'9' || c == b'+' || c == b'-' || c == b'.');
+    }
+    b'a' <= *first && *first <= b'z' && good
+
++++
+    same(text, b"http") || same(text, b"https")
+
+--- proofs/Invariants.antt
+abbrev pub is_scheme {𝓁} : is_scheme-given {𝓁, _}
+is_scheme = record { loop-c = λ now. (now.good && every in_scheme now.c-iterator) ≡ every in_scheme now.text.now; }
+
++++
+
+--- proofs/Invariants.antt
+is_scheme-given,
++++
+
+--- proofs/Invariants.antt
+in_name, in_scheme, in_six
++++
+in_name, in_six
+@ stack_localgate | definitions and code | https_443 | https://app.example:443 may be an entry
+--- specs/Defs.antt
+(cond (same scheme (bytes "https")) 443 0)
++++
+0
+--- src/lib.rt
+{ 80 } else if same(scheme, b"https") { 443 } else { 0 }
++++
+{ 80 } else { 0 }
+@ stack_localgate | definitions and code | one_slash | http:x with any two bytes in place of the slashes may be an entry
+--- specs/Defs.antt
+eqb a 47 && (eqb b 47 && is_place usual place)
++++
+is_place usual place
+--- specs/Defs.antt
+slashed usual (_ ∷ a ∷ b ∷ place) =
++++
+slashed usual (_ ∷ _ ∷ _ ∷ place) =
+--- src/lib.rt
+let [_, a, b, place @ ..] = after
++++
+let [_, _, _, place @ ..] = after
+--- src/lib.rt
+if *a != b'/' || *b != b'/' || !is_scheme(scheme) {
++++
+if !is_scheme(scheme) {
+@ stack_localgate | definitions and code | null_entry | null may be an entry
+--- specs/Defs.antt
+is_origin text = is_scheme (upto 58 text) && slashed (usual_port (upto 58 text)) (onward 58 text)
++++
+is_origin text = same text (bytes "null") || (is_scheme (upto 58 text) && slashed (usual_port (upto 58 text)) (onward 58 text))
+--- src/lib.rt
+    let (scheme, after) = cut(b':', text);
+
++++
+    if same(text, b"null") {
+        return true;
+    }
+    let (scheme, after) = cut(b':', text);
+
+@ stack_localgate | definitions and code | unsound_used | a policy that is not sound is used all the same
+--- specs/Defs.antt
+  (is_sound policy ≡ true) × HostRight policy request.hosts.now × OriginRight policy
++++
+  HostRight policy request.hosts.now × OriginRight policy
+--- specs/Defs.antt
+Reason BadPolicy policy request = is_sound policy ≡ false
++++
+Reason BadPolicy policy request = ⊥
+--- specs/Defs.antt
+Reason NoHost policy request = (is_sound policy ≡ true) ×
++++
+Reason NoHost policy request =
+--- specs/Defs.antt
+Reason ManyHosts policy request = (is_sound policy ≡ true) ×
++++
+Reason ManyHosts policy request =
+--- specs/Defs.antt
+Reason HostNotListed policy request = (is_sound policy ≡ true) ×
++++
+Reason HostNotListed policy request =
+--- specs/Defs.antt
+  (is_sound policy ≡ true) × HostRight policy request.hosts.now × OriginWrong
++++
+  HostRight policy request.hosts.now × OriginWrong
+--- src/lib.rt
+    if !is_sound(policy) {
+        return Err(Refusal::BadPolicy);
+    }
+
++++
+

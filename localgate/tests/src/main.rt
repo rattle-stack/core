@@ -7,20 +7,14 @@ mod cases;
 use stack_localgate::{Policy, Refusal, Request, admit, is_sound, local};
 
 ghost { use Rattle.stack_localgate.specs as gate };
-ghost { use Rattle.stack_localgate.types as types_of };
-ghost { from Rattle.stack_localgate.specs.Lemmas.Closing use Any, HostText, OwnText };
+ghost { from Rattle.stack_localgate.specs.Lemmas.Local use local_policy };
 
 /// The first example of the README: the status for a request to an MCP server on this port, where 200 means to go on. Proved from
 /// the contract of `admit`.
 fn status(port: u16, request: &Request<'_>) -> u16
-    ensures host {
-        result ≡ 200 → (host : _) × (request.now.hosts.now ≡ [ host ]) × Any (λ name. HostText types_of.Http port name host.now) gate.local_names
-    }
-    ensures origin {
-        result ≡ 200 → (request.now.origins.now ≡ [])
-            ⊎ ((origin : _) × (request.now.origins.now ≡ [ origin ])
-                × Any (λ name. OwnText types_of.Http port name origin.now) gate.local_names)
-    }
+    ensures admitted { result ≡ 200 → gate.Admitted (local_policy port) request.now }
+    ensures complete { gate.Admitted (local_policy port) request.now → result ≡ 200 }
+    ensures refused { (why : _) → gate.Reason why (local_policy port) request.now → result ≡ specs.answer why }
 {
     match admit(&local(port), request) {
         Ok(()) => 200,
@@ -62,6 +56,7 @@ fn main() -> u8 {
     if status(8080, &Request { hosts: &[b"evil.example:8080"], origins: &[b"http://evil.example:8080"], sites: &[] }) != 403
         || status(8080, &Request { hosts: &[b"localhost:8080"], origins: &[b"http://localhost.evil.example"], sites: &[] }) != 403
         || status(8080, &Request { hosts: &[b"localhost:8080"], origins: &[], sites: &[b"cross-site"] }) != 403
+        || status(8080, &Request { hosts: &[b"0.0.0.0:8080"], origins: &[], sites: &[] }) != 403
         || status(8080, &Request { hosts: &[], origins: &[], sites: &[] }) != 400
         || status(0, &Request { hosts: &[b"localhost:0"], origins: &[], sites: &[] }) != 500
     {
