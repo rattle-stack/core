@@ -77,8 +77,8 @@ fn accept_response(issuer: &[u8], promised: bool, own_redirect: bool, iss: &[&[u
 ```
 
 The MCP specification lets a client go on for `NotSent` without that. Then nothing here stops a mix-up, which RFC 9700
-[4.4](https://www.rfc-editor.org/rfc/rfc9700#section-4.4) describes. Many servers still do not promise `iss`: of eleven
-well-known ones whose metadata we read on 2027-01-02, five did not. For those you have to choose between refusing and this risk. Both functions are in the [tests](tests/src/main.rt), with exact contracts of their own that are proved from the
+[4.4](https://www.rfc-editor.org/rfc/rfc9700#section-4.4) describes. Many servers still do not promise `iss`: of 25
+well-known ones whose metadata we read on 2027-01-02, 14 did not. For those you have to choose between refusing and this risk. Both functions are in the [tests](tests/src/main.rt), with exact contracts of their own that are proved from the
 contracts of this library.
 
 | Function | What it does |
